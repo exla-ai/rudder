@@ -170,6 +170,17 @@ function enhance(root) {
     box.innerHTML = `<div class="cb-head"><span class="cb-lang">${escapeHtml(lang || "text")}</span><button type="button" class="copy-btn" aria-label="Copy code">${icon("copy")}<span>Copy</span></button></div>`;
     pre.replaceWith(box);
     box.appendChild(pre);
+    const copyBtn = box.querySelector(".copy-btn");
+    copyBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (await copyText(code.textContent || "")) {
+        clearTimeout(copyBtn._copiedTimer);
+        copyBtn.innerHTML = `${icon("check")}<span>Copied</span>`;
+        copyBtn._copiedTimer = setTimeout(() => {
+          copyBtn.innerHTML = `${icon("copy")}<span>Copy</span>`;
+        }, 1600);
+      }
+    });
     const label = box.querySelector(".cb-lang");
     if (highlighter) highlightCode(code, label, lang);
     else loadHighlighter().then(() => {

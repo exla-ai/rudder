@@ -345,7 +345,10 @@ pub(crate) fn looks_like_idle_chrome(backend: Backend, line: &str) -> bool {
                         .any(|label| mode.starts_with(label))
                     })
         }
-        Backend::Antigravity => false,
+        Backend::Antigravity => {
+            line.chars().count() <= OPENCODE_FOOTER_MAX_WIDTH
+                && lower.trim_start().starts_with("? for shortcuts")
+        }
         // opencode's idle footer: the status/help hints it draws under the
         // composer. Every one of these used to be a bare substring test against
         // the whole line, so an agent WRITING about "ctrl+c" or "the tab bar" —

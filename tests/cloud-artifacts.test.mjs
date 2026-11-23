@@ -98,6 +98,7 @@ test("Antigravity brain outputs and Codex generated images appear in their proje
   fs.writeFileSync(path.join(brain, "walkthrough.md"), "# Lookbook Walkthrough\n\nAll shots.\n");
   fs.writeFileSync(path.join(brain, "walkthrough.md.metadata.json"), JSON.stringify({ summary: "Editorial lookbook review" }));
   fs.writeFileSync(path.join(brain, "ood_glamour_denim_red_1796068753948.jpg"), Buffer.from([255, 216, 255, 217]));
+  fs.writeFileSync(path.join(brain, "offstage-taaft-pack.zip"), Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]));
   const codexDir = path.join(home, ".codex", "generated_images", codexId);
   fs.mkdirSync(codexDir, { recursive: true });
   fs.writeFileSync(path.join(codexDir, "exec-hero.png"), Buffer.from([137, 80, 78, 71]));
@@ -120,4 +121,11 @@ test("Antigravity brain outputs and Codex generated images appear in their proje
   assert.equal(openedDoc.text, "# Lookbook Walkthrough\n\nAll shots.\n");
   const openedImg = await (await fetch(`${base}/api/app/artifacts`, { method: "POST", body: JSON.stringify({ workspace: "wsp_1", id: photo.id }) })).json();
   assert.match(openedImg.url, /^\/api\/app\/artifact-view\//);
+  const pack = list.artifacts.find((a) => a.title === "Offstage taaft pack");
+  assert.ok(pack);
+  assert.deepEqual([pack.kind, pack.backend], ["archive", "antigravity"]);
+  const openedPack = await (await fetch(`${base}/api/app/artifacts`, { method: "POST", body: JSON.stringify({ workspace: "wsp_1", id: pack.id }) })).json();
+  const packResp = await fetch(`${base}${openedPack.url}`);
+  assert.equal(packResp.headers.get("content-type"), "application/zip");
+  assert.match(packResp.headers.get("content-disposition") || "", /^attachment; filename=".*\.zip"$/);
 });

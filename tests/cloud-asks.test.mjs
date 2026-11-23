@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { readAsks, askDecision, codexAsks, codexAskSteps, codexTypedAnswer } from "../cloud/worker/asks.mjs";
+import { readAsks, askDecision, codexAsks, codexAskSteps, codexTypedAnswer, antigravityAsks, antigravityAskSteps } from "../cloud/worker/asks.mjs";
 
 const HOOK = path.resolve("native/src/permission_hook.mjs");
 
@@ -313,4 +313,43 @@ test("a message typed into the chat answers an open Codex question", () => {
   fs.appendFileSync(rollout, callOutput("call_1") + asyncCall("call_2", [{ title: "Editor?", options: ["Vim", "Emacs"] }, { title: "Motto?" }]) + asyncAccepted("call_2"));
   const [later] = codexAsks(live, rollout);
   assert.deepEqual(codexTypedAnswer(later, "vim"), { answers: { "Editor?": "Vim", "Motto?": "vim" } });
+});
+
+test("an Antigravity ask_question waits in transcript_full.jsonl and answers single, multi-select and write-in choices", () => {
+  const dir = tmpdir();
+  const transcript = path.join(dir, "transcript_full.jsonl");
+  const questions = [
+    { question: "Deploy target?", options: ["(Recommended) Vercel", "Fly.io"], is_multi_select: false },
+    { question: "Include assets?", options: ["Icons", "Screenshots", "ZIP"], is_multi_select: true },
+  ];
+  fs.writeFileSync(transcript, `${JSON.stringify({
+    step_index: 60,
+    source: "MODEL",
+    type: "PLANNER_RESPONSE",
+    status: "DONE",
+    created_at: "2026-12-01T00:02:13Z",
+    tool_calls: [{ name: "ask_question", args: { questions: JSON.stringify(questions) } }],
+  })}\n`);
+  const [ask] = antigravityAsks(live, transcript);
+  assert.ok(ask);
+  assert.equal(ask.tool, "ask_question");
+  assert.deepEqual(ask.input.questions.map((q) => [q.question, q.multiSelect, q.options.map((o) => o.label)]), [
+    ["Deploy target?", false, ["(Recommended) Vercel", "Fly.io"]],
+    ["Include assets?", true, ["Icons", "Screenshots", "ZIP"]],
+  ]);
+  assert.deepEqual(antigravityAskSteps(ask, {
+    answers: { "Deploy target?": "Fly.io", "Include assets?": ["Icons", "ZIP"] },
+  }), [{ kind: "keys", instruction: "down,enter,space,down,down,space,enter" }]);
+  const customHex = Buffer.from("Cloudflare Pages", "utf8").toString("hex");
+  assert.deepEqual(antigravityAskSteps(ask, {
+    answers: { "Deploy target?": "Cloudflare Pages", "Include assets?": ["Screenshots"] },
+  }), [{ kind: "keys", instruction: `down,down,enter,paste:${customHex},enter,down,space,enter` }]);
+  fs.appendFileSync(transcript, `${JSON.stringify({
+    step_index: 61,
+    source: "MODEL",
+    type: "GENERIC",
+    status: "DONE",
+    content: "Created At: 2026-12-01T00:05:00Z\nCompleted At: 2026-12-01T00:05:00Z\nA1: Fly.io\nA2: Icons, ZIP",
+  })}\n`);
+  assert.deepEqual(antigravityAsks(live, transcript), []);
 });

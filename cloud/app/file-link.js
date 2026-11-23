@@ -8,7 +8,7 @@
 // where clicking any file or subfolder opens it in place.
 import { api, saveLink } from "/app/core.js";
 import { h, icon } from "/app/render.js";
-import { FileView, errorRow, nameOf, pathCrumbs } from "/app/file-view.js";
+import { FileView, errorRow, nameOf, parentOf, pathCrumbs } from "/app/file-view.js";
 import { fileRef, fileRefOfLink } from "/app/file-refs.js";
 import { openSide, closeSide, sideOccupant, placeSide, dragColumn } from "/app/side-panel.js";
 import { UpdateNow } from "/app/home-update.js";
@@ -108,6 +108,12 @@ export async function openFileRef(target, ref) {
     if (/too large|over \d+ MB/i.test(e?.message || "")) {
       parts.push(downloadOffer(target, ref.path));
     }
+    // When a linked file (such as a deleted or renamed .zip bundle) is missing,
+    // offer to open its parent folder or download that folder as a .zip.
+    const parent = /file not found/i.test(e?.message || "") ? parentOf(ref.path) : "";
+    if (parent && parent !== "/" && parent !== ".") {
+      parts.push(missingFileActions(target, parent));
+    }
     // An older cloud machine: Update now, then the file again.
     if (e?.needsUpdate) {
       state.updater = UpdateNow({ onDone: () => { if (mine === state.opening) void openFileRef(target, ref); } });
@@ -122,13 +128,30 @@ function renderFolder(target, doc) {
     <div class="fp-file-head fl-dir-head">
       <span class="fp-path fp-crumbs"></span>
       <span class="fp-status"></span>
+      <button type="button" class="icon-btn fp-download fl-dir-download" aria-label="Download folder as ZIP" title="Download folder as ZIP">${icon("download")}</button>
     </div>
     <nav class="fp-tree fl-dir-list" aria-label="Folder contents"></nav>
   </div>`);
   const pathEl = wrap.querySelector(".fp-path");
   const statusEl = wrap.querySelector(".fp-status");
+  const dlBtn = wrap.querySelector(".fl-dir-download");
   const listEl = wrap.querySelector(".fl-dir-list");
   const go = (p) => { void openFileRef(target, fileRef(p)); };
+  dlBtn.hidden = !doc.entries.length;
+  dlBtn.addEventListener("click", async () => {
+    const prev = statusEl.textContent;
+    statusEl.textContent = "Zipping";
+    dlBtn.disabled = true;
+    try {
+      const link = await download(target, doc.path);
+      saveLink(link.url, link.name);
+      statusEl.textContent = prev;
+    } catch (e) {
+      statusEl.textContent = e?.message || "Download failed";
+    } finally {
+      dlBtn.disabled = false;
+    }
+  });
 
   // Segments above `doc.parent` may sit outside the home's allowed roots, so
   // only segments at or below the highest allowed ancestor are clickable.
@@ -206,13 +229,41 @@ function dropUpdater() {
   state.updater = null;
 }
 
-function downloadOffer(target, path) {
-  const box = h(`<div class="fp-empty"><button type="button" class="btn">${icon("download")}<span>Download</span></button><div class="fp-error fl-download-error" hidden></div></div>`);
+function downloadOffer(target, path, label = "Download") {
+  const box = h(`<div class="fp-empty"><button type="button" class="btn">${icon("download")}<span></span></button><div class="fp-error fl-download-error" hidden></div></div>`);
+  box.querySelector("span").textContent = label;
   const errorEl = box.querySelector(".fl-download-error");
   box.querySelector("button").addEventListener("click", async () => {
     errorEl.hidden = true;
     try { const link = await download(target, path); saveLink(link.url, link.name); }
     catch (e) { errorEl.textContent = e?.message || "The download failed"; errorEl.hidden = false; }
+  });
+  return box;
+}
+
+function missingFileActions(target, folderPath) {
+  const box = h(`<div class="fp-empty" style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;padding-top:4px">
+    <button type="button" class="btn fl-open-parent">${icon("folder")}<span>Open folder</span></button>
+    <button type="button" class="btn fl-zip-parent">${icon("download")}<span>Download folder .zip</span></button>
+    <div class="fp-error fl-download-error" style="flex-basis:100%" hidden></div>
+  </div>`);
+  const errorEl = box.querySelector(".fl-download-error");
+  box.querySelector(".fl-open-parent").addEventListener("click", () => {
+    void openFileRef(target, fileRef(folderPath));
+  });
+  box.querySelector(".fl-zip-parent").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    errorEl.hidden = true;
+    try {
+      const link = await download(target, folderPath);
+      saveLink(link.url, link.name);
+    } catch (e) {
+      errorEl.textContent = e?.message || "Could not zip folder";
+      errorEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
   });
   return box;
 }

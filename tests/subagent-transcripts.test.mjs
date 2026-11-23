@@ -373,3 +373,51 @@ test("Claude: messages from teammates, subagents and other sessions show as card
   const userIds = new Set(transcript.messages.filter((m) => m.role === "user").map((m) => m.id));
   assert.deepEqual(transcript.edits.map((edit) => [edit.entry, userIds.has(edit.messageId)]), [["u1", true], ["p1", false], ["p2", false], ["u2", true]]);
 });
+
+test("Antigravity: running subagent cards carry their live step and mark ERROR_MESSAGE as failed", (t) => {
+  const parent = "aaaaaaaa-1111-2222-3333-444444444444";
+  const childRun = "bbbbbbbb-1111-2222-3333-444444444444";
+  const childErr = "cccccccc-1111-2222-3333-444444444444";
+  const { home, repo } = setup(t, { id: "run_agy_sa", backend: "antigravity", status: "running", process: { pid: process.pid }, session: { nativeSessionId: parent } });
+  const parentBrain = path.join(home, ".gemini", "antigravity-cli", "brain", parent, ".system_generated");
+  fs.mkdirSync(path.join(parentBrain, "logs"), { recursive: true });
+  fs.mkdirSync(path.join(parentBrain, "subagents"), { recursive: true });
+  fs.writeFileSync(path.join(parentBrain, "subagents", `${childRun}.json`), JSON.stringify({
+    conversationId: childRun,
+    subagentDescriptor: { typeName: "self", role: "Website Author" },
+    state: "SUBAGENT_STATE_ALIVE",
+  }));
+  fs.writeFileSync(path.join(parentBrain, "subagents", `${childErr}.json`), JSON.stringify({
+    conversationId: childErr,
+    subagentDescriptor: { typeName: "self", role: "Ops Engineer" },
+    state: "SUBAGENT_STATE_ALIVE",
+  }));
+  fs.writeFileSync(path.join(parentBrain, "logs", "transcript_full.jsonl"), [
+    JSON.stringify({ step_index: 1, source: "USER", type: "USER_INPUT", content: "<USER_REQUEST>ship both</USER_REQUEST>" }),
+    JSON.stringify({ step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [
+      { name: "invoke_subagent", args: { TypeName: '"self"', Role: '"Website Author"', Prompt: '"write blog"' } },
+      { name: "invoke_subagent", args: { TypeName: '"self"', Role: '"Ops Engineer"', Prompt: '"build ops"' } },
+    ] }),
+    JSON.stringify({ step_index: 3, source: "MODEL", type: "GENERIC", status: "DONE", content: `{"conversationId":"${childRun}"}` }),
+    JSON.stringify({ step_index: 4, source: "MODEL", type: "GENERIC", status: "DONE", content: `{"conversationId":"${childErr}"}` }),
+  ].join("\n") + "\n");
+  for (const [id, steps] of [
+    [childRun, [
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", model: "gemini-4-carbon-medium", status: "DONE", tool_calls: [
+        { name: "write_file", args: { Path: '"/workspace/site/blog/rent-a-mac.html"' } },
+      ] },
+    ]],
+    [childErr, [
+      { step_index: 1, source: "MODEL", type: "ERROR_MESSAGE", error: "Individual quota reached" },
+    ]],
+  ]) {
+    const dir = path.join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "transcript_full.jsonl"), steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+  }
+  const cards = readTranscript(repo, "run_agy_sa", { home }).messages.filter((m) => m.subagent).map((m) => m.subagent);
+  assert.equal(cards[0].status, "running");
+  assert.equal(cards[0].step, "write_file /workspace/site/blog/rent-a-mac.html");
+  assert.equal(cards[1].status, "failed");
+  assert.equal(cards[1].result, "Individual quota reached");
+});

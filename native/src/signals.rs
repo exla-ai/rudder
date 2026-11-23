@@ -954,11 +954,12 @@ pub(crate) fn antigravity_hook_script(signal: &Path, brain: &Path) -> String {
 # Rudder Antigravity lifecycle signal: hooks.json command, event name in $1, payload on stdin.
 # Temp + mv so the TUI never reads a torn half-written signal.
 payload=$(cat)
+flat=$(printf '%s' "$payload" | tr '\r\n' '  ')
 field() {{
-  printf '%s' "$payload" | sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" | head -n 1
+  printf '%s' "$flat" | sed -nE "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\1/p" | head -n 1 | sed 's/\\"/'\''/g; s/\\[rn]/ /g; s/\\t/ /g; s/\\\\/\\/g'
 }}
 number() {{
-  printf '%s' "$payload" | sed -n "s/.*\"$1\": *\"*\([0-9][0-9]*\).*/\1/p" | head -n 1
+  printf '%s' "$flat" | sed -n "s/.*\"$1\": *\"*\([0-9][0-9]*\).*/\1/p" | head -n 1
 }}
 emit() {{
   mkdir -p '{dir}' && printf '{{"state":"%s"}}' "$1" > '{path}'.$$.tmp && mv -f '{path}'.$$.tmp '{path}'
@@ -975,8 +976,9 @@ case "$1" in
   Stop)
     reason=$(field terminationReason)
     case "$reason" in
-      ERROR)
-        detail=$(field error | tr '\r\n' '  ' | tr -d '\\"' | cut -c1-160)
+      ERROR|HALTED_STEP)
+        detail=$(field error | tr -d '\\"' | cut -c1-200)
+        [ -z "$detail" ] && detail="Antigravity stopped with an error"
         mkdir -p '{dir}' && printf '{{"state":"error","detail":"%s"}}' "$detail" > '{path}'.$$.tmp && mv -f '{path}'.$$.tmp '{path}' ;;
       MAX_INVOCATIONS)
         mkdir -p '{dir}' && printf '{{"state":"error","detail":"stopped: reached Antigravity max invocation limit"}}' > '{path}'.$$.tmp && mv -f '{path}'.$$.tmp '{path}' ;;
@@ -985,10 +987,10 @@ case "$1" in
       MAX_TOKEN_BUDGET_EXCEEDED)
         mkdir -p '{dir}' && printf '{{"state":"error","detail":"stopped: exceeded Antigravity token budget"}}' > '{path}'.$$.tmp && mv -f '{path}'.$$.tmp '{path}' ;;
       TERMINAL_CUSTOM_HOOK)
-        detail=$(field error | tr '\r\n' '  ' | tr -d '\\"' | cut -c1-160)
+        detail=$(field error | tr -d '\\"' | cut -c1-200)
         [ -z "$detail" ] && detail="stopped by an Antigravity hook"
         mkdir -p '{dir}' && printf '{{"state":"error","detail":"%s"}}' "$detail" > '{path}'.$$.tmp && mv -f '{path}'.$$.tmp '{path}' ;;
-      *) printf '%s' "$payload" | grep -q '"fullyIdle": *true' && emit done ;;
+      *) printf '%s' "$flat" | grep -q '"fullyIdle": *true' && emit done ;;
     esac ;;
 esac
 printf '{{}}'
@@ -1021,6 +1023,7 @@ pub(crate) fn antigravity_status_signal(
     match (status.state.as_str(), status.kind.as_str()) {
         ("blocked", "permission") => Some(SignalState::Permission),
         ("blocked", _) => Some(SignalState::Input),
+        ("failed" | "error", _) if !orchestrator => Some(SignalState::Failed),
         ("idle", _) if failed => None,
         ("working" | "idle", _) => Some(SignalState::Working),
         ("done", _) if !orchestrator => Some(SignalState::Done),

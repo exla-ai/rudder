@@ -962,7 +962,15 @@ function DesktopShell() {
     document.body.classList.toggle("side-closed", sideClosed);
   };
   const saveSide = () => { ls.set("rudder.sideWidth", sideWidth); ls.set("rudder.sideClosed", sideClosed); };
-  const setSideClosed = (closed) => { sideClosed = closed; paintSide(); saveSide(); };
+  let sideTimer = 0;
+  const setSideClosed = (closed) => {
+    sideClosed = closed;
+    el.classList.add("side-toggling");
+    clearTimeout(sideTimer);
+    sideTimer = setTimeout(() => el.classList.remove("side-toggling"), 220);
+    paintSide();
+    saveSide();
+  };
   const shortcut = /Mac/.test(navigator.platform) ? " (Ctrl+Cmd+S)" : "";
   const alt = /Mac/.test(navigator.platform) ? "Option" : "Alt";
   hideBtn.title = `Hide sidebar${shortcut}`;
@@ -1657,10 +1665,10 @@ function DesktopShell() {
         const onProject = route?.name === "project" && route.ws === ws;
         pEl.classList.toggle("on", onProject);
         if (onProject) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
-        let folder = folders.get(ws);
-        if (!folder) { folder = ArtifactsFolder(ws); folders.set(ws, folder); pEl.appendChild(folder.el); }
-        folder.update({ shown: open, route });
         const list = pEl.querySelector(".ds-agents");
+        let folder = folders.get(ws);
+        if (!folder) { folder = ArtifactsFolder(ws); folders.set(ws, folder); pEl.insertBefore(folder.el, list); }
+        folder.update({ shown: open, route });
         // An agent being moved holds its list still until it is let go.
         if (list === drag?.list) return;
         list.hidden = !open;
@@ -1671,7 +1679,7 @@ function DesktopShell() {
         const hidden = (p.agents || []).length - agents.length;
         let moreEl = pEl.querySelector(".ds-more");
         if (hidden > 0) {
-          if (!moreEl) { moreEl = h(`<a class="ds-more" data-link></a>`); pEl.insertBefore(moreEl, folder.el); }
+          if (!moreEl) { moreEl = h(`<a class="ds-more" data-link></a>`); pEl.appendChild(moreEl); }
           moreEl.href = projectPath(ws);
           setText(moreEl, `${hidden} earlier`);
         } else moreEl?.remove();
@@ -3880,9 +3888,9 @@ function ProjectScreen(ws) {
       <div class="status-slot"></div>
       <div class="plan-slot"></div>
       <div class="section ports-sec" hidden><div class="section-head"><h2>Previews</h2></div><div class="ports"></div></div>
+      <div class="arts-slot"></div>
       <div class="groups"></div>
       <div class="p-empty"></div>
-      <div class="arts-slot"></div>
       <div class="section closed-sec" hidden>
         <button type="button" class="btn small closed-toggle" aria-expanded="false"></button>
         <div class="closed-group" hidden>
@@ -4882,17 +4890,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   const resizeObs = new ResizeObserver(() => { if (atBottom) toBottom(false); });
   resizeObs.observe(scroller);
 
-  // Copy buttons + tool expansion (delegated)
+  // Tool & compact-marker expansion (delegated; codeblock .copy-btn is wired in render.js enhance)
   msgsEl.addEventListener("click", async (e) => {
-    const copy = e.target.closest(".copy-btn");
-    if (copy) {
-      const code = copy.closest(".codeblock")?.querySelector("code");
-      if (code && await copyText(code.textContent)) {
-        copy.innerHTML = `${icon("check")}<span>Copied</span>`;
-        setTimeout(() => { copy.innerHTML = `${icon("copy")}<span>Copy</span>`; }, 1600);
-      }
-      return;
-    }
+    if (e.target.closest(".copy-btn")) return;
     const compactRow = e.target.closest("button.compact-row, button.cpt-head");
     if (compactRow) {
       const node = compactRow.closest(".compact");
@@ -5221,6 +5221,10 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       waking = false;
       reconcilePending(t);
       editAction.settle(t.receipts);
+      const curAgent = agentNow();
+      if (!ro && curAgent && ((t.status && t.status !== curAgent.status) || (t.attention ?? null) !== (curAgent.attention ?? null))) {
+        void refreshState();
+      }
     } catch (err) {
       if (controller.signal.aborted) return;
       // A sleeping home is being woken by the server: say so in place, no toast.
@@ -5380,12 +5384,17 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     projectEl.hidden = !project;
     // Of two agents side by side, the focused one names the window.
     if (screen?.el === el) document.title = ro ? `${title} · ${memberName(teamAgent(member, ws, run)?.member)} · Rudder` : `${title} · Rudder`;
-    const status = closedNow ? "closed" : a?.status || t?.status;
-    const st = closedNow ? CLOSED_STATUS : a ? agentStatus(a) : statusOf(status);
+    const transcriptSettled = t?.status && !["working", "starting"].includes(t.status) && a?.status === "working";
+    const status = closedNow ? "closed" : transcriptSettled ? t.status : a?.status || t?.status;
+    const st = closedNow ? CLOSED_STATUS
+      : t?.attention === "error" && a?.reason !== "error" ? failedTurn({ attentionDetail: t.attentionDetail })
+      : transcriptSettled ? statusOf(t.status)
+      : a ? agentStatus(a) : statusOf(status);
     const sub = el.querySelector(".subtitle");
     sub.className = `subtitle ${st.cls}`;
     sub.querySelector(".dot").classList.toggle("live", !!st.live);
-    const phase = a?.phase && a.phase.toLowerCase() !== st.label.toLowerCase() && a.phase.toLowerCase() !== a.status ? a.phase : "";
+    const phase = a?.phase && (status === "working" || a.phase.toLowerCase() !== "working")
+      && a.phase.toLowerCase() !== st.label.toLowerCase() && a.phase.toLowerCase() !== status ? a.phase : "";
     setText(sub.querySelector(".st"), phase ? `${st.label} · ${phase}` : st.label);
     sub.title = st.title || "";
     // The goal first: the speed's fit measures the line with it.

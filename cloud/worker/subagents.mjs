@@ -581,6 +581,7 @@ function antigravitySubagents(home, conversationId, live) {
       continue;
     }
     const descriptor = listing.subagentDescriptor;
+    const dead = typeof listing.state === "string" && listing.state !== "SUBAGENT_STATE_ALIVE";
     const file = transcriptFile({ backend: "antigravity", session: { nativeSessionId: id } }, home);
     const stat = file ? statOrNull(file) : null;
     if (!stat) {
@@ -589,7 +590,7 @@ function antigravitySubagents(home, conversationId, live) {
       list.push({
         id,
         file: listingPath,
-        key: ["starting", listingStat.size, listingStat.mtimeMs, live, JSON.stringify(descriptor ?? null)].join("|"),
+        key: ["starting", listingStat.size, listingStat.mtimeMs, live, dead, JSON.stringify(descriptor ?? null)].join("|"),
         make: () => ({
           id,
           backend: "antigravity",
@@ -597,9 +598,9 @@ function antigravitySubagents(home, conversationId, live) {
           kind: text(descriptor?.typeName),
           name: text(descriptor?.role),
           description: null,
-          status: live ? "running" : "stopped",
+          status: live && !dead ? "running" : "stopped",
           startedAt: listingStat.mtimeMs,
-          endedAt: live ? null : listingStat.mtimeMs,
+          endedAt: live && !dead ? null : listingStat.mtimeMs,
           result: null,
           reader: { messages: [], toolCalls: 0, dropped: 0, prompt: null },
           nest: () => {},
@@ -607,12 +608,14 @@ function antigravitySubagents(home, conversationId, live) {
       });
       continue;
     }
-    list.push({ id, file, key: [stat.size, stat.mtimeMs, live, JSON.stringify(descriptor ?? null)].join("|"), make: () => {
+    list.push({ id, file, key: [stat.size, stat.mtimeMs, live, dead, JSON.stringify(descriptor ?? null)].join("|"), make: () => {
       const reader = followFile(file, antigravityChildReader);
       if (!reader) {
         return null;
       }
-      const status = reader.finished ? "done" : live ? "running" : "stopped";
+      const status = reader.failed && reader.finished ? "failed"
+        : reader.finished ? "done"
+        : live && !dead ? "running" : "stopped";
       const replies = reader.messages.filter((message) => message.role === "assistant");
       return {
         id,
@@ -623,8 +626,8 @@ function antigravitySubagents(home, conversationId, live) {
         description: null,
         status,
         startedAt: reader.firstAt ?? listingStat.mtimeMs,
-        endedAt: status === "running" ? null : reader.lastAt,
-        result: status === "done" ? reader.report ?? replies[replies.length - 1]?.text ?? null : null,
+        endedAt: status === "running" ? null : reader.lastAt ?? listingStat.mtimeMs,
+        result: status === "failed" ? reader.failed : status === "done" ? reader.report ?? replies[replies.length - 1]?.text ?? null : null,
         reader,
         nest: () => attachAntigravitySubagents(reader, { home, conversationId: id, live, shown: null, depth: 1 }),
       };

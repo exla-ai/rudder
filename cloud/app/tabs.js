@@ -66,7 +66,7 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
   const saved = ls.get(KEY);
   // `kept`: the screens of a tab that is not on screen, per pane, in memory only.
   let tabs = arrange(saved ? saved.tabs.map((t) => ({ ...t, kept: null, focus: null })) : [{ id: newId(), path: location.pathname, split: null, kept: null, focus: null }], groupOf);
-  let active = saved ? saved.active : tabs[0].id;
+  let active = tabs.some((t) => t.id === saved?.active) ? saved.active : tabs[0].id;
   // Projects whose group is collapsed to its chip.
   const collapsed = new Set(saved?.collapsed);
   // Per project, the tab last on screen in its group (Cmd+Option+[ and ]).
@@ -129,10 +129,15 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
   // opens the other tab's page, taking back any of its screens (revive).
   function select(id) {
     if (id === active) return;
+    endDrag(false, false);
     const from = cur();
+    const positions = collapsed.has(groupOf(from)) ? tabPositions() : null;
     from.kept = park();
     const focused = document.activeElement;
+    const stripFocused = list.contains(focused);
     from.focus = from.kept.some((k) => k?.screen.el.contains(focused)) ? focused : null;
+    // Blur before hiding so WebKit detaches its text input client cleanly.
+    from.focus?.blur?.();
     for (const k of from.kept) if (k) hide(k);
     active = id;
     save();
@@ -142,8 +147,10 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     // Screens the page no longer has room for (a split on a narrower window).
     const focus = to.focus;
     drop(to);
-    if (focus?.isConnected) focus.focus({ preventScroll: true });
     paint();
+    if (positions) settle(positions);
+    if (stripFocused) list.querySelector(".tab.on > .tab-b")?.focus({ preventScroll: true });
+    else if (focus?.isConnected) focus.focus({ preventScroll: true });
   }
   // The shell building pane `i` for `path`: this tab's parked screen, if it has one.
   function revive(i, path) {
@@ -188,8 +195,17 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     paint();
   }
   const close = (id) => closeAll(tabs.filter((t) => t.id === id));
+  // Cycle targets in strip order: every tab of an expanded group, and one
+  // representative (lastUsed or first) for each collapsed group so Control+Tab
+  // and Control+Shift+Tab reverse cleanly instead of dropping collapsed groups.
+  const cycleTabs = () => groupsOf(tabs, groupOf).flatMap((g) => {
+    if (g.key === null || !collapsed.has(g.key)) return g.tabs;
+    const here = g.tabs.find((t) => t.id === active) || g.tabs.find((t) => t.id === lastUsed.get(g.key)) || g.tabs[0];
+    return here ? [here] : [];
+  });
   const step = (dir) => {
-    const seen = tabs.filter(shown);
+    const seen = cycleTabs();
+    if (seen.length < 2) return;
     const i = seen.indexOf(cur());
     select(seen[(i + dir + seen.length) % seen.length].id);
   };
@@ -366,6 +382,8 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     if (drag || !e.isPrimary || e.button !== 0) return;
     draggedClick = false;
     const grabbed = e.target.closest(".tab-b")?.closest(".tab") || e.target.closest(".tab-chip");
+    // Keep focus in the active screen's composer when clicking another tab.
+    if (e.target.closest(".tab-b")) e.preventDefault();
     if (!grabbed || tabs.length < 2) return;
     drag = { grabbed, pointer: e.pointerId, start: e.clientX, grab: e.clientX - grabbed.getBoundingClientRect().left };
   });
@@ -447,6 +465,13 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     const next = at + (e.key === "ArrowRight" ? 1 : -1);
     btns[(next + btns.length) % btns.length].focus();
   });
+
+  document.addEventListener("keydown", (e) => {
+    if (!e.ctrlKey || e.metaKey || e.altKey || e.key !== "Tab" || document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    step(e.shiftKey ? -1 : 1);
+  }, { capture: true, signal: life.signal });
 
   if (MAC) {
     // The Mac window catches Control+Tab even if focus is in an iframe.

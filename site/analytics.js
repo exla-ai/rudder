@@ -37,7 +37,8 @@
   window.rudderSiteTrack = send;
 
   var ref = "";
-  try { if (document.referrer) { var r = new URL(document.referrer); if (r.host !== location.host) ref = r.host; } } catch (e) {}
+  try { if (document.referrer) { var r = new URL(document.referrer); if (r.host !== location.host) ref = r.host.replace(/^www\./, ""); } } catch (e) {}
+  var pageSlug = path === "/" ? "home" : path.replace(/^\/+/, "").replace(/[^a-z0-9-]+/gi, "-").toLowerCase().slice(0, 44);
   send("$pageview", { title: document.title.slice(0, 120), $referring_domain: ref || "$direct", screen_width: window.innerWidth });
 
   // Links that matter, named by what they do rather than by URL.
@@ -48,6 +49,8 @@
     if (same && (u.pathname === "/app" || u.pathname.indexOf("/app/") === 0 || u.pathname === "/login")) return "get_started";
     if (same && u.pathname.indexOf("/download/mac") === 0) return "download_mac";
     if (same && u.pathname.indexOf("/docs") === 0) return "docs";
+    if (same && u.pathname.indexOf("/guides") === 0) return "guides";
+    if (same && u.pathname === "/claude-pro-vs-max-calculator") return "calculator";
     if (same && u.pathname === "/setup") return "setup";
     if (u.host === "apps.apple.com") return "app_store";
     if (u.host === "github.com") return "github";
@@ -57,15 +60,26 @@
     return null;
   }
   function sectionOf(el) {
-    var s = el.closest("section[id], header, footer, nav");
+    var s = el.closest("section[id], article[id], header, footer, nav");
     return s ? (s.id || s.tagName.toLowerCase()) : "page";
+  }
+  function decorateMacDownload(el, section) {
+    var u;
+    try { u = new URL(el.getAttribute("href"), location.href); } catch (e) { return; }
+    if (u.host !== location.host || u.pathname !== "/download/mac") return;
+    if (!u.searchParams.get("from")) u.searchParams.set("from", (pageSlug + "-" + section).slice(0, 60));
+    if (ref && !u.searchParams.get("ref")) u.searchParams.set("ref", ref.slice(0, 60));
+    for (var k in utm) { if (!u.searchParams.get(k)) u.searchParams.set(k, utm[k]); }
+    el.setAttribute("href", u.pathname + u.search);
   }
   document.addEventListener("click", function (e) {
     var el = e.target.closest && e.target.closest("a[href], [data-copy]");
     if (!el) return;
-    if (el.hasAttribute("data-copy")) return send("site_install_copied", { section: sectionOf(el) });
+    var sec = sectionOf(el);
+    if (el.hasAttribute("data-copy")) return send("site_install_copied", { section: sec, initial_referrer: ref || "$direct" });
     var t = target(el.getAttribute("href"));
-    if (t) send("site_click", { target: t, section: sectionOf(el), label: (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40) });
+    if (t === "download_mac") decorateMacDownload(el, sec);
+    if (t) send("site_click", { target: t, section: sec, initial_referrer: ref || "$direct", label: (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40) });
   }, true);
 
   // Sections seen, once each per page load: how far people actually read.

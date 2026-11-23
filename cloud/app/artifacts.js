@@ -6,7 +6,7 @@
 // runs as Rudder's origin (cloud/src/artifact-routes.ts); Markdown renders
 // here as chat does; images and PDFs show inline.
 // Plain ES module, no build step.
-import { api, ls, openExternal, rel, toast } from "/app/core.js";
+import { api, ls, openExternal, rel, saveLink, toast } from "/app/core.js";
 import { copyText, h, icon, loadMarkdown, reconcile, renderMarkdown, setText } from "/app/render.js";
 import { harnessLogo } from "/app/harness-logos.js";
 
@@ -14,8 +14,8 @@ export const artifactPath = (ws, id) => `/app/p/${encodeURIComponent(ws)}/artifa
 
 // What a framed page may do (artifact-routes.ts PAGE_SANDBOX): never allow-same-origin.
 const PAGE_SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads";
-const KIND_ICON = { html: "globe", markdown: "file", image: "image", pdf: "file" };
-const KIND_WORD = { html: "Page", markdown: "Doc", image: "Image", pdf: "PDF" };
+const KIND_ICON = { html: "globe", markdown: "file", image: "image", pdf: "file", archive: "download" };
+const KIND_WORD = { html: "Page", markdown: "Doc", image: "Image", pdf: "PDF", archive: "ZIP" };
 // A list is asked for when shown, then again after this long or when the window comes back.
 const FRESH_MS = 30_000;
 const SIDEBAR_ROWS = 6;
@@ -197,6 +197,7 @@ export function ArtifactScreen({ ws, id, back, goBack, openChat }) {
       <a class="icon-btn back" aria-label="Back to the project">${icon("back")}</a>
       <div class="titles"><div class="title"></div><div class="subtitle art-src"><span class="art-logo"></span><button type="button" class="art-chat" hidden></button><span class="art-gone" hidden></span><span class="art-sep" aria-hidden="true">·</span><span class="art-when"></span></div></div>
       <button type="button" class="btn small art-open-chat" hidden>${icon("reply")}<span>Open chat</span></button>
+      <button type="button" class="icon-btn art-download" aria-label="Download" title="Download" hidden>${icon("download")}</button>
       <button type="button" class="icon-btn art-reload" aria-label="Reload" title="Reload">${icon("refresh")}</button>
       <button type="button" class="icon-btn art-copy" aria-label="Copy link" title="Copy link">${icon("copy")}</button>
       <button type="button" class="icon-btn art-open" aria-label="Open in a new window" title="Open in a new window" hidden>${icon("external")}</button>
@@ -228,7 +229,15 @@ export function ArtifactScreen({ ws, id, back, goBack, openChat }) {
     missing.hidden = !!a.chat && !a.chat.closed;
     setText(missing, a.chat ? `${a.chat.title} (closed)` : "Deleted chat");
     setText($(".art-when"), a.revision > 1 ? `Updated ${rel(a.updatedAt)}` : rel(a.createdAt));
-    $(".art-open").hidden = !a.url;
+    $(".art-download").hidden = !a.url;
+    $(".art-open").hidden = !a.url || a.kind === "archive";
+  }
+
+  function downloadArtifact(a) {
+    if (!a?.url) return;
+    const ext = a.kind === "archive" ? ".zip" : a.kind === "pdf" ? ".pdf" : a.kind === "html" ? ".html" : "";
+    const slug = String(a.title || a.id || "artifact").trim().replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || a.id;
+    saveLink(a.url, ext && !slug.toLowerCase().endsWith(ext) ? `${slug}${ext}` : slug);
   }
 
   async function show() {
@@ -262,6 +271,14 @@ export function ArtifactScreen({ ws, id, back, goBack, openChat }) {
       img.firstChild.alt = a.title;
       img.firstChild.src = a.url;
       body.replaceChildren(img);
+    } else if (a.kind === "archive") {
+      const card = h(`<div class="art-status" style="display:flex;flex-direction:column;align-items:center;gap:12px">
+        <div class="art-zip-desc"></div>
+        <button type="button" class="btn accent">${icon("download")}<span>Download ZIP</span></button>
+      </div>`);
+      setText(card.querySelector(".art-zip-desc"), a.description || `${a.title}.zip`);
+      card.querySelector("button").addEventListener("click", () => downloadArtifact(a));
+      body.replaceChildren(card);
     } else {
       await loadMarkdown();
       if (gone) return;
@@ -283,6 +300,9 @@ export function ArtifactScreen({ ws, id, back, goBack, openChat }) {
   $(".art-copy").addEventListener("click", async () => {
     const copied = await copyText(new URL(artifactPath(ws, id), location.href).href);
     toast(copied ? "Link copied" : "Could not copy the link", { error: !copied });
+  });
+  $(".art-download").addEventListener("click", () => {
+    if (opened) downloadArtifact(opened);
   });
   $(".art-open").addEventListener("click", () => {
     if (opened?.url) openExternal(new URL(opened.url, location.href).href);

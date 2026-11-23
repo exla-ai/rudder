@@ -251,8 +251,8 @@ body.desktop { --side-w: 272px; --side-open: min(var(--side-w), 45vw); --side: v
 body.desktop.side-closed { --side: 0px; }
 .dsk {
   position: relative; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); height: 100%; min-height: 0;
-  transition: grid-template-columns 200ms cubic-bezier(.2,.7,.2,1);
 }
+.dsk.side-toggling { transition: grid-template-columns 200ms cubic-bezier(.2,.7,.2,1); }
 .dsk.with-plan { grid-template-columns: var(--side) minmax(0, 1fr) minmax(300px, 360px); }
 .dsk.resizing { transition: none; }
 .dsk.resizing, .dsk.resizing * { cursor: col-resize; -webkit-user-select: none; user-select: none; }
@@ -274,8 +274,8 @@ body.side-closed .ds-show { display: grid; }
 body.desktop.side-closed .dsk-pane.p0 .topbar { padding-left: calc(var(--sal) + 52px); }
 /* The main area: one pane, or two agents side by side (--split is the left share). */
 .dsk-main { position: relative; min-width: 0; min-height: 0; display: flex; background: var(--bg-elev); }
-.dsk-pane { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.dsk-pane > .screen { width: 100%; }
+.dsk-pane { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.dsk-pane > .screen { width: 100%; animation: none; }
 .dsk-main.split .dsk-pane.p0 { flex: 0 0 calc((100% - 1px) * var(--split)); }
 .dsk-main.split .dsk-pane.focused::before { content: ""; position: absolute; z-index: 7; top: 0; left: 0; right: 0; height: 2px; background: var(--accent); }
 .dsk-main.split .dsk-pane:not(.focused) .topbar .titles { opacity: 0.62; }

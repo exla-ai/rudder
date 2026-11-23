@@ -129,6 +129,7 @@ fn test_agent_run(id: &str, task: &str) -> AgentRun {
         needs_permission: false,
         needs_user_input: false,
         codex_plan_menu: false,
+        pending_model_relaunch: false,
         codex_goal_menu: None,
         codex_rate_limit_menu: None,
         compacting_since: None,

@@ -3,17 +3,20 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Rudder</title>
+    <title>Rudder · Run Claude Code, Codex and Gemini in parallel, steered from your phone</title>
     <meta
       name="description"
-      content="Rudder runs Claude Code, Codex and opencode side by side, each in its own jj workspace. Start them from the terminal or your phone, approve their prompts anywhere, and they keep working on your cloud machine with the laptop closed. Use it from the terminal, the browser, the Mac app or the iPhone app."
+      content="Rudder runs Claude Code, Codex, OpenCode and Gemini side by side, each in its own jj workspace. Start them from the Mac app, terminal, web or iPhone, approve prompts anywhere, and keep them working on your cloud machine with the laptop closed."
     />
+    <link rel="canonical" href="https://rudder.exla.ai/" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://rudder.exla.ai/" />
     <meta property="og:site_name" content="Rudder" />
-    <meta property="og:title" content="Rudder" />
+    <meta property="og:title" content="Rudder · Parallel coding agents steered from your Mac or phone" />
     <meta
       property="og:description"
       content="Many agents, none of them colliding. Steered from your terminal or your phone."
@@ -37,6 +40,30 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/styles.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Rudder",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "macOS, Linux, iOS, Web",
+        "url": "https://rudder.exla.ai/",
+        "downloadUrl": "https://rudder.exla.ai/download/mac",
+        "installUrl": "https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068",
+        "description": "Run Claude Code, OpenAI Codex, OpenCode, and Google Antigravity (Gemini) coding agents in parallel in isolated Jujutsu (jj) workspaces, steered from your Mac, terminal, browser, or iPhone.",
+        "author": {
+          "@type": "Organization",
+          "name": "Exla",
+          "url": "https://rudder.exla.ai/"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "description": "Free local CLI, Mac app, and iPhone app using your existing Claude, ChatGPT, and Gemini subscriptions."
+        }
+      }
+    </script>
   </head>
   <body>
     <!--
@@ -64,6 +91,8 @@
           <span>Rudder</span>
         </a>
         <nav class="site-nav" aria-label="Primary">
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
           <a href="/docs">Docs</a>
           <a class="nav-install" href="/app">Get started</a>
         </nav>
@@ -714,8 +743,11 @@
       <footer class="site-foot">
         <span>Rudder: your coding agents, running anywhere.</span>
         <nav aria-label="Footer">
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
           <a href="/docs">Docs</a>
           <a href="/download/mac">Mac app</a>
+          <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone app</a>
           <a href="https://github.com/exla-ai/rudder">GitHub</a>
           <a href="https://www.npmjs.com/package/@exla/rudder">npm</a>
           <a href="/login">Sign in</a>

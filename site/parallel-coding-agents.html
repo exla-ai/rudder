@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Parallel Coding Agents without Branch Collisions · Subagents vs Worktrees vs jj</title>
+    <meta
+      name="description"
+      content="How to run multiple Claude Code, Codex, and Gemini agents on one repository without overwriting files: comparing subagents, agent teams, git worktrees, and colocated Jujutsu (jj) workspaces."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/parallel-coding-agents" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/parallel-coding-agents" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Parallel Coding Agents without Branch Collisions · Subagents vs Worktrees vs jj" />
+    <meta
+      property="og:description"
+      content="Compare Claude Code subagents, agent teams, Claude Squad, Conductor, git worktrees, and Rudder's colocated jj workspaces with copy-on-write build caches."
+    />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/docs.css" />
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "TechArticle",
+        "headline": "Parallel Coding Agents without Branch Collisions: Subagents vs Git Worktrees vs jj Workspaces",
+        "datePublished": "2026-12-01",
+        "dateModified": "2026-12-01",
+        "author": { "@type": "Organization", "name": "Exla" },
+        "publisher": { "@type": "Organization", "name": "Rudder", "url": "https://rudder.exla.ai/" },
+        "mainEntityOfPage": "https://rudder.exla.ai/parallel-coding-agents"
+      }
+    </script>
+    <style>
+      .cta-box {
+        margin: 26px 0 30px;
+        padding: 18px 20px;
+        background: var(--stock-band);
+        border: var(--hair) solid var(--rule-strong);
+      }
+      .cta-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 12px;
+      }
+      .cta-btn {
+        display: inline-block;
+        padding: 8px 14px;
+        font-family: var(--font-mono);
+        font-size: 0.8rem;
+        text-decoration: none;
+        border: var(--hair) solid var(--rule-strong);
+        color: var(--ink);
+        background: var(--stock);
+      }
+      .cta-btn--primary {
+        background: var(--work);
+        border-color: var(--work);
+        color: #fff;
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="/login">Sign in</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs">
+      <nav class="docs-nav" aria-label="Guides and Calculators">
+        <h2>tools</h2>
+        <ul>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+        </ul>
+        <h2>guides</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on your phone</a></li>
+          <li><a href="/parallel-coding-agents" aria-current="page">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode</a></li>
+        </ul>
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#why-agents-collide">Why two terminals collide</a></li>
+          <li><a href="#isolation-models">Subagents vs worktrees vs jj</a></li>
+          <li><a href="#runner-comparison">Comparing parallel agent runners</a></li>
+          <li><a href="#plan-dag">Decomposing features with /plan</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <h1>Running Parallel Coding Agents without Branch Collisions</h1>
+        <p class="docs-lede">
+          Opening four terminal tabs in the same repository checkout works until Agent A runs <code>git checkout</code> or formats a shared file while Agent B is running tests. True parallel throughput requires filesystem isolation, warm build caches, and clean diff integration.
+        </p>
+
+        <h2 id="why-agents-collide">Why two agents in one checkout corrupt each other's work</h2>
+        <p>
+          Even when two tasks touch unrelated directories, sharing one working directory breaks in three predictable ways:
+        </p>
+        <ul>
+          <li><strong>Shared Git index and HEAD:</strong> Any <code>git stash</code>, <code>git switch</code>, or staging command by one agent silently moves the floor under every sibling agent.</li>
+          <li><strong>Lockfile and build-artifact races:</strong> Concurrent <code>cargo test</code>, <code>next build</code>, or <code>tsc</code> runs fight over the same output directory (`dist/`, `.next/`, `target/`), producing phantom failures agents waste turns debugging.</li>
+          <li><strong>Unattributed diffs:</strong> When five tasks edit 18 files in one tree, you cannot revert Task 3 cleanly without untangling Tasks 1, 2, 4, and 5 by hand.</li>
+        </ul>
+
+        <h2 id="isolation-models">Subagents vs Git worktrees vs colocated Jujutsu (`jj`) workspaces</h2>
+        <div class="table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Approach</th>
+                <th>Filesystem isolation</th>
+                <th>Cold cache penalty</th>
+                <th>Conflict handling</th>
+                <th>Best for</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>In-session subagents</td>
+                <td>Shared checkout by default</td>
+                <td>None (same tree)</td>
+                <td>Agents overwrite shared files</td>
+                <td>Read-only codebase research &amp; audits</td>
+              </tr>
+              <tr>
+                <td>Manual git worktree</td>
+                <td>Full directory per branch</td>
+                <td>High (fresh node_modules / target)</td>
+                <td>Blocks rebase on first conflict</td>
+                <td>2 to 3 long-lived manual branches</td>
+              </tr>
+              <tr>
+                <td>Rudder jj + OverlayFS</td>
+                <td>Isolated workspace per agent</td>
+                <td>Near-zero (COW / shared caches)</td>
+                <td>First-class jj conflict states + auto-rebase</td>
+                <td>5 to 20+ parallel worker agents</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>
+          Rudder colocates Jujutsu (`jj`) on top of your existing `.git` repository. Every worker agent gets its own working copy backed by an anonymous `jj` change, with no throwaway branch names cluttering `git branch`. On Linux Cloud machines, OverlayFS mounts share `node_modules` and warm compiler caches copy-on-write so a new agent starts editing in milliseconds instead of running a 3-minute `npm install`.
+        </p>
+
+        <h2 id="runner-comparison">How Claude Squad, Conductor, Superset, Agent Teams, and Rudder compare</h2>
+        <div class="table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Tool</th>
+                <th>Harnesses</th>
+                <th>Where agents run</th>
+                <th>Phone &amp; web steering</th>
+                <th>Subagent visibility</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Claude Code Agent Teams</td>
+                <td>Claude Code</td>
+                <td>Local terminal / tmux</td>
+                <td>No</td>
+                <td>Teammate panes in terminal</td>
+              </tr>
+              <tr>
+                <td>Claude Squad</td>
+                <td>Claude Code, Codex, Aider</td>
+                <td>Local tmux + git worktrees</td>
+                <td>No</td>
+                <td>Raw terminal buffer only</td>
+              </tr>
+              <tr>
+                <td>Conductor (conductor.build)</td>
+                <td>Claude Code, Codex</td>
+                <td>macOS local worktrees</td>
+                <td>macOS desktop only</td>
+                <td>Desktop chat view</td>
+              </tr>
+              <tr>
+                <td>Superset (superset.sh)</td>
+                <td>CLI coding agents</td>
+                <td>Local desktop worktrees</td>
+                <td>Desktop focused</td>
+                <td>Terminal panes</td>
+              </tr>
+              <tr>
+                <td>Rudder</td>
+                <td>Claude Code, Codex, OpenCode, Gemini</td>
+                <td>macOS, Linux CLI, &amp; Cloud + 16-CPU burst builders</td>
+                <td>Native Mac app, iPhone app, Web, TUI</td>
+                <td>Live nested subagent cards + file chips</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="plan-dag">Decomposing multi-file features with `/plan`</h2>
+        <p>
+          When a project crosses four or five interdependent subsystems, launching independent prompts is not enough: database migrations must land before API routes, which must land before UI tests. Typing `/plan` in Rudder drafts a dependency DAG where independent nodes run in parallel across Claude, Codex, or Gemini, and downstream nodes automatically rebase onto upstream completions.
+        </p>
+
+        <div class="cta-box" id="try-rudder">
+          <strong>Run 10+ agents in parallel without touching `git worktree add`.</strong>
+          <p style="margin:6px 0 0;font-size:0.92rem">
+            Rudder snapshots each agent's isolated `jj` workspace automatically and merges verified changes cleanly back into `main` with a single keypress (`m` in the TUI or Merge in the app).
+          </p>
+          <div class="cta-actions">
+            <a class="cta-btn cta-btn--primary" href="/download/mac">Download for Mac (.dmg)</a>
+            <a class="cta-btn" href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone App Store</a>
+            <a class="cta-btn" href="/docs/workspaces">How Rudder workspaces work</a>
+          </div>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>

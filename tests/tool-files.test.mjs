@@ -206,3 +206,35 @@ test("OpenCode: read, edit, write and apply_patch name their files, grep and glo
   ], "a file opens at its first match, each match at its own line");
   assert.deepEqual(tools.call_glob_completed.found.map((f) => [f.row, f.path]), [[0, "/repo/src/parse.ts"], [1, "/repo/src/lex.ts"]]);
 });
+
+test("Antigravity: read_file, edit_file, write_file and ask_question expose file links and ask questions", (t) => {
+  const conv = "20f6d300-7b01-4587-9688-54d11b689a16";
+  const { home, repo } = setup(t, { id: "run_a", backend: "antigravity", status: "running", attention: "error", attentionDetail: "Individual quota reached for gemini-4-carbon-medium", session: { nativeSessionId: conv } });
+  const logs = path.join(home, ".gemini", "antigravity-cli", "brain", conv, ".system_generated", "logs");
+  fs.mkdirSync(logs, { recursive: true });
+  const step = (idx, obj) => JSON.stringify({ step_index: idx, created_at: "2026-12-01T01:00:00Z", ...obj });
+  fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), [
+    step(1, { source: "USER", type: "USER_INPUT", content: "<USER_REQUEST>build site</USER_REQUEST>" }),
+    step(2, { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [
+      { name: "read_file", args: { Path: JSON.stringify("/repo/site/home.css"), StartLine: 10, EndLine: 30 } },
+      { name: "write_file", args: { Path: JSON.stringify("/repo/site/blog.html"), Content: JSON.stringify("<h1>Blog</h1>") } },
+      { name: "ask_question", args: { questions: JSON.stringify([{ question: "Deploy now?", options: ["Yes", "No"], is_multi_select: false }]) } },
+    ] }),
+    step(3, { source: "MODEL", type: "GENERIC", status: "DONE", content: "Created At: 2026-12-01T01:00:01Z\nShowing lines 10-30" }),
+    step(4, { source: "MODEL", type: "GENERIC", status: "DONE", content: "Created At: 2026-12-01T01:00:02Z\nWrote /repo/site/blog.html" }),
+    step(5, { source: "MODEL", type: "GENERIC", status: "DONE", content: "Created At: 2026-12-01T01:00:05Z\nA1: Yes" }),
+  ].join("\n") + "\n");
+  const page = readTranscript(repo, "run_a", { home });
+  assert.equal(page.status, "waiting");
+  assert.equal(page.attention, "error");
+  assert.deepEqual(page.messages[1].tool.files, [{ path: "/repo/site/home.css", line: 10, end: 30 }]);
+  assert.deepEqual(page.messages[2].tool.files, [{ path: "/repo/site/blog.html", line: 0, end: 0 }]);
+  assert.deepEqual(page.messages[3].tool.ask, {
+    questions: [{ question: "Deploy now?", options: ["Yes", "No"] }],
+    answers: { "Deploy now?": "Yes" },
+  });
+  const notice = page.messages.at(-1);
+  assert.equal(notice.kind, "notice");
+  assert.equal(notice.level, "error");
+  assert.match(notice.text, /Individual quota reached/);
+});

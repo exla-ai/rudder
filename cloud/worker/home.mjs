@@ -31,7 +31,7 @@ import { createUsageFallback } from "./usage-fallback.mjs";
 import { activeUsageLimit, antigravityError, antigravityPoolOf, antigravityPools, antigravityUsageLimit, applyAccountChecks, claudeUsageLimit, claudeUsageLimitText, codexUsageLimit, jsonEvents, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
 import { listSubagents } from "./subagents.mjs";
 import { agentProcesses, watchOutsideAgents } from "./outside-agents.mjs";
-import { readAsks, askDecision, isAskId, codexAsks, codexAskSteps, codexTypedAnswer, createCodexAnswerQueue } from "./asks.mjs";
+import { readAsks, askDecision, isAskId, codexAsks, codexAskSteps, codexTypedAnswer, antigravityAsks, antigravityAskSteps, createCodexAnswerQueue } from "./asks.mjs";
 import { holdsRestart, phoneStatus, pidAlive, statusFields } from "./agent-status.mjs";
 import { sanitizeHomeHookConfigs } from "./hook-paths.mjs";
 import { createLoginRunner, stripAnsi } from "./logins.mjs";
@@ -1157,13 +1157,13 @@ async function handleRpc(method, params) {
     // (asks.mjs codexTypedAnswer), and the app drops the sent bubble.
     const record = /^[A-Za-z0-9._-]+$/.test(runId) ? readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json")) : null;
     const interrupt = params.interrupt === true;
-    const asks = record && (record.backend === "codex" || interrupt) ? agentAsks(record) : [];
+    const asks = record && (record.backend === "codex" || record.backend === "antigravity" || interrupt) ? agentAsks(record) : [];
     if (interrupt && (record?.executionProfile !== "native" || asks.length)) {
       throw new Error(asks.length ? "Answer the agent's open prompt before interrupting." : "Interrupt and send requires a live interactive terminal.");
     }
-    const question = record?.backend === "codex" ? asks.find((ask) => ask.kind === "question") : null;
+    const question = (record?.backend === "codex" || record?.backend === "antigravity") ? asks.find((ask) => ask.kind === "question") : null;
     if (question) {
-      return { ...answerCodexAsk(project, runId, question, codexTypedAnswer(question, text)), answered: true };
+      return { ...answerPaneAsk(project, runId, record.backend, question, codexTypedAnswer(question, text)), answered: true };
     }
     await refreshRoutingQuota(record);
     let kind = "steer";
@@ -2070,7 +2070,7 @@ function agentSummary(record, options, repoDir) {
     workspaceMode: agentWorkspaceMode(record.workspace?.path),
     remoteUrl,
     asks: agentAsks(record),
-    ...(record.backend === "codex" && { answerSubmission: codexAnswerQueue.status(repoDir, record.id) }),
+    ...((record.backend === "codex" || record.backend === "antigravity") && { answerSubmission: codexAnswerQueue.status(repoDir, record.id) }),
     // What it carries on with when its usage runs out, and the last switch (usage-fallback.mjs).
     fallback: usageFallback.summary(repoDir, record.id),
   };
@@ -2086,17 +2086,19 @@ function asksDir(runId) {
   return path.join(HOME, ".rudder", "signals", `${runId}.asks`);
 }
 
-// Codex has no hook for its prompts: they are read from its rollout.
+// Codex and Antigravity have no PreToolUse answer hook for questions: they are read from the transcript.
 function agentAsks(record) {
   if (!/^[A-Za-z0-9._-]+$/.test(String(record.id))) {
     return [];
   }
-  return record.backend === "codex" ? codexAsks(record, transcriptFile(record, HOME)) : readAsks(asksDir(record.id));
+  if (record.backend === "codex") return codexAsks(record, transcriptFile(record, HOME));
+  if (record.backend === "antigravity") return antigravityAsks(record, transcriptFile(record, HOME));
+  return readAsks(asksDir(record.id));
 }
 
 // Each write waits for its receipt before the next one can enter the inbox.
-function answerCodexAsk(project, runId, ask, answer) {
-  const steps = codexAskSteps(ask, answer);
+function answerPaneAsk(project, runId, backend, ask, answer) {
+  const steps = backend === "antigravity" ? antigravityAskSteps(ask, answer) : codexAskSteps(ask, answer);
   const dashboard = project.term;
   if (!dashboard) throw new Error(`the ${project.name} dashboard is ${project.status}`);
   const runFile = path.join(project.dir, ".rudder", "runs", runId, "run.json");
@@ -2113,12 +2115,12 @@ async function answerAsk(project, params) {
     throw new Error("unknown prompt");
   }
   const record = readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json"));
-  if (record?.backend === "codex") {
+  if (record?.backend === "codex" || record?.backend === "antigravity") {
     const ask = agentAsks(record).find((candidate) => candidate.id === askId);
     if (!ask) {
       throw new Error("that prompt was already answered");
     }
-    return answerCodexAsk(project, runId, ask, params.answer);
+    return answerPaneAsk(project, runId, record.backend, ask, params.answer);
   }
   const dir = asksDir(runId);
   let request;

@@ -10,7 +10,7 @@
 // silently replaced. download resolves to a link (/api/app/file-download/...)
 // that serves the file's bytes for a minute.
 import { confirmDialog, saveLink } from "/app/core.js";
-import { h, icon, loadMarkdown, renderMarkdown } from "/app/render.js";
+import { copyText, h, icon, loadMarkdown, renderMarkdown } from "/app/render.js";
 import { prepareHtml, imageData, pdfData, nearbyPath } from "/app/project-file-render.js";
 import { createEditor } from "/app/code-editor.js";
 
@@ -173,6 +173,7 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
       <span class="fp-path"></span>
       <span class="fp-modes" role="group" aria-label="View"></span>
       <span class="fp-status" role="status"></span>
+      <button type="button" class="icon-btn fp-copy" hidden aria-label="Copy contents" title="Copy contents">${icon("copy")}</button>
       <button type="button" class="icon-btn fp-download" aria-label="Download" title="Download">${icon("download")}</button>
       <button type="button" class="btn primary fp-save" disabled>Save</button>
     </div>
@@ -180,7 +181,7 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
     <div class="fp-content"></div>
   </div>`);
   const $ = (s) => el.querySelector(s);
-  const pathEl = $(".fp-path"), modesEl = $(".fp-modes"), statusEl = $(".fp-status"), saveBtn = $(".fp-save");
+  const pathEl = $(".fp-path"), modesEl = $(".fp-modes"), statusEl = $(".fp-status"), copyBtn = $(".fp-copy"), saveBtn = $(".fp-save");
   const bannerEl = $(".fp-banner"), contentEl = $(".fp-content"), backBtn = $(".fp-back"), upBtn = $(".fp-up");
   backBtn.hidden = !onBack;
   if (onBack) backBtn.addEventListener("click", onBack);
@@ -190,6 +191,12 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
       if (parent && parent !== "/") onFolder(parent);
     });
   }
+  copyBtn.addEventListener("click", async () => {
+    if (!file?.doc || typeof file.doc.text !== "string") return;
+    const text = file.editor ? file.editor.text() : file.doc.text;
+    if (await copyText(text)) flash("Copied");
+    else flash("Could not copy", 3000);
+  });
   saveBtn.addEventListener("click", () => { void save(); });
   $(".fp-download").addEventListener("click", () => { void download(); });
 
@@ -289,6 +296,8 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
         modesEl.appendChild(b);
       }
     }
+    const hasText = typeof f.doc.text === "string";
+    copyBtn.hidden = !hasText;
     const editing = f.mode === "edit" && !!f.editor;
     saveBtn.hidden = !editing || !f.editable;
     saveBtn.disabled = !dirty() || f.saving || f.closed;

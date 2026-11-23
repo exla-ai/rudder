@@ -18,6 +18,7 @@ const FILES = {
   markdown: ["content.md"],
   image: ["content.svg", "content.png", "content.jpg", "content.gif", "content.webp"],
   pdf: ["content.pdf"],
+  archive: ["content.zip"],
 };
 const EXT_TO_SLOT = {
   ".html": { kind: "html", file: "content.html" },
@@ -31,6 +32,7 @@ const EXT_TO_SLOT = {
   ".gif": { kind: "image", file: "content.gif" },
   ".webp": { kind: "image", file: "content.webp" },
   ".pdf": { kind: "pdf", file: "content.pdf" },
+  ".zip": { kind: "archive", file: "content.zip" },
 };
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_LIST = 200;

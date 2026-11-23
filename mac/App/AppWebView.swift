@@ -91,17 +91,20 @@ struct AppWebView: NSViewRepresentable {
             model.webView = webView
             // Handle Control+Tab before AppKit or a focused web editor moves
             // focus. The site's Tabs object owns which tab comes next.
-            tabKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak webView] event in
+            tabKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self, weak webView] event in
                 guard event.keyCode == UInt16(kVK_Tab),
-                      let self, let webView, let window = webView.window, event.window === window,
+                      let self, let webView, let window = webView.window,
+                      (event.window ?? NSApp.keyWindow) === window,
                       self.model.webState == .ready else { return event }
                 let modifiers = event.modifierFlags.intersection([.control, .shift, .command, .option])
                 guard modifiers == .control || modifiers == [.control, .shift] else { return event }
-                let direction = modifiers.contains(.shift) ? -1 : 1
-                webView.evaluateJavaScript(
-                    "document.dispatchEvent(new CustomEvent('rudder:cycle-tab', {detail: \(direction)}))",
-                    completionHandler: nil
-                )
+                if event.type == .keyDown {
+                    let direction = modifiers.contains(.shift) ? -1 : 1
+                    webView.evaluateJavaScript(
+                        "document.dispatchEvent(new CustomEvent('rudder:cycle-tab', {detail: \(direction)}))",
+                        completionHandler: nil
+                    )
+                }
                 return nil
             }
             let server = model.session.server

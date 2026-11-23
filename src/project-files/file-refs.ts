@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, opendir, realpath, stat as statPath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
+import { deflateRawSync } from "node:zlib";
 import { classification, DOWNLOAD_TOO_LARGE, FILE_LIMITS, mediaDocument, ProjectFileError, ProjectFileService, revisionOf, textOf, type FileGrant } from "./service.js";
 import type { FileDocument, FileDownload, FileEntry, FileListing, FileScope, FileWriteResult } from "./types.js";
 
@@ -91,7 +92,25 @@ export async function readFileRef(value: unknown, dependencies: FileRefDependenc
   const policy = await canonical(dependencies.policy);
   let candidates: string[];
   if (input === "~" || input.startsWith("~/")) candidates = [path.join(policy.home, input.slice(1))];
-  else if (path.isAbsolute(input)) candidates = [path.normalize(input)];
+  else if (path.isAbsolute(input)) {
+    const norm = path.normalize(input);
+    const wsMatch = /^(.*\/\.rudder-workspaces\/[^/]+\/[^/]+)\/(.+)$/.exec(norm)
+      ?? /^(.*\/\.rudder-worktrees\/[^/]+)\/(.+)$/.exec(norm);
+    if (wsMatch) {
+      const [, wsRoot, rel] = wsMatch;
+      const mounted = places.some((place) => place.access.kind === "namespace" && inside(place.root, norm) !== null);
+      const checkoutRoot = grants.find((grant) => grant.scope.workspaceId === CHECKOUT)?.root;
+      const outputs = await dependencies.outputs(request.runId, signal);
+      candidates = [...new Set([
+        norm,
+        ...(!mounted ? [path.join(wsRoot, ".jj", "working_copy", "upper", rel)] : []),
+        ...(checkoutRoot ? [path.join(checkoutRoot, rel)] : []),
+        ...outputs.map((folder) => path.join(folder, path.basename(rel))),
+      ])];
+    } else {
+      candidates = [norm];
+    }
+  }
   else candidates = [...new Set([...places.map((place) => place.root), ...await dependencies.outputs(request.runId, signal)].map((folder) => path.resolve(folder, input)))];
   if (!candidates.length) throw new ProjectFileError("denied", "This project's files are not available right now");
   for (const [index, file] of candidates.entries()) {
@@ -141,14 +160,14 @@ async function readAt(file: string, places: FileGrant[], request: FileRefRequest
   if (!fork) return readHost(file, request, policy, signal);
   const relative = inside(fork.root, file)!;
   if (!relative) {
-    if (request.download) throw new ProjectFileError("unsupported", "That is a folder. Open it to download a file inside");
+    if (request.download) return zipForkFolder(file, "", fork, dependencies, signal);
     return listFork(file, "", fork, dependencies, policy, signal);
   }
   if (request.download) {
     try { return { ...await dependencies.download(fork.scope, relative, signal), path: file }; }
     catch (error) {
       if (error instanceof ProjectFileError && error.code === "unsupported") {
-        throw new ProjectFileError("unsupported", "That is a folder. Open it to download a file inside");
+        return zipForkFolder(file, relative, fork, dependencies, signal);
       }
       throw error;
     }
@@ -237,7 +256,7 @@ async function readHost(file: string, request: FileRefRequest, policy: FileRefPo
     const opened = named ? named.ino === stat.ino && named.dev === stat.dev : await realpath(`/proc/self/fd/${handle.fd}`) === real;
     if (!opened) throw new ProjectFileError("changed", "The file moved while opening it");
     if (stat.isDirectory()) {
-      if (request.download) throw new ProjectFileError("unsupported", "That is a folder. Open it to download a file inside");
+      if (request.download) return await zipHostFolder(file, real, policy, signal);
       return await listHost(handle, file, real, policy, signal);
     }
     if (!stat.isFile()) throw new ProjectFileError("unsupported", "Only regular files and folders open in the viewer");
@@ -322,4 +341,168 @@ function fsError(error: unknown): unknown {
   if (code === "ELOOP") return new ProjectFileError("denied", "This path loops through symlinks");
   if (code === "ENAMETOOLONG") return new ProjectFileError("invalid", "This path is too long");
   return new ProjectFileError("changed", "The file could not be read");
+}
+
+// ---------- Folder ZIP Downloads ----------
+
+const SKIP_ZIP_DIRS = new Set([".git", ".jj", ".rudder", ".rudder-workspaces", ".rudder-worktrees", "node_modules", "target"]);
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildZip(files: Array<{ name: string; bytes: Buffer }>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const item of files) {
+    const nameBytes = Buffer.from(item.name, "utf8");
+    const raw = item.bytes;
+    const deflated = deflateRawSync(raw);
+    const store = deflated.length >= raw.length;
+    const body = store ? raw : deflated;
+    const method = store ? 0 : 8;
+    const crc = crc32(raw);
+
+    const local = Buffer.alloc(30 + nameBytes.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    local.writeUInt16LE(method, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0x0021, 12); // valid DOS date (1980-01-01)
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBytes.copy(local, 30);
+    locals.push(local, body);
+
+    const central = Buffer.alloc(46 + nameBytes.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0x0021, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(body.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBytes.copy(central, 46);
+    centrals.push(central);
+    offset += local.length + body.length;
+  }
+  const centralSize = centrals.reduce((sum, b) => sum + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...locals, ...centrals, eocd]);
+}
+
+async function zipHostFolder(file: string, real: string, policy: FileRefPolicy, signal: AbortSignal): Promise<FileDownload> {
+  const files: Array<{ name: string; bytes: Buffer }> = [];
+  let total = 0;
+  let seen = 0;
+  const walk = async (dirReal: string, prefix: string): Promise<void> => {
+    const dir = await opendir(dirReal);
+    const entries: Array<{ name: string; isDir: boolean; isFile: boolean }> = [];
+    for await (const entry of dir) {
+      signal.throwIfAborted();
+      if (SKIP_ZIP_DIRS.has(entry.name) || entry.isSymbolicLink()) continue;
+      if (++seen > FILE_LIMITS.entries) throw new ProjectFileError("large", `Folders with more than ${FILE_LIMITS.entries} items cannot be zipped here`);
+      entries.push({ name: entry.name, isDir: entry.isDirectory(), isFile: entry.isFile() });
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const childReal = path.join(dirReal, entry.name);
+      if (outsideReason(childReal, policy.roots)) continue;
+      const relName = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDir) {
+        await walk(childReal, relName);
+      } else if (entry.isFile) {
+        const handle = await open(childReal, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const st = await handle.stat();
+          if (!st.isFile()) continue;
+          total += st.size;
+          if (total > FILE_LIMITS.downloadBytes) throw new ProjectFileError("large", DOWNLOAD_TOO_LARGE);
+          const buf = Buffer.alloc(st.size);
+          let off = 0;
+          while (off < st.size) {
+            signal.throwIfAborted();
+            const r = await handle.read(buf, off, Math.min(64 * 1024, st.size - off), off);
+            if (!r.bytesRead) break;
+            off += r.bytesRead;
+          }
+          files.push({ name: relName, bytes: buf.subarray(0, off) });
+        } finally {
+          await handle.close();
+        }
+      }
+    }
+  };
+  await walk(real, "");
+  if (!files.length) throw new ProjectFileError("missing", "This folder has no files to download");
+  const zipped = buildZip(files);
+  if (zipped.length > FILE_LIMITS.downloadBytes) throw new ProjectFileError("large", DOWNLOAD_TOO_LARGE);
+  const outPath = `${file === "/" ? "/files" : file.replace(/\/+$/, "")}.zip`;
+  return { path: outPath, revision: revisionOf(zipped), base64: zipped.toString("base64") };
+}
+
+async function zipForkFolder(file: string, relative: string, fork: FileGrant, dependencies: FileRefDependencies, signal: AbortSignal): Promise<FileDownload> {
+  if (!dependencies.list) throw new ProjectFileError("unsupported", "Folder download is not available for this workspace");
+  const files: Array<{ name: string; bytes: Buffer }> = [];
+  let total = 0;
+  let seen = 0;
+  const walk = async (relDir: string, prefix: string): Promise<void> => {
+    const listing = await dependencies.list!(fork.scope, relDir, signal);
+    for (const entry of listing.entries) {
+      signal.throwIfAborted();
+      if (SKIP_ZIP_DIRS.has(entry.name)) continue;
+      if (++seen > FILE_LIMITS.entries) throw new ProjectFileError("large", `Folders with more than ${FILE_LIMITS.entries} items cannot be zipped here`);
+      const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+      const zipRel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.kind === "folder") {
+        await walk(childRel, zipRel);
+      } else if (entry.kind === "file") {
+        const dl = await dependencies.download(fork.scope, childRel, signal);
+        const raw = Buffer.from(dl.base64, "base64");
+        total += raw.length;
+        if (total > FILE_LIMITS.downloadBytes) throw new ProjectFileError("large", DOWNLOAD_TOO_LARGE);
+        files.push({ name: zipRel, bytes: raw });
+      }
+    }
+  };
+  await walk(relative, "");
+  if (!files.length) throw new ProjectFileError("missing", "This folder has no files to download");
+  const zipped = buildZip(files);
+  if (zipped.length > FILE_LIMITS.downloadBytes) throw new ProjectFileError("large", DOWNLOAD_TOO_LARGE);
+  const outPath = `${file === "/" ? "/files" : file.replace(/\/+$/, "")}.zip`;
+  return { path: outPath, revision: revisionOf(zipped), base64: zipped.toString("base64") };
 }

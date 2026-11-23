@@ -49,6 +49,7 @@ export default async function handler(req, res) {
     const ua = String(req.headers["user-agent"] || "");
     const referrer = domain(req.headers.referer);
     const fromSite = referrer === "rudder.exla.ai";
+    const initialRef = word(url.searchParams.get("ref"));
     const properties = {
       $process_person_profile: false,
       // PostHog would locate Vercel's address, not the person's.
@@ -57,9 +58,12 @@ export default async function handler(req, res) {
       app: "mac",
       from: word(url.searchParams.get("from")) || (fromSite ? "site" : referrer ? "link" : "direct"),
       referrer_domain: referrer || "direct",
+      initial_referrer_domain: fromSite ? (initialRef || "direct") : (referrer || "direct"),
       utm_source: word(url.searchParams.get("utm_source")),
       utm_medium: word(url.searchParams.get("utm_medium")),
       utm_campaign: word(url.searchParams.get("utm_campaign")),
+      utm_content: word(url.searchParams.get("utm_content")),
+      utm_term: word(url.searchParams.get("utm_term")),
       os: os(ua, req.headers["sec-ch-ua-platform"]),
       arch: arch(req.headers["sec-ch-ua-arch"]),
       country: word(req.headers["x-vercel-ip-country"]),

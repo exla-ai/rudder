@@ -786,7 +786,7 @@ div.compact { margin: 18px 0; }
 .codeblock { margin: 4px 0 12px; border-radius: 12px; background: var(--code-bg); border: 1px solid var(--line); overflow: hidden; }
 .codeblock .cb-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 12px; height: 34px; border-bottom: 1px solid var(--line); }
 .codeblock .cb-lang { font-family: var(--mono); font-size: 11.5px; color: var(--muted); text-transform: lowercase; }
-.copy-btn { border: 0; background: transparent; color: var(--muted); height: 30px; padding: 0 8px; border-radius: 8px; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; }
+.copy-btn { border: 0; background: transparent; color: var(--muted); height: 30px; padding: 0 8px; border-radius: 8px; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; cursor: pointer; }
 .copy-btn:active { background: var(--surface-3); }
 .copy-btn svg { width: 14px; height: 14px; }
 /* The pre sets the code's size and spacing: its own line box, at the prose's

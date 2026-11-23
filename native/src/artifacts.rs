@@ -54,8 +54,9 @@ fn kind_of(path: &Path) -> Result<(&'static str, &'static str)> {
         "gif" => ("image", "content.gif"),
         "webp" => ("image", "content.webp"),
         "pdf" => ("pdf", "content.pdf"),
+        "zip" => ("archive", "content.zip"),
         _ => bail!(
-            "{} is not a kind of artifact: publish .html, .md, .png, .jpg, .gif, .webp, .svg or .pdf",
+            "{} is not a kind of artifact: publish .html, .md, .png, .jpg, .gif, .webp, .svg, .pdf or .zip",
             path.display()
         ),
     })

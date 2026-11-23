@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Claude Code Remote Control &amp; Codex Mobile: Steer Coding Agents from Your Phone</title>
+    <meta
+      name="description"
+      content="Compare built-in claude remote-control, SSH + tmux + Tailscale, and Rudder for steering multiple Claude Code, Codex, and Gemini agents from your iPhone even with the laptop closed."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/claude-code-remote-control" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/claude-code-remote-control" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Claude Code Remote Control &amp; Codex Mobile: Steer Agents from Your Phone" />
+    <meta
+      property="og:description"
+      content="Why single-session remote control stops when your Mac sleeps, and how to run parallel Claude Code, Codex, and Gemini agents with native iPhone push approvals."
+    />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/docs.css" />
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "TechArticle",
+        "headline": "Claude Code Remote Control and Codex Mobile: Steer Coding Agents from Your Phone",
+        "datePublished": "2026-12-01",
+        "dateModified": "2026-12-01",
+        "author": { "@type": "Organization", "name": "Exla" },
+        "publisher": { "@type": "Organization", "name": "Rudder", "url": "https://rudder.exla.ai/" },
+        "mainEntityOfPage": "https://rudder.exla.ai/claude-code-remote-control"
+      }
+    </script>
+    <style>
+      .cta-box {
+        margin: 26px 0 30px;
+        padding: 18px 20px;
+        background: var(--stock-band);
+        border: var(--hair) solid var(--rule-strong);
+      }
+      .cta-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 12px;
+      }
+      .cta-btn {
+        display: inline-block;
+        padding: 8px 14px;
+        font-family: var(--font-mono);
+        font-size: 0.8rem;
+        text-decoration: none;
+        border: var(--hair) solid var(--rule-strong);
+        color: var(--ink);
+        background: var(--stock);
+      }
+      .cta-btn--primary {
+        background: var(--work);
+        border-color: var(--work);
+        color: #fff;
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="/login">Sign in</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs">
+      <nav class="docs-nav" aria-label="Guides and Calculators">
+        <h2>tools</h2>
+        <ul>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+        </ul>
+        <h2>guides</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-code-remote-control" aria-current="page">Claude Code &amp; Codex on your phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode</a></li>
+        </ul>
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#three-ways">Three ways to steer from mobile</a></li>
+          <li><a href="#limits">Where built-in remote control stops</a></li>
+          <li><a href="#codex-mobile">Running Codex and Gemini on iPhone</a></li>
+          <li><a href="#setup">5-minute setup</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <h1>Claude Code Remote Control and Codex Mobile: Steer Agents from Your Phone</h1>
+        <p class="docs-lede">
+          Checking a long-running coding session from your phone should not require pinching into an 80-column SSH window or keeping your MacBook lid propped open on a desk. Here is how built-in <code>claude remote-control</code>, SSH + tmux + Tailscale, and Rudder compare in practice.
+        </p>
+
+        <h2 id="three-ways">Three ways to steer coding agents from your phone</h2>
+        <div class="table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Setup</th>
+                <th>Harnesses supported</th>
+                <th>Parallel sessions</th>
+                <th>Works with laptop closed</th>
+                <th>Phone UX</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>claude remote-control</td>
+                <td>Claude Code only</td>
+                <td>1 local session per machine</td>
+                <td>No (process stops on sleep)</td>
+                <td>claude.ai web / Claude iOS view</td>
+              </tr>
+              <tr>
+                <td>SSH + tmux + Tailscale</td>
+                <td>Any CLI (Claude, Codex, agy)</td>
+                <td>Manual tmux windows + worktrees</td>
+                <td>Only on an always-on server</td>
+                <td>Tiny terminal grid, no push alerts</td>
+              </tr>
+              <tr>
+                <td>Rudder (Mac + iPhone + Cloud)</td>
+                <td>Claude Code, Codex, OpenCode, Gemini</td>
+                <td>Unlimited isolated jj workspaces</td>
+                <td>Yes (move to Cloud or run there)</td>
+                <td>Native iOS app, push notifications, voice, diff &amp; file viewer</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="limits">Where built-in <code>claude remote-control</code> works well and where it stops</h2>
+        <p>
+          Anthropic's built-in <code>claude remote-control</code> (and <code>/remote-control</code> inside a live session) bridges a local terminal session to a <code>claude.ai/code/session_...</code> URL. If you run a single Claude Code instance at your desk and step out for ten minutes while your Mac stays awake, it works with zero extra software.
+        </p>
+        <p>
+          Teams hit three walls as soon as they rely on it away from their desk:
+        </p>
+        <ol>
+          <li><strong>One local session per machine:</strong> If you run three features in parallel across branches, built-in remote control does not give you a unified project inbox across all active agents.</li>
+          <li><strong>Laptop sleep kills the loop:</strong> Closing your MacBook lid suspends the local process, drops active test runs, and stalls background subagents until you open the laptop again.</li>
+          <li><strong>Claude-only:</strong> If you also run OpenAI Codex (<code>codex</code>), OpenCode, or Google Antigravity (<code>agy</code>), you still have no mobile interface for those sessions.</li>
+        </ol>
+
+        <h2 id="codex-mobile">Running OpenAI Codex and Gemini on iPhone alongside Claude Code</h2>
+        <p>
+          Developers searching for a Codex iOS app usually want three specific things on mobile: readable streaming tool calls, tap-to-answer permission and multiple-choice prompts, and live previews of web servers started by the agent.
+        </p>
+        <ul>
+          <li><strong>Native prompt cards, not raw keystrokes:</strong> When Claude Code calls <code>AskUserQuestion</code>, Codex opens <code>request_user_input</code> or a Plan confirmation, or Gemini calls <code>ask_question</code>, Rudder surfaces a native touch card above the message bar so you tap an option or type a custom reply in one gesture.</li>
+          <li><strong>Private Tailscale dev previews:</strong> When an agent starts Next.js, Vite, or Cargo web servers on your Cloud machine, Rudder publishes HTTPS preview links straight to your tailnet so you can test the branch in Safari on your iPhone before merging.</li>
+          <li><strong>Move between laptop and Cloud (`H` in the dashboard):</strong> Start an agent locally on your Mac, then move its live <code>jj</code> workspace and conversation history to Rudder Cloud before closing your laptop.</li>
+        </ul>
+
+        <div class="cta-box" id="install-mobile">
+          <strong>Steer Claude Code, Codex, and Gemini from your iPhone today.</strong>
+          <p style="margin:6px 0 0;font-size:0.92rem">
+            Install the native iPhone app from the App Store and pair it with the Mac app or CLI using your existing Claude, ChatGPT, and Google sign-ins.
+          </p>
+          <div class="cta-actions">
+            <a class="cta-btn cta-btn--primary" href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">Download on the App Store</a>
+            <a class="cta-btn" href="/download/mac">Download for Mac (.dmg)</a>
+            <a class="cta-btn" href="/docs/setup">Read the 5-minute phone setup</a>
+          </div>
+        </div>
+
+        <h2 id="setup">5-minute setup</h2>
+        <pre><code><span class="prompt">$ </span>npm install -g @exla/rudder@latest
+<span class="prompt">$ </span>rudder cloud login
+<span class="prompt">$ </span>cd ~/code/your-repo &amp;&amp; rudder</code></pre>
+        <p>
+          Or skip the terminal completely: install the <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">Rudder iPhone app</a>, connect GitHub and your Claude or ChatGPT subscription from Settings, and launch your first agent directly from your phone.
+        </p>
+      </main>
+    </div>
+  </body>
+</html>

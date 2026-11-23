@@ -95,7 +95,8 @@ impl App {
             SteerDelivery::Delivered | SteerDelivery::Awaiting(_) => {
                 if let Some(index) = self.agent_index_for_token(&id) {
                     let run = &self.agents[index];
-                    self.notice = Some(format!("now on {}", agent_model_label(run.backend, &run.model, run.effort)));
+                    let verb = if run.pending_model_relaunch { "next turn on" } else { "now on" };
+                    self.notice = Some(format!("{verb} {}", agent_model_label(run.backend, &run.model, run.effort)));
                     self.selected_agent = index;
                 }
                 self.focus = FocusPane::Worker;
@@ -313,6 +314,7 @@ impl App {
         run.model = model.to_string();
         run.effort = effort;
         run.account = account;
+        run.pending_model_relaunch = false;
         run.execution_profile = terminal.execution_profile().map(str::to_string);
         run.terminal = Some(terminal);
         run.session_id = session.clone();

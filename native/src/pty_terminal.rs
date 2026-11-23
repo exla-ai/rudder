@@ -928,7 +928,17 @@ impl OscNotificationScanner {
             return;
         }
         if let Some(status) = parse_osc_agent_status(&payload) {
-            self.status = Some(status);
+            // Antigravity emits OSC 7501 `failed` (with the quota/error text) and
+            // `idle` back-to-back in the same drain chunk. Preserve an unread
+            // failure so the trailing `idle` cannot erase it before the poll reads it.
+            let keep_failure = status.state == "idle"
+                && self
+                    .status
+                    .as_ref()
+                    .is_some_and(|prev| matches!(prev.state.as_str(), "failed" | "error"));
+            if !keep_failure {
+                self.status = Some(status);
+            }
             return;
         }
         if let Some(note) = parse_osc_notification(&payload) {

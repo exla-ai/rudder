@@ -39,9 +39,10 @@ const MIMES: Record<string, { kind: Kind; mime: string; sandbox: boolean }> = {
   "content.gif": { kind: "image", mime: "image/gif", sandbox: false },
   "content.webp": { kind: "image", mime: "image/webp", sandbox: false },
   "content.pdf": { kind: "pdf", mime: "application/pdf", sandbox: false },
+  "content.zip": { kind: "archive", mime: "application/zip", sandbox: false },
 };
 
-type Kind = "html" | "markdown" | "image" | "pdf";
+type Kind = "html" | "markdown" | "image" | "pdf" | "archive";
 export type Artifact = {
   id: string; title: string; description: string | null; kind: Kind;
   runId: string; backend: string; model: string;
@@ -98,7 +99,7 @@ async function jsonBody(req: IncomingMessage): Promise<Record<string, unknown>> 
   throw new ArtifactRouteError(400, "Send JSON");
 }
 
-type Held = { bytes: Buffer; mime: string; sandbox: boolean; expires: number; key: string };
+type Held = { bytes: Buffer; mime: string; sandbox: boolean; name: string; expires: number; key: string };
 
 export class ArtifactRoutes {
   #held = new Map<string, Held>();
@@ -118,8 +119,10 @@ export class ArtifactRoutes {
     return total;
   }
 
-  #hold(key: string, bytes: Buffer, file: string): string {
+  #hold(key: string, bytes: Buffer, file: string, id: string): string {
     const { mime, sandbox } = MIMES[file];
+    const ext = file.slice(file.lastIndexOf("."));
+    const name = `${id}${ext}`;
     const total = this.#prune();
     const open = this.#tokens.get(key);
     const held = open ? this.#held.get(open) : undefined;
@@ -129,7 +132,7 @@ export class ArtifactRoutes {
     }
     if (total + bytes.length > HELD_BYTES) throw new ArtifactRouteError(429, "Too many artifacts are open. Try again in a few minutes.");
     const token = randomBytes(32).toString("base64url");
-    this.#held.set(token, { bytes, mime, sandbox, expires: Date.now() + LINK_MS, key });
+    this.#held.set(token, { bytes, mime, sandbox, name, expires: Date.now() + LINK_MS, key });
     this.#tokens.set(key, token);
     return `${VIEW_PATH}/${token}`;
   }
@@ -151,6 +154,7 @@ export class ArtifactRoutes {
       res.writeHead(200, {
         "Content-Type": item.mime,
         "Content-Length": item.bytes.length,
+        ...(item.mime === "application/zip" ? { "Content-Disposition": `attachment; filename="${item.name}"` } : {}),
         ...(item.sandbox ? { "Content-Security-Policy": `sandbox ${PAGE_SANDBOX}` } : {}),
       });
       res.end(req.method === "HEAD" ? undefined : item.bytes);
@@ -205,7 +209,7 @@ export class ArtifactRoutes {
         }
         const bytes = Buffer.from(base64, "base64");
         if (artifact.kind === "markdown") send(200, { ...artifact, text: bytes.toString("utf8") });
-        else send(200, { ...artifact, url: this.#hold(JSON.stringify([accountId, workspace, artifact.id, artifact.revision]), bytes, file) });
+        else send(200, { ...artifact, url: this.#hold(JSON.stringify([accountId, workspace, artifact.id, artifact.revision]), bytes, file, artifact.id) });
       } finally { this.#active--; }
     } catch (error) {
       // Anything else (a project the account cannot reach, a bug) goes to the

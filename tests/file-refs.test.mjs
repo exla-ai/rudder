@@ -152,7 +152,11 @@ test("a file reference resolves in the agent's workspace, then the checkout, the
   assert.equal(checkoutDir.kind, "folder");
   assert.equal(checkoutDir.entries[0].kind, "folder", "subfolders sort before files");
   assert.equal(checkoutDir.entries[0].name, "src");
-  await assert.rejects(m.open("src", { download: true }), /That is a folder/);
+  const zipped = await m.open("src", { download: true });
+  assert.equal(zipped.path, `${path.join(m.agent, "src")}.zip`, "downloading a folder bundles its files as a .zip");
+  const zipBytes = Buffer.from(zipped.base64, "base64");
+  assert.equal(zipBytes.readUInt32LE(0), 0x04034b50, "PKZIP local file header");
+  assert.ok(zipBytes.includes(Buffer.from("both.ts")), "contains the folder's file");
   await assert.rejects(readFileRef({ version: 1, runId: "../x", path: "a" }, {}, AbortSignal.timeout(1000)), /Invalid file request/);
 });
 

@@ -92,7 +92,7 @@ function activitySig(s) {
   const msgs = s.messages || [];
   const last = msgs[msgs.length - 1];
   const nested = msgs.filter((x) => x.subagent).map((x) => `${x.subagent.status}.${x.subagent.toolCalls}.${x.subagent.messages?.length}`).join(",");
-  return [s.status, s.toolCalls, msgs.length, last?.id, last?.tool?.output?.length, last?.tool && toolFilesSig(last.tool), last?.text?.length, s.result?.length, s.prompt?.length, s.earlier, nested, markdownReady()].join("|");
+  return [s.status, s.toolCalls, s.step, msgs.length, last?.id, last?.tool?.output?.length, last?.tool && toolFilesSig(last.tool), last?.text?.length, s.result?.length, s.prompt?.length, s.earlier, nested, markdownReady()].join("|");
 }
 
 /**
@@ -154,9 +154,9 @@ function paint(box, m, open) {
   row.querySelector(".dot").classList.toggle("live", !!st.live);
   setText(row.querySelector(".sa-label"), st.label);
   paintFacts(row.querySelector(".sa-facts"), s, facts);
-  // Closed, a finished card says what it came back with.
+  // Closed, a running card shows its current step and a finished card says what it came back with.
   const line = row.querySelector(".sa-line");
-  const text = open || s.status === "running" ? "" : oneLine(s.result || "");
+  const text = open ? "" : oneLine((s.status === "running" ? s.step : s.result) || "");
   setText(line, text);
   line.hidden = !text;
 

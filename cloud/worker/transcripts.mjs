@@ -11,12 +11,12 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { pidAlive } from "./agent-status.mjs";
+import { phoneStatus, pidAlive } from "./agent-status.mjs";
 import { contextUsage } from "./context-usage.mjs";
 import { activeGoal } from "./chat-goal.mjs";
 import { promptSuggestion, suggestionFile } from "./suggestion.mjs";
 import { handoffShown } from "./handoff.mjs";
-import { claudeCallFiles, claudeResultFiles, codexChangedFiles, opencodeFiles, setToolFiles, withFiles } from "./tool-files.mjs";
+import { antigravityCallFiles, antigravityResultFiles, claudeCallFiles, claudeResultFiles, codexChangedFiles, opencodeFiles, setToolFiles, withFiles } from "./tool-files.mjs";
 import { isOpencodeSessionId, opencodeChildSessions, opencodeContextWindow, opencodeDb, opencodeFirstPrompt, opencodeLastText, opencodeMessages, opencodeSessionExists, opencodeUpdatedAt } from "./opencode.mjs";
 import { CLAUDE_HARNESS_TEXT, activeClaudeLines, codexLineage, codexRolloutFile, codexTypedText, editablePrompts, readSessionLines, unwrapPastedContent } from "./session-lineage.mjs";
 
@@ -129,13 +129,18 @@ export function readTranscript(repoDir, runId, { limit = 300, home, before = nul
   if (!end) {
     base.title = (record.taskSummary || record.task || record.id || "").toString();
     base.backend = record.backend || "claude";
-    base.status = record.status || null;
+    base.status = record.status ? phoneStatus(record) : null;
+    base.attention = record.attention ?? null;
+    base.attentionDetail = record.attention === "error" && typeof record.attentionDetail === "string" ? record.attentionDetail.slice(0, 300) : null;
   }
   if (!file) {
     // No session on disk yet (just launched, or a backend without transcripts):
     // show the prompts Rudder itself recorded. It can turn up any moment.
     dependUntil(0);
     base.messages = startingMessages(record);
+    if (!end && record.attention === "error") {
+      appendTurnErrorNotice(base.messages, record);
+    }
     return base;
   }
   const backend = record.backend || "claude";
@@ -161,7 +166,10 @@ export function readTranscript(repoDir, runId, { limit = 300, home, before = nul
   }
   attachHelpers(base.messages, record, { repoDir, home });
   if (!end) {
-    base.messages = markRunning(base.messages, live);
+    base.messages = markRunning(base.messages, live && record.attention !== "error" && (base.status === null || base.status === "working"));
+    if (record.attention === "error") {
+      appendTurnErrorNotice(base.messages, record);
+    }
   }
   // The prompts the app may offer to edit (chat-edit.js), an earlier page's
   // too: the app adds them to the newest page's, whose last is the latest.
@@ -803,6 +811,7 @@ const STATS = { claude: claudeStats, codex: codexStats, antigravity: antigravity
 function antigravityReader({ stats = null } = {}) {
   // The newest response's calls still waiting for their result steps.
   let pending = [];
+  const callArgsByMessage = new Map();
   const spawnByMessage = new Map();
   // Background task id -> the call (run_command, schedule) that started it, while it runs.
   const background = new Map();
@@ -876,6 +885,9 @@ function antigravityReader({ stats = null } = {}) {
           if (call.name === "manage_task") {
             message.tool.poll = true;
           }
+          setToolFiles(message.tool, { files: antigravityCallFiles(call.name, args) });
+          setAntigravityToolAsk(message.tool, call.name, args);
+          callArgsByMessage.set(message, args);
           reader.messages.push(message);
           if (call.name === "invoke_subagent") {
             const spawn = {
@@ -897,8 +909,12 @@ function antigravityReader({ stats = null } = {}) {
         reader.onResult?.(target);
         if (target) {
           const output = content.replace(/^(?:(?:Created|Completed) At: \S+\n?)+/, "");
+          const callArgs = callArgsByMessage.get(target) ?? {};
+          callArgsByMessage.delete(target);
           target.tool.output = clip(output);
           target.tool.isError = step.status === "ERROR" || /^Command exited with code [1-9]/.test(output);
+          setToolFiles(target.tool, antigravityResultFiles(target.tool.name, callArgs, { isError: target.tool.isError, text: output, limit: TOOL_OUTPUT_LIMIT }));
+          answerAntigravityToolAsk(target.tool, output);
           // A command still going when its wait ran out goes on as a
           // background task: "Tool is running as a background task with task
           // id: <id>", in a step still RUNNING.
@@ -928,6 +944,48 @@ function antigravityReader({ stats = null } = {}) {
   return reader;
 }
 
+function setAntigravityToolAsk(tool, name, args) {
+  if (name !== "ask_question") return;
+  let parsed = agyArg(args?.questions);
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      parsed = null;
+    }
+  } else if (Array.isArray(args?.questions)) {
+    parsed = args.questions;
+  }
+  if (!Array.isArray(parsed)) return;
+  const questions = parsed
+    .filter((q) => typeof q?.question === "string" && q.question)
+    .slice(0, 10)
+    .map((q) => ({
+      question: q.question.slice(0, 2000),
+      options: (Array.isArray(q.options) ? q.options : []).map((o) => String(typeof o === "string" ? o : o?.label ?? "").slice(0, 200)).filter(Boolean).slice(0, 20),
+    }));
+  if (questions.length) {
+    tool.ask = { questions, answers: null };
+  }
+}
+
+function answerAntigravityToolAsk(tool, output) {
+  if (!tool.ask || typeof output !== "string" || !output.trim()) return;
+  const answers = {};
+  for (const line of output.split("\n")) {
+    const match = /^A(\d+):\s*(.*)$/.exec(line.trim());
+    if (!match) continue;
+    const index = Number(match[1]) - 1;
+    const q = tool.ask.questions[index];
+    if (!q) continue;
+    const val = match[2].trim();
+    if (val && val !== "User Skipped") {
+      answers[q.question] = val.slice(0, 4000);
+    }
+  }
+  tool.ask.answers = answers;
+}
+
 // agy logs some tool arguments JSON-encoded ("\"npm test\"") and some as is.
 function agyArg(value) {
   if (typeof value !== "string" || !value) {
@@ -951,7 +1009,7 @@ function agyArg(value) {
 function antigravityChildReader() {
   const reader = antigravityReader();
   const addStep = reader.addLine;
-  Object.assign(reader, { dropped: 0, toolCalls: 0, prompt: null, report: null, firstAt: null, lastAt: null, finished: false, model: null });
+  Object.assign(reader, { dropped: 0, toolCalls: 0, prompt: null, report: null, firstAt: null, lastAt: null, finished: false, failed: null, model: null });
   reader.skip = () => false;
   reader.addLine = (line) => {
     let step;
@@ -971,14 +1029,20 @@ function antigravityChildReader() {
       }
       if (/\[Message\]/.test(step.content ?? "")) {
         reader.finished = false;
+        reader.failed = null;
       }
     } else if (step.type === "USER_INPUT") {
       reader.finished = false;
+      reader.failed = null;
+    } else if (step.type === "ERROR_MESSAGE") {
+      reader.failed = (typeof step.error === "string" && step.error.trim()) || "Subagent stopped with an error";
+      reader.finished = true;
     }
     if (step.type === "PLANNER_RESPONSE") {
       if (typeof step.model === "string" && step.model) {
         reader.model = step.model;
       }
+      reader.failed = null;
       const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
       reader.toolCalls += calls.length;
       for (const call of calls.filter((entry) => entry?.name === "send_message")) {
@@ -1070,9 +1134,12 @@ function attachAntigravitySubagents(reader, { home, conversationId, live, shown,
     if (sub && depth + 1 < SUBAGENT_DEPTH) {
       attachAntigravitySubagents(sub, { home, conversationId: id, live, shown: null, depth: depth + 1 });
     }
-    const status = sub?.finished ? "done" : live ? "running" : "stopped";
+    const dead = typeof meta?.listing?.state === "string" && meta.listing.state !== "SUBAGENT_STATE_ALIVE";
+    const status = sub?.failed && sub?.finished ? "failed"
+      : sub?.finished ? "done"
+      : live && !dead ? "running" : "stopped";
     const replies = (sub?.messages ?? []).filter((message) => message.role === "assistant");
-    const result = status === "done" ? sub?.report ?? replies[replies.length - 1]?.text ?? null : null;
+    const result = status === "failed" ? sub?.failed : status === "done" ? sub?.report ?? replies[replies.length - 1]?.text ?? null : null;
     const prompt = spawn.prompt || sub?.prompt || null;
     spawn.message.subagent = {
       id,
@@ -1084,8 +1151,9 @@ function attachAntigravitySubagents(reader, { home, conversationId, live, shown,
       prompt: prompt ? clip(prompt, SUBAGENT_PROMPT_LIMIT) : null,
       status,
       startedAt: sub?.firstAt ?? spawn.ts ?? meta?.stat?.mtimeMs ?? null,
-      endedAt: status === "running" ? null : sub?.lastAt ?? null,
+      endedAt: status === "running" ? null : sub?.lastAt ?? meta?.stat?.mtimeMs ?? null,
       toolCalls: sub?.toolCalls ?? 0,
+      step: status === "running" ? subagentStep(sub?.messages) : null,
       result: result ? clip(result, SUBAGENT_OUTPUT_LIMIT) : null,
       ...shownMessages(sub),
     };
@@ -1207,19 +1275,27 @@ function opencodeTranscript(record, { home, limit, before, after }) {
   if (!end) {
     base.title = (record.taskSummary || record.task || record.id || "").toString();
     base.backend = "opencode";
-    base.status = record.status || null;
+    base.status = record.status ? phoneStatus(record) : null;
+    base.attention = record.attention ?? null;
+    base.attentionDetail = record.attention === "error" && typeof record.attentionDetail === "string" ? record.attentionDetail.slice(0, 300) : null;
   }
   const page = conversation ? opencodeSessionPage(record, home, { end: end?.offset ?? null, start, limit, stats: !end }) : null;
   if (!page) {
     dependUntil(0);
     base.messages = startingMessages(record);
+    if (!end && record.attention === "error") {
+      appendTurnErrorNotice(base.messages, record);
+    }
     return base;
   }
   const live = subagentsLive(record);
   attachOpencodeSubagents(page.spawns, { home, parentId: conversation, live, depth: 1 });
   base.messages = showAttachments(showUserTask(page.messages, record));
   if (!end) {
-    base.messages = markRunning(base.messages, live);
+    base.messages = markRunning(base.messages, live && record.attention !== "error" && (base.status === null || base.status === "working"));
+    if (record.attention === "error") {
+      appendTurnErrorNotice(base.messages, record);
+    }
   }
   base.earlier = page.start > 0 ? `${conversation}:${page.start}:` : null;
   // An OpenCode chat is not edited from an earlier turn (the dashboard's
@@ -2063,6 +2139,31 @@ function noticeMessage(id, ts, text, level = "info") {
   return { id, role: "system", kind: "notice", ts, text, level };
 }
 
+function appendTurnErrorNotice(messages, record) {
+  const detail = (typeof record.attentionDetail === "string" && record.attentionDetail.trim())
+    || (typeof record.lastError === "string" && record.lastError.trim())
+    || "Turn stopped with an error.";
+  const last = messages[messages.length - 1];
+  if (last?.kind === "notice" && last.level === "error" && last.text === detail) {
+    return;
+  }
+  const hasRecordedError = messages.some((m) => m.kind === "notice" && m.level === "error" && (m.text.includes(detail) || detail.includes(m.text)));
+  if (hasRecordedError && last?.kind === "notice" && last.level === "error") {
+    return;
+  }
+  messages.push(noticeMessage("turn-error", last?.ts ?? toMillis(record.updatedAt), detail, "error"));
+}
+
+function subagentStep(messages) {
+  if (!Array.isArray(messages) || !messages.length) return null;
+  const last = messages[messages.length - 1];
+  if (!last) return null;
+  if (last.role === "tool") {
+    return oneLine(`${last.tool?.name || "Tool"} ${last.tool?.input || ""}`);
+  }
+  return oneLine(last.text) || null;
+}
+
 // A turn that was stopped (the user's Stop, Esc in the terminal). A
 // subagent's card reads it as stopped too (claudeInterrupted).
 function stoppedNotice(id, ts) {
@@ -2841,6 +2942,7 @@ function attachClaudeSubagents(reader, { home, dir, projectDir, live, shown, dep
       startedAt: spawn.ts,
       endedAt: status === "running" ? null : sub?.lastAt ?? null,
       toolCalls: sub?.toolCalls ?? 0,
+      step: status === "running" ? subagentStep(messages) : null,
       result: status !== "running" && last?.role === "assistant" ? last.text : null,
       ...shownMessages(sub),
     };
@@ -3096,6 +3198,7 @@ function attachOutsideAgents(reader, { home, live, shown }) {
       startedAt: run.message.ts ?? null,
       endedAt: status === "running" ? null : child?.endedAt ?? null,
       toolCalls: child?.toolCalls ?? 0,
+      step: status === "running" ? subagentStep(child?.messages) : null,
       result: status === "done" ? child.result : null,
       ...shownMessages(child),
     };
@@ -3132,6 +3235,7 @@ function attachCodexSubagents(reader, { home, live, shown, depth }) {
       startedAt: spawn.ts,
       endedAt: status === "running" ? null : child?.endedAt ?? null,
       toolCalls: child?.toolCalls ?? 0,
+      step: status === "running" ? subagentStep(child?.messages) : null,
       result: spawn.error ?? (status === "done" ? child.result : null),
       ...shownMessages(child),
     };
@@ -3188,6 +3292,7 @@ function attachHelpers(messages, record, { repoDir, home }) {
       startedAt: entry.startedAt,
       endedAt: entry.endedAt,
       toolCalls: reader.toolCalls ?? 0,
+      step: status === "running" ? subagentStep(reader?.messages) : null,
       result: entry.result,
       ...shownMessages(reader),
     };

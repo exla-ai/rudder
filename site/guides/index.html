@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Guides and Calculators · Rudder</title>
+    <meta
+      name="description"
+      content="Engineering guides and interactive calculators for running Claude Code, OpenAI Codex, OpenCode, and Gemini in parallel, from Mac, Linux, or your iPhone."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/guides" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://rudder.exla.ai/guides" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Guides and Calculators · Rudder" />
+    <meta
+      property="og:description"
+      content="Practical calculators and technical guides for parallel coding agents, remote phone steering, Jujutsu workspaces, and subscription rate limits."
+    />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/docs.css" />
+    <script defer src="/analytics.js"></script>
+    <style>
+      .guide-list {
+        list-style: none;
+        padding: 0;
+        margin: 0 0 32px;
+        border-top: var(--hair) solid var(--rule-strong);
+      }
+      .guide-list li {
+        max-width: none;
+        margin: 0;
+        padding: 18px 0;
+        border-bottom: var(--hair) solid var(--rule);
+      }
+      .guide-kicker {
+        font-family: var(--font-mono);
+        font-size: 0.72rem;
+        color: var(--work);
+        display: block;
+        margin-bottom: 4px;
+      }
+      .guide-title {
+        font-size: 1.15rem;
+        font-weight: 500;
+        color: var(--ink);
+        text-decoration: none;
+      }
+      .guide-title:hover {
+        color: var(--work);
+      }
+      .guide-desc {
+        margin: 6px 0 0;
+        font-size: 0.94rem;
+        color: var(--ink-2);
+        max-width: 64ch;
+      }
+      .cta-strip {
+        margin: 36px 0 24px;
+        padding: 18px 20px;
+        background: var(--stock-band);
+        border: var(--hair) solid var(--rule-strong);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 16px;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .cta-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .cta-btn {
+        display: inline-block;
+        padding: 8px 14px;
+        font-family: var(--font-mono);
+        font-size: 0.8rem;
+        text-decoration: none;
+        border: var(--hair) solid var(--rule-strong);
+        color: var(--ink);
+        background: var(--stock);
+      }
+      .cta-btn--primary {
+        background: var(--work);
+        border-color: var(--work);
+        color: #fff;
+      }
+      .cta-btn:hover {
+        opacity: 0.92;
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/guides" aria-current="page">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="/login">Sign in</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs">
+      <nav class="docs-nav" aria-label="Guides and Calculators">
+        <h2>tools</h2>
+        <ul>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+        </ul>
+        <h2>guides</h2>
+        <ul>
+          <li><a href="/guides" aria-current="page">All guides</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on your phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode</a></li>
+        </ul>
+        <h2>product docs</h2>
+        <ul>
+          <li><a href="/docs">Overview</a></li>
+          <li><a href="/docs/workspaces">jj Workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <h1>Guides and Calculators</h1>
+        <p class="docs-lede">
+          Working calculators and architecture notes for running Claude Code, OpenAI Codex, OpenCode, and Google Antigravity (Gemini) in parallel without branch collisions or wasted token spend.
+        </p>
+
+        <section id="tools-and-guides">
+          <ul class="guide-list">
+            <li>
+              <span class="guide-kicker">interactive calculator</span>
+              <a class="guide-title" href="/claude-pro-vs-max-calculator">Claude Pro vs Max 5x vs Max 20x Parallel Workload Calculator</a>
+              <p class="guide-desc">
+                Enter how many coding agents you run concurrently, average turns per 5-hour window, and repository size to compare Pro ($20), Max 5x ($100), Max 20x ($200), raw API spend, and multi-subscription fallback with Codex or Gemini.
+              </p>
+            </li>
+            <li>
+              <span class="guide-kicker">mobile and remote control</span>
+              <a class="guide-title" href="/claude-code-remote-control">How to Run Claude Code and Codex from Your Phone (Even with the Laptop Closed)</a>
+              <p class="guide-desc">
+                Compare built-in <code>claude remote-control</code>, SSH + tmux + Tailscale, and Rudder Cloud with the native iPhone and Mac apps when you need multiple parallel sessions and interactive approvals away from your desk.
+              </p>
+            </li>
+            <li>
+              <span class="guide-kicker">workspaces and orchestration</span>
+              <a class="guide-title" href="/parallel-coding-agents">Running Parallel Coding Agents on One Repo without Branch Collisions</a>
+              <p class="guide-desc">
+                When to use single-checkout subagents, Claude Code agent teams, manual <code>git worktree</code> scripts, or colocated Jujutsu (<code>jj</code>) workspaces with shared copy-on-write build caches.
+              </p>
+            </li>
+            <li>
+              <span class="guide-kicker">harness comparison</span>
+              <a class="guide-title" href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode vs Antigravity CLI: Running All Four Side by Side</a>
+              <p class="guide-desc">
+                How the four major terminal coding harnesses differ on sandboxing, session files, subagents, permission hooks, and subscription quotas, plus how to hand a live chat from one harness to another mid-task.
+              </p>
+            </li>
+          </ul>
+        </section>
+
+        <section class="cta-strip" id="download">
+          <div>
+            <strong>Run all four harnesses side by side in Rudder.</strong>
+            <div style="font-size:0.88rem;color:var(--ink-2);margin-top:3px">Uses the Claude, ChatGPT, and Gemini subscriptions you already pay for.</div>
+          </div>
+          <div class="cta-links">
+            <a class="cta-btn cta-btn--primary" href="/download/mac">Download for Mac (.dmg)</a>
+            <a class="cta-btn" href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone App Store</a>
+            <a class="cta-btn" href="/app">Open in Browser</a>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

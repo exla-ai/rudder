@@ -15,9 +15,10 @@
 .art-c { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .art-sep, .art-time { flex: none; }
 
-/* The sidebar folder, under the project's agents in the same indented column. */
-.ds-arts { margin: 0 0 6px 18px; padding-left: 6px; border-left: 1px solid var(--line); }
-.ds-proj:has(> .ds-arts:not([hidden])) > .ds-agents:not([hidden]) { margin-bottom: 0; }
+/* The sidebar folder, above the project's agents in the same indented column. */
+.ds-arts { margin: 1px 0 6px 18px; padding-left: 6px; border-left: 1px solid var(--line); }
+.ds-arts:not([hidden]):has(+ .ds-agents:not([hidden])) { margin-bottom: 0; padding-bottom: 1px; }
+.ds-arts:not([hidden]) + .ds-agents:not([hidden]) { margin-top: 0; }
 .ds-arts-h { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; padding: 4px 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 600; text-align: left; cursor: pointer; }
 .ds-arts-h:hover { background: var(--surface-2); color: var(--ink); }
 .ds-arts-h svg { width: 14px; height: 14px; flex: none; }

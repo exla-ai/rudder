@@ -491,6 +491,172 @@ export function codexAskSteps(ask, answer) {
   return [{ kind: "keys", instruction: open.join(",") }, answers];
 }
 
+// ---------------------------------------------------------------------------
+// Antigravity (`ask_question` tool in transcript_full.jsonl). Like Codex, agy
+// has no PreToolUse hook that returns updatedInput for `ask_question`; its TUI
+// shows `AskQuestionModel` (Down moves through 1..N options + WriteIn + Submit,
+// Space toggles checkboxes in multi-select, Enter selects or opens WriteIn and
+// advances/submits). Answered in the terminal or from the app, the MODEL result
+// step lands in `transcript_full.jsonl` and the card disappears.
+// ---------------------------------------------------------------------------
+
+const AGY_TAIL_BYTES = 512 * 1024;
+const agyCache = new Map(); // transcript -> { size, mtimeMs, asks }
+
+function decodeAgyJson(raw) {
+  if (Array.isArray(raw) || (raw && typeof raw === "object")) return raw;
+  if (typeof raw !== "string" || !raw) return null;
+  const once = parseJson(raw);
+  if (typeof once === "string") return parseJson(once);
+  return once;
+}
+
+/** Waiting `ask_question` prompt in an Antigravity transcript's tail lines. */
+export function pendingAntigravityAsks(lines) {
+  let pendingCall = null; // { stepIndex, ts, callIndex, questions, resultsSeen }
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const step = parseJson(line);
+    if (!step || typeof step !== "object") continue;
+    if (step.type === "USER_INPUT" || step.type === "ERROR_MESSAGE") {
+      pendingCall = null;
+      continue;
+    }
+    if (step.type === "PLANNER_RESPONSE") {
+      pendingCall = null;
+      const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+      const callIndex = calls.findIndex((c) => c?.name === "ask_question");
+      if (callIndex >= 0) {
+        const rawQuestions = decodeAgyJson(calls[callIndex]?.args?.questions);
+        if (Array.isArray(rawQuestions) && rawQuestions.length > 0) {
+          pendingCall = {
+            stepIndex: Number.isFinite(step.step_index) ? step.step_index : 0,
+            ts: Date.parse(step.created_at) || 0,
+            callIndex,
+            questions: rawQuestions,
+            resultsSeen: 0,
+          };
+        }
+      }
+      continue;
+    }
+    if (pendingCall && step.source === "MODEL") {
+      pendingCall.resultsSeen += 1;
+      if (pendingCall.resultsSeen > pendingCall.callIndex) {
+        pendingCall = null;
+      }
+    }
+  }
+  if (!pendingCall) return [];
+  return [{
+    id: codexAskId(pendingCall.ts, `agy:${pendingCall.stepIndex}:${pendingCall.callIndex}`),
+    ts: pendingCall.ts,
+    tool: "ask_question",
+    kind: "question",
+    input: clipInput({
+      questions: pendingCall.questions.slice(0, 10).map((q) => ({
+        question: String(q?.question ?? ""),
+        header: "",
+        multiSelect: Boolean(q?.is_multi_select),
+        options: (Array.isArray(q?.options) ? q.options : []).slice(0, 20).map((opt) => ({
+          label: String(typeof opt === "string" ? opt : opt?.label ?? ""),
+          description: "",
+        })),
+      })),
+    }),
+    suggestions: [],
+  }];
+}
+
+export function antigravityAsks(record, transcriptPath, { isAlive = alive } = {}) {
+  const pid = record?.process?.pid;
+  if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid) || !transcriptPath) {
+    return [];
+  }
+  let stat;
+  try {
+    stat = fs.statSync(transcriptPath);
+  } catch {
+    return [];
+  }
+  const cached = agyCache.get(transcriptPath);
+  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+    return cached.asks;
+  }
+  let asks = [];
+  try {
+    asks = pendingAntigravityAsks(tailLines(transcriptPath, AGY_TAIL_BYTES));
+  } catch {
+    return [];
+  }
+  agyCache.set(transcriptPath, { size: stat.size, mtimeMs: stat.mtimeMs, asks });
+  return asks;
+}
+
+/**
+ * Key steps that answer an Antigravity `ask_question` prompt in `AskQuestionModel`:
+ * - Single-select: cursor starts at 0; Down moves to `index`, Enter selects and
+ *   advances/submits. For custom "Other" (`index < 0`), Down `options.length`
+ *   lands on the write-in row, Enter focuses the write-in input, paste enters
+ *   the text, and Enter saves and advances/submits.
+ * - Multi-select: Space toggles each picked option in ascending index order; if
+ *   custom write-in text is also given, Down to `options.length`, Enter, paste,
+ *   Enter saves and advances/submits; otherwise Enter from the last toggled
+ *   option (`cursor < options.length`) advances/submits directly.
+ */
+export function antigravityAskSteps(ask, answer) {
+  const given = answer?.answers && typeof answer.answers === "object" ? answer.answers : null;
+  if (!given) {
+    throw new Error("answers are required");
+  }
+  const keys = [];
+  for (const question of ask.input.questions) {
+    const raw = given[question.question];
+    const options = Array.isArray(question.options) ? question.options : [];
+    if (question.multiSelect) {
+      const items = (Array.isArray(raw) ? raw : [raw])
+        .map((v) => String(v ?? "").trim())
+        .filter(Boolean);
+      if (!items.length) {
+        throw new Error(`no answer for "${question.question}"`);
+      }
+      const indices = [];
+      const custom = [];
+      for (const item of items) {
+        const idx = options.findIndex((o) => o.label === item);
+        if (idx >= 0) {
+          if (!indices.includes(idx)) indices.push(idx);
+        } else {
+          custom.push(item);
+        }
+      }
+      indices.sort((a, b) => a - b);
+      let cursor = 0;
+      for (const idx of indices) {
+        keys.push(...Array(idx - cursor).fill("down"), "space");
+        cursor = idx;
+      }
+      if (custom.length) {
+        keys.push(...Array(options.length - cursor).fill("down"), "enter", pasteKey(custom.join(", ").slice(0, 4000)), "enter");
+      } else {
+        keys.push("enter");
+      }
+    } else {
+      const picked = (Array.isArray(raw) ? raw.map((v) => String(v).trim()).filter(Boolean).join(", ") : String(raw ?? "")).trim();
+      if (!picked) {
+        throw new Error(`no answer for "${question.question}"`);
+      }
+      const index = options.findIndex((o) => o.label === picked);
+      if (index >= 0) {
+        keys.push(...Array(index).fill("down"), "enter");
+      } else {
+        keys.push(...Array(options.length).fill("down"), "enter", pasteKey(picked.slice(0, 4000)), "enter");
+      }
+    }
+  }
+  return [{ kind: "keys", instruction: keys.join(",") }];
+}
+
 const UNCONFIRMED = "Delivery could not be confirmed. Check the agent’s terminal before responding.";
 
 // Store the final answer receipt beside the dashboard's individual steer

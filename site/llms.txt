@@ -1,0 +1,30 @@
+# Rudder
+
+> Rudder runs Claude Code, OpenAI Codex, OpenCode, and Google Antigravity (Gemini) coding agents in parallel, each isolated in its own colocated Jujutsu (jj) workspace so concurrent agents never overwrite each other's files. Steer agents, answer permission and multiple-choice prompts, inspect diffs, and merge from the terminal TUI, browser app, native Mac app, or iPhone app, using the Claude, ChatGPT, and Gemini subscriptions you already pay for.
+
+## Surfaces and Downloads
+
+- Web landing page: https://rudder.exla.ai/
+- Native Mac app (.dmg, Apple Silicon and Intel): https://rudder.exla.ai/download/mac
+- iPhone app on the Apple App Store: https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068
+- Browser app and Rudder Cloud: https://rudder.exla.ai/app
+- CLI package (macOS and Linux, Node 22+): `npm install -g @exla/rudder@latest`
+- Source repository: https://github.com/exla-ai/rudder
+
+## Interactive Tools and Technical Guides
+
+- [Claude Pro vs Max Calculator](https://rudder.exla.ai/claude-pro-vs-max-calculator): Compare Claude Pro ($20), Max 5x ($100), Max 20x ($200), API token pricing, and multi-harness fallback for parallel coding agents.
+- [Claude Code and Codex Remote Control Guide](https://rudder.exla.ai/claude-code-remote-control): Compare built-in `claude remote-control`, SSH + tmux + Tailscale, and Rudder Cloud + iPhone for steering sessions with your laptop closed.
+- [Parallel Coding Agents without Branch Collisions](https://rudder.exla.ai/parallel-coding-agents): Subagents vs agent teams vs `git worktree` vs colocated Jujutsu (`jj`) workspaces and Linux OverlayFS copy-on-write caches.
+- [Claude Code vs Codex vs OpenCode vs Gemini CLI](https://rudder.exla.ai/claude-code-vs-codex-vs-opencode): Architecture, sandboxing, subagent model, hooks, and cross-harness handoffs when running all four harnesses side by side.
+- [All Guides and Tools](https://rudder.exla.ai/guides): Index of Rudder calculators and engineering guides.
+
+## Product Documentation
+
+- [Overview](https://rudder.exla.ai/docs): Start in 60 seconds with `rudder` in any Git repository.
+- [Phone-first Setup](https://rudder.exla.ai/docs/setup): Connect GitHub and Claude, Codex, or Gemini from your phone or Mac.
+- [Install](https://rudder.exla.ai/docs/install): CLI, Mac app, and iPhone installation.
+- [Workspaces](https://rudder.exla.ai/docs/workspaces): How Rudder isolates every agent in a colocated `jj` workspace and merges clean changes back to `main`.
+- [Plans and the DAG](https://rudder.exla.ai/docs/plans): Decompose multi-part features with `/plan` into a dependency graph of parallel worker agents.
+- [Commands and Keys](https://rudder.exla.ai/docs/commands): Keyboard shortcuts and slash commands across the TUI and desktop app.
+- [FAQ](https://rudder.exla.ai/docs/faq): Subscription login, security model, private Tailscale previews, and Cloud persistence.

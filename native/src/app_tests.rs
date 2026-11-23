@@ -9035,6 +9035,7 @@ fn test_agent_run(id: &str, task: &str) -> AgentRun {
         needs_permission: false,
         needs_user_input: false,
         codex_plan_menu: false,
+        pending_model_relaunch: false,
         codex_goal_menu: None,
         codex_rate_limit_menu: None,
         compacting_since: None,
@@ -11336,6 +11337,7 @@ fn delete_agent_requires_second_d() {
         needs_permission: false,
         needs_user_input: false,
         codex_plan_menu: false,
+        pending_model_relaunch: false,
         codex_goal_menu: None,
         codex_rate_limit_menu: None,
         compacting_since: None,
@@ -33599,14 +33601,42 @@ fn chat_model_switch_applies_on_resume_and_refuses_what_it_cannot_honor() {
     assert!(matches!(app.deliver_model_request("chat-run", "gpt-6.1-sol high main"), SteerDelivery::Failed(_, reason) if reason.contains("codex model")));
     assert!(matches!(app.deliver_model_request("chat-run", "haiku high main"), SteerDelivery::Failed(_, reason) if reason.contains("no high effort")));
 
-    // Mid-turn: relaunching would throw the turn away.
+    // Mid-turn: a model/effort switch queues for the next turn without killing
+    // the live process, while a prompt-carrying switch still refuses mid-turn;
+    // once the turn settles, `relaunch_settled_model_switches` reopens on the
+    // queued model and effort.
+    let bin = dir.join("fake-claude");
+    write_fake_bin(
+        &bin,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > resumed-args\nexec cat\n",
+    );
+    std::env::set_var("RUDDER_CLAUDE_BIN", &bin);
+    app.agents[0].session_id = Some("3fc04baa-5b1e-4822-9831-59a018f2ce16".to_string());
     app.agents[0].status = AgentStatus::Running;
     app.agents[0].terminal = Some(TerminalPane::spawn_shell_or_command(
         Some(TerminalCommand::with_args("/bin/sh", ["-c", "cat"])),
         TerminalPaneOptions::default(),
     ).unwrap());
-    assert!(matches!(app.deliver_model_request("chat-run", "opus high main"), SteerDelivery::Failed(_, reason) if reason.contains("middle of a turn")));
-    assert_eq!(app.agents[0].model, "haiku");
+    assert!(matches!(
+        app.deliver_model_request("chat-run", "opus high main\ncontinue now"),
+        SteerDelivery::Failed(_, reason) if reason.contains("middle of a turn")
+    ));
+    assert!(matches!(app.deliver_model_request("chat-run", "opus high main"), SteerDelivery::Delivered));
+    assert_eq!((app.agents[0].model.as_str(), app.agents[0].effort), ("opus", Some(EffortLevel::High)));
+    assert!(app.agents[0].pending_model_relaunch);
+    app.relaunch_settled_model_switches();
+    assert!(app.agents[0].pending_model_relaunch, "still running: waits for turn end");
+    app.agents[0].status = AgentStatus::Done;
+    app.relaunch_settled_model_switches();
+    assert!(!app.agents[0].pending_model_relaunch);
+    for _ in 0..40 {
+        if dir.join("resumed-args").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let resumed = fs::read_to_string(dir.join("resumed-args")).unwrap();
+    assert!(resumed.contains("opus") && resumed.contains("high"), "resumed args: {resumed}");
     app.agents[0].terminal = None;
 }
 

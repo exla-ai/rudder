@@ -2881,6 +2881,9 @@ struct AgentRun {
     /// screen decides. Persisted as run.json `codexPlanMenu`: the phone shows the
     /// plan's card only while it is set.
     codex_plan_menu: bool,
+    /// Set when a model/effort/account change arrived mid-turn (`prompt: None`);
+    /// `poll_agents` reopens the live session at its prompt once the turn settles.
+    pending_model_relaunch: bool,
     /// The pending replacement dialog, tracked from the live Codex pane.
     codex_goal_menu: Option<CodexGoalMenu>,
     codex_rate_limit_menu: Option<CodexRateLimitMenu>,
@@ -3299,6 +3302,7 @@ fn fork_row(
         needs_permission: false,
         needs_user_input: false,
         codex_plan_menu: false,
+        pending_model_relaunch: false,
         codex_goal_menu: None,
         codex_rate_limit_menu: None,
         compacting_since: None,
@@ -9790,6 +9794,7 @@ impl App {
             needs_permission: false,
             needs_user_input: false,
             codex_plan_menu: false,
+            pending_model_relaunch: false,
             codex_goal_menu: None,
             codex_rate_limit_menu: None,
             compacting_since: None,
@@ -9958,6 +9963,7 @@ impl App {
             needs_permission: false,
             needs_user_input: false,
             codex_plan_menu: false,
+            pending_model_relaunch: false,
             codex_goal_menu: None,
             codex_rate_limit_menu: None,
             compacting_since: None,
@@ -10471,6 +10477,7 @@ Until the first packet arrives, reply only: \"standing by\"."
             needs_permission: false,
             needs_user_input: false,
             codex_plan_menu: false,
+            pending_model_relaunch: false,
             codex_goal_menu: None,
             codex_rate_limit_menu: None,
             compacting_since: None,
@@ -10576,6 +10583,7 @@ Until the first packet arrives, reply only: \"standing by\"."
             needs_permission: false,
             needs_user_input: false,
             codex_plan_menu: false,
+            pending_model_relaunch: false,
             codex_goal_menu: None,
             codex_rate_limit_menu: None,
             compacting_since: None,
@@ -11800,6 +11808,7 @@ Address the objection directly. If you disagree, say why inside \
             needs_permission: false,
             needs_user_input: false,
             codex_plan_menu: false,
+            pending_model_relaunch: false,
             codex_goal_menu: None,
             codex_rate_limit_menu: None,
             compacting_since: None,
@@ -15076,6 +15085,7 @@ Address the objection directly. If you disagree, say why inside \
             needs_permission: false,
             needs_user_input: false,
             codex_plan_menu: false,
+            pending_model_relaunch: false,
             codex_goal_menu: None,
             codex_rate_limit_menu: None,
             compacting_since: None,
@@ -17828,12 +17838,50 @@ Address the objection directly. If you disagree, say why inside \
                 }
             }
         }
-        if live && !codex_idle && run.status == AgentStatus::Running
-            && !run.needs_user_input && !matches!(run.wait_signal, Some(WaitSignal::Error(_)))
-        {
-            return SteerDelivery::Failed(FailCode::Refused, 
+        let in_turn = live
+            && !codex_idle
+            && run.status == AgentStatus::Running
+            && !matches!(
+                run.wait_signal,
+                Some(WaitSignal::Error(_) | WaitSignal::Interrupted | WaitSignal::Idle)
+            );
+        if in_turn && prompt.is_some() {
+            return SteerDelivery::Failed(
+                FailCode::Refused,
                 "it is in the middle of a turn; switch when it finishes".to_string(),
             );
+        }
+        if in_turn {
+            // Queue the new model/effort/account for the next turn without
+            // interrupting the live turn; `poll_agents` reopens the session once
+            // this turn settles.
+            let account_changed = run.account != account;
+            run.model = model.to_string();
+            run.effort = effort;
+            run.account = account;
+            run.pending_model_relaunch = true;
+            let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
+            let run = &self.agents[index];
+            if let Err(error) = save_native_run_record(&self.cwd, run) {
+                return SteerDelivery::Failed(
+                    FailCode::Refused,
+                    format!("{label} queued model switch, but its record was not saved: {error}"),
+                );
+            }
+            let mut note = format!(
+                "{label} next turn on {}",
+                agent_model_label(backend, &run.model, run.effort)
+            );
+            if account_changed {
+                note.push_str(&format!(
+                    ", account {}",
+                    run.account.as_deref().unwrap_or(MAIN_ACCOUNT)
+                ));
+            }
+            self.push_activity(note);
+            self.mirror_graph();
+            self.dirty = true;
+            return SteerDelivery::Delivered;
         }
         if prompt.is_some() && !live && !matches!(run.status,
             AgentStatus::Done | AgentStatus::Paused | AgentStatus::Stopped | AgentStatus::Failed | AgentStatus::Orphaned
@@ -17851,6 +17899,7 @@ Address the objection directly. If you disagree, say why inside \
             std::mem::replace(&mut run.effort, effort),
             std::mem::replace(&mut run.account, account),
         );
+        run.pending_model_relaunch = false;
         let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
         if let Some(session) = session.filter(|_| live || prompt.is_some()) {
             let mut command = match backend {
@@ -17932,6 +17981,113 @@ Address the objection directly. If you disagree, say why inside \
             // The reopened session's first turn.
             Some(prompt) => self.take_or_record(index, prompt, true, "user", Some(resting)),
             None => SteerDelivery::Delivered,
+        }
+    }
+
+    /// Reopen any live session whose model/effort/account was changed mid-turn
+    /// once its turn has settled and no interactive prompt is open.
+    pub(crate) fn relaunch_settled_model_switches(&mut self) {
+        for index in 0..self.agents.len() {
+            if !self.agents[index].pending_model_relaunch {
+                continue;
+            }
+            let live = self.agents[index]
+                .terminal
+                .as_mut()
+                .is_some_and(|terminal| terminal.is_alive());
+            if !live {
+                self.agents[index].pending_model_relaunch = false;
+                continue;
+            }
+            let run = &self.agents[index];
+            let settled = run.status != AgentStatus::Running
+                || matches!(
+                    run.wait_signal,
+                    Some(WaitSignal::Error(_) | WaitSignal::Interrupted | WaitSignal::Idle)
+                );
+            if !settled
+                || run.needs_permission
+                || run.needs_user_input
+                || self.codex_waits.contains_key(&run.id)
+                || run.codex_plan_menu
+                || run.codex_goal_menu.is_some()
+                || run.codex_rate_limit_menu.is_some()
+            {
+                continue;
+            }
+            self.agents[index].pending_model_relaunch = false;
+            let Some(session) = self.agents[index]
+                .session_id
+                .clone()
+                .filter(|id| !id.trim().is_empty())
+            else {
+                continue;
+            };
+            let run = &self.agents[index];
+            let backend = run.backend;
+            let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
+            let mut command = match backend {
+                Backend::Claude => claude_resume_command(run, &session),
+                Backend::Codex => codex_resume_command(run, &session),
+                Backend::Opencode => opencode_resume_command(run, &session),
+                Backend::Antigravity => antigravity_resume_command(run, &session),
+            };
+            let wired = wire_with_launch_prompt(
+                &mut command,
+                None,
+                run.execution_profile.as_deref(),
+                |command| {
+                    if run.is_main() && run.execution_profile.is_none() {
+                        signals::augment_worker_command(
+                            command,
+                            backend,
+                            run.mode,
+                            &run.id,
+                            run.account.as_deref(),
+                        )
+                    } else {
+                        signals::augment_existing_worker_command(
+                            command,
+                            backend,
+                            run.mode,
+                            &run.id,
+                            run.execution_profile.as_deref(),
+                            run.account.as_deref(),
+                        )
+                    }
+                },
+            );
+            if let Err(error) = wired {
+                self.push_activity(format!("could not reopen {label} for next turn: {error}"));
+                continue;
+            }
+            let options = TerminalPaneOptions {
+                size: run.terminal_size.unwrap_or_default(),
+                cwd: Some(run.cwd.clone()),
+                ..TerminalPaneOptions::default()
+            };
+            self.agents[index].terminal = None;
+            match TerminalPane::spawn_shell_or_command(Some(command), options) {
+                Ok(mut terminal) => {
+                    let _ = terminal.drain_output();
+                    Self::attach_output_waker(&self.pty_output_waker, &terminal);
+                    let run = &mut self.agents[index];
+                    run.execution_profile = terminal.execution_profile().map(str::to_string);
+                    run.terminal = Some(terminal);
+                    run.last_output_at = Instant::now();
+                    let _ = save_native_run_record(&self.cwd, run);
+                    let model_label = agent_model_label(backend, &run.model, run.effort);
+                    self.push_activity(format!("{label} now on {model_label}"));
+                }
+                Err(error) => {
+                    let run = &mut self.agents[index];
+                    run.status = AgentStatus::Failed;
+                    run.last_error = Some(error.to_string());
+                    let _ = save_native_run_record(&self.cwd, run);
+                }
+            }
+            self.mirror_graph();
+            self.dirty = true;
         }
     }
 
@@ -23214,7 +23370,11 @@ What to do\n\
                 // only recovery Codex has (its `notify` reports turn-end and
                 // nothing else), and the belt-and-braces one for the other two.
                 // A compaction is not that proof: compacting answers no question.
+                // Neither does leftover `esc to cancel` chrome lift an authoritative
+                // backend `Error`: a failed turn clears on the next turn's `Working`
+                // signal or user input, never on stale screen lines from the failure.
                 if run.wait_signal.is_some()
+                    && !matches!(run.wait_signal, Some(WaitSignal::Error(_)))
                     && visible_lines
                         .as_ref()
                         .is_some_and(|lines| recent_lines_show_turn_work(run.backend, lines))
@@ -23461,7 +23621,12 @@ What to do\n\
                             // alive and a retry is one prompt away — but shown as a
                             // failure because it needs you.
                             Some(signals::SignalState::Failed) => {
-                                let detail = signals::read_signal_detail(&run.id);
+                                let detail = signals::read_signal_detail(&run.id).or_else(|| {
+                                    agy_status
+                                        .as_ref()
+                                        .map(|s| s.message.trim().to_string())
+                                        .filter(|m| !m.is_empty())
+                                });
                                 signals::clear_signal(&run.id);
                                 if !matches!(run.wait_signal, Some(WaitSignal::Error(_))) {
                                     let label =
@@ -23590,6 +23755,7 @@ What to do\n\
         // After the loop, so a plan turn that just ended (mark_run_done clears
         // needs_user_input) shows its "Implement this plan?" wait this tick.
         self.poll_codex_rollouts();
+        self.relaunch_settled_model_switches();
         self.drive_deliveries();
         self.drive_compact_follow_ups();
 

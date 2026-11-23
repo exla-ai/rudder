@@ -625,10 +625,12 @@ async function switchChatModel({ workspace, run, agent, backend, row, effort, ac
   // The dashboard took it (or will within seconds): show it now, the next
   // state refresh carries the real row.
   const a = agent();
+  const busy = a?.status === "working";
   const moved = a && (a.account ?? MAIN) !== account;
   if (a) { a.model = model; a.modelName = request.name; a.effort = request.effort === "auto" ? null : request.effort; a.account = account; }
   const as = moved ? ` as ${accountName(backend, account)}` : "";
-  toast(res?.status === "queued" ? "Switching when the cloud machine picks it up" : `This chat now runs on ${modelText(backend, row.label, effort)}${as}`);
+  const label = modelText(backend, row.label, effort);
+  toast(res?.status === "queued" ? "Switching when the cloud machine picks it up" : busy ? `Next turn uses ${label}${as}` : `This chat now runs on ${label}${as}`);
   app.refreshState();
 }
 
@@ -667,7 +669,7 @@ function openEffortMenu(chip, { workspace, run, agent, onSwitched }) {
   const menu = h(`<div class="menu effort-menu" role="menu" aria-label="Effort"></div>`);
   if (busy) {
     const note = h(`<div class="em-note"></div>`);
-    setText(note, "It is working right now. Change the effort when this turn ends.");
+    setText(note, "Takes effect on the next turn.");
     menu.appendChild(note);
   }
   for (const e of choices) {
@@ -675,7 +677,6 @@ function openEffortMenu(chip, { workspace, run, agent, onSwitched }) {
     setText(b.querySelector(".m-label > span"), e.label);
     setText(b.querySelector("small"), e.detail);
     b.setAttribute("aria-checked", String(e.id === current));
-    b.disabled = busy;
     b.addEventListener("click", async () => {
       close();
       if (e.id === current) return;
@@ -818,7 +819,7 @@ function openChatModelPicker({ workspace, run, agent, onSwitched }) {
     setText(note, blocked
       ? blocked
       : moving ? `Moves this chat to ${to}, which starts in the same files with a summary of this conversation.`
-      : busy ? "It is working right now. Switch when this turn ends."
+      : busy ? `Takes effect on the next turn${reaccount ? ` as ${accountName(pick.backend, account)}` : ""}.`
       : reaccount ? `The conversation carries on as ${accountName(pick.backend, account)}. Its next reply uses that account.`
       : "The conversation carries on. Its next reply uses the new model.");
     note.classList.toggle("mp-blocked", Boolean(blocked));
@@ -826,8 +827,8 @@ function openChatModelPicker({ workspace, run, agent, onSwitched }) {
     const sameModel = request?.model === a.model;
     const same = !moving && !reaccount && sameModel && (!dial || (request.effort ?? "auto") === (a.effort || "auto"));
     const name = row ? [row.label, dial ? effortWord(eff) : null].filter(Boolean).join(" · ") : "";
-    useBtn.disabled = !row || same || (busy && !moving) || Boolean(blocked);
-    setText(useBtn, !row || same ? "Current model" : moving ? `Move to ${to} · ${name}` : reaccount && sameModel ? `Switch to ${accountName(pick.backend, account)}` : `Switch to ${name}`);
+    useBtn.disabled = !row || same || Boolean(blocked);
+    setText(useBtn, !row || same ? "Current model" : moving ? `Move to ${to} · ${name}` : busy ? `Use next turn · ${name}` : reaccount && sameModel ? `Switch to ${accountName(pick.backend, account)}` : `Switch to ${name}`);
   }
 
   useBtn.addEventListener("click", async () => {

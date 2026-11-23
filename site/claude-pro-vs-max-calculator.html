@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Claude Pro vs Max Calculator (2026) · Parallel Coding Agent Cost &amp; Rate Limits</title>
+    <meta
+      name="description"
+      content="Interactive calculator comparing Claude Pro ($20), Max 5x ($100), Max 20x ($200), Anthropic API token pricing, and Codex/Gemini fallback for Claude Code and parallel coding agents."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/claude-pro-vs-max-calculator" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://rudder.exla.ai/claude-pro-vs-max-calculator" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Claude Pro vs Max Calculator · Parallel Coding Agent Cost &amp; Rate Limits" />
+    <meta
+      property="og:description"
+      content="Model your 5-hour coding windows, parallel agents, and repo context size against Claude Pro ($20), Max 5x ($100), Max 20x ($200), API spend, and multi-harness fallback."
+    />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/docs.css" />
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Claude Pro vs Max Parallel Coding Agent Calculator",
+        "url": "https://rudder.exla.ai/claude-pro-vs-max-calculator",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "All",
+        "description": "Compare Claude Pro ($20/mo), Claude Max 5x ($100/mo), Claude Max 20x ($200/mo), raw API token billing, and Codex/Gemini fallback for Claude Code workloads.",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+      }
+    </script>
+    <style>
+      .calc-sheet {
+        margin: 0 0 28px;
+        border: var(--hair) solid var(--rule-strong);
+        background: var(--stock);
+      }
+      .calc-head {
+        padding: 10px 16px;
+        background: var(--stock-band);
+        border-bottom: var(--hair) solid var(--rule);
+        font-family: var(--font-mono);
+        font-size: 0.74rem;
+        color: var(--ink-3);
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .calc-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 18px 24px;
+        padding: 18px 16px;
+        border-bottom: var(--hair) solid var(--rule);
+      }
+      .calc-field label {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        font-size: 0.86rem;
+        color: var(--ink);
+        font-weight: 500;
+        margin-bottom: 6px;
+      }
+      .calc-field output {
+        font-family: var(--font-mono);
+        font-size: 0.82rem;
+        color: var(--work);
+      }
+      .calc-field input[type="range"],
+      .calc-field select {
+        width: 100%;
+        accent-color: var(--work);
+      }
+      .calc-field select {
+        padding: 7px 9px;
+        font-family: var(--font-mono);
+        font-size: 0.8rem;
+        background: var(--stock-band);
+        color: var(--ink);
+        border: var(--hair) solid var(--rule-strong);
+      }
+      .calc-hint {
+        display: block;
+        margin-top: 4px;
+        font-size: 0.77rem;
+        color: var(--ink-3);
+      }
+      .calc-verdict {
+        padding: 18px 16px;
+        background: var(--stock-band);
+        border-bottom: var(--hair) solid var(--rule);
+      }
+      .calc-verdict-tag {
+        font-family: var(--font-mono);
+        font-size: 0.72rem;
+        color: var(--work);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      .calc-verdict-main {
+        font-size: 1.2rem;
+        font-weight: 600;
+        color: var(--ink);
+        margin: 4px 0 6px;
+      }
+      .calc-verdict-sub {
+        font-size: 0.92rem;
+        color: var(--ink-2);
+        margin: 0;
+        max-width: 68ch;
+      }
+      .calc-rows {
+        padding: 8px 16px 14px;
+      }
+      .tier-badge {
+        font-family: var(--font-mono);
+        font-size: 0.72rem;
+        padding: 2px 6px;
+        border: var(--hair) solid var(--rule-strong);
+        white-space: nowrap;
+      }
+      .tier-fit {
+        color: var(--work);
+        border-color: var(--work);
+      }
+      .tier-tight {
+        color: #8a5a00;
+        border-color: #c9962c;
+      }
+      .tier-cap {
+        color: #9e2a2b;
+        border-color: #cf6a6b;
+      }
+      .cta-box {
+        margin: 24px 0 30px;
+        padding: 18px 20px;
+        background: var(--stock-band);
+        border: var(--hair) solid var(--rule-strong);
+      }
+      .cta-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 12px;
+      }
+      .cta-btn {
+        display: inline-block;
+        padding: 8px 14px;
+        font-family: var(--font-mono);
+        font-size: 0.8rem;
+        text-decoration: none;
+        border: var(--hair) solid var(--rule-strong);
+        color: var(--ink);
+        background: var(--stock);
+      }
+      .cta-btn--primary {
+        background: var(--work);
+        border-color: var(--work);
+        color: #fff;
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator" aria-current="page">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="/login">Sign in</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs">
+      <nav class="docs-nav" aria-label="Guides and Calculators">
+        <h2>tools</h2>
+        <ul>
+          <li><a href="/claude-pro-vs-max-calculator" aria-current="page">Claude Pro vs Max Calculator</a></li>
+        </ul>
+        <h2>guides</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on your phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode</a></li>
+        </ul>
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#calculator">Interactive calculator</a></li>
+          <li><a href="#five-hour-window">How 5-hour windows work</a></li>
+          <li><a href="#multi-harness">Why parallel teams pair harnesses</a></li>
+          <li><a href="#faq">FAQ</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <h1>Claude Pro vs Max Calculator for Claude Code</h1>
+        <p class="docs-lede">
+          Claude Code usage limits reset on a rolling 5-hour window plus a weekly allowance. Adjust your parallel agents, prompts per window, model mix, and repo size below to see whether Pro ($20), Max 5x ($100), Max 20x ($200), API billing, or pairing subscriptions in Rudder fits your workload.
+        </p>
+
+        <section class="calc-sheet" id="calculator" aria-label="Claude Pro vs Max workload calculator">
+          <div class="calc-head">
+            <span>WORKLOAD SIMULATOR · 5-HOUR ROLLING WINDOW + MONTHLY API EQUIVALENT</span>
+            <span id="calc-tokens-summary">Est. 18.4M cached + fresh tokens / mo</span>
+          </div>
+
+          <div class="calc-grid">
+            <div class="calc-field">
+              <label for="c-agents">Parallel coding agents <output id="o-agents" for="c-agents">2 agents</output></label>
+              <input id="c-agents" type="range" min="1" max="10" step="1" value="2" />
+              <span class="calc-hint">Concurrent tasks running in separate workspaces</span>
+            </div>
+
+            <div class="calc-field">
+              <label for="c-prompts">Prompts per agent / 5h window <output id="o-prompts" for="c-prompts">18 prompts</output></label>
+              <input id="c-prompts" type="range" min="5" max="60" step="1" value="18" />
+              <span class="calc-hint">Each prompt typically runs 4 to 12 tool steps</span>
+            </div>
+
+            <div class="calc-field">
+              <label for="c-windows">Active 5h coding windows / week <output id="o-windows" for="c-windows">10 windows</output></label>
+              <input id="c-windows" type="range" min="2" max="25" step="1" value="10" />
+              <span class="calc-hint">10 windows is roughly two 5-hour blocks per weekday</span>
+            </div>
+
+            <div class="calc-field">
+              <label for="c-model">Primary model mix</label>
+              <select id="c-model">
+                <option value="sonnet" selected>Sonnet-first (85% Sonnet, 15% Opus)</option>
+                <option value="balanced">Balanced (50% Sonnet, 50% Opus)</option>
+                <option value="opus">Opus-heavy (85% Opus, deep refactors)</option>
+              </select>
+              <span class="calc-hint">Opus consumes 5-hour allowance roughly 4x to 5x faster</span>
+            </div>
+
+            <div class="calc-field">
+              <label for="c-repo">Repository context size</label>
+              <select id="c-repo">
+                <option value="small">Small repo (&lt;15k LOC · light context)</option>
+                <option value="medium" selected>Medium monorepo (15k to 120k LOC)</option>
+                <option value="large">Large monorepo (120k+ LOC · long diffs)</option>
+              </select>
+              <span class="calc-hint">Larger files and test logs raise per-step cache reads</span>
+            </div>
+
+            <div class="calc-field">
+              <label for="c-other">Existing second subscription</label>
+              <select id="c-other">
+                <option value="none">None (Claude only)</option>
+                <option value="plus" selected>ChatGPT Plus ($20) or Gemini Pro</option>
+                <option value="pro200">ChatGPT Pro ($200) + Claude</option>
+              </select>
+              <span class="calc-hint">Used for automatic quota fallback on parallel runs</span>
+            </div>
+          </div>
+
+          <div class="calc-verdict" aria-live="polite">
+            <div class="calc-verdict-tag">Recommended setup</div>
+            <div class="calc-verdict-main" id="v-title">Claude Max 5x ($100/mo) + automatic Codex/Gemini fallback</div>
+            <p class="calc-verdict-sub" id="v-body">
+              Your peak 5-hour window uses about 3.4x a single Pro window. Max 5x ($100/mo) covers steady daily work and saves $100/mo over Max 20x, while equivalent raw API billing would cost roughly $340/mo.
+            </p>
+          </div>
+
+          <div class="calc-rows table-wrap">
+            <table class="docs-table" aria-label="Plan comparison for your selected workload">
+              <thead>
+                <tr>
+                  <th>Plan</th>
+                  <th>Monthly cost</th>
+                  <th>5-hour window fit</th>
+                  <th>Weekly cap risk</th>
+                  <th>Notes for this workload</th>
+                </tr>
+              </thead>
+              <tbody id="calc-tbody">
+                <tr>
+                  <td>Claude Pro</td>
+                  <td>$20 / mo</td>
+                  <td><span class="tier-badge tier-cap">Hits cap (~34% of window)</span></td>
+                  <td>High</td>
+                  <td>Good for 1 light Sonnet session; stalls fast with 2+ parallel agents.</td>
+                </tr>
+                <tr>
+                  <td>Claude Max 5x</td>
+                  <td>$100 / mo</td>
+                  <td><span class="tier-badge tier-fit">Fits (~68% of window)</span></td>
+                  <td>Low</td>
+                  <td>Best value for 2 to 3 Sonnet-first agents; switch effort mid-turn when needed.</td>
+                </tr>
+                <tr>
+                  <td>Claude Max 20x</td>
+                  <td>$200 / mo</td>
+                  <td><span class="tier-badge tier-fit">Headroom (~17% of window)</span></td>
+                  <td>Minimal</td>
+                  <td>Built for sustained parallel agents or Opus-heavy architecture passes.</td>
+                </tr>
+                <tr>
+                  <td>Anthropic API (pay-as-you-go)</td>
+                  <td id="api-cost-cell">~$340 / mo</td>
+                  <td><span class="tier-badge tier-fit">Uncapped (tier RPM)</span></td>
+                  <td>None</td>
+                  <td>No 5-hour pause, but parallel tool loops with 90% cache reads still add up fast.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <div class="cta-box" id="download-rudder">
+          <strong>Stop losing turns when a 5-hour window runs out.</strong>
+          <p style="margin:6px 0 0;font-size:0.92rem">
+            Rudder runs Claude Code, Codex, OpenCode, and Gemini side by side on your existing subscriptions. Queue a lower effort for the next turn while an agent is working, rotate across multiple Claude or Codex accounts, or hand a blocked chat straight to Codex or Gemini with full context.
+          </p>
+          <div class="cta-actions">
+            <a class="cta-btn cta-btn--primary" href="/download/mac">Download Rudder for Mac (.dmg)</a>
+            <a class="cta-btn" href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">Get the iPhone App</a>
+            <a class="cta-btn" href="/app">Open Web App</a>
+          </div>
+        </div>
+
+        <h2 id="five-hour-window">How Claude Code's 5-hour and weekly limits actually behave</h2>
+        <p>
+          Unlike web chat where one message equals one model call, a single prompt in Claude Code routinely triggers 6 to 15 tool-use iterations (reading files, grepping symbols, editing code, and running tests). Every iteration sends the conversation's cached prefix plus fresh tool output.
+        </p>
+        <ul>
+          <li><strong>The 5-hour window starts on your first message</strong> in a block, not at midnight. Starting an agent at 9:15 AM resets that window at 2:15 PM.</li>
+          <li><strong>Model choice dominates burn rate:</strong> Opus turns consume roughly 4x to 5x the allowance of Sonnet turns at the same context length. Using Opus for planning or tricky Rust/TypeScript bugs and dropping to Sonnet (or Medium effort) for implementation stretches a Max 5x plan dramatically.</li>
+          <li><strong>Parallel agents multiply peak window demand, not just weekly demand:</strong> Three agents running 20 prompts in one morning consume 60 agent-turns inside a single 5-hour window, which will trip Pro in under an hour even if your rest-of-week usage is light.</li>
+        </ul>
+
+        <h2 id="multi-harness">Why teams running parallel agents pair Claude with Codex or Gemini</h2>
+        <p>
+          Before upgrading from Max 5x ($100) to Max 20x ($200) or adding a second $200 seat, check whether you already pay $20/mo for ChatGPT Plus or Google AI Pro. In Rudder:
+        </p>
+        <ol>
+          <li><strong>Automatic usage fallback:</strong> Configure a fallback model per chat so if Claude hits its 5-hour or weekly quota mid-feature, Rudder hands the conversation history and uncommitted <code>jj</code> workspace diff directly to Codex or Gemini to finish the task.</li>
+          <li><strong>Multi-account routing:</strong> Sign in to both a personal and a team Claude or Codex account on one machine. Rudder checks live account availability and routes new chats away from accounts whose model allowance is spent.</li>
+          <li><strong>Next-turn effort queueing:</strong> Lower or raise reasoning effort while an agent is mid-turn; Rudder applies the new effort cleanly as soon as the current turn settles without killing running commands.</li>
+        </ol>
+
+        <pre><code><span class="prompt">$ </span>npm install -g @exla/rudder@latest
+<span class="prompt">$ </span>cd ~/code/your-repo
+<span class="prompt">$ </span>rudder</code></pre>
+
+        <h2 id="faq">Frequently asked questions</h2>
+        <h3>Is Claude Pro enough for Claude Code?</h3>
+        <p>
+          Claude Pro ($20/mo) works well for single-agent Sonnet sessions in small-to-medium repositories (roughly 10 to 20 multi-step prompts per 5-hour window). Once you run 2 or more agents in parallel or use Opus, Pro hits 5-hour rate limits quickly.
+        </p>
+        <h3>When does Max 5x ($100) beat Max 20x ($200)?</h3>
+        <p>
+          Max 5x fits most individual engineers who keep Sonnet as their default worker model, reserve Opus for planning or hard bugs, and run 2 to 3 parallel agents. Move to Max 20x when you run 4+ concurrent agents all day or run Opus continuously on a large monorepo.
+        </p>
+        <h3>Why is API billing higher than Max for interactive coding agents?</h3>
+        <p>
+          Agentic loops re-read 40k to 150k tokens of prompt cache on every tool step. Even with 90% prompt-cache discounts, 40 active coding windows a month across 2 to 3 agents easily crosses $300 to $900 in raw API spend, whereas Max caps your monthly bill at $100 or $200.
+        </p>
+      </main>
+    </div>
+
+    <script>
+      (function () {
+        var agentsEl = document.getElementById("c-agents");
+        var promptsEl = document.getElementById("c-prompts");
+        var windowsEl = document.getElementById("c-windows");
+        var modelEl = document.getElementById("c-model");
+        var repoEl = document.getElementById("c-repo");
+        var otherEl = document.getElementById("c-other");
+
+        var oAgents = document.getElementById("o-agents");
+        var oPrompts = document.getElementById("o-prompts");
+        var oWindows = document.getElementById("o-windows");
+        var summaryEl = document.getElementById("calc-tokens-summary");
+        var vTitle = document.getElementById("v-title");
+        var vBody = document.getElementById("v-body");
+        var tbody = document.getElementById("calc-tbody");
+
+        var MODEL_MULT = { sonnet: 1.0, balanced: 2.35, opus: 4.1 };
+        var API_PER_TURN = { sonnet: 0.16, balanced: 0.36, opus: 0.68 };
+        var REPO_MULT = { small: 0.65, medium: 1.0, large: 1.65 };
+
+        function badge(pct) {
+          if (pct <= 82) return '<span class="tier-badge tier-fit">Fits (~' + Math.round(pct) + '% of window)</span>';
+          if (pct <= 112) return '<span class="tier-badge tier-tight">Tight (~' + Math.round(pct) + '% of window)</span>';
+          var share = Math.max(5, Math.round(10000 / pct));
+          return '<span class="tier-badge tier-cap">Hits cap (covers ~' + share + '%)</span>';
+        }
+
+        function update() {
+          var agents = +agentsEl.value;
+          var prompts = +promptsEl.value;
+          var windows = +windowsEl.value;
+          var model = modelEl.value;
+          var repo = repoEl.value;
+          var other = otherEl.value;
+
+          oAgents.textContent = agents + (agents === 1 ? " agent" : " agents");
+          oPrompts.textContent = prompts + " prompts";
+          oWindows.textContent = windows + (windows === 1 ? " window" : " windows");
+
+          // Baseline: 1 Pro 5-hour window ~ 16 medium Sonnet agent prompts.
+          var windowUnits = (agents * prompts * MODEL_MULT[model] * REPO_MULT[repo]) / 16;
+          var weeklyUnits = windowUnits * windows;
+
+          var proPct = windowUnits * 100;
+          var max5Pct = (windowUnits / 5) * 100;
+          var max20Pct = (windowUnits / 20) * 100;
+
+          var monthlyTurns = agents * prompts * windows * 4.33;
+          var apiCost = Math.round(monthlyTurns * API_PER_TURN[model] * REPO_MULT[repo]);
+          var monthlyTokensM = Math.max(1, Math.round(monthlyTurns * 0.085 * REPO_MULT[repo] * 10) / 10);
+          summaryEl.textContent = "Est. " + monthlyTokensM + "M cached + fresh tokens / mo";
+
+          var hasFallback = other !== "none";
+          if (proPct <= 80 && weeklyUnits <= 9) {
+            vTitle.textContent = "Claude Pro ($20/mo)" + (hasFallback ? " + Codex/Gemini fallback in Rudder" : "");
+            vBody.textContent = "Your peak 5-hour window uses roughly " + Math.round(proPct) + "% of a Pro window, and raw API usage would run about $" + apiCost + "/mo. Stay on Pro ($20/mo) until you add more concurrent agents.";
+          } else if (max5Pct <= 85 && weeklyUnits <= 48) {
+            vTitle.textContent = "Claude Max 5x ($100/mo)" + (hasFallback ? " + automatic Codex/Gemini fallback" : "");
+            vBody.textContent = "Your peak 5-hour window needs ~" + windowUnits.toFixed(1) + "x Pro capacity. Max 5x ($100/mo) handles this at ~" + Math.round(max5Pct) + "% window load, saving $100/mo vs Max 20x and ~$" + Math.max(0, apiCost - 100) + "/mo vs raw API billing ($" + apiCost + "/mo).";
+          } else if (hasFallback && max5Pct <= 135 && weeklyUnits <= 68) {
+            vTitle.textContent = "Claude Max 5x ($100/mo) + your existing ChatGPT/Gemini plan via Rudder fallback";
+            vBody.textContent = "Peak windows reach ~" + Math.round(max5Pct) + "% of Max 5x. Instead of paying $100/mo extra for Max 20x, let Rudder spill overflow turns onto your existing Codex or Gemini subscription when a 5-hour window tops out.";
+          } else if (max20Pct <= 95) {
+            vTitle.textContent = "Claude Max 20x ($200/mo)" + (hasFallback ? " + multi-harness routing in Rudder" : "");
+            vBody.textContent = "At " + agents + " parallel agents (" + windowUnits.toFixed(1) + "x Pro per 5-hour window), Max 5x will throttle mid-session. Max 20x ($200/mo) runs at ~" + Math.round(max20Pct) + "% peak window load vs ~$" + apiCost + "/mo on raw API tokens.";
+          } else {
+            vTitle.textContent = "Claude Max 20x ($200/mo) + multi-account / Codex parallel split in Rudder";
+            vBody.textContent = "Your swarm exceeds a single Max 20x window (~" + Math.round(max20Pct) + "%). Split worker agents across Claude Code and Codex in Rudder, or connect two accounts with automatic quota routing (raw API equivalent: ~$" + apiCost + "/mo).";
+          }
+
+          var weeklyRisk = function (cap) {
+            if (weeklyUnits <= cap * 0.7) return "Low";
+            if (weeklyUnits <= cap) return "Moderate";
+            return "High";
+          };
+
+          tbody.innerHTML = [
+            "<tr><td>Claude Pro</td><td>$20 / mo</td><td>" + badge(proPct) + "</td><td>" + weeklyRisk(10) + "</td><td>Fits 1 light Sonnet agent; throttles quickly when parallelized.</td></tr>",
+            "<tr><td>Claude Max 5x</td><td>$100 / mo</td><td>" + badge(max5Pct) + "</td><td>" + weeklyRisk(50) + "</td><td>Sweet spot for 2 to 3 Sonnet-first agents, especially paired with Codex fallback.</td></tr>",
+            "<tr><td>Claude Max 20x</td><td>$200 / mo</td><td>" + badge(max20Pct) + "</td><td>" + weeklyRisk(200) + "</td><td>Headroom for 4+ parallel agents or heavy Opus architecture passes.</td></tr>",
+            "<tr><td>Anthropic API</td><td>~$" + apiCost + " / mo</td><td><span class=\"tier-badge tier-fit\">Uncapped (tier RPM)</span></td><td>None</td><td>Pay per token with prompt caching; predictable only on low-frequency weeks.</td></tr>"
+          ].join("");
+        }
+
+        [agentsEl, promptsEl, windowsEl, modelEl, repoEl, otherEl].forEach(function (el) {
+          el.addEventListener("input", update);
+          el.addEventListener("change", update);
+        });
+        update();
+      })();
+    </script>
+  </body>
+</html>

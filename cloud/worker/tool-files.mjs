@@ -218,6 +218,75 @@ function opencodeGlobFound(text) {
 }
 
 // ---------------------------------------------------------------------------
+// Antigravity
+// ---------------------------------------------------------------------------
+
+function agyValue(raw) {
+  if (typeof raw === "number") return raw;
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function agyInt(raw) {
+  const v = agyValue(raw);
+  const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : 0;
+  return lineNumber(n);
+}
+
+/** The files an Antigravity tool call names when it is made. */
+export function antigravityCallFiles(name, args) {
+  if (!args || typeof args !== "object") return [];
+  const filePath = named(agyValue(args.Path) ?? agyValue(args.TargetFile));
+  if (!filePath) return [];
+  if (name === "read_file" || name === "view_file") {
+    return [fileAt(filePath, agyInt(args.StartLine), agyInt(args.EndLine))];
+  }
+  if (name === "edit_file" || name === "replace_file_content" || name === "multi_replace_file_content") {
+    return [fileAt(filePath)];
+  }
+  return [];
+}
+
+/** An Antigravity tool call's files once its result is in. */
+export function antigravityResultFiles(name, args, { isError, text, limit }) {
+  if (isError) return {};
+  const filePath = named(agyValue(args?.Path) ?? agyValue(args?.TargetFile));
+  const files = (name === "write_file" || name === "write_to_file") && filePath
+    ? [fileAt(filePath)]
+    : antigravityCallFiles(name, args);
+  const found = name === "grep_search" ? agyGrepFound(text)
+    : name === "find_by_name" ? agyFindFound(text)
+    : [];
+  return { files, found: shownRows(found, text, limit) };
+}
+
+function agyGrepFound(text) {
+  const found = [];
+  String(text ?? "").split("\n").forEach((row, at) => {
+    const colon = /^(\/[^:\s]+):(\d+):/.exec(row);
+    if (colon) {
+      found.push({ row: at, text: `${colon[1]}:${colon[2]}`, path: colon[1], line: Number(colon[2]) });
+    }
+  });
+  return found;
+}
+
+function agyFindFound(text) {
+  const found = [];
+  String(text ?? "").split("\n").forEach((row, at) => {
+    const trimmed = row.trim();
+    if (trimmed.startsWith("/") && !trimmed.includes(" -> ")) {
+      found.push({ row: at, text: trimmed, path: trimmed, line: 0 });
+    }
+  });
+  return found;
+}
+
+// ---------------------------------------------------------------------------
 // Shared
 // ---------------------------------------------------------------------------
 

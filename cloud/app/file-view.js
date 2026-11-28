@@ -441,7 +441,7 @@ export function FileView({ onBack = null, onLink, onChange = () => {} }) {
   async function download() {
     const f = file;
     if (!f) return;
-    statusEl.textContent = "Preparing download";
+    flash("Preparing download", 30000);
     try {
       const link = await f.source.download(f.path);
       if (file !== f) return;

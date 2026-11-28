@@ -990,6 +990,10 @@ const server = http.createServer({ noDelay: true }, async (req, res) => {
     if (await productAnalytics.handleAnonEventApi(req, res, url, { sendJson, readJsonBody })) {
       return;
     }
+    // A file download link is its own authorization (project-files/downloads.ts).
+    if (projectFileRoutes.serveDownload(req, res, url)) {
+      return;
+    }
     if (url.pathname.startsWith("/api/app/")) {
       await handleAppApi(req, res, url);
       return;

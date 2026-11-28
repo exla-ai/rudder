@@ -33,6 +33,7 @@ export function projectFileSource(scope, { renew, denied }) {
     list: (path) => query({ operation: "list", path }),
     read: (path, knownRevision) => query({ operation: "read", path, ...(knownRevision ? { knownRevision } : {}) }),
     save: (path, baseRevision, text) => call(() => api("/api/app/project-files", { method: "POST", body: { version: 1, operation: "write", scope, path, baseRevision, text } })),
+    download: (path) => call(() => api("/api/app/file-download", { method: "POST", body: { from: "project-files", query: String(new URLSearchParams({ version: "1", operation: "download", path, ...fields() })) } })),
   };
 }
 

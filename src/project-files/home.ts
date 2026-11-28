@@ -1,7 +1,7 @@
 import { engineFileGrants, sameFileScope } from "./engine.js";
 import { readFileRef, type FileRefPolicy } from "./file-refs.js";
 import { FILE_LIMITS, ProjectFileError, ProjectFileService } from "./service.js";
-import type { FileDocument, FileScope, ProjectFileRequest, ProjectFileResult } from "./types.js";
+import type { FileDocument, FileDownload, FileScope, ProjectFileRequest, ProjectFileResult } from "./types.js";
 
 /** Used only by the authenticated home RPC receiver, after selecting its own
  * registered project. No browser path or control-plane cwd chooses the root.
@@ -18,11 +18,12 @@ export class HomeProjectFiles {
   }
   /** A file a chat message in this project names (file-refs.ts). The home's
    * own account only: the Cloud route checks that before it asks. */
-  async fileRef(repo: string, request: unknown, policy: FileRefPolicy, signal = AbortSignal.timeout(FILE_LIMITS.timeoutMs)): Promise<FileDocument> {
+  async fileRef(repo: string, request: unknown, policy: FileRefPolicy, signal = AbortSignal.timeout(FILE_LIMITS.timeoutMs)): Promise<FileDocument | FileDownload> {
     return this.#bounded(async () => readFileRef(request, {
       grants: (bounded) => this.grants(repo, bounded),
       read: async (scope, path, knownRevision, bounded) => await this.#service(repo).dispatch(
         { version: 1, operation: "read", scope, path, ...(knownRevision ? { knownRevision } : {}) }, bounded) as FileDocument,
+      download: async (scope, path, bounded) => await this.#service(repo).dispatch({ version: 1, operation: "download", scope, path }, bounded) as FileDownload,
       policy,
     }, signal));
   }

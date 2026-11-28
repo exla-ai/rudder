@@ -14,6 +14,16 @@ export const PLATFORM = NATIVE?.platform || null;
 export function postNative(msg) {
   try { window.webkit?.messageHandlers?.rudder?.postMessage(msg); } catch { /* not in the shell */ }
 }
+/** Save the file a download link (`/api/app/file-download/...`) serves. The
+ * iPhone and Mac apps' web views save nothing, so there the system browser
+ * fetches the link; it needs no session. */
+export function saveLink(url, name) {
+  const href = new URL(url, location.href).href;
+  if (NATIVE) { postNative({ type: "openExternal", url: href }); return; }
+  const a = document.createElement("a");
+  a.href = href; a.download = name;
+  document.body.append(a); a.click(); a.remove();
+}
 export function openExternal(url) {
   if (!url) return;
   if (NATIVE) postNative({ type: "openExternal", url });

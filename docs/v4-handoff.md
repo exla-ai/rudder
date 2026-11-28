@@ -725,6 +725,11 @@ marks the project in the sidebar.
 
 Chat links open supported images and PDFs in the read-only file viewer. Bare
 image filenames in inline code also link to the viewer.
+Any file in the viewer downloads (5.1.10), binary files included, up to 16 MB:
+the app POSTs /api/app/file-download, Cloud reads the file through the home
+and serves it for a minute at an unguessable /api/app/file-download/<token>
+link (cloud/src/project-files/downloads.ts). The iPhone and Mac apps open that
+link in the system browser, since their web views save nothing.
 The chat composer highlights `/goal` as you type it. Cloud home Codex chats
 show the new objective with Replace current goal and Cancel while the terminal
 confirmation is open.

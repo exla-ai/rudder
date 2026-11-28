@@ -132,7 +132,11 @@ test("a file reference resolves in the agent's workspace, then the checkout, the
   await assert.rejects(m.open("~/.ssh/id_ed25519"), (e) => e.message === PRIVATE_FILE);
   await assert.rejects(m.open("innocent.txt"), (e) => e.message === PRIVATE_FILE, "a symlink to a private file stays private");
   await assert.rejects(m.open(path.join(m.root, "outside")), /Only files under/);
-  await assert.rejects(m.open("blob.txt"), /This file type has no preview/);
+  const blob = await m.open("blob.txt");
+  assert.deepEqual(blob, { path: path.join(m.checkout, "blob.txt"), revision: blob.revision, mime: "application/octet-stream", kind: "binary" }, "no preview, but it opens to download");
+  assert.deepEqual(await m.open("blob.txt", { download: true }), { path: blob.path, revision: blob.revision, base64: "AAECAw==" });
+  assert.equal((await m.open("big.txt", { download: true })).base64.length, Math.ceil((2 * 1024 * 1024 + 1) / 3) * 4, "too large to show still downloads");
+  await assert.rejects(m.open("~/.ssh/id_ed25519", { download: true }), (e) => e.message === PRIVATE_FILE);
   await assert.rejects(m.open("big.txt"), /over 2 MB/);
   await assert.rejects(m.open("src"), /That is a folder/);
   await assert.rejects(readFileRef({ version: 1, runId: "../x", path: "a" }, {}, AbortSignal.timeout(1000)), /Invalid file request/);
@@ -214,6 +218,14 @@ test("Cloud passes through only bounded media preview documents", async () => {
     reply = { ...image, ...invalid };
     await assert.rejects(get({ knownRevision: image.revision }), (e) => e.status === 502);
   }
+  reply = { ...metadata, mime: "application/octet-stream", kind: "binary" };
+  assert.deepEqual(await get(), reply, "a file with no preview opens to download");
+  reply = image;
+  const query = String(new URLSearchParams({ workspaceId: "repo_1", runId: "run_1", path: image.path, download: "1" }));
+  assert.deepEqual(await routes.download(query, "owner", AbortSignal.timeout(1000)), { path: image.path, revision: image.revision, base64: PNG });
+  await assert.rejects(get({ download: "1" }), (e) => e.status === 400, "a plain GET never carries download bytes");
+  reply = { ...image, base64: "A-==" };
+  await assert.rejects(routes.download(query, "owner", AbortSignal.timeout(1000)), (e) => e.status === 502);
 });
 
 test("only the machine's own account opens files, and an older machine offers Update now", async () => {

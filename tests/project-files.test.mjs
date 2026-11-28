@@ -17,6 +17,7 @@ const { taskFileReference, projectFileLink } = await load("../src/project-files/
 const { openProjectFile } = await load("../src/project-files/open.ts");
 const { handleProjectFiles, parseProjectFileQuery } = await load("../src/project-files/http.ts");
 const { CloudProjectFiles } = await load("../cloud/src/project-files/relay.ts");
+const { FileDownloads } = await load("../cloud/src/project-files/downloads.ts");
 const scope = { projectId: "project-a", workspaceId: "workspace-a", attemptId: "attempt-a", ownerEpoch: 9 };
 const req = (operation, relative, identity = scope) => ({ version: 1, operation, path: relative, scope: identity });
 function query(operation = "read", relative = "README.md", identity = scope) {
@@ -246,6 +247,39 @@ test("changing the authoritative root alias during authorization invalidates the
   alias = path.join(base, "active-project");
   await symlink(root, alias);
   await assert.rejects(service.dispatch(req("read", "README.md")), { code: "denied" });
+});
+
+test("any project file downloads through the relay as a link that serves its bytes for a minute", async (t) => {
+  const { root, service } = await fixture(t);
+  const relay = new CloudProjectFiles({ authorize: async (_actor, identity) => ({ scope: identity, homeId: "home-a" }),
+    rpc: async (_homeId, _operation, request, signal) => service.dispatch(request, signal) });
+  const params = (relative) => String(new URLSearchParams({ version: "1", operation: "download", ...scope, ownerEpoch: String(scope.ownerEpoch), path: relative }));
+  const file = await relay.download("account-a", params("binary.bin"));
+  assert.deepEqual(file, { path: "binary.bin", revision: file.revision, base64: Buffer.from([0, 255, 2, 3]).toString("base64") });
+  await writeFile(path.join(root, ".env"), "TOKEN=1\n");
+  await assert.rejects(relay.download("account-a", params(".env")), /Private project metadata/);
+  await assert.rejects(relay.query("account-a", new URL(`http://x/api/app/project-files?${params("binary.bin")}`)), { status: 400 }, "a plain GET never carries a file's bytes");
+  await assert.rejects(relay.download("account-a", params("binary.bin").replace("download", "read")), { status: 400 });
+  await truncate(path.join(root, "binary.bin"), FILE_LIMITS.downloadBytes + 1);
+  await assert.rejects(service.dispatch(req("download", "binary.bin")), { code: "large" });
+
+  const downloads = new FileDownloads();
+  const link = downloads.hold({ path: "out/report \u00e9.zip", base64: Buffer.from("PK zip").toString("base64") });
+  assert.deepEqual([link.name, link.bytes], ["report \u00e9.zip", 6]);
+  const server = http.createServer((request, response) => {
+    if (!downloads.serve(request, response, new URL(request.url, "http://x"))) response.writeHead(418).end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const got = await fetch(origin + link.url);
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get("content-type"), "application/octet-stream");
+  assert.equal(got.headers.get("content-disposition"), `attachment; filename="report _.zip"; filename*=UTF-8''report%20%C3%A9.zip`);
+  assert.equal(await got.text(), "PK zip");
+  assert.equal((await fetch(origin + link.url)).status, 200, "Safari may fetch a link twice");
+  assert.equal((await fetch(`${origin}/api/app/file-download/${"A".repeat(43)}`)).status, 404);
+  assert.equal((await fetch(`${origin}/api/app/other`)).status, 418);
 });
 
 test("saves replace a file only while it still holds the revision the editor read", async (t) => {

@@ -2,13 +2,14 @@
 // a conversation and the Files page both use these.
 //
 // A source names one place files live and how to reach them:
-//   { key, list(path), read(path, knownRevision), save(path, baseRevision, text) }
+//   { key, list(path), read(path, knownRevision), save(path, baseRevision, text), download(path) }
 // A source with `readOnly: true` has no save: its files show, never edit.
 // list/read resolve to the service's listing or document; save to
 // { outcome: "saved", revision } or { outcome: "conflict" }. Saves carry the
 // revision the text was read at, so a change made since (by an agent) is never
-// silently replaced.
-import { confirmDialog } from "/app/core.js";
+// silently replaced. download resolves to a link (/api/app/file-download/...)
+// that serves the file's bytes for a minute.
+import { confirmDialog, saveLink } from "/app/core.js";
 import { h, icon, loadMarkdown, renderMarkdown } from "/app/render.js";
 import { prepareHtml, imageData, pdfData, nearbyPath } from "/app/project-file-render.js";
 import { createEditor } from "/app/code-editor.js";
@@ -141,6 +142,7 @@ export function FileView({ onBack = null, onLink, onChange = () => {} }) {
       <span class="fp-path"></span>
       <span class="fp-modes" role="group" aria-label="View"></span>
       <span class="fp-status" role="status"></span>
+      <button type="button" class="icon-btn fp-download" aria-label="Download" title="Download">${icon("download")}</button>
       <button type="button" class="btn primary fp-save" disabled>Save</button>
     </div>
     <div class="fp-banner" hidden role="alert"></div>
@@ -152,6 +154,7 @@ export function FileView({ onBack = null, onLink, onChange = () => {} }) {
   backBtn.hidden = !onBack;
   if (onBack) backBtn.addEventListener("click", onBack);
   saveBtn.addEventListener("click", () => { void save(); });
+  $(".fp-download").addEventListener("click", () => { void download(); });
 
   // { source, path, doc, base (text the revision holds), revision, mode, editor,
   //   pending, editable, readOnlyReason, latest (a newer read while dirty), closed, saving,
@@ -308,7 +311,8 @@ export function FileView({ onBack = null, onLink, onChange = () => {} }) {
     }
     if (doc.kind === "markdown" && typeof doc.text === "string") return markdownView(f, f.editor ? f.editor.text() : doc.text);
     const empty = h(`<div class="fp-empty"></div>`);
-    empty.textContent = doc.kind === "binary" ? "This is a binary file. There is nothing to show." : "Nothing to show.";
+    empty.textContent = doc.kind === "binary" ? "This file has no preview." : "Nothing to show.";
+    if (doc.kind === "binary") empty.append(h(`<br>`), downloadButton());
     return empty;
   }
 
@@ -429,13 +433,33 @@ export function FileView({ onBack = null, onLink, onChange = () => {} }) {
     }
   }
 
+  function downloadButton() {
+    return iconButton("btn", "Download", `${icon("download")}<span>Download</span>`, () => { void download(); });
+  }
+
+  /** Save the open file to this device, whatever its kind. */
+  async function download() {
+    const f = file;
+    if (!f) return;
+    statusEl.textContent = "Preparing download";
+    try {
+      const link = await f.source.download(f.path);
+      if (file !== f) return;
+      saveLink(link.url, link.name);
+      flash("Downloading");
+    } catch (e) {
+      if (file === f) flash(e?.message || "The download failed", 8000);
+    }
+  }
+
   // A short status ("Saved") that paintControls leaves alone until it ends.
   let flashTimer = 0;
-  function flash(text) {
+  function flash(text, ms = 2500) {
     clearTimeout(flashTimer);
     statusEl.textContent = text;
+    statusEl.title = text;
     statusEl.dataset.flash = "1";
-    flashTimer = setTimeout(() => { delete statusEl.dataset.flash; paintControls(); }, 2500);
+    flashTimer = setTimeout(() => { delete statusEl.dataset.flash; statusEl.title = ""; paintControls(); }, ms);
   }
 
   const view = {

@@ -8,6 +8,7 @@ export type CloudFileScope = { projectId: string; workspaceId: string; attemptId
 export type CloudFileRequest =
   | { version: 1; operation: "list"; scope: CloudFileScope; path: string }
   | { version: 1; operation: "read"; scope: CloudFileScope; path: string; knownRevision?: string }
+  | { version: 1; operation: "download"; scope: CloudFileScope; path: string }
   | { version: 1; operation: "write"; scope: CloudFileScope; path: string; baseRevision: string; text: string };
 export type CloudFileGrant = { scope: CloudFileScope; homeId: string };
 export type CloudFileDependencies<Actor> = {
@@ -58,18 +59,19 @@ function validIdentity(scope: CloudFileScope, relative: string): boolean {
     && Number.isSafeInteger(scope.ownerEpoch) && scope.ownerEpoch >= 0 && typeof relative === "string" && relative.length <= 4096 && !/[\x00-\x1f\x7f\\]/.test(relative)
     && !relative.startsWith("/") && !/^[a-z]:/i.test(relative) && (relative === "" || !relative.split("/").some((p) => p === "." || p === ".." || p === ""));
 }
-function requestFrom(url: URL): CloudFileRequest {
+/** A GET's query: list or read. `download`: a download link's (downloads.ts), operation=download only. */
+function requestFrom(url: URL, download: boolean): CloudFileRequest {
   const q = url.searchParams;
   const fields = ["version", "operation", "projectId", "workspaceId", "attemptId", "ownerEpoch", "path"];
   if (url.search.length > 8192 || [...q.keys()].some((k) => !fields.includes(k) && k !== "knownRevision") || fields.some((k) => q.getAll(k).length !== 1)
-    || q.getAll("knownRevision").length > 1 || q.get("version") !== "1" || !["list", "read"].includes(q.get("operation") ?? "")
+    || q.getAll("knownRevision").length > 1 || q.get("version") !== "1" || !(download ? ["download"] : ["list", "read"]).includes(q.get("operation") ?? "")
     || !/^(0|[1-9][0-9]*)$/.test(q.get("ownerEpoch") ?? "")) throw new CloudProjectFileError(400, "Invalid project file request");
   const scope = { projectId: q.get("projectId")!, workspaceId: q.get("workspaceId")!, attemptId: q.get("attemptId")!, ownerEpoch: Number(q.get("ownerEpoch")) };
   const relative = q.get("path")!;
   if (!validIdentity(scope, relative)) throw new CloudProjectFileError(400, "Invalid project file identity or path");
-  if (q.get("operation") === "list") {
+  if (q.get("operation") === "list" || q.get("operation") === "download") {
     if (q.has("knownRevision")) throw new CloudProjectFileError(400, "Invalid project file request");
-    return { version: 1, operation: "list", scope, path: relative };
+    return { version: 1, operation: q.get("operation") as "list" | "download", scope, path: relative };
   }
   const known = q.get("knownRevision");
   if (known !== null && !REVISION.test(known)) throw new CloudProjectFileError(400, "Invalid known file revision");
@@ -97,7 +99,11 @@ export class CloudProjectFiles<Actor> {
   constructor(private readonly dependencies: CloudFileDependencies<Actor>) {}
   /** GET: list a folder or read a file. */
   async query(actor: Actor, url: URL, signal?: AbortSignal): Promise<unknown> {
-    return this.#dispatch(actor, requestFrom(url), signal);
+    return this.#dispatch(actor, requestFrom(url, false), signal);
+  }
+  /** The file's bytes for a download link (downloads.ts). `query` is a GET's, with operation=download. */
+  async download(actor: Actor, query: string, signal?: AbortSignal): Promise<{ path: string; base64: string }> {
+    return await this.#dispatch(actor, requestFrom(new URL(`/api/app/project-files?${query}`, "http://app"), true), signal) as { path: string; base64: string };
   }
   /** POST: save a file the browser read at `baseRevision`. */
   async save(actor: Actor, body: unknown, signal?: AbortSignal): Promise<unknown> {
@@ -124,6 +130,12 @@ export class CloudProjectFiles<Actor> {
         if (value.outcome === "conflict") return { path: request.path, outcome: "conflict" };
         if (value.outcome !== "saved" || typeof value.revision !== "string" || !REVISION.test(value.revision)) throw new CloudProjectFileError(502, "Invalid project file save reply");
         return { path: request.path, outcome: "saved", revision: value.revision };
+      }
+      if (request.operation === "download") {
+        const { base64 } = value;
+        if (typeof value.revision !== "string" || !REVISION.test(value.revision) || typeof base64 !== "string"
+          || base64.length > Math.ceil(16 * 1024 * 1024 / 3) * 4 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) throw new CloudProjectFileError(502, "Invalid project file download");
+        return { path: request.path, revision: value.revision, base64 };
       }
       if (request.operation === "list") {
         if (!Array.isArray(value.entries) || value.entries.length > 500 || typeof value.truncated !== "boolean") throw new CloudProjectFileError(502, "Invalid project folder reply");

@@ -10,7 +10,7 @@
 // project checkout, or anywhere in the machine user's own folders, minus files
 // that can hold keys or tokens (src/project-files/file-refs.ts). Only agents
 // on your own machine open files; a teammate's shared agent does not.
-import { api } from "/app/core.js";
+import { api, saveLink } from "/app/core.js";
 import { h, icon } from "/app/render.js";
 import { FileView, errorRow } from "/app/file-view.js";
 import { fileRef, fileRefOfLink } from "/app/file-refs.js";
@@ -68,6 +68,8 @@ export async function openFileRef(target, ref) {
   } catch (e) {
     if (mine !== state.opening) return;
     const parts = [errorRow(e, "Unable to open this file")];
+    // A file too large to show still downloads.
+    parts.push(downloadOffer(target, ref.path));
     // An older cloud machine: Update now, then the file again.
     if (e?.needsUpdate) {
       state.updater = UpdateNow({ onDone: () => { if (mine === state.opening) void openFileRef(target, ref); } });
@@ -105,11 +107,26 @@ function dropUpdater() {
   state.updater = null;
 }
 
+function downloadOffer(target, path) {
+  const box = h(`<div class="fp-empty"><button type="button" class="btn">${icon("download")}<span>Download</span></button><div class="fp-error fl-download-error" hidden></div></div>`);
+  const errorEl = box.querySelector(".fl-download-error");
+  box.querySelector("button").addEventListener("click", async () => {
+    errorEl.hidden = true;
+    try { const link = await download(target, path); saveLink(link.url, link.name); }
+    catch (e) { errorEl.textContent = e?.message || "The download failed"; errorEl.hidden = false; }
+  });
+  return box;
+}
+
 function showMessage(...nodes) {
   const shown = nodes.filter(Boolean);
   messageEl.replaceChildren(...shown);
   messageEl.hidden = !shown.length;
 }
+
+const download = (target, path) => api("/api/app/file-download", {
+  method: "POST", body: { from: "file-ref", query: String(new URLSearchParams({ workspaceId: target.ws, runId: target.run, path, download: "1" })) },
+});
 
 const read = (target, path, knownRevision) =>
   api(`/api/app/file-ref?${new URLSearchParams({ workspaceId: target.ws, runId: target.run, path, ...(knownRevision ? { knownRevision } : {}) })}`);
@@ -125,5 +142,6 @@ function source(target, first) {
       if (pending && path === pending.path && !knownRevision) { const doc = pending; pending = null; return doc; }
       return read(target, path, knownRevision);
     },
+    download: (path) => download(target, path),
   };
 }

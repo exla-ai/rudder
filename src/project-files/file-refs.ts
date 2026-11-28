@@ -2,8 +2,8 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { classification, FILE_LIMITS, mediaDocument, ProjectFileError, revisionOf, textOf, type FileGrant } from "./service.js";
-import type { FileDocument, FileScope } from "./types.js";
+import { classification, DOWNLOAD_TOO_LARGE, FILE_LIMITS, mediaDocument, ProjectFileError, revisionOf, textOf, type FileGrant } from "./service.js";
+import type { FileDocument, FileDownload, FileScope } from "./types.js";
 
 /** A file a chat message names (cloud/app/file-refs.js): a Markdown link or
  * inline code holding a path, opened read only beside the chat. Only the
@@ -21,7 +21,8 @@ const RUN_ID = /^[A-Za-z0-9._-]{1,256}$/;
 const REVISION = /^[a-f0-9]{64}$/;
 const CONTROL = /[\x00-\x1f\x7f]/;
 
-export type FileRefRequest = { version: 1; runId: string; path: string; knownRevision?: string };
+/** `download`: the file's bytes to save, whatever its kind, instead of a preview. */
+export type FileRefRequest = { version: 1; runId: string; path: string; knownRevision?: string; download?: true };
 /** Where host files may come from, and the home folders whose hidden files are private. */
 export type FileRefPolicy = {
   /** `~` in a path. */
@@ -36,6 +37,7 @@ export type FileRefDependencies = {
   grants(signal: AbortSignal): Promise<FileGrant[]>;
   /** Read through the file service, for a fork only its agent's mount holds. */
   read(scope: FileScope, relative: string, knownRevision: string | undefined, signal: AbortSignal): Promise<FileDocument>;
+  download(scope: FileScope, relative: string, signal: AbortSignal): Promise<FileDownload>;
   policy: FileRefPolicy;
 };
 
@@ -97,14 +99,14 @@ export function outsideReason(file: string, roots: readonly string[]): string | 
 
 // ---------- Reading ----------
 
-const unsupported = () => new ProjectFileError("unsupported", "This file type has no preview");
 const tooLarge = (limit: number) => new ProjectFileError("large", `This file is over ${limit / (1024 * 1024)} MB, too large to show here`);
 
 function validRequest(value: unknown): FileRefRequest {
   const request = value as FileRefRequest | undefined;
   if (request?.version !== 1 || typeof request.runId !== "string" || !RUN_ID.test(request.runId)
     || typeof request.path !== "string" || !request.path || request.path.length > FILE_REF_LIMITS.pathChars || CONTROL.test(request.path)
-    || (request.knownRevision !== undefined && !(typeof request.knownRevision === "string" && REVISION.test(request.knownRevision)))) {
+    || (request.knownRevision !== undefined && !(typeof request.knownRevision === "string" && REVISION.test(request.knownRevision)))
+    || (request.download !== undefined && (request.download !== true || request.knownRevision !== undefined))) {
     throw new ProjectFileError("invalid", "Invalid file request");
   }
   return request;
@@ -113,7 +115,7 @@ function validRequest(value: unknown): FileRefRequest {
 /** Read the file `request.path` names, as the chat's agent meant it. The
  * document's `path` is the absolute path it resolved to: later reads (the
  * viewer's refresh) ask for that. */
-export async function readFileRef(value: unknown, dependencies: FileRefDependencies, signal: AbortSignal): Promise<FileDocument> {
+export async function readFileRef(value: unknown, dependencies: FileRefDependencies, signal: AbortSignal): Promise<FileDocument | FileDownload> {
   const request = validRequest(value);
   const input = request.path;
   const grants = await dependencies.grants(signal);
@@ -126,7 +128,7 @@ export async function readFileRef(value: unknown, dependencies: FileRefDependenc
   if (!candidates.length) throw new ProjectFileError("denied", "This project's files are not available right now");
   for (const [index, file] of candidates.entries()) {
     try {
-      return await readAt(file, places, request.knownRevision, dependencies, policy, signal);
+      return await readAt(file, places, request, dependencies, policy, signal);
     } catch (error) {
       if (!(error instanceof ProjectFileError && error.code === "missing")) throw error;
       if (index === candidates.length - 1) throw new ProjectFileError("missing", `File not found: ${input}`);
@@ -141,24 +143,25 @@ async function canonical(policy: FileRefPolicy): Promise<FileRefPolicy> {
   return { home: policy.home, homes: await both(policy.homes), roots: await both(policy.roots) };
 }
 
-async function readAt(file: string, places: FileGrant[], knownRevision: string | undefined, dependencies: FileRefDependencies,
-  policy: FileRefPolicy, signal: AbortSignal): Promise<FileDocument> {
+async function readAt(file: string, places: FileGrant[], request: FileRefRequest, dependencies: FileRefDependencies,
+  policy: FileRefPolicy, signal: AbortSignal): Promise<FileDocument | FileDownload> {
+  const { knownRevision } = request;
   const own = [...new Set([...places.map((place) => place.root), ...await Promise.all(places.map((place) => realpath(place.root).catch(() => place.root)))])];
   // (A fork's folder that only its agent's mount holds has no other name here.)
   const reason = privateReason(file, policy.homes, own);
   if (reason) throw new ProjectFileError("denied", reason);
   // A fork's files exist only in its agent's mount: the file service reads them there.
   const fork = places.find((place) => place.access.kind === "namespace" && inside(place.root, file) !== null);
-  if (!fork) return readHost(file, knownRevision, policy, own, signal);
+  if (!fork) return readHost(file, request, policy, own, signal);
   const relative = inside(fork.root, file)!;
   if (!relative) throw new ProjectFileError("unsupported", "That is a folder. Only files open in the viewer");
+  if (request.download) return { ...await dependencies.download(fork.scope, relative, signal), path: file };
   const kind = classification(file).kind;
   const limit = kind === "image" || kind === "pdf" ? FILE_LIMITS.mediaBytes : FILE_REF_LIMITS.textBytes;
   let doc: FileDocument;
   try { doc = await dependencies.read(fork.scope, relative, knownRevision, signal); }
   catch (error) { throw error instanceof ProjectFileError && error.code === "large" ? tooLarge(limit) : error; }
-  if (doc.kind === "image" || doc.kind === "pdf") return { ...doc, path: file };
-  if (!["text", "markdown", "html"].includes(doc.kind)) throw unsupported();
+  if (doc.kind === "image" || doc.kind === "pdf" || doc.kind === "binary") return { ...doc, path: file };
   if (typeof doc.text === "string" && Buffer.byteLength(doc.text) > limit) throw tooLarge(limit);
   return shown(file, doc.revision, doc.text, doc.unchanged === true);
 }
@@ -170,7 +173,8 @@ function shown(file: string, revision: string, text: string | undefined, unchang
   return unchanged ? { path: file, revision, mime: format.mime, kind, unchanged: true } : { path: file, revision, mime: format.mime, kind, text };
 }
 
-async function readHost(file: string, knownRevision: string | undefined, policy: FileRefPolicy, own: readonly string[], signal: AbortSignal): Promise<FileDocument> {
+async function readHost(file: string, request: FileRefRequest, policy: FileRefPolicy, own: readonly string[], signal: AbortSignal): Promise<FileDocument | FileDownload> {
+  const { knownRevision } = request;
   const check = (at: string) => {
     const reason = outsideReason(at, policy.roots) ?? privateReason(at, policy.homes, own);
     if (reason) throw new ProjectFileError("denied", reason);
@@ -196,8 +200,8 @@ async function readHost(file: string, knownRevision: string | undefined, policy:
     if (!opened) throw new ProjectFileError("changed", "The file moved while opening it");
     const format = classification(file);
     const media = format.kind === "image" || format.kind === "pdf";
-    const limit = media ? FILE_LIMITS.mediaBytes : FILE_REF_LIMITS.textBytes;
-    if (stat.size > limit) throw tooLarge(limit);
+    const limit = request.download ? FILE_LIMITS.downloadBytes : media ? FILE_LIMITS.mediaBytes : FILE_REF_LIMITS.textBytes;
+    if (stat.size > limit) throw request.download ? new ProjectFileError("large", DOWNLOAD_TOO_LARGE) : tooLarge(limit);
     const bytes = Buffer.alloc(stat.size + 1);
     let offset = 0;
     while (offset < bytes.length) {
@@ -208,11 +212,13 @@ async function readHost(file: string, knownRevision: string | undefined, policy:
     }
     if (offset !== stat.size) throw new ProjectFileError("changed", "The file changed while reading it");
     const content = bytes.subarray(0, offset);
+    if (request.download) return { path: file, revision: revisionOf(content), base64: content.toString("base64") };
     if (media) return mediaDocument(file, format, content, knownRevision);
     const revision = revisionOf(content);
     if (revision === knownRevision) return shown(file, revision, undefined, true);
     const text = textOf(content);
-    if (text === null) throw unsupported();
+    // No preview, but the viewer offers to download it.
+    if (text === null) return { path: file, revision, mime: "application/octet-stream", kind: "binary" };
     return shown(file, revision, text, false);
   } catch (error) { throw error instanceof ProjectFileError ? error : fsError(error); }
   finally { await handle.close(); }

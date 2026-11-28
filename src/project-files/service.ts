@@ -3,7 +3,7 @@ import { lstat, open, opendir, readlink, realpath, rename, unlink } from "node:f
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import type { FileAccess, FileDocument, FileEntry, FileListing, FileScope, FileWriteResult, ProjectFileRequest, ProjectFileResult } from "./types.js";
+import type { FileAccess, FileDocument, FileDownload, FileEntry, FileListing, FileScope, FileWriteResult, ProjectFileRequest, ProjectFileResult } from "./types.js";
 
 export class ProjectFileError extends Error {
   constructor(readonly code: "denied" | "invalid" | "missing" | "changed" | "large" | "busy" | "unsupported", message: string) {
@@ -17,7 +17,8 @@ export type FileGrant = { scope: FileScope; root: string; access: FileAccess; on
  * Called again before publication, so revocation or ownership changes fail closed.
  */
 export type AuthorizeProjectFiles = (scope: FileScope, signal: AbortSignal) => Promise<FileGrant>;
-export const FILE_LIMITS = { entries: 500, textBytes: 4 * 1024 * 1024, mediaBytes: 16 * 1024 * 1024, writeBytes: 1024 * 1024, active: 8, timeoutMs: 10_000 } as const;
+export const FILE_LIMITS = { entries: 500, textBytes: 4 * 1024 * 1024, mediaBytes: 16 * 1024 * 1024, downloadBytes: 16 * 1024 * 1024, writeBytes: 1024 * 1024, active: 8, timeoutMs: 10_000 } as const;
+export const DOWNLOAD_TOO_LARGE = "Files over 16 MB cannot be downloaded here";
 const REVISION = /^[a-f0-9]{64}$/;
 const BINARY_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f]/;
 
@@ -46,7 +47,7 @@ export function validateFilePath(value: unknown): string {
   return value;
 }
 function validateRequest(request: ProjectFileRequest): void {
-  if (request?.version !== 1 || !["list", "read", "write"].includes(request.operation)) throw new ProjectFileError("invalid", "Unsupported project file request");
+  if (request?.version !== 1 || !["list", "read", "download", "write"].includes(request.operation)) throw new ProjectFileError("invalid", "Unsupported project file request");
   if (request.operation === "read" && request.knownRevision !== undefined && !(typeof request.knownRevision === "string" && REVISION.test(request.knownRevision))) {
     throw new ProjectFileError("invalid", "Invalid known file revision");
   }
@@ -201,7 +202,9 @@ export class ProjectFileService {
         }
         const result = request.operation === "list"
           ? await this.list(selected, current, relative, bounded, grant.only)
-          : await this.read(selected, relative, request.knownRevision, bounded);
+          : request.operation === "download"
+            ? await this.download(selected, relative, bounded)
+            : await this.read(selected, relative, request.knownRevision, bounded);
         bounded.throwIfAborted();
         if (!sameVersion(before, await selected.stat())) throw new ProjectFileError("changed", "The file changed while reading it");
         if (!await unmoved()) throw new ProjectFileError("changed", "The project file moved while reading it");
@@ -275,6 +278,11 @@ export class ProjectFileService {
     const text = textOf(content);
     if (text === null) return { path: relative, revision, mime: "application/octet-stream", kind: "binary", ...(revision === knownRevision ? { unchanged: true } : {}) };
     return revision === knownRevision ? { path: relative, revision, ...format, unchanged: true } : { path: relative, revision, ...format, text };
+  }
+
+  private async download(handle: FileHandle, relative: string, signal: AbortSignal): Promise<FileDownload> {
+    const content = await this.bytes(handle, FILE_LIMITS.downloadBytes, DOWNLOAD_TOO_LARGE, signal);
+    return { path: relative, revision: revisionOf(content), base64: content.toString("base64") };
   }
 
   /** Replace an existing UTF-8 file only while it still holds `baseRevision`.

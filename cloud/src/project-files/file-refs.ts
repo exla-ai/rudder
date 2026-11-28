@@ -15,7 +15,8 @@ type Dependencies = {
   workspace(accountId: string, workspaceId: string): { homeId: string };
   rpc(homeId: string, method: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
 };
-type Target = { workspaceId: string; runId: string; path: string; knownRevision?: string };
+/** `download`: the file's bytes to save, whatever its kind (up to MEDIA_BYTES). */
+type Target = { workspaceId: string; runId: string; path: string; knownRevision?: string; download?: true };
 
 const RUN_ID = /^[A-Za-z0-9._-]{1,256}$/;
 const REVISION = /^[a-f0-9]{64}$/;
@@ -27,7 +28,8 @@ const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
 // Match through the actual end of the string, including when it ends in a newline.
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}(?!.)/s;
 
-function targetFrom(url: URL): Target {
+/** A GET's query. `download`: a download link's (downloads.ts), with download=1. */
+function targetFrom(url: URL, download: boolean): Target {
   const q = url.searchParams;
   const keys = [...q.keys()];
   const one = (key: string) => (q.getAll(key).length === 1 ? q.get(key)! : null);
@@ -35,12 +37,18 @@ function targetFrom(url: URL): Target {
   const runId = one("runId");
   const path = one("path");
   const knownRevision = q.has("knownRevision") ? one("knownRevision") : undefined;
-  if (keys.some((key) => !["workspaceId", "runId", "path", "knownRevision"].includes(key))
+  const allowed = download ? ["workspaceId", "runId", "path", "download"] : ["workspaceId", "runId", "path", "knownRevision"];
+  if (keys.some((key) => !allowed.includes(key)) || (download && one("download") !== "1")
     || !workspaceId || workspaceId.length > 256 || !runId || !RUN_ID.test(runId)
     || !path || path.length > 4096 || CONTROL.test(path) || (knownRevision !== undefined && !(knownRevision && REVISION.test(knownRevision)))) {
     throw new CloudProjectFileError(400, "Invalid file request");
   }
-  return { workspaceId, runId, path, ...(knownRevision ? { knownRevision } : {}) };
+  return { workspaceId, runId, path, ...(knownRevision ? { knownRevision } : {}), ...(download ? { download: true as const } : {}) };
+}
+
+function validBase64(value: unknown): value is string {
+  return typeof value === "string" && value.length <= Math.ceil(MEDIA_BYTES / 3) * 4 && value.length % 4 === 0
+    && (value === "" || BASE64.test(value)) && Buffer.byteLength(value, "base64") <= MEDIA_BYTES;
 }
 
 /** Only known fields with bounded values reach the browser. */
@@ -49,10 +57,16 @@ function documentFrom(value: unknown, target: Target) {
   const invalid = () => new CloudProjectFileError(502, "Invalid file reply");
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw invalid();
   if (typeof doc.path !== "string" || !doc.path.startsWith("/") || doc.path.length > 4096 || CONTROL.test(doc.path)
-    || typeof doc.revision !== "string" || !REVISION.test(doc.revision) || typeof doc.mime !== "string") throw invalid();
+    || typeof doc.revision !== "string" || !REVISION.test(doc.revision)) throw invalid();
+  if (target.download) {
+    if (!validBase64(doc.base64)) throw invalid();
+    return { path: doc.path, revision: doc.revision, base64: doc.base64 };
+  }
+  if (typeof doc.mime !== "string") throw invalid();
   const media = doc.kind === "image" || doc.kind === "pdf";
   const supported = doc.kind === "pdf" ? doc.mime === "application/pdf"
     : doc.kind === "image" ? IMAGE_MIMES.has(doc.mime)
+    : doc.kind === "binary" ? doc.mime === "application/octet-stream"
     : (doc.kind === "text" || doc.kind === "markdown") && TEXT_MIMES.has(doc.mime);
   if (!supported) throw invalid();
   const base = { path: doc.path, revision: doc.revision, kind: doc.kind, mime: doc.mime };
@@ -62,9 +76,13 @@ function documentFrom(value: unknown, target: Target) {
   }
   if (media) {
     const { base64 } = doc;
-    if (doc.text !== undefined || typeof base64 !== "string" || base64.length > Math.ceil(MEDIA_BYTES / 3) * 4
-      || base64.length % 4 !== 0 || !BASE64.test(base64) || Buffer.byteLength(base64, "base64") > MEDIA_BYTES) throw invalid();
+    if (doc.text !== undefined || !validBase64(base64) || base64 === "") throw invalid();
     return { ...base, base64 };
+  }
+  // No preview: the viewer offers to download it.
+  if (doc.kind === "binary") {
+    if (doc.text !== undefined || doc.base64 !== undefined) throw invalid();
+    return base;
   }
   if (doc.base64 !== undefined || typeof doc.text !== "string" || Buffer.byteLength(doc.text) > TEXT_BYTES) throw invalid();
   return { ...base, text: doc.text };
@@ -75,7 +93,13 @@ export class FileRefRoutes {
   /** GET: read the file. Already behind account auth. */
   async handle(req: IncomingMessage, url: URL, accountId: string, signal: AbortSignal): Promise<unknown> {
     if (req.method !== "GET") throw new CloudProjectFileError(405, "Use GET to open a file");
-    const target = targetFrom(url);
+    return this.#read(targetFrom(url, false), accountId, signal);
+  }
+  /** The file's bytes for a download link (downloads.ts). `query` is a GET's, with download=1. */
+  async download(query: string, accountId: string, signal: AbortSignal): Promise<{ path: string; base64: string }> {
+    return await this.#read(targetFrom(new URL(`${FILE_REF_PATH}?${query}`, "http://app"), true), accountId, signal) as { path: string; base64: string };
+  }
+  async #read(target: Target, accountId: string, signal: AbortSignal): Promise<unknown> {
     const homeId = this.dependencies.ownHome(accountId);
     if (!homeId) throw new CloudProjectFileError(404, "Your cloud machine is not connected");
     let reply: unknown;

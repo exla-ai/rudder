@@ -3,6 +3,7 @@ import { CloudProjectFiles, CloudProjectFileError, jsonBody, SAVE_BODY_BYTES, SA
 import { AgentSetupRoutes, AGENT_SETUP_PATHS } from "./agent-setup.js";
 import { AgentNotesRoutes, AGENT_NOTES_PATH } from "./agent-notes.js";
 import { FileRefRoutes, FILE_REF_PATH } from "./file-refs.js";
+import { DOWNLOAD_PATH, FileDownloads } from "./downloads.js";
 
 type Dependencies = {
   workspace(accountId: string, workspaceId: string): { homeId: string };
@@ -29,6 +30,7 @@ export class ProjectFileRoutes {
   #setup: AgentSetupRoutes;
   #notes: AgentNotesRoutes;
   #fileRefs: FileRefRoutes;
+  #downloads = new FileDownloads();
   constructor(private readonly dependencies: Dependencies) {
     this.#setup = new AgentSetupRoutes(dependencies);
     this.#notes = new AgentNotesRoutes(dependencies);
@@ -56,11 +58,29 @@ export class ProjectFileRoutes {
     }
     return binding;
   }
+  /** A download link (downloads.ts), answered before any account check. */
+  serveDownload(req: IncomingMessage, res: ServerResponse, url: URL): boolean {
+    return this.#downloads.serve(req, res, url);
+  }
+  /** POST {from, query}: a download link for the file a Files GET (`project-files`,
+   * operation=download) or a chat file link (`file-ref`, download=1) names. */
+  async #download(req: IncomingMessage, url: URL, accountId: string, signal: AbortSignal): Promise<unknown> {
+    if (req.method !== "POST" || url.search) throw new CloudProjectFileError(405, "Send the download as a JSON POST");
+    const body = await jsonBody(req, 16 * 1024, "Invalid download request", signal) as { from?: unknown; query?: unknown } | null;
+    if (!body || typeof body !== "object" || Object.keys(body).some((k) => k !== "from" && k !== "query")
+      || typeof body.query !== "string" || body.query.length > 8192) throw new CloudProjectFileError(400, "Invalid download request");
+    const file = body.from === "project-files" ? await this.#relay.download(accountId, body.query, signal)
+      : body.from === "file-ref" ? await this.#fileRefs.download(body.query, accountId, signal)
+      : null;
+    if (!file) throw new CloudProjectFileError(400, "Invalid download request");
+    return this.#downloads.hold(file);
+  }
   async handle(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<boolean> {
     const setup = AGENT_SETUP_PATHS.includes(url.pathname);
     const notes = url.pathname === AGENT_NOTES_PATH;
     const fileRef = url.pathname === FILE_REF_PATH;
-    if (!setup && !notes && !fileRef && !["/api/app/project-files", "/api/app/project-file-scopes"].includes(url.pathname)) return false;
+    const download = url.pathname === DOWNLOAD_PATH;
+    if (!setup && !notes && !fileRef && !download && !["/api/app/project-files", "/api/app/project-file-scopes"].includes(url.pathname)) return false;
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -69,7 +89,7 @@ export class ProjectFileRoutes {
     req.once("aborted", cancel); res.once("close", cancel);
     try {
       const save = req.method === "POST" && url.pathname === "/api/app/project-files";
-      if (!setup && !notes && !fileRef && req.method !== "GET" && !save) throw new CloudProjectFileError(405, "Use GET to read project files and POST to save one");
+      if (!setup && !notes && !fileRef && !download && req.method !== "GET" && !save) throw new CloudProjectFileError(405, "Use GET to read project files and POST to save one");
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
       let result: unknown;
       if (setup) {
@@ -78,6 +98,8 @@ export class ProjectFileRoutes {
         result = await this.#notes.handle(req, url, accountId, signal);
       } else if (fileRef) {
         result = await this.#fileRefs.handle(req, url, accountId, signal);
+      } else if (download) {
+        result = await this.#download(req, url, accountId, signal);
       } else if (save) {
         if (url.search) throw new CloudProjectFileError(400, "Send the save as JSON");
         result = await this.#relay.save(accountId, await jsonBody(req, SAVE_BODY_BYTES, SAVE_TOO_LARGE, signal), signal);

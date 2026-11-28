@@ -224,7 +224,7 @@ export async function runFabricTransferCommand(args: string[], options: FabricTr
   if (action === "upload" && flags.has("--pin")) throw new Error("--pin selects local retention for download");
   if (action === "download" && (flags.has("--root") || flags.has("--root-file"))) throw new Error("Download resolves the immutable published root id");
   const env = options.env ?? process.env;
-  const base = new URL(flags.get("--url") ?? env.RUDDER_CLOUD_URL?.trim() ?? "https://rudder-cloud-control.fly.dev");
+  const base = new URL(flags.get("--url") ?? env.RUDDER_CLOUD_URL?.trim() ?? "https://app.rudder.exla.ai");
   if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash || (base.protocol === "http:" && !["127.0.0.1", "localhost", "[::1]"].includes(base.hostname) && env.RUDDER_CLOUD_ALLOW_HTTP !== "1")) throw new Error("Fabric transfers require a trusted HTTPS endpoint or loopback HTTP");
   const cloudUrl = base.toString().replace(/\/$/, "");
   const auth = options.authHeaders ?? (async (): Promise<Record<string, string>> => {

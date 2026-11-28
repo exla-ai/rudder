@@ -172,7 +172,7 @@ stays exactly where you left it the whole time.</p>
 TestFlight on your phone, tap <strong>View in TestFlight</strong>, install TestFlight
 if it asks, then install <strong>Rudder</strong>. No iPhone? Everything below also
 works in your phone's browser at
-<a href="https://rudder-cloud-control.fly.dev/app">rudder-cloud-control.fly.dev/app</a>.</p>
+<a href="https://app.rudder.exla.ai/app">app.rudder.exla.ai/app</a>.</p>
 
 <h2 id="sign-in">2. Sign in</h2>
 <p>Sign in with Google or GitHub. That is your Rudder account, the same one on

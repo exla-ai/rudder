@@ -158,9 +158,23 @@ const baseURL = requiredEnv("BETTER_AUTH_URL", `http://localhost:${port}`);
 const authBaseURL = `${baseURL.replace(/\/$/, "")}/api/auth`;
 const authHost = new URL(baseURL).host.toLowerCase();
 // Behind Fly the Host header is the name the client asked for.
+function requestHost(req: IncomingMessage): string {
+  return String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+}
 function onAuthHost(req: IncomingMessage): boolean {
-  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+  const host = requestHost(req);
   return !host || host === authHost || host.startsWith("localhost") || host.startsWith("127.0.0.1");
+}
+// A browser's Origin names the host whose page opened the socket.
+function sameOriginUpgrade(req: IncomingMessage): boolean {
+  const host = requestHost(req);
+  let origin: URL;
+  try {
+    origin = new URL(String(req.headers.origin ?? ""));
+  } catch {
+    return false;
+  }
+  return host !== "" && origin.host.toLowerCase() === host;
 }
 const dataDir = process.env.RUDDER_CLOUD_DATA_DIR || path.join(os.homedir(), ".rudder-cloud");
 const dbPath = process.env.RUDDER_CLOUD_DB || path.join(dataDir, "rudder-cloud.sqlite");
@@ -1051,7 +1065,9 @@ server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (url.pathname === "/api/app/terminal-screen") {
       void (async () => {
         try {
-          if (req.headers.origin !== new URL(baseURL).origin) { destroyUpgrade(socket,403);return; }
+          // Same origin only, on either of this server's names: the iOS and Mac
+          // shells load the app from the fly.dev address.
+          if (!sameOriginUpgrade(req)) { destroyUpgrade(socket,403);return; }
           const allowed = ["workspace","run","capability","client"];
           if ([...url.searchParams.keys()].some(key=>!allowed.includes(key)) || allowed.some(key=>url.searchParams.getAll(key).length!==1)
             || url.searchParams.get("capability")!=="canonical-screen-text-v1") { destroyUpgrade(socket,400);return; }

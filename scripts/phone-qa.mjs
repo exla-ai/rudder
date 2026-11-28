@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const [outDir, base = "https://rudder-cloud-control.fly.dev"] = process.argv.slice(2);
+const [outDir, base = "https://app.rudder.exla.ai"] = process.argv.slice(2);
 const tokenFile = process.env.RUDDER_QA_TOKEN_FILE;
 if (!outDir || !tokenFile) {
   console.error("usage: RUDDER_QA_TOKEN_FILE=<file> node scripts/phone-qa.mjs <out-dir> [base-url]");

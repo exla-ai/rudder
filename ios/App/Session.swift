@@ -21,7 +21,7 @@ import WebKit
 @MainActor
 @Observable
 final class Session {
-    static let defaultServer = URL(string: "https://rudder-cloud-control.fly.dev")!
+    static let defaultServer = URL(string: "https://app.rudder.exla.ai")!
 
     private(set) var token: String?
     var signingIn = false

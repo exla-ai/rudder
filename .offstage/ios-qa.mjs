@@ -12,7 +12,7 @@
 //   OFFSTAGE_API_KEY  the team key
 //   RUDDER_QA_TOKEN, RUDDER_DEMO_TOKEN  rdr_ tokens; only the ten-minute pair
 //                     codes made from them reach the Mac
-//   RUDDER_QA_SERVER  the control plane (default https://rudder-cloud-control.fly.dev)
+//   RUDDER_QA_SERVER  the control plane (default https://app.rudder.exla.ai)
 //
 // Exits with the failing stage's exit code. The sandbox is killed whatever
 // happens.
@@ -34,7 +34,7 @@ if (!["clickthrough", "appstore"].includes(pass)) throw new Error("QA_PASS must 
 const tokenName = pass === "appstore" ? "RUDDER_DEMO_TOKEN" : "RUDDER_QA_TOKEN"
 const token = process.env[tokenName]?.trim()
 if (!token) throw new Error(`${tokenName} is required for the ${pass} pass`)
-const server = process.env.RUDDER_QA_SERVER ?? "https://rudder-cloud-control.fly.dev"
+const server = process.env.RUDDER_QA_SERVER ?? "https://app.rudder.exla.ai"
 
 const source = execFileSync("git", ["archive", "--format=tar.gz", "HEAD", "ios", ":(exclude)ios/appstore"], { maxBuffer: 64 * 2 ** 20 })
 if (source.length > 9 * 2 ** 20) throw new Error(`ios/ packs to ${source.length} bytes; one write takes at most 10 MiB`)

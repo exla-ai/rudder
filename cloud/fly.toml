@@ -9,7 +9,7 @@ kill_timeout = "10s"
 [env]
   NODE_ENV = "production"
   PORT = "3000"
-  BETTER_AUTH_URL = "https://rudder-cloud-control.fly.dev"
+  BETTER_AUTH_URL = "https://app.rudder.exla.ai"
   AWS_REGION = "us-east-1"
   RUDDER_S3_BUCKET = "rudder-cloud-snapshots-597088032164-us-east-1"
   RUDDER_FABRIC_S3_BUCKET = "rudder-fabric-v1-597088032164-us-east-1"

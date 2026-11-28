@@ -111,7 +111,7 @@ workspace snapshots (the legacy behavior, also forceable with
 Current hosted control plane:
 
 ```text
-https://rudder-cloud-control.fly.dev
+https://app.rudder.exla.ai (also served at https://rudder-cloud-control.fly.dev)
 ```
 
 Current Exla defaults:
@@ -150,8 +150,8 @@ GitHub browser OAuth can be configured from the hosted setup page without
 copying secrets by hand:
 
 ```text
-https://rudder-cloud-control.fly.dev/setup/github
-https://rudder-cloud-control.fly.dev/setup/github?org=exla
+https://app.rudder.exla.ai/setup/github
+https://app.rudder.exla.ai/setup/github?org=exla
 ```
 
 That page uses GitHub's App Manifest flow to create a GitHub App, receives the
@@ -175,7 +175,8 @@ Google browser OAuth can be installed the same way after creating an OAuth web
 client with this redirect URI:
 
 ```text
-https://rudder-cloud-control.fly.dev/api/auth/callback/google
+https://app.rudder.exla.ai/api/auth/callback/google
+https://app.rudder.exla.ai/api/auth/callback/github   (GitHub App callback URL)
 ```
 
 ```bash

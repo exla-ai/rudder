@@ -16,22 +16,22 @@
     {
       "source": "/login",
       "has": [{ "type": "query", "key": "device_code" }],
-      "destination": "https://rudder-cloud-control.fly.dev/cli/login",
+      "destination": "https://app.rudder.exla.ai/cli/login",
       "permanent": false
     },
     {
       "source": "/login",
-      "destination": "https://rudder-cloud-control.fly.dev/app",
+      "destination": "https://app.rudder.exla.ai/app",
       "permanent": false
     },
     {
       "source": "/app",
-      "destination": "https://rudder-cloud-control.fly.dev/app",
+      "destination": "https://app.rudder.exla.ai/app",
       "permanent": false
     },
     {
       "source": "/app/:path*",
-      "destination": "https://rudder-cloud-control.fly.dev/app/:path*",
+      "destination": "https://app.rudder.exla.ai/app/:path*",
       "permanent": false
     },
     {
@@ -53,7 +53,7 @@
     },
     {
       "source": "/health",
-      "destination": "https://rudder-cloud-control.fly.dev/health"
+      "destination": "https://app.rudder.exla.ai/health"
     }
   ]
 }

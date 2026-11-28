@@ -805,7 +805,7 @@ existing nav-mode, worker-scroll, and rendering tests.
 Optional hosted worker mode: run the same agents on a remote machine while the local
 dashboard stays the control surface. The CLI client is `src/cloud.ts`; the control
 plane is a standalone deployable in `cloud/` (currently hosted at
-`https://rudder-cloud-control.fly.dev`, override with `RUDDER_CLOUD_URL`). It is
+`https://app.rudder.exla.ai`, override with `RUDDER_CLOUD_URL`). It is
 optional and decoupled: the npm package stays light, and nothing here runs unless you
 `rudder login` and hand off a task.
 

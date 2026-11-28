@@ -143,7 +143,7 @@ Fly's builder, pushes `registry.fly.io/rudder-workers-exla:$v` and copies it to
 Verify:
 
 - `https://rudder.exla.ai/app` loads. It redirects to
-  `rudder-cloud-control.fly.dev/app`; check a changed app file there
+  `app.rudder.exla.ai/app` (the same app as `rudder-cloud-control.fly.dev`); check a changed app file there
   (rudder.exla.ai/app/<file> is the Vercel site, always 404).
 - `flyctl releases -a rudder-cloud-control | head -3` shows the new release
   with the expected image and a current UTC time.

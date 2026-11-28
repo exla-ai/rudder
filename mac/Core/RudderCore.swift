@@ -6,7 +6,7 @@ import Foundation
 
 /// URLs on the control plane, and which of them belong inside the app window.
 enum RudderLinks {
-    static let defaultServer = URL(string: "https://rudder-cloud-control.fly.dev")!
+    static let defaultServer = URL(string: "https://app.rudder.exla.ai")!
 
     /// The control plane: an http(s) override (RUDDER_CLOUD_URL or the
     /// RudderServerURL default), reduced to its origin, else the default.

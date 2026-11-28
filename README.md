@@ -659,7 +659,7 @@ diff. The explicit fleet-migration snapshot includes all inherited environment v
 agent auth/config, shell and cloud CLI configuration, and project `.env*` files (including
 nested package dotenv files) in each restored worker workspace.
 
-The CLI points at the hosted control plane `https://rudder-cloud-control.fly.dev`.
+The CLI points at the hosted control plane `https://app.rudder.exla.ai`.
 Set `RUDDER_CLOUD_URL` to use your own deployment. Rudder Cloud login is separate
 from Claude Code and Codex login; provider auth stays in the official CLIs.
 

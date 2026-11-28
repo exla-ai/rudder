@@ -131,7 +131,7 @@ type CloudClient = {
 
 const DEFAULT_LOGIN_INTERVAL_MS = 2000;
 const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
-const DEFAULT_CLOUD_URL = "https://rudder-cloud-control.fly.dev";
+const DEFAULT_CLOUD_URL = "https://app.rudder.exla.ai";
 const GITHUB_CLI_CLIENT_ID = "178c6fc778ccc68e1d6a";
 const MAX_HOME_SECRET_SCAN_BYTES = 1024 * 1024;
 const DEFAULT_HOME_PATHS = [

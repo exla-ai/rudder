@@ -730,6 +730,11 @@ the app POSTs /api/app/file-download, Cloud reads the file through the home
 and serves it for a minute at an unguessable /api/app/file-download/<token>
 link (cloud/src/project-files/downloads.ts). The iPhone and Mac apps open that
 link in the system browser, since their web views save nothing.
+A failed turn carries its reason (5.1.11): native writes the hook's message
+as `attentionDetail` in run.json, and the app labels a quota refusal "Quota
+used up" (the message on hover) instead of "Turn failed". Antigravity's quota
+still never reaches `account-availability.json` or the picker: usage.ts marks
+a pool spent only at 0% left, and agy refuses at about 1%.
 The chat composer highlights `/goal` as you type it. Cloud home Codex chats
 show the new objective with Replace current goal and Cancel while the terminal
 confirmation is open.

@@ -32087,6 +32087,7 @@ fn a_spinner_clearing_an_error_wait_reaches_run_json() {
     run.wait_signal = Some(WaitSignal::Error(Some("api error".to_string())));
     save_native_run_record(&repo, &run).expect("seed record");
     assert_eq!(read_run_json(&repo, run_id)["attention"], "error");
+    assert_eq!(read_run_json(&repo, run_id)["attentionDetail"], "api error", "the app shows why the turn failed");
     run.terminal = Some(pane);
     app.agents.push(run);
     app.selected_agent = 0;
@@ -32104,6 +32105,7 @@ fn a_spinner_clearing_an_error_wait_reaches_run_json() {
         serde_json::Value::Null,
         "the cleared wait must be persisted, or the phone keeps saying it needs you"
     );
+    assert_eq!(read_run_json(&repo, run_id)["attentionDetail"], serde_json::Value::Null);
     if let Some(terminal) = app.agents[0].terminal.as_mut() {
         terminal.request_termination();
     }

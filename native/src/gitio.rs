@@ -1525,6 +1525,9 @@ pub(crate) fn save_native_run_record(repo_root: &Path, run: &AgentRun) -> Result
     // The agent that started this one as its helper (helpers.rs). Set
     // outside the literal above, which is at json!'s recursion limit.
     record["parentRunId"] = serde_json::json!(run.parent_run);
+    // Why a turn failed, as the agent's own hook said it ("Individual quota
+    // reached ... Resets in 1h50m"): the app says so instead of a bare "Turn failed".
+    record["attentionDetail"] = serde_json::json!(run_attention_detail(run));
     if let Some(gam) = run.gam.as_ref() {
         record["gam"] = gam_state_to_json(gam);
     }
@@ -4337,6 +4340,15 @@ pub(crate) fn attention_changed(before: Option<&'static str>, run: &AgentRun) ->
 
 /// "permission" / "input" / "interrupted" / "error" while a running row waits on
 /// the user, null otherwise.
+/// The failed turn's own message while `run_attention` says "error", at most
+/// 300 characters.
+pub(crate) fn run_attention_detail(run: &AgentRun) -> Option<String> {
+    match (&run.wait_signal, run_attention(run)) {
+        (Some(WaitSignal::Error(Some(detail))), Some("error")) => Some(detail.trim().chars().take(300).collect()),
+        _ => None,
+    }
+}
+
 pub(crate) fn run_attention(run: &AgentRun) -> Option<&'static str> {
     if run.status != AgentStatus::Running {
         return None;

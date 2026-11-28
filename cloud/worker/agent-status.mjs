@@ -126,6 +126,8 @@ export function statusFields(record, options = {}) {
     status,
     phase: record?.lifecyclePhase ?? null,
     attention: record?.attention ?? null,
+    // A failed turn's own message (native run_attention_detail), such as a used-up quota.
+    attentionDetail: record?.attention === "error" && typeof record.attentionDetail === "string" ? record.attentionDetail.slice(0, 300) : null,
     background: status === "working" ? backgroundWork(record) : null,
     conflict: hasConflict(record),
     notInTrunk: record?.status === "merged" && notInTrunk(record),

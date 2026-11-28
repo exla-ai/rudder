@@ -72,6 +72,9 @@ nodeTest("statusFields carries the raw facts; a PR without observedState has an 
   assert.equal(prInfo({ publish: { branch: "x" } }), null);
   assert.equal(prInfo({ publish: { observedState: "bogus", number: 1 } }).state, null);
   assert.equal(statusFields({ status: "merged", lifecyclePhase: "merged-not-in-trunk" }).notInTrunk, true);
+  const quota = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h50m45s.";
+  assert.equal(statusFields({ status: "running", attention: "error", attentionDetail: quota }).attentionDetail, quota, "a failed turn says why");
+  assert.equal(statusFields({ status: "running", attention: null, attentionDetail: quota }).attentionDetail, null);
 });
 
 test("needs you: one rule, a reason for every case", () => {

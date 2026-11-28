@@ -120,6 +120,15 @@ const REASON = {
   failed: { label: "Failed", cls: "s-failed" },
 };
 const ASK_REASONS = new Set(["permission", "question", "plan"]);
+// A failed turn says why when the agent's hook did (agent-status.mjs
+// attentionDetail): a used-up quota reads as one, the agent's own message
+// ("Individual quota reached ... Resets in 1h50m") on hover.
+const QUOTA = /quota|usage limit|limit reached|rate.?limit|resource.?exhausted|out of credits|insufficient credits/i;
+const failedTurn = (a) => {
+  const detail = typeof a.attentionDetail === "string" ? a.attentionDetail : "";
+  if (!detail) return REASON.error;
+  return QUOTA.test(detail) ? { label: "Quota used up", cls: "s-failed", title: detail } : { ...REASON.error, title: detail };
+};
 const needsYou = (a) => {
   if (!a || a.pending) return false;
   if (pendingAsks(a).length) return true;
@@ -152,6 +161,7 @@ const agentStatus = (a) => {
     const ago = rel(a.lastSeen);
     return { label: ago && ago !== "now" ? `Paused · last seen ${/^\d/.test(ago) ? `${ago} ago` : ago}` : "Paused", cls: "s-idle" };
   }
+  if (needsYou(a) && a.reason === "error") return failedTurn(a);
   if (needsYou(a) && REASON[a.reason]) return REASON[a.reason];
   const pr = prState(a);
   if (a?.status === "merged" && pr === "merged") return { label: "PR merged", cls: "s-accent" };
@@ -5345,6 +5355,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     sub.querySelector(".dot").classList.toggle("live", !!st.live);
     const phase = a?.phase && a.phase.toLowerCase() !== st.label.toLowerCase() && a.phase.toLowerCase() !== a.status ? a.phase : "";
     setText(sub.querySelector(".st"), phase ? `${st.label} · ${phase}` : st.label);
+    sub.title = st.title || "";
     // The goal first: the speed's fit measures the line with it.
     goalChip.update(t?.goal);
     agentStats.update(t?.stats, a?.workspaceMode);

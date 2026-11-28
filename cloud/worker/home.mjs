@@ -2229,6 +2229,10 @@ async function checkCredentials() {
     void refreshModelLimits().catch((error) => log(`model limits: ${error.code || error.name}`));
     const who = (list) => list.map((check) => (check.ok ? check.account || "yes" : "no")).join(",");
     log(`credentials: github=${github.ok ? github.account : "no"} claude=${who(claude)} codex=${who(codex)} opencode=${who(opencode)} antigravity=${who(antigravity)}`);
+    // A harness signed in while nothing has chosen what new agents start on
+    // decides it, as its sign-in would have (OpenCode's free models are no sign-in).
+    const signedIn = [["claude", claude], ["codex", codex], ["antigravity", antigravity]].find(([, list]) => list.some((check) => check.ok))?.[0];
+    if (signedIn) void adoptFirstBackend(signedIn).catch((error) => log(`default agent: ${error.message}`));
   } catch (error) {
     log(`credential check: ${error.message}`);
   } finally {

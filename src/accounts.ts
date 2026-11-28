@@ -25,7 +25,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { defaultConfig } from "./state.js";
-import type { JsonValue } from "./types.js";
+import type { BackendId, JsonValue } from "./types.js";
 import { readJson, updateJson } from "./util.js";
 
 export type AccountBackend = "claude" | "codex";
@@ -244,6 +244,22 @@ export async function removeAccount(backend: AccountBackend, id: string, env: En
     const { account: _removed, ...rest } = config.backends?.[backend] ?? {};
     return { ...config, backends: { ...config.backends, [backend]: rest } } as JsonValue;
   });
+}
+
+/**
+ * Makes `backend` what new agents start on when nothing has said yet: an
+ * account that began on the phone or the web never ran `rudder onboard`, and
+ * the dashboard does not start without one. True when this set it.
+ */
+export async function adoptFirstBackend(backend: BackendId, env: Env): Promise<boolean> {
+  let adopted = false;
+  await updateJson<ConfigShape>(configPath(env), (config) => {
+    const base = (config ?? defaultConfig()) as ConfigShape;
+    if (base.lastUsedBackend ?? base.defaultBackend) return undefined;
+    adopted = true;
+    return { ...base, defaultBackend: backend } as JsonValue;
+  });
+  return adopted;
 }
 
 /** Makes `id` the account new agents on `backend` start on. */

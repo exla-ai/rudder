@@ -264,12 +264,9 @@ const lastQuotaChecks = new Map();
 // An account that began on the phone or the web never ran `rudder onboard`, so
 // nothing has said what new agents start on and no dashboard starts. Its first
 // agent sign-in says it; the dashboards that could not start come up then.
+// The config is the agents' (~/.rudder): RUDDER_HOME in this process is a flag.
 async function adoptFirstBackend(provider) {
-  const { loadConfig, saveConfig } = await import(fromDist("state.js"));
-  const config = await loadConfig();
-  if (config.lastUsedBackend ?? config.defaultBackend) return;
-  config.defaultBackend = provider;
-  await saveConfig(config);
+  if (!(await accounts.adoptFirstBackend(provider, baseChildEnv))) return;
   log(`new agents start on ${provider}`);
   for (const project of projects.values()) {
     if (project.status === "failed" && !project.term && fs.existsSync(path.join(project.dir, ".git"))) {
@@ -514,7 +511,10 @@ class Project {
     this.status = "running";
     this.error = null;
     const term = this.term;
+    // The dashboard's last words, for the log and the app when it dies.
+    let tail = "";
     term.onData((data) => {
+      tail = (tail + data).slice(-4000);
       if (this.term === term && !this.stopped) this.io.writeOutput(data);
     });
     term.onExit(({ exitCode, signal }) => {
@@ -530,13 +530,14 @@ class Project {
       // dashboard that keeps dying is reported instead of restarted forever.
       const now = Date.now();
       this.restarts = this.restarts.filter((at) => now - at < 60_000).concat(now);
+      const said = stripAnsi(tail).split("\n").map((line) => line.trim()).filter(Boolean).at(-1)?.slice(0, 300);
       if (this.restarts.length > 5) {
         this.status = "failed";
-        this.error = `dashboard keeps exiting (last code ${exitCode ?? signal})`;
+        this.error = `dashboard keeps exiting (last code ${exitCode ?? signal})${said ? `: ${said}` : ""}`;
         log(`${this.name}: ${this.error}`);
         return;
       }
-      log(`${this.name}: dashboard exited (${exitCode ?? signal}); restarting`);
+      log(`${this.name}: dashboard exited (${exitCode ?? signal})${said ? `: ${said}` : ""}; restarting`);
       this.status = "starting";
       setTimeout(() => this.spawnDashboard(), 2000).unref();
     });
@@ -587,7 +588,8 @@ class Project {
       } else if (payload?.type === "repaint") {
         this.repaint();
       } else if (payload?.type === "theme") {
-        try { writeTerminalColors(payload); } catch (error) { log(`theme: ${error.message}`); }
+        // Where the dashboards read it (~/.rudder): RUDDER_HOME here is a flag.
+        try { writeTerminalColors(payload, path.join(HOME, ".rudder", "terminal-colors.json")); } catch (error) { log(`theme: ${error.message}`); }
       }
       // "signal" (Ctrl+C from a detaching laptop) is deliberately ignored: the
       // dashboard here outlives any one terminal attached to it.

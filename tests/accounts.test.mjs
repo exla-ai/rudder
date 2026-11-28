@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import "./board-source.mjs";
 
-const { accountEnv, createAccount, listAccounts, removeAccount, setDefaultAccount } = await import("../src/accounts.ts");
+const { accountEnv, adoptFirstBackend, createAccount, listAccounts, removeAccount, setDefaultAccount } = await import("../src/accounts.ts");
 
 test("an added account keeps its own sign-in and shares the rest with the main dir", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-accounts-"));
@@ -114,4 +114,19 @@ test("a new account starts signed out, whatever the main one is signed in with",
   const [, claude] = (await listAccounts(env)).claude;
   const state = JSON.parse(fs.readFileSync(path.join(claude.dir, ".claude.json"), "utf8"));
   assert.deepEqual(Object.keys(state), ["hasCompletedOnboarding"], "no account key is copied");
+});
+
+// A Cloud home's own process has RUDDER_HOME=1 (a flag): the first sign-in's
+// backend went to ./1/config.json and every new project's dashboard exited
+// with "No agent backend is set".
+test("the first sign-in sets what new agents start on, in the agents' config", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-accounts-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { RUDDER_HOME: path.join(root, "rudder") };
+  const config = () => JSON.parse(fs.readFileSync(path.join(env.RUDDER_HOME, "config.json"), "utf8"));
+  assert.equal(await adoptFirstBackend("claude", env), true);
+  assert.equal(config().defaultBackend, "claude");
+  assert.equal(config().version, 1, "a machine nothing has configured starts from the defaults");
+  assert.equal(await adoptFirstBackend("codex", env), false, "a later sign-in leaves it");
+  assert.equal(config().defaultBackend, "claude");
 });

@@ -48,7 +48,7 @@ const ENDED_TTL_MS = 10 * 60 * 1000;
 const URL_WAIT_MS = 45_000;
 const EXIT_WAIT_MS = 60_000;
 
-const ANSI = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]/g;
+const ANSI = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b[@-_]/g;
 
 export const LOGIN_PROVIDERS = ["claude", "codex", "opencode", "antigravity"];
 const PROVIDER_NAMES = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity" };

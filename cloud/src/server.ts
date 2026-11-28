@@ -7988,6 +7988,11 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
       if (home.status !== "deleting" && !isOpen(homeControls.get(home.id))) {
         wakeHomeInBackground(account.accountId);
       }
+    } else if (!passive) {
+      // A new account's first look at the app creates its machine, so it is
+      // up by the time they tap "Sign in to Claude Code" (creating it then
+      // made that first sign-in wait about a minute).
+      wakeHomeInBackground(account.accountId);
     }
     // An ETag of the whole answer: the app polls every few seconds and most
     // polls find it unchanged (a 304).

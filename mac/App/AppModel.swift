@@ -177,8 +177,6 @@ final class AppModel {
         }
     }
 
-    func goBack() { webView?.goBack() }
-    func goForward() { webView?.goForward() }
     func openSettings() { open(path: "/app/settings") }
 
     // MARK: Zoom

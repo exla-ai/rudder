@@ -59,10 +59,6 @@ struct RudderMacApp: App {
             CommandGroup(before: .toolbar) {
                 Button("Reload") { model.reload() }
                     .keyboardShortcut("r", modifiers: .command)
-                Button("Back") { model.goBack() }
-                    .keyboardShortcut("[", modifiers: .command)
-                Button("Forward") { model.goForward() }
-                    .keyboardShortcut("]", modifiers: .command)
                 Divider()
                 // The web view takes these keys first (RudderWebView); the
                 // items also work while the find bar has focus.

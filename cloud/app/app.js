@@ -721,10 +721,14 @@ const projectPath = (ws) => `/app/p/${encodeURIComponent(ws)}`;
 const agentPath = (ws, run) => `${projectPath(ws)}/a/${encodeURIComponent(run)}`;
 const digestPath = (id) => (id ? `/app/digest/${encodeURIComponent(id)}` : "/app/digest");
 
+// The Mac app keeps no page history: it has tabs and a sidebar instead of
+// Back, and one history shared by every tab sent Back to another tab's page.
+// Each screen replaces the last, so a back link goes to its fallback.
+const KEEP_HISTORY = PLATFORM !== "mac";
 let depth = history.state?.depth || 0;
 function navigate(path, { replace = false, revealSidebar = false } = {}) {
   if (path === location.pathname && !replace) return;
-  if (replace) history.replaceState({ depth }, "", path);
+  if (replace || !KEEP_HISTORY) history.replaceState({ depth }, "", path);
   else { depth += 1; history.pushState({ depth }, "", path); }
   mountScreen("forward", { revealSidebar });
 }
@@ -6038,6 +6042,7 @@ function restoreLastRoute() {
   if (!last || Date.now() - last.at > 24 * 3600 * 1000) return;
   const r = parseRoute(last.path || "");
   if (r.name !== "project" && r.name !== "agent") return;
+  if (!KEEP_HISTORY) { history.replaceState({ depth: 0 }, "", r.name === "agent" ? agentPath(r.ws, r.run) : projectPath(r.ws)); return; }
   history.replaceState({ depth: 0 }, "", "/app");
   depth = 1;
   history.pushState({ depth }, "", projectPath(r.ws));

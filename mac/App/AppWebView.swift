@@ -50,7 +50,6 @@ struct AppWebView: NSViewRepresentable {
         let webView = RudderWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
         webView.pageZoom = model.savedZoom
         // The app's own background behind and under the page, never white:

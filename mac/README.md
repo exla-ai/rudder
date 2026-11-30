@@ -15,8 +15,9 @@ twin of `../ios`. It adds what a browser tab cannot do:
 - **Copy an agent to this Mac**: runs your local `rudder cloud pull <runId> --json`
   in your clone of the repo, then offers the dashboard, Terminal, Finder or Xcode.
   It is a copy: the cloud agent keeps running.
-- Mac menus: Cmd+R reload, Cmd+[ / Cmd+] back and forward, Cmd+, opens
-  `/app/settings`. The last page is reopened on launch.
+- Mac menus: Cmd+R reload, Cmd+, opens `/app/settings`. The last page is
+  reopened on launch. No Back or Forward and no back swipe: tabs and the
+  sidebar move between screens, and the page keeps no history in the app.
 - Updates itself with [Sparkle](https://sparkle-project.org) 2: a daily check,
   downloaded in the background and installed when Rudder quits, and
   Rudder > Check for Updates… (see "Updates" below).
@@ -295,7 +296,8 @@ no updater: they download it once from `/download/mac`.
 
 1. Launch; sign in with Google. The app opens on `/app`; quit and relaunch: still
    signed in, same page.
-2. Cmd+R, Cmd+[, Cmd+], Cmd+, (settings). A GitHub link opens in the browser.
+2. Cmd+R, Cmd+, (settings). A two-finger swipe sideways does not slide the
+   page. A GitHub link opens in the browser.
 3. Menu bar: the Helm wheel icon; with an agent waiting, its count, the agent listed;
    clicking it opens that agent. Make a new agent need you: a notification
    appears within 30s; clicking it (with the window closed) opens the window on it.

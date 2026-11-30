@@ -5,7 +5,7 @@ name: iPhone App Store
 # .offstage/ios-appstore.mjs) and App Store Connect's API
 # (ios/scripts/appstore.mjs). The version is Rudder's, from the checked-out
 # commit; the team and bundle id are ios/project.yml's, and IOS_ASC_KEY_* is
-# that team's key (ASC_KEY_* is the Mac's, another team). The rudder-ios-ship
+# that team's key (it also notarizes the Mac app). The rudder-ios-ship
 # skill has the commands.
 #
 #   upload   register the bundle id and its capabilities, archive and upload

@@ -669,7 +669,8 @@ Mac dashboard.
 Mac release CI imports the existing Developer ID Application identity from
 `MAC_DEVELOPER_ID_P12` and `MAC_DEVELOPER_ID_PASSWORD`. It archives with Xcode
 signing disabled, signs Rudder and Sparkle with the same `sign-app.sh` used by
-local packaging, and uses the App Store Connect key for notarization. The
+local packaging, and notarizes with the Exla team's App Store Connect key
+(`IOS_ASC_KEY_*`; the personal team's agreement lapsed, 403). The
 current certificate expires on 2027-02-01. Renew it through the Apple Account
 Holder and replace both signing secrets. The team API key cannot issue it.
 CI published Mac 5.0.18 (5000018) on 2026-11-20 at 01:28 UTC. The public DMG

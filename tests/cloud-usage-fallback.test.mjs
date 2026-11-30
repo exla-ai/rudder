@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { checkModels, codexUsageStop, createUsageFallback, nextStep, usageFailure } from "../cloud/worker/usage-fallback.mjs";
+
+const opus = { backend: "claude", model: "claude-opus-5-5", effort: "high", account: "main" };
+const sol = { backend: "codex", model: "gpt-6.1-sol", effort: "high", account: "main" };
+const neon = { backend: "antigravity", model: "gemini-4-neon-medium", effort: "auto", account: "main" };
+const none = () => "";
+
+test("a failed turn reads as used up only when its reason says so", () => {
+  const base = { backend: "antigravity", model: "gemini-4-neon-medium", attention: "error", lastUserInputAt: 5 };
+  assert.ok(usageFailure({ ...base, attentionDetail: "generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached." }));
+  assert.ok(usageFailure({ ...base, backend: "claude", attentionDetail: "rate_limit" }), "Claude's StopFailure type");
+  assert.equal(usageFailure({ ...base, attentionDetail: "overloaded" }), null);
+  assert.equal(usageFailure({ ...base, attention: "permission", attentionDetail: "quota" }), null);
+  // Codex reports no failed turn: its rollout's last turn says it.
+  const stop = { key: "codex:t1", detail: "You've hit your usage limit." };
+  assert.equal(usageFailure({ backend: "codex", attention: null }, stop), stop);
+  assert.equal(usageFailure({ backend: "claude", attention: null }, stop), null);
+});
+
+test("Codex's last turn ran out only while no turn started after it", () => {
+  const done = (error) => JSON.stringify({ timestamp: "t", type: "event_msg", payload: { type: "task_complete", turn_id: "turn-9", last_agent_message: null, ...(error && { error }) } });
+  const out = done({ message: "You’ve hit your usage limit. Try again at 6:38 AM.", codex_error_info: "usage_limit_exceeded" });
+  assert.deepEqual(codexUsageStop(`x\n${out}\n`), { key: "codex:turn-9", detail: "You’ve hit your usage limit. Try again at 6:38 AM." });
+  assert.equal(codexUsageStop(`${out}\n{"type":"event_msg","payload":{"type":"task_started"}}\n`), null, "the next turn is under way");
+  assert.equal(codexUsageStop(`${out}\n${done(null)}\n`), null, "a later turn ended well");
+  assert.equal(codexUsageStop(done({ message: "stream error", codex_error_info: "other" })), null);
+});
+
+test("each failure moves on once, in order, never back to a model that ran out", () => {
+  const entry = { models: [sol, neon], handled: null, tried: [] };
+  const record = { backend: "claude", model: "claude-opus-5-5" };
+  const failure = { key: "claude/claude-opus-5-5@1", detail: "rate_limit" };
+
+  const first = nextStep(entry, record, failure, true, none);
+  assert.equal(first.kind, "switch");
+  assert.deepEqual(first.to, sol);
+  assert.deepEqual(first.entry.tried, ["claude/claude-opus-5-5", "codex/gpt-6.1-sol"]);
+  assert.equal(nextStep(first.entry, record, failure, true, none).kind, "none", "the same failure is acted on once");
+
+  // Sol runs out as well: on to Neon, and then none is left.
+  const second = nextStep(first.entry, { backend: "codex", model: "gpt-6.1-sol" }, { key: "codex:t2" }, true, none);
+  assert.deepEqual(second.to, neon);
+  const third = nextStep(second.entry, { backend: "antigravity", model: "gemini-4-neon-medium" }, { key: "x@3" }, true, none);
+  assert.equal(third.kind, "exhausted");
+  assert.equal(third.entry.handled, "x@3");
+});
+
+test("a model the machine can't run now is skipped with why", () => {
+  const entry = { models: [sol, neon], handled: null, tried: [] };
+  const step = nextStep(entry, { backend: "claude", model: "claude-opus-5-5" }, { key: "k" }, true, (m) => (m.backend === "codex" ? "Weekly limit reached" : ""));
+  assert.deepEqual(step.to, neon);
+  assert.deepEqual(step.skipped, [{ model: sol, why: "Weekly limit reached" }]);
+});
+
+test("the chat's own model is skipped, and a good turn starts a new chain", () => {
+  const entry = { models: [opus, sol], handled: null, tried: [] };
+  const step = nextStep(entry, { backend: "claude", model: "claude-opus-5-5" }, { key: "k" }, true, none);
+  assert.deepEqual(step.to, sol);
+  assert.equal(nextStep(step.entry, { backend: "codex", model: "gpt-6.1-sol" }, null, false, none).kind, "none", "still working");
+  const reset = nextStep(step.entry, { backend: "codex", model: "gpt-6.1-sol" }, null, true, none);
+  assert.equal(reset.kind, "save");
+  assert.deepEqual(reset.entry.tried, []);
+  assert.equal(reset.entry.handled, "k", "the old failure still shows for a moment and must not fire again");
+});
+
+test("lists are checked: at most three, known harnesses, no repeats", () => {
+  assert.deepEqual(checkModels([sol]), [sol]);
+  assert.throws(() => checkModels([sol, sol]), /already in the list/);
+  assert.throws(() => checkModels([opus, sol, neon, { ...sol, model: "gpt-5.5" }]), /at most 3/);
+  assert.throws(() => checkModels([{ ...sol, backend: "cursor" }]), /unknown harness/);
+  assert.throws(() => checkModels([{ ...sol, effort: "turbo" }]), /effort/);
+});
+
+test("the machine switches a used-up chat and records it for the notice", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "usage-fallback-"));
+  try {
+    const record = { id: "chat-1", backend: "claude", model: "claude-opus-5-5", status: "running", attention: "error", attentionDetail: "rate_limit", lastUserInputAt: 7 };
+    const calls = [];
+    const fallback = createUsageFallback({
+      readRun: (_dir, runId) => (runId === "chat-1" ? record : null),
+      settled: () => true,
+      rollout: () => null,
+      refusal: () => "",
+      name: (_backend, model) => ({ "claude-opus-5-5": "Opus 5.5", "gpt-6.1-sol": "Sol 6.1" })[model],
+      switchModel: async (...args) => calls.push(["model", ...args]),
+      moveHarness: async (_project, runId, to, message) => calls.push(["harness", runId, to, message]),
+      log: () => {},
+    });
+    assert.throws(() => fallback.save(repo, "gone", [sol]), /no agent gone/);
+    assert.deepEqual(fallback.save(repo, "chat-1", [sol]).models, [{ ...sol, name: "Sol 6.1" }]);
+    const project = { dir: repo, name: "repo" };
+    await fallback.check([project]);
+    assert.deepEqual(calls, [["harness", "chat-1", sol, "Usage ran out on Opus 5.5. Continue the last request from where it stopped."]]);
+    const { last } = fallback.summary(repo, "chat-1");
+    assert.equal(last.from, "Opus 5.5");
+    assert.equal(last.to, "Sol 6.1");
+    await fallback.check([project]);
+    assert.equal(calls.length, 1, "once per failure");
+    // Turned off: the list goes, the last switch stays for its notice.
+    assert.deepEqual(fallback.save(repo, "chat-1", []).models, []);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

@@ -13,6 +13,7 @@
 // menu or a prompt in the agent's pane, never taken by the dashboard, or taken but never in the transcript),
 // /app/__mock/harness/<ok|old> (move a chat to another harness, or a home too old to),
 // /app/__mock/notes/<ok|old> (a chat's notes, or a home too old to keep them),
+// /app/__mock/fallback/<fired|none-left> (run_a1's usage ran out: carried on with the next model, or none was left),
 // /app/__mock/search/<ok|old|slow> (Search everything's messages, a home too old to search them, or a slow one;
 // run_a4 is a 900-message chat whose word "kestrel" is on its first, second and third pages, for Cmd+F),
 // /app/__mock/file-ref/<ok|old> (files a chat message names, or a home too old to open them),
@@ -1410,6 +1411,16 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(302, { Location: "/app" });
     return res.end();
   }
+  if (p.startsWith("/app/__mock/fallback/")) {
+    // Like the home's usage-fallback.mjs after run_a1's usage ran out.
+    const a = projects[0].agents.find((x) => x.id === "run_a1");
+    const next = { backend: "codex", model: "gpt-6.1-sol", effort: "high", account: "main", name: "Sol 6.1" };
+    const fired = p.endsWith("/fired");
+    a.fallback = { models: a.fallback?.models?.length ? a.fallback.models : [next], last: { from: "Opus 5.5", to: fired ? "Sol 6.1" : null, at: now(), detail: "rate_limit" } };
+    if (fired) Object.assign(a, { backend: "codex", model: "gpt-6.1-sol", modelName: "Sol 6.1", effort: "high", status: "working", updatedAt: now() });
+    res.writeHead(302, { Location: "/app" });
+    return res.end();
+  }
   if (p.startsWith("/app/__mock/harness/")) {
     harnessMode = p.split("/").pop();
     if (harnessMode === "old") homeVersion = "5.0.9";
@@ -1834,6 +1845,16 @@ const server = http.createServer(async (req, res) => {
       await delay(250);
       Object.assign(t.a, { model: body.model, modelName: MODEL_NAMES[body.model] ?? body.model, effort: body.effort === "auto" ? null : body.effort, account: body.account, updatedAt: now() });
       return json(res, 200, { ok: true, status: "delivered" });
+    }
+    if (p === "/api/app/agent-fallback") {
+      // When usage runs out (usage-fallback.mjs): the list the home keeps for the chat.
+      const t = transcriptFor(body.workspace, body.run);
+      if (!t) return json(res, 404, { error: "Agent not found" });
+      if (!Array.isArray(body.models) || body.models.length > 3) return json(res, 400, { error: "models must be a list of at most 3" });
+      await delay(200);
+      const models = body.models.map((m) => ({ ...m, name: MODEL_NAMES[m.model] ?? m.model }));
+      t.a.fallback = models.length || t.a.fallback?.last ? { models, last: t.a.fallback?.last ?? null } : null;
+      return json(res, 200, { ok: true, fallback: t.a.fallback });
     }
     if (p === "/api/app/agent-harness") {
       // Like a home: the old harness stops and the new one starts on a

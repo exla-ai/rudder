@@ -8541,6 +8541,33 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, moved);
     return;
   }
+  if (req.method === "POST" && url.pathname === "/api/app/agent-fallback") {
+    // When usage runs out: the models one chat carries on with, in order, up
+    // to three; none turns it off. The home keeps them and switches the chat
+    // itself (cloud/worker/usage-fallback.mjs).
+    const body = await readJsonBody(req);
+    const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
+    const raw = (body as JsonRecord).models;
+    if (!Array.isArray(raw) || raw.length > 3) {
+      throw badRequest("models must be a list of at most 3");
+    }
+    const models = raw.map((entry, i) => {
+      const m = (entry && typeof entry === "object" ? entry : {}) as JsonRecord;
+      const backend = typeof m.backend === "string" ? m.backend : "";
+      const model = typeof m.model === "string" ? m.model : "";
+      const effort = typeof m.effort === "string" ? m.effort : "";
+      const agentAccount = typeof m.account === "string" ? m.account : "";
+      if (!/^[a-z][a-z0-9-]{0,31}$/.test(backend)) throw badRequest(`model ${i + 1}: backend is required`);
+      if (!/^[A-Za-z0-9._:/[\]-]{1,120}$/.test(model)) throw badRequest(`model ${i + 1}: model is required`);
+      if (!["auto", "low", "medium", "high", "xhigh", "max"].includes(effort)) throw badRequest(`model ${i + 1}: effort must be auto, low, medium, high, xhigh or max`);
+      if (!AGENT_ACCOUNT_ID.test(agentAccount)) throw badRequest(`model ${i + 1}: account must be main or an account id`);
+      return { backend, model, effort, account: agentAccount };
+    });
+    const saved = await homeRpc(home.id, "agentFallback", { workspaceId: repo.id, runId: stringField(body, "run") ?? "", models });
+    captureProductEvent(account.accountId, "chat_usage_fallback_set", { platform: requestPlatform(req), count: models.length });
+    sendJson(res, 200, saved);
+    return;
+  }
   if (req.method === "POST" && url.pathname === "/api/app/agent-rename") {
     // Name an agent. The dashboard saves it the way its own rename does
     // (native rename_agent_at), so every screen shows the new name.

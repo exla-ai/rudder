@@ -17753,9 +17753,17 @@ Address the objection directly. If you disagree, say why inside \
     /// with the new flags (`claude --resume`, `codex resume`) under the new
     /// account's config dir, so its next turn runs on them. A row with no
     /// process takes them when it next resumes. Mid-turn it is refused:
-    /// relaunching would throw that turn away.
-    fn deliver_model_request(&mut self, task_id: &str, spec: &str) -> SteerDelivery {
-        self.switch_model_request(task_id, spec, None)
+    /// relaunching would throw that turn away. A second line is the reopened
+    /// session's first prompt (a usage fallback's "carry on",
+    /// cloud/worker/usage-fallback.mjs), given at launch so a slow CLI start
+    /// cannot drop it.
+    fn deliver_model_request(&mut self, task_id: &str, request: &str) -> SteerDelivery {
+        match request.split_once('\n') {
+            Some((spec, prompt)) if !prompt.trim().is_empty() => {
+                self.switch_model_request(task_id, spec, Some(prompt.trim()))
+            }
+            _ => self.switch_model_request(task_id, request.trim(), None),
+        }
     }
 
     fn switch_model_request(&mut self, task_id: &str, spec: &str, prompt: Option<&str>) -> SteerDelivery {

@@ -27,6 +27,7 @@ import { writeTerminalColors } from "./theme.mjs";
 import { lastAssistantText, userTask, transcriptFile, recentConversation, transcriptDetail, transcriptEtag, transcriptPoll } from "./transcripts.mjs";
 import { searchChats } from "./transcript-search.mjs";
 import { handoffPrompt, handoffRefusal } from "./handoff.mjs";
+import { createUsageFallback } from "./usage-fallback.mjs";
 import { activeUsageLimit, antigravityError, antigravityPoolOf, antigravityPools, antigravityUsageLimit, applyAccountChecks, claudeUsageLimit, claudeUsageLimitText, codexUsageLimit, jsonEvents, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
 import { listSubagents } from "./subagents.mjs";
 import { agentProcesses, watchOutsideAgents } from "./outside-agents.mjs";
@@ -137,6 +138,19 @@ const TURN_START_WAIT_MS = 2000;
 // The run records the app is waiting on, published the moment they change
 // (run-watch.mjs).
 const runWatch = createRunWatch(() => void publishState().catch((error) => log(`state: ${error.message}`)));
+// When usage runs out (usage-fallback.mjs): the models each chat carries on
+// with, and the switch, with the app open or not.
+const USAGE_FALLBACK_MS = 4000;
+const usageFallback = createUsageFallback({
+  readRun: (repoDir, runId) => readRunJson(path.join(repoDir, ".rudder", "runs", runId, "run.json")),
+  settled: (record) => !["working", "starting"].includes(phoneStatus(record)),
+  rollout: (record) => transcriptFile(record, HOME),
+  refusal: (to) => handoffRefusal(credentials, to.backend, to.account, harnessLabel(to.backend), to.model) ?? "",
+  name: (backend, model) => nameModel(backend, model),
+  switchModel: (project, runId, to, message) => switchChatModel(project, { runId, model: to.model, effort: to.effort, account: to.account, prompt: message }),
+  moveHarness: (project, runId, to, message) => moveChatHarness(project, { runId, backend: to.backend, model: to.model, effort: to.effort, account: to.account, instructions: message }),
+  log,
+});
 
 // Set by configureGitCredentials, which runs during boot: declared up here so
 // boot never reaches it uninitialized (2.16.5 crashed on exactly that).
@@ -346,6 +360,7 @@ void ensureRustToolchain().then(() => ensureGoToolchain());
 void ensureAwsTooling().then(() => checkCredentials());
 setInterval(() => void checkCredentials(), 30 * 60 * 1000);
 setInterval(() => void publishState().catch((error) => log(`state: ${error.message}`)), STATE_INTERVAL_MS);
+setInterval(() => void usageFallback.check([...projects.values()].filter((project) => project.status === "running" && project.term)), USAGE_FALLBACK_MS);
 setInterval(() => {
   try {
     runWatch.check();
@@ -1138,7 +1153,10 @@ async function handleRpc(method, params) {
     // failed call: the app keeps it on its bubble, with the receipt's `code`
     // (menu_open, permission_prompt, ...) saying what it waited on.
     const sent = await deliver(project, { kind, taskId: runId, instruction: text, requestId: params.requestId });
-    return sent.status === "failed" ? { ok: false, status: "refused", error: sent.error, code: sent.code } : sent;
+    if (sent.status === "failed") return { ok: false, status: "refused", error: sent.error, code: sent.code };
+    // A new request: a used-up model it ran out on before may carry on again.
+    usageFallback.userSent(project.dir, runId);
+    return sent;
   }
   if (method === "withdraw") {
     // A queued message the app gave up on (its Retry or Remove).
@@ -1151,33 +1169,17 @@ async function handleRpc(method, params) {
     return await steer(project, { kind: "keys", taskId: String(params.runId || ""), instruction: String(params.keys || "") });
   }
   if (method === "agentModel") {
-    // One chat's model, effort and account (native deliver_model_request). A
-    // switch to an account the last check found signed out is refused here.
-    const runId = String(params.runId || "");
-    const account = String(params.account || "");
-    const record = /^[A-Za-z0-9._-]+$/.test(runId) ? readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json")) : null;
-    if (!record) {
-      throw new Error(`no agent ${runId} in this project`);
-    }
-    const backend = record.backend ?? "claude";
-    const refusal = handoffRefusal(credentials, backend, account, harnessLabel(backend), String(params.model || ""));
-    if (refusal) {
-      throw new Error(refusal);
-    }
-    return await steer(project, { kind: "model", taskId: runId, instruction: `${params.model} ${params.effort} ${account}` });
+    return await switchChatModel(project, { runId: String(params.runId || ""), model: params.model, effort: params.effort, account: String(params.account || "") });
   }
   if (method === "agentHarness") {
-    // Move one chat to another harness (native deliver_harness_request): the
-    // new harness starts on a handoff built here from the old conversation
-    // (handoff.mjs). The instruction is `<harness> <model> <effort>`, then it.
-    // A harness this machine is not signed in to is refused here as well as
-    // in the app, so an old app or a stale screen can't start a broken agent.
-    const refusal = handoffRefusal(credentials, params.backend, String(params.account || ""), harnessLabel(params.backend), String(params.model || ""));
-    if (refusal) {
-      throw new Error(refusal);
-    }
-    const runId = String(params.runId || "");
-    return await steer(project, { kind: "harness", taskId: runId, instruction: harnessHandoff(project, runId, params) });
+    return await moveChatHarness(project, { ...params, runId: String(params.runId || ""), account: String(params.account || "") });
+  }
+  if (method === "agentFallback") {
+    // The models one chat carries on with when its usage runs out (usage-fallback.mjs).
+    const summary = usageFallback.save(project.dir, String(params.runId || ""), params.models);
+    lastStateJson = "";
+    await publishState().catch((error) => log(`state: ${error.message}`));
+    return { ok: true, fallback: summary };
   }
   if (method === "agentRename") {
     // Name an agent (native deliver_rename_request): the instruction is the name.
@@ -1624,6 +1626,36 @@ function modelWords(backend, model) {
 // keeps as many of them as fit its budget (handoff.mjs).
 const HANDOFF_MESSAGES = 120;
 
+// One chat's model, effort and account (native deliver_model_request). A
+// switch to an account the last check found signed out is refused here.
+// `prompt`, when given, is the reopened session's first message.
+async function switchChatModel(project, { runId, model, effort, account, prompt = "" }) {
+  const record = /^[A-Za-z0-9._-]+$/.test(runId) ? readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json")) : null;
+  if (!record) {
+    throw new Error(`no agent ${runId} in this project`);
+  }
+  const backend = record.backend ?? "claude";
+  const refusal = handoffRefusal(credentials, backend, account, harnessLabel(backend), String(model || ""));
+  if (refusal) {
+    throw new Error(refusal);
+  }
+  const spec = `${model} ${effort} ${account}`;
+  return await steer(project, { kind: "model", taskId: runId, instruction: prompt ? `${spec}\n${prompt}` : spec });
+}
+
+// Move one chat to another harness (native deliver_harness_request): the
+// new harness starts on a handoff built here from the old conversation
+// (handoff.mjs). The instruction is `<harness> <model> <effort>`, then it.
+// A harness this machine is not signed in to is refused here as well as
+// in the app, so an old app or a stale screen can't start a broken agent.
+async function moveChatHarness(project, params) {
+  const refusal = handoffRefusal(credentials, params.backend, params.account, harnessLabel(params.backend), String(params.model || ""));
+  if (refusal) {
+    throw new Error(refusal);
+  }
+  return await steer(project, { kind: "harness", taskId: params.runId, instruction: harnessHandoff(project, params.runId, params) });
+}
+
 // `<harness> <model> <effort>`, then the handoff the new harness starts on.
 function harnessHandoff(project, runId, { backend, model, effort, account, instructions }) {
   const { record, backend: from, lines, messages } = recentConversation(project.dir, runId, { home: HOME, limit: HANDOFF_MESSAGES });
@@ -2011,6 +2043,8 @@ function agentSummary(record, options, repoDir) {
     remoteUrl,
     asks: agentAsks(record),
     ...(record.backend === "codex" && { answerSubmission: codexAnswerQueue.status(repoDir, record.id) }),
+    // What it carries on with when its usage runs out, and the last switch (usage-fallback.mjs).
+    fallback: usageFallback.summary(repoDir, record.id),
   };
 }
 

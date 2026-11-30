@@ -7,6 +7,7 @@ import { app, api, coarse, ls, showError, toast, track, accountCanRun, accountUs
 import { harnessLogo } from "/app/harness-logos.js";
 import { UpdateNow } from "/app/home-update.js";
 import { groupAntigravityEfforts, matchesModel, variantEffort, modelRequest } from "./model-effort.js";
+import { mountUsageFallback } from "/app/usage-fallback.js";
 
 const PLAN_LABEL = { max: "Max", pro: "Pro", plus: "Plus", team: "Team", business: "Business", enterprise: "Enterprise", edu: "Edu", free: "Free", API: "API key" };
 // Effort names. Which ones a model takes comes with the list: each row's
@@ -543,6 +544,27 @@ export function openModelPicker(ws, { onPicked } = {}) {
 
 /* The model control in an agent's chat --------------------------------- */
 
+// The model sheet's pieces, lent to the "When usage runs out" sheet.
+const FALLBACK_PICKER = {
+  data: () => modelsCache,
+  fresh: () => modelsFresh,
+  load: () => loadModels({ refresh: true }),
+  harnesses: harnessesOf,
+  harnessLabel,
+  matchesModel,
+  modelRequest,
+  effortFor,
+  effortWord,
+  paintTabs,
+  paintModels,
+  paintEfforts,
+  modelSearch,
+  showListError,
+  availableDefault,
+  accountName,
+  accountRefusal,
+};
+
 /** "Codex · Sol 6.1 · High" */
 const chatLabel = (a) => modelText(a.backend, a.modelName, a.effort);
 
@@ -558,7 +580,9 @@ const chatLabel = (a) => modelText(a.backend, a.modelName, a.effort);
 export function mountChatModelControl(container, { workspace, run, agent }) {
   const el = h(CHIP);
   const effortEl = h(EFFORT_CHIP);
+  let fallback = null;
   const refresh = () => {
+    fallback?.refresh();
     const a = agent();
     // The sheet switches among its harness's models: none for a harness the
     // list lacks. An agent started without a model shows what it runs.
@@ -579,6 +603,8 @@ export function mountChatModelControl(container, { workspace, run, agent }) {
     openEffortMenu(effortEl, { workspace, run, agent, onSwitched: refresh });
   });
   container.append(el, effortEl);
+  // When usage runs out: the models it carries on with, after the effort (usage-fallback.js).
+  fallback = mountUsageFallback(container, { workspace, run, agent, picker: FALLBACK_PICKER });
   refresh();
   // The label reads the list; a failed fetch shows when the sheet opens.
   if (!modelsFresh) loadModels().then(refresh).catch(() => {});

@@ -1,0 +1,62 @@
+/* When usage runs out (usage-fallback.js): a chip after the chat's effort
+   chip, a notice above the row after a switch, and the sheet. */
+
+/* Off: the relay arrows alone. On: [arrows] [logo] Opus 5.5 +1. */
+.uf-chip { padding: 0 9px; gap: 6px; }
+.uf-chip .uf-icon { width: 16px; height: 16px; color: var(--muted); }
+.uf-chip.on { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong)); }
+.uf-chip.on .uf-icon { color: var(--accent); }
+.uf-then { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.uf-then[hidden] { display: none; }
+.uf-then .uf-logo { display: flex; flex: none; }
+.uf-then .harness-logo { width: 15px; height: 15px; color: var(--ink); }
+.uf-then .uf-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 120px; color: var(--ink); }
+.uf-then .uf-more { flex: none; color: var(--muted); font-weight: 400; }
+.uf-then .uf-more:empty { display: none; }
+.c-tools > .uf-chip { flex-shrink: 0; min-width: 0; }
+.uf-chip:not(.on) { width: 32px; padding: 0; justify-content: center; }
+
+/* After a switch: what happened, until dismissed. */
+.uf-notice { display: flex; align-items: center; gap: 8px; margin: 0 2px 8px; padding: 6px 4px 6px 10px; border-radius: 12px; background: var(--accent-soft); color: var(--ink-2); font-size: 13px; line-height: 1.35; }
+.uf-notice[hidden] { display: none; }
+.uf-notice .uf-icon { width: 16px; height: 16px; flex: none; color: var(--accent); }
+.uf-notice .uf-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.uf-notice .uf-dismiss { flex: none; width: 30px; height: 30px; }
+.uf-notice .uf-dismiss svg { width: 15px; height: 15px; }
+.uf-notice.uf-failed { background: var(--failed-soft); }
+.uf-notice.uf-failed .uf-icon { color: var(--failed); }
+
+/* The sheet: the list in order, then the model sheet's own pieces to add one. */
+.uf-sheet .uf-view { display: flex; flex-direction: column; min-height: 0; }
+.uf-sheet .uf-view[hidden] { display: none; }
+.uf-lead { margin: 0 2px 12px; font-size: 14px; line-height: 1.45; color: var(--ink-2); }
+.uf-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.uf-list[hidden] { display: none; }
+.uf-row { display: flex; align-items: center; gap: 10px; padding: 8px 6px 8px 10px; border-radius: 14px; border: 1.5px solid var(--line-strong); background: var(--surface); }
+.uf-n { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-2); color: var(--ink-2); font: 600 12px/1 var(--font); }
+.uf-row:first-child .uf-n { background: var(--accent); color: var(--accent-ink); }
+.uf-rlogo { display: flex; flex: none; }
+.uf-rlogo .harness-logo { width: 18px; height: 18px; color: var(--ink); }
+.uf-rt { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.uf-rname { font-weight: 600; font-size: 15px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uf-rsub { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uf-row.uf-refused .uf-rsub { color: var(--failed); }
+.uf-ops { display: flex; flex: none; }
+.uf-ops .icon-btn { width: 34px; height: 34px; }
+.uf-ops .icon-btn svg { width: 16px; height: 16px; }
+.uf-ops .icon-btn:disabled { opacity: .3; }
+.uf-empty { padding: 14px; border-radius: 14px; border: 1.5px dashed var(--line-strong); color: var(--muted); font-size: 14px; text-align: center; }
+.uf-empty[hidden] { display: none; }
+.uf-add { margin-top: 10px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.uf-add[hidden] { display: none; }
+.uf-add svg { width: 16px; height: 16px; }
+.uf-save { margin-top: 16px; flex: none; }
+.uf-actions { display: flex; gap: 8px; margin-top: 16px; flex: none; }
+.uf-actions .uf-back { flex: none; }
+.uf-actions .uf-use { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uf-add-view .mp-account { margin-top: 10px; }
+/* A phone's row has no room for a second model name: the chip keeps the
+   arrows, the next model's logo and the count, and the model chip keeps its name. */
+@media (max-width: 560px) {
+  .uf-then .uf-name { display: none; }
+}

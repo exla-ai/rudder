@@ -76,3 +76,48 @@ test("an agent's page is listed with its chat and served sandboxed off Rudder's 
   assert.equal((await fetch(`${base}/api/app/artifact-view/${"A".repeat(43)}`)).status, 404);
   assert.equal((await open("missing-000000")).error, "no such artifact in this project");
 });
+
+test("Antigravity brain outputs and Codex generated images appear in their project's artifacts", async (t) => {
+  const dir = project(t);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-artifacts-home-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const agyId = "41c367f5-ea16-4a56-8a1f-653f651b32b0";
+  const codexId = "01a1ba2f-518f-7b93-a658-3cafe2bcffa4";
+  fs.mkdirSync(path.join(dir, ".rudder", "runs", "run_agy"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".rudder", "runs", "run_agy", "run.json"), JSON.stringify({
+    id: "run_agy", backend: "antigravity", model: "gemini-4-carbon-medium", taskSummary: "Lookbook photos",
+    session: { nativeSessionId: agyId },
+  }));
+  fs.mkdirSync(path.join(dir, ".rudder", "closed", "run_codex"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".rudder", "closed", "run_codex", "run.json"), JSON.stringify({
+    id: "run_codex", backend: "codex", model: "gpt-6.2-sol", taskSummary: "Hero illustration",
+    session: { nativeSessionId: codexId },
+  }));
+  const brain = path.join(home, ".gemini", "antigravity-cli", "brain", agyId);
+  fs.mkdirSync(path.join(brain, ".system_generated"), { recursive: true });
+  fs.writeFileSync(path.join(brain, "walkthrough.md"), "# Lookbook Walkthrough\n\nAll shots.\n");
+  fs.writeFileSync(path.join(brain, "walkthrough.md.metadata.json"), JSON.stringify({ summary: "Editorial lookbook review" }));
+  fs.writeFileSync(path.join(brain, "ood_glamour_denim_red_1796068753948.jpg"), Buffer.from([255, 216, 255, 217]));
+  const codexDir = path.join(home, ".codex", "generated_images", codexId);
+  fs.mkdirSync(codexDir, { recursive: true });
+  fs.writeFileSync(path.join(codexDir, "exec-hero.png"), Buffer.from([137, 80, 78, 71]));
+
+  const routes = new ArtifactRoutes({
+    workspace: () => ({ homeId: "home_1", repoId: "repo_1" }),
+    rpc: async (_home, params) => artifactsRpc(dir, params, { home }),
+  });
+  const base = await serve(t, routes);
+  const list = await (await fetch(`${base}/api/app/artifacts?workspace=wsp_1`)).json();
+  const walk = list.artifacts.find((a) => a.title === "Lookbook Walkthrough");
+  const photo = list.artifacts.find((a) => a.title === "Ood glamour denim red");
+  const hero = list.artifacts.find((a) => a.title === "Exec hero");
+  assert.ok(walk && photo && hero);
+  assert.deepEqual([walk.backend, walk.description, walk.chat], ["antigravity", "Editorial lookbook review", { title: "Lookbook photos", closed: false }]);
+  assert.deepEqual([photo.kind, photo.backend], ["image", "antigravity"]);
+  assert.deepEqual([hero.kind, hero.backend, hero.chat], ["image", "codex", { title: "Hero illustration", closed: true }]);
+
+  const openedDoc = await (await fetch(`${base}/api/app/artifacts`, { method: "POST", body: JSON.stringify({ workspace: "wsp_1", id: walk.id }) })).json();
+  assert.equal(openedDoc.text, "# Lookbook Walkthrough\n\nAll shots.\n");
+  const openedImg = await (await fetch(`${base}/api/app/artifacts`, { method: "POST", body: JSON.stringify({ workspace: "wsp_1", id: photo.id }) })).json();
+  assert.match(openedImg.url, /^\/api\/app\/artifact-view\//);
+});

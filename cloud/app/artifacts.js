@@ -117,14 +117,25 @@ export function ArtifactsFolder(ws) {
   let stop = null;
   head.addEventListener("click", () => { open = !open; all = false; ls.set(key, open); paint(); });
   function paint() {
-    const list = shown ? slot(ws).list ?? [] : [];
-    el.hidden = !list.length;
+    const s = slot(ws);
+    const list = shown ? s.list ?? [] : [];
+    el.hidden = !shown;
     if (el.hidden) return;
-    setText(el.querySelector(".ds-arts-c"), String(list.length));
+    setText(el.querySelector(".ds-arts-c"), s.list ? String(list.length) : s.error ? "!" : "");
     head.setAttribute("aria-expanded", String(open));
     head.setAttribute("aria-label", `${open ? "Hide" : "Show"} artifacts`);
     listEl.hidden = !open;
     if (!open) { listEl.replaceChildren(); return; }
+    if (!list.length) {
+      const empty = h(`<div class="ds-arts-empty"></div>`);
+      const msg = s.error?.message || "";
+      setText(empty, /unknown method/i.test(msg)
+        ? "Update your cloud machine (Alt+R) to load artifacts."
+        : s.error ? `Could not load artifacts: ${msg}`
+        : s.loading ? "Loading" : "No artifacts yet");
+      listEl.replaceChildren(empty);
+      return;
+    }
     // The one on screen stays in sight even when it is not among the newest.
     const rows = all ? list.slice() : list.slice(0, SIDEBAR_ROWS);
     const on = list.find((a) => a.id === current);

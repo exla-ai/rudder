@@ -32,6 +32,7 @@
 .ds-art.on .art-ic { background: var(--surface); }
 .ds-arts-more { align-self: flex-start; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; padding: 2px 8px 6px 46px; cursor: pointer; }
 .ds-arts-more:hover { color: var(--ink); }
+.ds-arts-empty { padding: 4px 8px 6px 28px; font-size: 12px; color: var(--muted); line-height: 1.4; }
 @media (prefers-reduced-motion: reduce) { .ds-arts-h .ds-arts-chev { transition: none; } }
 
 /* The project screen's section. */

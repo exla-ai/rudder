@@ -1116,7 +1116,7 @@ async function handleRpc(method, params) {
   }
   if (method === "artifacts") {
     // What the project's agents published for the user to look at (artifacts.mjs).
-    return artifactsRpc(project.dir, params);
+    return artifactsRpc(project.dir, params, { home: os.homedir() });
   }
   if (method === "agentNotes") {
     // One agent's notes, in its run folder, which only the user writes (src/project-files/agent-notes.ts).

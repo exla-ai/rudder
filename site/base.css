@@ -57,6 +57,8 @@
    * machine says, because that is literally what it renders in. */
   --font-form: "Archivo", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-hand: "Caveat", "Segoe Print", "Bradley Hand", cursive;
+  --pen-red: oklch(54.5% 0.215 27);
 
   --z-sticky: 100;
   --z-nav: 200;
@@ -107,6 +109,7 @@
     --st-conflict: oklch(72% 0.150 20);
     --st-idle: oklch(68% 0.010 240);
     --st-needs: oklch(78% 0.140 60);
+    --pen-red: oklch(68% 0.205 26);
 
     --glow: oklch(76% 0.095 200 / 0.10);
     --lift: 0 1px 0 oklch(0% 0 0 / 0.2), 0 28px 56px -24px oklch(0% 0 0 / 0.7);

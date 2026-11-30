@@ -1033,9 +1033,79 @@
 .get-badges {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 20px 14px;
+  margin-top: 22px;
+}
+
+.get-badges > .get-badge {
+  margin-bottom: 7px;
+}
+
+/* Red-pen annotation framing the native Mac + iPhone apps, with a curvy
+ * arrow and handwritten "recommended" note tucked into the top margin. */
+.get-rec {
+  position: relative;
+  display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 22px 10px;
-  margin-top: 30px;
+  gap: 10px;
+  margin-top: 34px;
+  padding: 7px 8px;
+}
+
+.get-rec-box {
+  position: absolute;
+  inset: -1px -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 2px);
+  fill: none;
+  stroke: var(--pen-red);
+  stroke-width: 2.15px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.get-rec-box path {
+  vector-effect: non-scaling-stroke;
+}
+
+.get-rec-note {
+  position: absolute;
+  bottom: calc(100% + 1px);
+  left: 44%;
+  transform: translateX(-34%);
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 2px;
+  color: var(--pen-red);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.get-rec-arrow {
+  width: 58px;
+  height: 33px;
+  flex: none;
+  margin-top: 5px;
+  overflow: visible;
+}
+
+.get-rec-arrow path {
+  stroke: currentColor;
+  stroke-width: 2.15px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.get-rec-word {
+  font-family: var(--font-hand);
+  font-size: 1.52rem;
+  font-weight: 600;
+  line-height: 0.92;
+  letter-spacing: 0.01em;
+  transform: rotate(-4.5deg) translateY(-2px);
 }
 
 .way-pick {
@@ -1094,9 +1164,17 @@
   opacity: 0.78;
 }
 
-@media (max-width: 420px) {
+@media (max-width: 460px) {
   .get-badge {
     flex: 1 1 100%;
+  }
+  .get-badges > .get-badge {
+    margin-bottom: 0;
+  }
+  .get-rec {
+    display: flex;
+    flex: 1 1 100%;
+    padding: 8px;
   }
 }
 

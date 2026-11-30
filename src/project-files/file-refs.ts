@@ -10,7 +10,8 @@ import type { FileDocument, FileDownload, FileScope } from "./types.js";
  * home's own account asks (cloud/src/project-files/file-refs.ts).
  *
  * A relative path is the agent's: it resolves against the agent's live
- * workspace first, then the project checkout. A file inside a Linux overlay
+ * workspace first, then the project checkout, then the folders its harness
+ * saves its own files in (harness-outputs.ts). A file inside a Linux overlay
  * fork is read through the file service, which sees the agent's own mount.
  * Any other file comes from the home's filesystem, when both the requested
  * and resolved path are under one of the roots and it is a regular file within
@@ -37,6 +38,8 @@ export type FileRefDependencies = {
   /** Read through the file service, for a fork only its agent's mount holds. */
   read(scope: FileScope, relative: string, knownRevision: string | undefined, signal: AbortSignal): Promise<FileDocument>;
   download(scope: FileScope, relative: string, signal: AbortSignal): Promise<FileDownload>;
+  /** The folders the chat's harness saves its own files in (harness-outputs.ts). */
+  outputs(runId: string, signal: AbortSignal): Promise<string[]>;
   policy: FileRefPolicy;
 };
 
@@ -79,7 +82,7 @@ export async function readFileRef(value: unknown, dependencies: FileRefDependenc
   let candidates: string[];
   if (input === "~" || input.startsWith("~/")) candidates = [path.join(policy.home, input.slice(1))];
   else if (path.isAbsolute(input)) candidates = [path.normalize(input)];
-  else candidates = [...new Set(places.map((place) => path.resolve(place.root, input)))];
+  else candidates = [...new Set([...places.map((place) => place.root), ...await dependencies.outputs(request.runId, signal)].map((folder) => path.resolve(folder, input)))];
   if (!candidates.length) throw new ProjectFileError("denied", "This project's files are not available right now");
   for (const [index, file] of candidates.entries()) {
     try {

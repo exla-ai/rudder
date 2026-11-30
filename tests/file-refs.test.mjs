@@ -11,6 +11,7 @@ async function load(entry) {
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 }
 const { readFileRef } = await load("../src/project-files/file-refs.ts");
+const { harnessOutputs } = await load("../src/project-files/harness-outputs.ts");
 const { FileRefRoutes } = await load("../cloud/src/project-files/file-refs.ts");
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1sAAAAASUVORK5CYII=";
@@ -67,6 +68,15 @@ test("a Markdown link is a file reference when its target is local", () => {
   ]) assert.equal(fileRefOfHref(href), null, href);
 });
 
+test("each harness's own folders for a chat, current conversation first", () => {
+  const session = { nativeSessionId: "c3", previousSessionIds: ["c1", "c2"] };
+  assert.deepEqual(harnessOutputs({ backend: "antigravity", session }, "/h"),
+    ["/h/.gemini/antigravity-cli/brain/c3", "/h/.gemini/antigravity-cli/brain/c2", "/h/.gemini/antigravity-cli/brain/c1"]);
+  assert.deepEqual(harnessOutputs({ backend: "codex", session: { nativeSessionId: "t1" } }, "/h"), ["/h/.codex/generated_images/t1"]);
+  assert.deepEqual(harnessOutputs({ backend: "claude", session }, "/h"), [], "Claude saves into its workspace");
+  assert.deepEqual(harnessOutputs({ backend: "antigravity", session: { nativeSessionId: "../x" } }, "/h"), []);
+});
+
 /** A home with a project checkout, an agent workspace, a plan and a key. */
 async function machine(t) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "rudder-file-refs-")));
@@ -83,12 +93,20 @@ async function machine(t) {
   await writeFile(path.join(checkout, "blob.txt"), Buffer.from([0, 1, 2, 3]));
   await writeFile(path.join(checkout, "big.txt"), "x".repeat(2 * 1024 * 1024 + 1));
   await symlink(path.join(home, ".ssh", "id_ed25519"), path.join(checkout, "innocent.txt"));
+  // An Antigravity chat on conversation c2, which left c1: what it made lives in its brain folders.
+  const run = { backend: "antigravity", session: { nativeSessionId: "c2", previousSessionIds: ["c1"] } };
+  const brain = path.join(home, ".gemini", "antigravity-cli", "brain");
+  for (const id of ["c1", "c2"]) await mkdir(path.join(brain, id), { recursive: true });
+  await writeFile(path.join(brain, "c2", "walkthrough.md"), "# Now\n");
+  await writeFile(path.join(brain, "c1", "walkthrough.md"), "# Before\n");
+  await writeFile(path.join(brain, "c1", "lookbook.md"), "# Looks\n");
   const grant = (workspaceId, dir) => ({ scope: { projectId: "p", workspaceId, attemptId: workspaceId, ownerEpoch: 1 }, root: dir, access: { kind: "host" } });
   const scratch = path.join(root, "workspace", "scratch");
   await mkdir(scratch, { recursive: true });
   const dependencies = {
     grants: async () => [grant("checkout", checkout), grant("run_1", agent)],
     read: async () => { throw new Error("host grants never read through the file service"); },
+    outputs: async (runId) => (runId === "run_1" ? harnessOutputs(run, home) : []),
     policy: { home, roots: [home, path.join(root, "code"), path.join(root, "ws"), path.dirname(scratch)] },
   };
   const open = (p, extra = {}) => readFileRef({ version: 1, runId: "run_1", path: p, ...extra }, dependencies, AbortSignal.timeout(5000));
@@ -102,6 +120,9 @@ test("a file reference resolves in the agent's workspace, then the checkout, the
   assert.equal(doc.path, path.join(m.agent, "src", "both.ts"));
   doc = await m.open("src/only-checkout.ts");
   assert.equal(doc.text, "checkout only\n");
+  doc = await m.open("walkthrough.md");
+  assert.deepEqual([doc.path, doc.text], [path.join(m.home, ".gemini", "antigravity-cli", "brain", "c2", "walkthrough.md"), "# Now\n"], "a bare name the harness saved: its current conversation first");
+  assert.equal((await m.open("lookbook.md")).text, "# Looks\n", "then the conversations it left");
   doc = await m.open("~/.claude/plans/plan.md");
   assert.deepEqual([doc.path, doc.kind, doc.text], [path.join(m.home, ".claude", "plans", "plan.md"), "markdown", "# Plan\n"]);
   assert.deepEqual(await m.open(doc.path, { knownRevision: doc.revision }), { path: doc.path, revision: doc.revision, mime: "text/markdown", kind: "markdown", unchanged: true });

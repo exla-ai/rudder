@@ -340,6 +340,8 @@ export type RunRecord = {
   };
   session?: {
     nativeSessionId?: string;
+    /** The sessions the run left, oldest first (native gitio.rs recorded_session_ids). */
+    previousSessionIds?: string[];
     acpxSessionId?: string;
     sessionName?: string;
   };

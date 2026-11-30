@@ -1,5 +1,9 @@
 import { engineFileGrants, sameFileScope } from "./engine.js";
+import { runRecordPath } from "../state.js";
+import type { RunRecord } from "../types.js";
+import { readJson } from "../util.js";
 import { readFileRef, type FileRefPolicy } from "./file-refs.js";
+import { harnessOutputs } from "./harness-outputs.js";
 import { FILE_LIMITS, ProjectFileError, ProjectFileService } from "./service.js";
 import type { FileDocument, FileDownload, FileScope, ProjectFileRequest, ProjectFileResult } from "./types.js";
 
@@ -24,6 +28,10 @@ export class HomeProjectFiles {
       read: async (scope, path, knownRevision, bounded) => await this.#service(repo).dispatch(
         { version: 1, operation: "read", scope, path, ...(knownRevision ? { knownRevision } : {}) }, bounded) as FileDocument,
       download: async (scope, path, bounded) => await this.#service(repo).dispatch({ version: 1, operation: "download", scope, path }, bounded) as FileDownload,
+      outputs: async (runId) => {
+        const run = await readJson<RunRecord>(runRecordPath(repo, runId));
+        return run ? harnessOutputs(run, policy.home) : [];
+      },
       policy,
     }, signal));
   }

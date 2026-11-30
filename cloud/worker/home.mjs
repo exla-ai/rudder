@@ -26,7 +26,7 @@ import { writeTerminalColors } from "./theme.mjs";
 
 import { lastAssistantText, userTask, transcriptFile, recentConversation, transcriptDetail, transcriptEtag, transcriptPoll } from "./transcripts.mjs";
 import { searchChats } from "./transcript-search.mjs";
-import { handoffPrompt, handoffRefusal } from "./handoff.mjs";
+import { handoffPrompt, handoffRefusal, workChanges } from "./handoff.mjs";
 import { createUsageFallback } from "./usage-fallback.mjs";
 import { activeUsageLimit, antigravityError, antigravityPoolOf, antigravityPools, antigravityUsageLimit, applyAccountChecks, claudeUsageLimit, claudeUsageLimitText, codexUsageLimit, jsonEvents, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
 import { listSubagents } from "./subagents.mjs";
@@ -1627,10 +1627,6 @@ function modelWords(backend, model) {
   return [harnessLabel(backend), nameModel(backend, model)].filter(Boolean).join(" · ");
 }
 
-// How many of the old conversation's newest messages a handoff reads; it
-// keeps as many of them as fit its budget (handoff.mjs).
-const HANDOFF_MESSAGES = 120;
-
 // One chat's model, effort and account (native deliver_model_request). A
 // switch to an account the last check found signed out is refused here.
 // `prompt`, when given, is the reopened session's first message.
@@ -1658,19 +1654,19 @@ async function moveChatHarness(project, params) {
   if (refusal) {
     throw new Error(refusal);
   }
-  return await steer(project, { kind: "harness", taskId: params.runId, instruction: harnessHandoff(project, params.runId, params) });
+  return await steer(project, { kind: "harness", taskId: params.runId, instruction: await harnessHandoff(project, params.runId, params) });
 }
-
 // `<harness> <model> <effort>`, then the handoff the new harness starts on.
-function harnessHandoff(project, runId, { backend, model, effort, account, instructions }) {
-  const { record, backend: from, lines, messages } = recentConversation(project.dir, runId, { home: HOME, limit: HANDOFF_MESSAGES });
+async function harnessHandoff(project, runId, { backend, model, effort, account, instructions }) {
+  const recent = recentConversation(project.dir, runId, { home: HOME });
+  const { record } = recent;
+  const cwd = record.workspace?.path || project.dir;
   const handoff = handoffPrompt({
+    ...recent,
     goal: userTask(record.task),
-    messages,
-    lines,
-    backend: from,
-    cwd: record.workspace?.path || project.dir,
-    from: modelWords(from, record.model ?? null),
+    changes: await workChanges({ projectDir: project.dir, record, messages: recent.messages, cwd, home: HOME }),
+    cwd,
+    from: modelWords(recent.backend, record.model ?? null),
     to: modelWords(backend, model),
     instructions,
     working: phoneStatus(record) === "working",

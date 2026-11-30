@@ -3,81 +3,117 @@
 // harness in the same agent and workspace on a new conversation (native
 // agent_model.rs deliver_harness_request). Its first prompt is this handoff.
 //
-// The handoff is built here from the old conversation's newest messages, not
-// written by a model: asking the old agent (or any model) for a summary would
-// cost a whole turn before the new harness could start. The new harness gets
-// the goal, where the old one stopped, the files it changed and as much of
-// the recent conversation as fits, newest kept first, and it writes the
-// summary for the user itself as its first reply, shaped by the user's
-// instructions.
+// The handoff is built here from what Rudder already has, not written by a
+// model: asking the old agent (or any model) for a summary would cost a whole
+// turn before the new harness could start, and a chat often moves because the
+// old harness can't answer at all (its quota is used up). The new harness
+// gets what the user asked, why and where the old one stopped, the files it
+// changed, the old harness's own summary from its last compaction, what the
+// chat's earlier moves handed over, as much of the recent conversation as
+// fits, the old agent's last reply in full and where each of the chat's
+// conversations is on disk. It writes the summary for the user itself as its
+// first reply, shaped by the user's instructions.
+//
+// The handoff reaches the new harness as one launch argument, and Linux takes
+// at most 128 KiB per argument, so it stays within PROMPT_MAX characters: the
+// recent conversation gets what the other sections leave, up to its own cap.
 
+import { execFile } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 import { accountReady, activeUsageLimit, antigravityPoolOf, quotaDetail } from "./account-usage.mjs";
+
+const execFileAsync = promisify(execFile);
 
 const HEADER = "Rudder handoff: this chat moved to you from ";
 // Its own line: a mode that frames the prompt (plan mode) puts words before it.
 const HEADER_LINE = /(?:^|\n)Rudder handoff: this chat moved to you from ([^\n]{1,120})\.\n/;
 const NEXT = "\n## What to do now\n";
-// How much of the conversation the handoff carries, in characters: about 4k
-// tokens, enough for the last several turns and small enough that the new
-// harness starts its first reply at once.
-const CONVERSATION_BUDGET = 14_000;
+const PROMPT_MAX = 60_000;
+const ARG_BYTES_MAX = 128 * 1024 - 1;
+// The recent conversation: about 4k tokens when the other sections leave room.
+const CONVERSATION_MAX = 14_000;
+const GOAL_MAX = 2_000;
+const STARTED_MAX = 300;
+const INSTRUCTIONS_MAX = 4_000;
+const ASK_MAX = 1_500;
+const ASKED_MAX = 6_000;
+const REPLY_MAX = 8_000;
+const SUMMARY_MAX = 16_000;
+const CARRIED_MAX = 8_000;
+const CARRIED_SUMMARY_MAX = 5_000;
 const MESSAGE_MAX = 1_600;
-const SUMMARY_MAX = 3_000;
 const TOOL_MAX = 100;
 const TOOLS_PER_STEP = 6;
+// All the conversation's tool lines together: what was said matters more.
+const TOOLS_MAX = 2_000;
+const LIST_MAX = 3_000; // each of the files, checkouts and conversations lists
 const FILES_MAX = 30;
-const CLAUDE_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
-const OPENCODE_EDIT_TOOLS = new Set(["edit", "write", "multiedit"]);
-// A Codex patch's file headers, also inside a code-mode script's string
-// (`tools.apply_patch("*** Begin Patch\n*** Update File: ...")`).
-const PATCH_FILE = /\*\*\* (?:Add|Update|Delete) File: (.+?)(?=\\n|\n|"|$)/g;
+const CHECKOUTS_MAX = 5;
+const CHECKOUT_FILES_MAX = 10;
+const SUMMARY_FIRST = "Before you run anything, write the user a short summary, at most 8 lines: the goal, decisions made, the current state, files touched and next steps. Follow the user's instructions above, if any.";
+const HARNESSES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
+const ATTENTIONS = new Set(["error", "permission", "interrupted", "input"]);
+// Tools whose files are ones they changed, in every harness's naming.
+const EDIT_TOOL = /edit|write|patch|replace/i;
+// A `cd` into an absolute path, at the start of a shell command or after `&&` or `;`.
+const CD = /(?:^|&&|;|\|\|)\s*cd\s+("[^"]+"|'[^']+'|\/[^\s;&|)]+)/g;
+// What a shell command starts with that says nothing about it: `cd <path> &&`
+// and variable assignments such as `D=/workspace/x;`.
+const COMMAND_PREFIX = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&]*)\s*(?:&&|;)?\s*)+/;
 
 const clip = (text, max) => {
   const value = String(text || "").trim();
   return value.length > max ? `${value.slice(0, max - 1).trimEnd()}…` : value;
 };
 
+// Someone else's words inside the handoff: their headings go below the
+// handoff's own, so none reads as one of its sections.
+const quote = (text) => String(text || "").replace(/^#{1,2}(?= )/gm, "###");
+
 /**
- * The handoff prompt. `messages` are the chat's newest messages as the app
- * shows them (transcripts.mjs recentConversation), `lines` the session's
- * JSON lines they came from (OpenCode's: its tool parts), `backend` the old
- * harness, `from` and `to` the harness and model in words
- * ("Claude · Opus 5.5"), `working` whether the old one was mid-turn.
+ * The handoff prompt. `record` is the chat's run.json; `messages`, `earlier`,
+ * `asked` and `conversations` are the old conversation as transcripts.mjs
+ * recentConversation reads it; `changes` the files changed (workChanges);
+ * `goal` what the chat started with; `from` and `to` the harness and model
+ * in words ("Claude · Opus 5.5"); `working` whether the old one was mid-turn.
  */
-export function handoffPrompt({ goal, messages, lines, backend, cwd, from, to, instructions, working }) {
+export function handoffPrompt({ record, goal, messages, earlier, asked, conversations, changes, cwd, from, to, instructions, working }) {
   const fromHarness = from.split(" · ")[0];
-  const parts = [
-    `${HEADER}${from}.`,
-    `You are ${to}. You are taking over this chat from another coding agent, and you have not seen its conversation, so this is what it knew. You work in the same workspace and files.`,
-    "",
-    "## Goal",
-    clip(goal, 2_000) || "Not recorded.",
+  const latest = asked.at(-1) ?? null;
+  const lastReply = messages.findLast((m) => m.role === "assistant" && String(m.text || "").trim()) ?? null;
+  const summary = messages.findLast((m) => m.kind === "compact" && m.compact?.summary)?.compact.summary ?? "";
+  const previous = (record.turns ?? []).map((turn) => handoffShown(turn.prompt)).find(Boolean) ?? null;
+  const state = stopState(record, working);
+  const section = (heading, body) => (body ? [`## ${heading}\n${body}`] : []);
+  const head = [
+    `${HEADER}${from}.\nYou are ${to}. You are taking over this chat from another coding agent, and you have not seen its conversation, so this is what it knew. You work in the same workspace and files.`,
+    ...section("Goal", goalText(latest, goal)),
+    ...section("The user's instructions for this handoff", quote(clip(instructions, INSTRUCTIONS_MAX))),
+    ...section("Where it stopped", stopped(state, messages, cwd)),
+    ...changesSections(changes),
+    ...section("Carried from earlier moves", carried(previous, fromHarness)),
+    ...section(`Earlier context, as ${fromHarness} summarized it when its context filled up`, quote(clip(withoutReminders(summary), SUMMARY_MAX))),
+    ...section("What the user asked earlier, oldest first", askedEarlier(asked.slice(0, -1), earlier)),
   ];
-  const asks = String(instructions || "").trim();
-  if (asks) {
-    parts.push("", "## The user's instructions for this handoff", clip(asks, 4_000));
+  const tail = [
+    ...section("Its last reply", lastReply ? quote(clip(lastReply.text, REPLY_MAX)) : ""),
+    ...section("This chat's conversations, oldest first", conversationList(conversations)),
+    `${NEXT.trim()}\n${SUMMARY_FIRST} ${state.next}`,
+  ];
+  const fixed = [...head, ...tail].join("\n\n").length + "\n\n## Recent conversation, oldest first\n\n".length;
+  const conversation = recent(messages, { fromHarness, cwd, lastReply, earlier, budget: Math.min(CONVERSATION_MAX, PROMPT_MAX - fixed) });
+  const text = [...head, ...section("Recent conversation, oldest first", conversation), ...tail].join("\n\n");
+  if (text.length > PROMPT_MAX) {
+    throw new Error(`the handoff came to ${text.length} characters, over its ${PROMPT_MAX}`);
   }
-  const shown = messages.filter((m) => m.role === "user" || m.role === "assistant" || m.role === "tool" || m.kind === "compact" || m.kind === "handoff" || (m.kind === "peer" && m.text));
-  parts.push("", "## Where it stopped", stopped(shown, working, cwd));
-  const files = changedFiles(lines, backend, cwd);
-  if (files.length) {
-    // Inline code, so the chat's handoff marker opens each one (cloud/app/file-refs.js).
-    parts.push("", "## Files it changed, newest first", ...files.map((file) => `- \`${file}\``));
+  // It is one command-line argument, which Linux caps at 128 KiB in bytes.
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > ARG_BYTES_MAX) {
+    throw new Error(`the handoff came to ${bytes} bytes, over the ${ARG_BYTES_MAX} one argument can hold`);
   }
-  const conversation = recent(shown, fromHarness, cwd);
-  if (conversation) {
-    parts.push("", "## Recent conversation, oldest first", conversation);
-  }
-  const summary = "Start with a short summary for the user, at most 8 lines: the goal, decisions made, the current state, files touched and next steps. Follow the user's instructions above, if any.";
-  parts.push(
-    "",
-    NEXT.trim(),
-    working
-      ? `${summary} Then say what it was doing when it stopped, and carry on with that work.`
-      : `${summary} Then wait for the user's next message.`,
-  );
-  return parts.join("\n");
+  return text;
 }
 
 /**
@@ -123,24 +159,281 @@ export function handoffRefusal(credentials, backend, account, label, model = nul
   return null;
 }
 
-function stopped(messages, working, cwd) {
-  if (!working) {
-    return "It had finished its last turn and was waiting for the user.";
+/**
+ * The files a chat changed, for its handoff. An isolated chat's are its
+ * workspace's work that main does not have yet, the way the dashboard counts
+ * it (native agent_life.rs has_unmerged_work), after snapshotting the
+ * workspace so edits it never committed count. A chat in the main checkout
+ * has its uncommitted changes. `checkouts` are the other repositories the
+ * old conversation `cd`ed into or edited files in, newest first, with a Git
+ * checkout's uncommitted changes (a jj-only one is named without them: it is
+ * another agent's workspace, and only its owner snapshots it).
+ */
+export async function workChanges({ projectDir, record, messages, cwd, home }) {
+  const workspace = record.workspace?.path ? record.workspace : null;
+  let files;
+  if (workspace) {
+    if (!workspace.workspaceName) {
+      throw new Error(`${record.id}'s record names its workspace ${workspace.path} but not its jj workspace name`);
+    }
+    await vcs("jj", workspace.path, ["util", "snapshot"]);
+    const name = `"${workspace.workspaceName.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"@`;
+    files = summaryLines(await vcs("jj", projectDir, ["--ignore-working-copy", "diff", "--summary", "-r", `::${name} ~ ::(trunk() | @)`]));
+  } else {
+    files = summaryLines(await vcs("jj", projectDir, ["diff", "--summary", "-r", "@"]));
   }
-  const last = messages.findLast((m) => m.role === "tool");
-  const step = last ? ` Its last step: ${toolLine(last.tool, cwd)}.` : "";
-  return `It was in the middle of a turn when the chat moved, and it was stopped there.${step}`;
+  const checkouts = [];
+  for (const dir of checkoutRoots(messages, { cwd, projectDir, home })) {
+    if (fs.existsSync(path.join(dir, ".git"))) {
+      const status = await vcs("git", dir, ["status", "--porcelain=v1"]);
+      checkouts.push({ dir, kind: "git", files: status.split("\n").filter(Boolean).map((line) => `${line.slice(0, 2).trim()} ${line.slice(3)}`) });
+    } else {
+      checkouts.push({ dir, kind: "jj", files: null });
+    }
+  }
+  return { workspace: Boolean(workspace), files, checkouts };
+}
+
+async function vcs(program, cwd, args) {
+  try {
+    const { stdout } = await execFileAsync(program, args, { cwd, encoding: "utf8", timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+    return stdout;
+  } catch (error) {
+    const detail = String(error?.stderr || error?.message || error).trim().split("\n")[0];
+    throw new Error(`could not list the files changed in ${cwd}: ${program} ${args.join(" ")}: ${detail}`);
+  }
+}
+
+// `jj diff --summary` lines: "M src/a.ts".
+const summaryLines = (stdout) => stdout.split("\n").filter(Boolean);
+
+// The repositories the conversation worked in besides its own checkout,
+// newest first: where its commands `cd`ed and where its edit tools wrote.
+function checkoutRoots(messages, { cwd, projectDir, home }) {
+  const roots = [];
+  const own = [cwd, projectDir].map((dir) => path.resolve(dir));
+  const consider = (dir) => {
+    const root = repoRoot(dir);
+    if (!root || roots.includes(root) || root === path.resolve(home)) return;
+    // Its own checkout, a folder in it, or the main checkout its workspace sits in.
+    if (own.some((mine) => root === mine || root.startsWith(`${mine}/`) || mine.startsWith(`${root}/`))) return;
+    roots.push(root);
+  };
+  for (let i = messages.length - 1; i >= 0 && roots.length < CHECKOUTS_MAX; i -= 1) {
+    const tool = messages[i].role === "tool" ? messages[i].tool : null;
+    if (!tool) continue;
+    const input = String(tool.input || "");
+    for (const match of input.matchAll(CD)) consider(match[1].replace(/^["']|["']$/g, ""));
+    if (EDIT_TOOL.test(tool.name || "")) {
+      const paths = [...(tool.files ?? []).map((file) => file.path), input.split(/\s/)[0]];
+      for (const file of paths.filter((value) => value && path.isAbsolute(value))) consider(path.dirname(file));
+    }
+  }
+  return roots.slice(0, CHECKOUTS_MAX);
+}
+
+// The nearest folder at or above `dir` that is a Git or jj checkout.
+function repoRoot(dir) {
+  let at = path.resolve(dir);
+  if (!fs.existsSync(at)) return null;
+  for (;;) {
+    if (fs.existsSync(path.join(at, ".git")) || fs.existsSync(path.join(at, ".jj"))) return at;
+    const up = path.dirname(at);
+    if (up === at) return null;
+    at = up;
+  }
+}
+
+function changesSections({ workspace, files, checkouts }) {
+  const sections = [];
+  const shown = files.slice(0, FILES_MAX).map((line) => {
+    const [status, ...rest] = line.split(" ");
+    return `- ${status} \`${rest.join(" ")}\``;
+  });
+  const more = files.length > FILES_MAX ? [`- and ${files.length - FILES_MAX} more`] : [];
+  const heading = workspace ? "Files its workspace changed that main does not have yet" : "Uncommitted changes in its checkout";
+  sections.push(`## ${heading}\n${files.length ? listWithin([...shown, ...more]) : "None."}`);
+  if (checkouts.length) {
+    const lines = checkouts.map(({ dir, kind, files: changed }) => {
+      if (changed === null) return `- \`${dir}\` (a jj workspace)`;
+      if (!changed.length) return `- \`${dir}\` (Git, no uncommitted changes)`;
+      const named = changed.slice(0, CHECKOUT_FILES_MAX).map((line) => `\`${line}\``).join(", ");
+      const rest = changed.length > CHECKOUT_FILES_MAX ? ` and ${changed.length - CHECKOUT_FILES_MAX} more` : "";
+      return `- \`${dir}\` (Git, uncommitted: ${named}${rest})`;
+    });
+    sections.push(`## Other checkouts it worked in, newest first\n${listWithin(lines)}`);
+  }
+  return sections;
+}
+
+// List lines that fit LIST_MAX, then how many did not.
+function listWithin(lines) {
+  const kept = [];
+  let used = 0;
+  for (const line of lines) {
+    if (used + line.length + 1 > LIST_MAX) {
+      kept.push(`- and ${lines.length - kept.length} more`);
+      break;
+    }
+    kept.push(line);
+    used += line.length + 1;
+  }
+  return kept.join("\n");
+}
+
+function goalText(latest, goal) {
+  const lines = [];
+  if (latest) {
+    lines.push(`The user's latest request: ${quote(clip(latest.text, GOAL_MAX))}${attached(latest)}`);
+  }
+  const start = clip(goal, STARTED_MAX);
+  if (start && (!latest || String(latest.text).trim() !== String(goal).trim())) {
+    lines.push(`The chat started with: ${quote(start)}`);
+  }
+  return lines.length ? lines.join("\n") : "Not recorded.";
+}
+
+const attached = (m) => (m.attachments?.length ? `\n(Attached: ${m.attachments.join(", ")})` : "");
+
+// Why and where the old agent stopped, from the chat's record (native
+// run_attention and its detail, Codex's rate limit menu) and the
+// conversation, and what the new one does after its summary.
+function stopState(record, working) {
+  const attention = record.attention ?? null;
+  if (attention !== null && !ATTENTIONS.has(attention)) {
+    throw new Error(`${record.id}'s record has an attention the handoff does not know: ${attention}`);
+  }
+  const carryOn = "Then say where it stopped, and carry on with the latest request.";
+  const wait = "Then wait for the user's next message.";
+  if (attention === "error") {
+    const detail = String(record.attentionDetail || "").trim();
+    return { text: detail ? `Its last turn failed. Its harness said: "${clip(detail, 300)}"` : "Its last turn failed.", steps: true, next: carryOn };
+  }
+  if (record.codexRateLimitMenu) {
+    return { text: `Codex stopped it with its "Approaching rate limits" menu, which offered to switch to ${record.codexRateLimitMenu.model}.`, steps: true, next: carryOn };
+  }
+  if (attention === "permission") {
+    return { text: "It was waiting for the user to approve a step when the chat moved.", steps: true, next: "Then say what it was waiting to do, and wait for the user's next message." };
+  }
+  if (attention === "interrupted") {
+    return { text: "The user stopped its last turn.", steps: true, next: wait };
+  }
+  if (attention === "input") {
+    return { text: "It had asked the user a question and was waiting for the answer.", steps: false, next: wait };
+  }
+  if (working) {
+    return { text: "It was in the middle of a turn when the chat moved, and it was stopped there.", steps: true, next: "Then say what it was doing when it stopped, and carry on with that work." };
+  }
+  return { text: "It had finished its last turn and was waiting for the user.", steps: false, next: wait };
+}
+
+// The stop, then the last step it took for the latest request: a step from
+// an earlier turn says nothing about where this one stopped.
+function stopped(state, messages, cwd) {
+  if (!state.steps) {
+    return state.text;
+  }
+  const lastUser = messages.findLastIndex((m) => m.role === "user");
+  if (lastUser < 0) {
+    return state.text;
+  }
+  const after = messages.slice(lastUser + 1);
+  const step = after.findLast((m) => m.role === "tool");
+  if (step) {
+    return `${state.text} Its last step for the latest request: ${toolLine(step.tool, cwd)}.`;
+  }
+  return after.some((m) => m.role === "assistant") ? state.text : `${state.text} It had not started on the latest request.`;
+}
+
+// What the move before this one handed over, the part that still holds:
+// the goal, the user's instructions and requests, the old harness's summary
+// and what moves before that carried. Its own conversation is this one's
+// history and is read again from the session.
+function carried(previous, fromHarness) {
+  if (!previous) {
+    return "";
+  }
+  const parts = sections(previous.summary);
+  const pick = (prefix) => parts.find(([heading]) => heading.startsWith(prefix)) ?? null;
+  const summary = pick("Earlier context");
+  const pieces = [
+    ["Goal", pick("Goal")?.[1]],
+    ["The user's instructions for that move", pick("The user's instructions")?.[1]],
+    ["What the user asked before that", pick("What the user asked")?.[1]],
+    [summary?.[0], summary ? clip(summary[1], CARRIED_SUMMARY_MAX) : ""],
+    ["Carried from earlier moves", pick("Carried from earlier moves")?.[1]],
+  ].filter(([, body]) => body);
+  if (!pieces.length) {
+    return "";
+  }
+  const body = pieces.map(([heading, text]) => `### ${heading}\n${text}`).join("\n\n");
+  return clip(`(When this chat moved to ${fromHarness} from ${previous.from}, it was handed this.)\n\n${body}`, CARRIED_MAX);
+}
+
+// A handoff's sections: [heading, body] for each "## " heading.
+function sections(text) {
+  return String(text).split(/^## /m).filter(Boolean).map((part) => {
+    const end = part.indexOf("\n");
+    return end < 0 ? [part.trim(), ""] : [part.slice(0, end).trim(), part.slice(end + 1).trim()];
+  });
+}
+
+// Claude wraps notes for the model in <system-reminder> tags, and a compaction
+// summary can start with one listing the tools used before it.
+const withoutReminders = (text) => String(text || "").replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/g, "").trim();
+
+// The user's requests before the latest, newest kept first until ASKED_MAX.
+function askedEarlier(asks, earlier) {
+  const kept = [];
+  let used = 0;
+  for (let i = asks.length - 1; i >= 0; i -= 1) {
+    const line = `- ${quote(clip(asks[i].text, ASK_MAX)).replace(/\n/g, "\n  ")}${attached(asks[i]).replace(/\n/g, "\n  ")}`;
+    if (used + line.length > ASKED_MAX && kept.length) break;
+    kept.push(line);
+    used += line.length + 1;
+  }
+  const cut = kept.length < asks.length || earlier ? "(Earlier requests left out.)\n" : "";
+  return kept.length ? cut + kept.reverse().join("\n") : "";
+}
+
+function conversationList(conversations) {
+  if (!conversations.length) {
+    return "";
+  }
+  const lines = conversations.map(({ id, backend, file, at, current }) => {
+    const mark = current ? " (the one it just left)" : "";
+    if (!file) return `- ${id}: no transcript on this machine${mark}`;
+    const harness = HARNESSES[backend];
+    if (!harness) throw new Error(`no handoff names ${backend} conversations`);
+    const when = new Date(at).toISOString().slice(0, 16).replace("T", " ");
+    const where = backend === "opencode" ? `session ${id} in \`${file}\`` : `\`${file}\``;
+    return `- ${harness}, last written ${when} UTC: ${where}${mark}`;
+  });
+  // The newest matter most: the list keeps them when it is cut.
+  const kept = [];
+  let used = 0;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (used + lines[i].length + 1 > LIST_MAX) {
+      kept.push(`- and ${i + 1} older`);
+      break;
+    }
+    kept.push(lines[i]);
+    used += lines[i].length + 1;
+  }
+  return `Each is a transcript on this machine. Read one when you need more than this handoff gives.\n${kept.reverse().join("\n")}`;
 }
 
 // The conversation, newest kept first until the budget is spent, then in
-// order. Tool calls between two things said fold into one line.
-function recent(messages, fromHarness, cwd) {
+// order. Tool calls between two things said fold into one line, and tool
+// lines together stay within TOOLS_MAX. The last reply is in full in its own
+// section.
+function recent(messages, { fromHarness, cwd, lastReply, earlier, budget }) {
   const blocks = [];
   let tools = [];
   const flush = () => {
     if (!tools.length) return;
     const more = tools.length > TOOLS_PER_STEP ? `, and ${tools.length - TOOLS_PER_STEP} more` : "";
-    blocks.push(`(${fromHarness} ran: ${tools.slice(0, TOOLS_PER_STEP).map((tool) => toolLine(tool, cwd)).join("; ")}${more})`);
+    blocks.push({ text: `(${fromHarness} ran: ${tools.slice(0, TOOLS_PER_STEP).map((tool) => toolLine(tool, cwd)).join("; ")}${more})`, tools: tools.length });
     tools = [];
   };
   for (const m of messages) {
@@ -148,103 +441,53 @@ function recent(messages, fromHarness, cwd) {
       tools.push(m.tool || {});
       continue;
     }
-    flush();
     if (m.kind === "compact") {
-      if (m.compact?.summary) {
-        blocks.push(`(Earlier context, as ${fromHarness} summarized it when its context filled up:)\n${clip(m.compact.summary, SUMMARY_MAX)}`);
-      }
+      flush();
+      blocks.push({ text: "(Here its context filled up and was compacted.)" });
     } else if (m.kind === "handoff") {
-      // A chat that moved before: what that harness was handed.
-      // Its headings one level down, under this handoff's own.
-      const handed = clip(m.handoff.summary, SUMMARY_MAX).replace(/^## /gm, "### ");
-      blocks.push(`(Earlier, ${fromHarness} took this chat over from ${m.handoff.from}, which handed it this:)\n${handed}`);
-    } else if (m.kind === "peer") {
+      flush();
+      blocks.push({ text: `(Here this chat moved to ${fromHarness} from ${m.handoff.from}.)` });
+    } else if (m.kind === "peer" && m.text) {
       // What another agent (a teammate, a subagent) sent it.
-      blocks.push(`From ${m.peer.from}, another agent: ${clip(m.text, MESSAGE_MAX)}`);
+      flush();
+      blocks.push({ text: `From ${m.peer.from}, another agent: ${quote(clip(m.text, MESSAGE_MAX))}` });
     } else if (m.role === "user") {
-      const files = m.attachments?.length ? `\n(Attached: ${m.attachments.join(", ")})` : "";
-      blocks.push(`User: ${clip(m.text, MESSAGE_MAX)}${files}`);
-    } else {
-      blocks.push(`${fromHarness}: ${clip(m.text, MESSAGE_MAX)}`);
+      flush();
+      blocks.push({ text: `User: ${quote(clip(m.text, MESSAGE_MAX))}${attached(m)}` });
+    } else if (m.role === "assistant") {
+      flush();
+      blocks.push({ text: m === lastReply ? `${fromHarness}: (its last reply, in full below)` : `${fromHarness}: ${quote(clip(m.text, MESSAGE_MAX))}` });
     }
   }
   flush();
   const kept = [];
   let used = 0;
+  let toolChars = 0;
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
-    if (used + blocks[i].length > CONVERSATION_BUDGET && kept.length) break;
-    kept.push(blocks[i]);
-    used += blocks[i].length + 2;
-  }
-  const cut = kept.length < blocks.length ? "(Earlier messages left out.)\n\n" : "";
-  return cut + kept.reverse().join("\n\n");
-}
-
-function toolLine(tool, cwd) {
-  const raw = String(tool?.input || "").replace(/\s+/g, " ");
-  const input = clip(cwd ? raw.split(`${cwd}/`).join("") : raw, TOOL_MAX);
-  return input ? `${tool?.name || "tool"} ${input}` : tool?.name || "tool";
-}
-
-// The files the session's edit calls wrote, newest first: Claude's Edit,
-// Write, MultiEdit and NotebookEdit, Codex's patches, and OpenCode's edit,
-// write and multiedit calls and patches. Only lines that can hold one are
-// parsed. An Antigravity transcript step names its tool and a summary, not
-// the files an edit wrote, so a chat leaving Antigravity lists none.
-const MAY_CHANGE = {
-  claude: (line) => line.includes('"tool_use"'),
-  codex: (line) => line.includes(" File: "),
-  opencode: (line) => line.includes('"tool"'),
-  antigravity: () => false,
-};
-
-function changedFiles(lines, backend, cwd) {
-  const mayChange = MAY_CHANGE[backend];
-  if (!mayChange) {
-    throw new Error(`no handoff reads ${backend} sessions`);
-  }
-  const seen = new Set();
-  const files = [];
-  const add = (file) => {
-    const value = String(file || "").trim();
-    if (!value) return;
-    const shown = cwd && path.isAbsolute(value) && value.startsWith(`${cwd}/`) ? value.slice(cwd.length + 1) : value;
-    if (!seen.has(shown)) {
-      seen.add(shown);
-      files.push(shown);
-    }
-  };
-  for (let i = lines.length - 1; i >= 0 && files.length < FILES_MAX; i -= 1) {
-    const line = lines[i];
-    if (!mayChange(line)) continue;
-    const entry = parseLine(line);
-    if (backend === "opencode") {
-      const input = entry?.type === "tool" ? entry.state?.input : null;
-      if (OPENCODE_EDIT_TOOLS.has(entry?.tool)) {
-        add(input?.filePath);
-      } else if (typeof input?.patchText === "string") {
-        [...input.patchText.matchAll(PATCH_FILE)].map((match) => match[1]).reverse().forEach(add);
+    let { text } = blocks[i];
+    if (blocks[i].tools) {
+      if (toolChars + text.length > TOOLS_MAX) {
+        text = `(${fromHarness} ran ${blocks[i].tools} tool call${blocks[i].tools === 1 ? "" : "s"}.)`;
       }
-    } else if (backend === "codex") {
-      const payload = entry?.payload;
-      if (payload?.type !== "custom_tool_call" && payload?.type !== "function_call") continue;
-      const text = String(payload.input ?? payload.arguments ?? "");
-      [...text.matchAll(PATCH_FILE)].map((match) => match[1]).reverse().forEach(add);
-    } else if (entry?.type === "assistant" && Array.isArray(entry.message?.content)) {
-      entry.message.content
-        .filter((block) => block?.type === "tool_use" && CLAUDE_EDIT_TOOLS.has(block.name))
-        .reverse()
-        .forEach((block) => add(block.input?.file_path ?? block.input?.notebook_path));
+      toolChars += text.length;
     }
+    if (used + text.length > budget && kept.length) break;
+    kept.push(text);
+    used += text.length + 2;
   }
-  return files.slice(0, FILES_MAX);
+  const cut = kept.length < blocks.length || earlier ? "(Earlier messages left out.)\n\n" : "";
+  return kept.length ? cut + kept.reverse().join("\n\n") : "";
 }
 
-// A live session's newest line can be mid-write; it holds nothing yet.
-function parseLine(line) {
-  try {
-    return JSON.parse(line);
-  } catch {
-    return null;
+// A tool call in a few words: the harness's own description of it when it
+// has one, else its input without what says nothing (a leading `cd <path>`,
+// variable assignments, the workspace's path).
+function toolLine(tool, cwd) {
+  const name = tool?.name || "tool";
+  if (tool?.description) {
+    return `${name}: ${clip(String(tool.description).replace(/\s+/g, " "), TOOL_MAX)}`;
   }
+  const raw = String(tool?.input || "").replace(/\s+/g, " ").trim().replace(COMMAND_PREFIX, "");
+  const input = clip(cwd ? raw.split(`${cwd}/`).join("") : raw, TOOL_MAX);
+  return input ? `${name} ${input}` : name;
 }

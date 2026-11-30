@@ -109,15 +109,18 @@ test("OpenCode: the chat shows the user's words, the agent's text and tool calls
   assert.deepEqual(earlier.messages.map((m) => m.kind ?? (m.text || m.tool?.name)), ["fix the bug", "thinking", "Looking at it.", "edit", "bash", "Done: the test passes now.", "turn"]);
 });
 
-test("OpenCode: the preview is the agent's newest words, and a handoff reads its tool calls", (t) => {
+test("OpenCode: the preview is the agent's newest words, and a handoff reads its conversation", (t) => {
   const { home, repo } = setup(t);
   const record = JSON.parse(fs.readFileSync(path.join(repo, ".rudder", "runs", "run_o", "run.json"), "utf8"));
   const preview = lastAssistantText(record, { home, cache: null, now: 10_000 });
   assert.equal(preview.text, "Done: the test passes now.", "not the compaction's summary");
-  const recent = recentConversation(repo, "run_o", { home, limit: 120 });
+  const recent = recentConversation(repo, "run_o", { home });
   assert.equal(recent.backend, "opencode");
-  assert.equal(recent.lines.length, 2);
-  assert.equal(JSON.parse(recent.lines[0]).state.input.filePath, "/repo/src/a.ts");
+  assert.equal(recent.earlier, false);
+  assert.deepEqual(recent.asked.map((m) => m.text), ["fix the bug"]);
+  assert.deepEqual(recent.messages.filter((m) => m.role === "tool").map((m) => m.tool.name), ["edit", "bash"]);
+  assert.equal(recent.messages.findLast((m) => m.kind === "compact").compact.summary, "## Goal\nFix the bug");
+  assert.deepEqual(recent.conversations.map(({ id, backend, current }) => ({ id, backend, current })), [{ id: SESSION, backend: "opencode", current: true }]);
 });
 
 test("OpenCode: a preview preserves Markdown line breaks and complete links", (t) => {

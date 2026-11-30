@@ -1278,9 +1278,9 @@ pub(crate) fn run_record_status(status: AgentStatus) -> &'static str {
     }
 }
 
-/// Every session a run record names: the one the run is on and the ones it
-/// left (an edited message, a rewind, a model switch). Deleting the agent
-/// deletes all of them.
+/// Every session a run record names: the ones it left (an edited message, a
+/// rewind, a move to another harness), oldest first, then the one it is on.
+/// Deleting the agent deletes all of them; a handoff lists them in order.
 pub(crate) fn recorded_session_ids(record: &serde_json::Value) -> Vec<String> {
     let session = record.get("session");
     let mut ids: Vec<String> = session
@@ -1297,9 +1297,9 @@ pub(crate) fn recorded_session_ids(record: &serde_json::Value) -> Vec<String> {
     {
         ids.push(current.to_string());
     }
-    ids.retain(|id| !id.trim().is_empty());
-    ids.sort();
-    ids.dedup();
+    // In the order they were left: the first time an id appears is where it stays.
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| !id.trim().is_empty() && seen.insert(id.clone()));
     ids
 }
 
@@ -4388,6 +4388,22 @@ mod heal_moved_repo_paths_tests {
         assert_eq!(record["workspace"]["path"], "/new/repo/.rudder-workspaces/w");
         assert_eq!(record["task"], prompt);
         assert_eq!(record["turns"][0]["prompt"], prompt);
+    }
+}
+
+#[cfg(test)]
+mod recorded_session_ids_tests {
+    use super::{recorded_session_ids, session_record};
+
+    // A handoff lists a chat's conversations oldest first; sorting the ids
+    // put them in alphabetical order instead.
+    #[test]
+    fn sessions_stay_in_the_order_the_chat_left_them() {
+        let record = serde_json::json!({ "session": { "nativeSessionId": "b-third", "previousSessionIds": ["z-first", "a-second", "z-first"] } });
+        assert_eq!(recorded_session_ids(&record), ["z-first", "a-second", "b-third"]);
+        let moved = session_record(&record, Some("m-fourth"));
+        assert_eq!(moved["previousSessionIds"], serde_json::json!(["z-first", "a-second", "b-third"]));
+        assert_eq!(moved["nativeSessionId"], "m-fourth");
     }
 }
 

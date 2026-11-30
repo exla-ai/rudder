@@ -17,7 +17,7 @@ import { activeGoal } from "./chat-goal.mjs";
 import { promptSuggestion, suggestionFile } from "./suggestion.mjs";
 import { handoffShown } from "./handoff.mjs";
 import { claudeCallFiles, claudeResultFiles, codexChangedFiles, opencodeFiles, setToolFiles, withFiles } from "./tool-files.mjs";
-import { isOpencodeSessionId, opencodeChildSessions, opencodeContextWindow, opencodeDb, opencodeFirstPrompt, opencodeLastText, opencodeMessages, opencodeSessionExists } from "./opencode.mjs";
+import { isOpencodeSessionId, opencodeChildSessions, opencodeContextWindow, opencodeDb, opencodeFirstPrompt, opencodeLastText, opencodeMessages, opencodeSessionExists, opencodeUpdatedAt } from "./opencode.mjs";
 import { CLAUDE_HARNESS_TEXT, activeClaudeLines, codexLineage, codexRolloutFile, codexTypedText, editablePrompts, readSessionLines, unwrapPastedContent } from "./session-lineage.mjs";
 
 const TAIL_BYTES = 6 * 1024 * 1024;
@@ -527,29 +527,92 @@ function recordedTurns(record) {
   }));
 }
 
+// How many of an OpenCode session's newest rows a handoff reads (a row is one
+// message with all its parts).
+const HANDOFF_OPENCODE_ROWS = 400;
+
 /**
- * An agent's newest `limit` messages as the chat shows them and the session
- * lines they came from, for a handoff to another harness (handoff.mjs). It
- * reads no stats, subagents or edits, so the switch does not wait on them.
+ * An agent's conversation for a handoff to another harness (handoff.mjs): the
+ * messages as the chat shows them, all of the newest TAIL_BYTES of its
+ * session (the handoff keeps what fits); `earlier`, whether the session has
+ * older ones; `asked`, the user's messages, which for Codex start with the
+ * ones its newest compaction kept (Codex keeps every one, word for word); and
+ * `conversations`, every conversation the chat has had. It reads no stats,
+ * subagents or edits, so the switch does not wait on them.
  */
-export function recentConversation(repoDir, runId, { home, limit }) {
+export function recentConversation(repoDir, runId, { home }) {
   const record = readRunRecord(repoDir, runId);
   if (!record) {
     throw new Error("agent not found");
   }
   const backend = record.backend || "claude";
+  const conversations = chatConversations(record, home);
+  const of = (messages, earlier, kept = null) => {
+    const shown = showAttachments(showUserTask(messages, record));
+    const users = (list) => list.filter((m) => m.role === "user");
+    const compacted = shown.findLastIndex((m) => m.kind === "compact");
+    const asked = kept ? [...kept, ...users(shown.slice(compacted + 1))] : users(shown);
+    return { record, backend, messages: shown, earlier, asked, conversations };
+  };
   if (backend === "opencode") {
-    const page = opencodeSessionPage(record, home, { end: null, start: null, limit, stats: false });
-    return page
-      ? { record, backend, lines: page.lines, messages: showAttachments(showUserTask(page.messages, record)) }
-      : { record, backend, lines: [], messages: showUserTask(recordedTurns(record), record) };
+    const page = opencodeSessionPage(record, home, { end: null, start: null, limit: HANDOFF_OPENCODE_ROWS, stats: false });
+    return page ? of(page.messages, page.start > 0) : of(recordedTurns(record), false);
   }
   const file = transcriptFile(record, home);
   if (!file) {
-    return { record, backend, lines: [], messages: showUserTask(recordedTurns(record), record) };
+    return of(recordedTurns(record), false);
   }
-  const page = readPage(sessionSegments(record, file, home), { backend, end: null, start: null, leaf: "", limit, stats: null });
-  return { record, backend, lines: page.lines, messages: showAttachments(showUserTask(page.messages, record)) };
+  const page = readPage(sessionSegments(record, file, home), { backend, end: null, start: null, leaf: "", limit: Infinity, stats: null });
+  return of(page.messages, page.start > 0, backend === "codex" ? codexKeptPrompts(page.lines, record) : null);
+}
+
+// The user's messages a Codex compaction kept (`compacted` with its
+// `replacement_history`), the newest one in these lines, as the chat shows
+// them. Null when the lines hold none.
+function codexKeptPrompts(lines, record) {
+  const line = lines.findLast((entry) => entry.includes('"type":"compacted"'));
+  if (!line) {
+    return null;
+  }
+  const history = JSON.parse(line).payload?.replacement_history ?? [];
+  const typed = history
+    .filter((item) => item?.type === "message" && item.role === "user")
+    .map((item) => (item.content || []).map((part) => part?.text || "").join("\n").trim())
+    .filter((text) => codexTypedText(text) && !CODEX_GOAL_CONTEXT.test(text))
+    .map((text, index) => ({ id: `kept-${index}`, role: "user", text }));
+  return showAttachments(showUserTask(typed, record)).filter((m) => m.role === "user");
+}
+
+/**
+ * Every conversation a chat has had (run.json `session`), each with its
+ * harness, transcript and when that was last written, oldest first and the
+ * one it is on last. A conversation whose transcript is not on this machine
+ * has no `file`, `backend` or `at`.
+ */
+function chatConversations(record, home) {
+  const current = record.session?.nativeSessionId ?? null;
+  const ids = [...new Set([...(record.session?.previousSessionIds ?? []), ...(current ? [current] : [])])];
+  return ids
+    .map((id) => ({ id, current: id === current, ...conversationFile(record, home, id) }))
+    .sort((a, b) => Number(a.current) - Number(b.current) || (a.at ?? 0) - (b.at ?? 0));
+}
+
+function conversationFile(record, home, id) {
+  if (isOpencodeSessionId(id)) {
+    const at = opencodeUpdatedAt(home, id);
+    return at === null ? { backend: null, file: null, at: null } : { backend: "opencode", file: opencodeDb(home), at };
+  }
+  const stamped = (backend, file) => ({ backend, file, at: fs.statSync(file).mtimeMs });
+  const agy = path.join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
+  if (fs.existsSync(agy)) {
+    return stamped("antigravity", agy);
+  }
+  const claude = findTranscript({ ...record, backend: "claude" }, home, id);
+  if (claude) {
+    return stamped("claude", claude);
+  }
+  const codex = codexRolloutFile(home, id);
+  return codex ? stamped("codex", codex) : { backend: null, file: null, at: null };
 }
 
 // Photos and files sent from the app reach the agent as saved paths listed

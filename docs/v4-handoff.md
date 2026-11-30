@@ -1,5 +1,17 @@
 # Rudder v4 handoff (2026-11-04)
 
+Harness moves (2026-11-30): the handoff a chat's new harness starts on
+(`cloud/worker/handoff.mjs`) is built by code, no model. Goal is the user's
+latest request, with every earlier request, the last reply whole (8k), the
+compaction summary (16k), where the old agent stopped from run.json (a failed
+turn quotes its reason, such as a used-up quota), files from jj (the
+workspace's work main lacks) or the checkout's uncommitted changes, what
+earlier moves carried, and the chat's conversations oldest first. One
+argument: at most 60,000 characters and 128 KiB. A stale jj workspace fails
+the move with jj's error. Usage fallback (`cloud/worker/usage-fallback.mjs`)
+uses the same move for another harness, and a model switch with a first
+prompt for the same one.
+
 MCP servers (2026-11-30): `/mcp` in any harness and Settings, Agents, MCP
 servers open one list for the whole machine (`cloud/app/mcp-panel.js`,
 `cloud/src/mcp-routes.ts`, `cloud/worker/mcp-hub.mjs`). The home keeps the

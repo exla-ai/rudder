@@ -1,60 +1,174 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { handoffPrompt, handoffRefusal, handoffShown } from "../cloud/worker/handoff.mjs";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { handoffPrompt, handoffRefusal, handoffShown, workChanges } from "../cloud/worker/handoff.mjs";
+import { recentConversation } from "../cloud/worker/transcripts.mjs";
 
 const cwd = "/work/repo";
 const say = (role, text) => ({ role, text });
-const tool = (name, input) => ({ role: "tool", tool: { name, input } });
+const tool = (name, input, more = {}) => ({ role: "tool", tool: { name, input, ...more } });
+const prompt = (over = {}) => ({
+  record: { id: "run_x", turns: [], attention: null },
+  goal: "Make the tests pass",
+  messages: [],
+  earlier: false,
+  asked: [],
+  conversations: [],
+  changes: { workspace: true, files: [], checkouts: [] },
+  cwd,
+  from: "Claude · Opus 5.5",
+  to: "Codex · Sol 6.1",
+  instructions: "",
+  working: false,
+  ...over,
+});
+const section = (text, heading) => {
+  const start = text.indexOf(`\n## ${heading}\n`);
+  assert.ok(start >= 0, `no section ${heading}`);
+  const body = text.slice(start + heading.length + 5);
+  const end = body.indexOf("\n\n## ");
+  return end < 0 ? body : body.slice(0, end);
+};
 
-test("a handoff keeps the newest messages that fit, the files changed and where it stopped", () => {
-  const old = Array.from({ length: 40 }, (_, i) => say(i % 2 ? "assistant" : "user", `message ${i} ${"x".repeat(1200)}`));
-  const messages = [...old, say("user", "fix the flaky test"), tool("Edit", `${cwd}/src/a.ts`), tool("Bash", "npm test")];
-  const lines = [
-    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: `${cwd}/src/old.ts` } }] } }),
-    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Write", input: { file_path: `${cwd}/src/a.ts` } }, { type: "tool_use", name: "Read", input: { file_path: `${cwd}/README.md` } }] } }),
-    '{"type":"assistant","message":{"content":[{"type":"tool_use"', // still being written
-  ];
-  const text = handoffPrompt({
-    goal: "Make the tests pass", messages, lines, backend: "claude", cwd,
-    from: "Claude · Opus 5.5", to: "Codex · Sol 6.1", instructions: "Focus on the open bug", working: true,
-  });
+test("a handoff carries the user's requests, the last reply in full and why the old agent stopped, however much it said", () => {
+  // The 11-30 case: one turn of long progress notes filled the old budget,
+  // and the user's request and the quota failure were not in the handoff.
+  const earlierAsk = say("user", "dude these images do they have realistic models");
+  const latest = say("user", "generate more merch from different angles and put it up on ood.vc/merch, no black and white");
+  const notes = Array.from({ length: 30 }, (_, i) => [
+    say("assistant", `note ${i} ${"x".repeat(1500)}`),
+    tool("Bash", `cd /workspace/scratch/merch && D=/workspace/scratch/merch; python3 render.py --variant ${i}`),
+  ]).flat();
+  const last = say("assistant", `## Where things are\n${"y".repeat(5000)}`);
+  const messages = [earlierAsk, say("assistant", "Yes, mostly."), latest, ...notes, last];
+  const text = handoffPrompt(prompt({
+    record: { id: "run_x", turns: [], attention: "error", attentionDetail: "Individual quota reached. Resets in 58m37s." },
+    messages,
+    earlier: true,
+    asked: [earlierAsk, latest],
+    goal: "Can u see my context from the opus 5.5 agent?",
+  }));
   assert.match(text, /^Rudder handoff: this chat moved to you from Claude · Opus 5\.5\.\nYou are Codex · Sol 6\.1\./);
-  assert.match(text, /## Goal\nMake the tests pass/);
-  assert.match(text, /## The user's instructions for this handoff\nFocus on the open bug/);
-  assert.match(text, /in the middle of a turn[^\n]*Its last step: Bash npm test\./);
-  assert.match(text, /## Files it changed, newest first\n- `src\/a\.ts`\n- `src\/old\.ts`\n\n/, "Read is not a change, and paths are the workspace's");
-  assert.match(text, /\(Earlier messages left out\.\)/);
-  assert.match(text, /User: fix the flaky test\n\n\(Claude ran: Edit src\/a\.ts; Bash npm test\)/);
-  assert.doesNotMatch(text, /message 0 /, "the oldest messages are the ones left out");
-  assert.ok(text.length < 20_000, `${text.length} characters`);
-  assert.match(text, /carry on with that work\.$/);
+  assert.equal(section(text, "Goal"), `The user's latest request: ${latest.text}\nThe chat started with: Can u see my context from the opus 5.5 agent?`);
+  assert.equal(
+    section(text, "Where it stopped"),
+    'Its last turn failed. Its harness said: "Individual quota reached. Resets in 58m37s." Its last step for the latest request: Bash python3 render.py --variant 29.',
+    "the step's `cd` and variable say nothing",
+  );
+  assert.match(section(text, "What the user asked earlier, oldest first"), /^\(Earlier requests left out\.\)\n- dude these images/);
+  assert.equal(section(text, "Its last reply"), `### Where things are\n${"y".repeat(5000)}`, "in full, its heading below the handoff's own");
+  const conversation = section(text, "Recent conversation, oldest first");
+  assert.match(conversation, /^\(Earlier messages left out\.\)/);
+  assert.match(conversation, /Claude: \(its last reply, in full below\)$/);
+  const toolChars = conversation.split("\n\n").filter((block) => block.startsWith("(Claude ran")).join("").length;
+  assert.ok(toolChars <= 2_000, `${toolChars} characters of tool lines`);
+  assert.ok(text.length <= 60_000, `${text.length} characters`);
+  assert.match(text, /\n## What to do now\nBefore you run anything, write the user a short summary[^\n]*Then say where it stopped, and carry on with the latest request\.$/);
 });
 
-test("Codex patches name their files, also from a code-mode script", () => {
-  const patch = (body) => JSON.stringify({ type: "response_item", payload: { type: "custom_tool_call", name: "exec", input: `text(await tools.apply_patch("*** Begin Patch\\n${body}\\n*** End Patch"))` } });
-  const lines = [patch(`*** Update File: ${cwd}/a.rs\\n@@`), patch(`*** Add File: ${cwd}/b.rs\\n+x\\n*** Delete File: ${cwd}/c.rs`)];
-  const text = handoffPrompt({ goal: "g", messages: [], lines, backend: "codex", cwd, from: "Codex · Sol 6.1", to: "Claude · Opus 5.5", instructions: "", working: false });
-  assert.match(text, /## Files it changed, newest first\n- `c\.rs`\n- `b\.rs`\n- `a\.rs`\n/);
-  assert.doesNotMatch(text, /instructions for this handoff/);
-  assert.match(text, /waiting for the user\./);
-  assert.match(text, /Then wait for the user's next message\.$/);
+test("where it stopped comes from the record, and the step from the latest request's turn", () => {
+  const messages = [say("user", "run the tests"), tool("Bash", "npm test"), say("assistant", "All pass."), say("user", "now ship it")];
+  const stop = (record, working = false) => {
+    const text = handoffPrompt(prompt({ record: { id: "run_x", turns: [], ...record }, messages, asked: [messages[0], messages[3]], working }));
+    return [section(text, "Where it stopped"), text.slice(text.lastIndexOf("\n") + 1)];
+  };
+  const [working, next] = stop({ attention: null }, true);
+  assert.equal(working, "It was in the middle of a turn when the chat moved, and it was stopped there. It had not started on the latest request.", "npm test was the turn before");
+  assert.match(next, /Then say what it was doing when it stopped, and carry on with that work\.$/);
+  assert.match(stop({ attention: null, codexRateLimitMenu: { opened_at: "1", model: "gpt-mini" } })[0], /^Codex stopped it with its "Approaching rate limits" menu, which offered to switch to gpt-mini\./);
+  assert.match(stop({ attention: "error" })[0], /^Its last turn failed\. It had not started/);
+  const [permission, ask] = stop({ attention: "permission" });
+  assert.match(permission, /^It was waiting for the user to approve a step/);
+  assert.match(ask, /Then say what it was waiting to do, and wait for the user's next message\.$/);
+  assert.equal(stop({ attention: "input" })[0], "It had asked the user a question and was waiting for the answer.");
+  assert.match(stop({ attention: "interrupted" })[0], /^The user stopped its last turn\./);
+  const [done, wait] = stop({ attention: null });
+  assert.equal(done, "It had finished its last turn and was waiting for the user.");
+  assert.match(wait, /Then wait for the user's next message\.$/);
+  assert.throws(() => stop({ attention: "asleep" }), /attention the handoff does not know: asleep/);
+});
+
+test("a handoff carries the compaction's summary whole, the files changed and every conversation", () => {
+  const summary = `<system-reminder>\n<tools-used-before-summary>Bash, Edit</tools-used-before-summary>\n</system-reminder>\nSummary:\n# 1. Primary Request\n${"r".repeat(12_000)}\n## 9. Next Step\nmerge PR 772`;
+  const messages = [
+    { role: "system", kind: "compact", compact: { summary } },
+    say("user", "ok fix all these bugs"),
+    tool("Edit", `${cwd}/src/a.ts`, { description: "" }),
+    tool("Bash", "cargo test -p x", { description: "Run the parser tests" }),
+    say("assistant", "Fixed."),
+  ];
+  const text = handoffPrompt(prompt({
+    messages,
+    asked: [messages[1]],
+    changes: {
+      workspace: true,
+      files: ["M src/a.ts", "A src/b.ts"],
+      checkouts: [{ dir: "/workspace/scratch/ship", kind: "git", files: ["M api/x.ts", "?? notes.md"] }, { dir: "/work/other-ws", kind: "jj", files: null }],
+    },
+    conversations: [
+      { id: "c1", backend: "codex", file: "/h/.codex/sessions/rollout-c1.jsonl", at: Date.UTC(2026, 10, 22, 10, 29), current: false },
+      { id: "gone", backend: null, file: null, at: null, current: false },
+      { id: "a2", backend: "claude", file: "/h/.claude/projects/x/a2.jsonl", at: Date.UTC(2026, 10, 28, 21, 5), current: true },
+    ],
+  }));
+  const kept = section(text, "Earlier context, as Claude summarized it when its context filled up");
+  assert.match(kept, /^Summary:\n### 1\. Primary Request\nr{12000}\n### 9\. Next Step\nmerge PR 772$/, "whole, without the reminder, headings demoted");
+  assert.equal(section(text, "Files its workspace changed that main does not have yet"), "- M `src/a.ts`\n- A `src/b.ts`");
+  assert.equal(section(text, "Other checkouts it worked in, newest first"), "- `/workspace/scratch/ship` (Git, uncommitted: `M api/x.ts`, `?? notes.md`)\n- `/work/other-ws` (a jj workspace)");
+  assert.equal(section(text, "This chat's conversations, oldest first"), [
+    "Each is a transcript on this machine. Read one when you need more than this handoff gives.",
+    "- Codex, last written 2026-11-22 10:29 UTC: `/h/.codex/sessions/rollout-c1.jsonl`",
+    "- gone: no transcript on this machine",
+    "- Claude, last written 2026-11-28 21:05 UTC: `/h/.claude/projects/x/a2.jsonl` (the one it just left)",
+  ].join("\n"));
+  assert.match(section(text, "Recent conversation, oldest first"), /^\(Here its context filled up and was compacted\.\)\n\nUser: ok fix all these bugs\n\n\(Claude ran: Edit src\/a\.ts; Bash: Run the parser tests\)\n\nClaude: \(its last reply, in full below\)$/);
+  const unchanged = handoffPrompt(prompt({ changes: { workspace: false, files: [], checkouts: [] } }));
+  assert.equal(section(unchanged, "Uncommitted changes in its checkout"), "None.");
+});
+
+test("a chat that moves again carries what the move before handed over", () => {
+  const first = handoffPrompt(prompt({
+    messages: [{ role: "system", kind: "compact", compact: { summary: "Standing rules: customer sends need explicit approval." } }, say("user", "fix the cards")],
+    asked: [say("user", "approve every customer send"), say("user", "fix the cards")],
+    instructions: "keep it short",
+    goal: "rework the dashboard",
+  }));
+  // The new harness's session starts on that handoff (native agent_model.rs
+  // records it as the chat's first turn), long before this move's window.
+  const record = { id: "run_x", attention: null, turns: [{ ts: "1", prompt: `${first}\n\nRudder: you work in your own jj workspace.`, source: "user" }, { ts: "2", prompt: "ok go on", source: "user" }] };
+  const text = handoffPrompt(prompt({ record, from: "Codex · Sol 6.1", to: "Claude · Opus 5.5", messages: [say("user", "ok go on"), say("assistant", "Done.")], asked: [say("user", "ok go on")] }));
+  const carried = section(text, "Carried from earlier moves");
+  assert.match(carried, /^\(When this chat moved to Codex from Claude · Opus 5\.5, it was handed this\.\)\n\n### Goal\nThe user's latest request: fix the cards\nThe chat started with: rework the dashboard\n\n### The user's instructions for that move\nkeep it short\n\n### What the user asked before that\n- approve every customer send\n\n### Earlier context, as Claude summarized it when its context filled up\nStanding rules: customer sends need explicit approval\.$/);
+  // And the move after that carries it on, nested.
+  const again = handoffPrompt(prompt({ record: { id: "run_x", attention: null, turns: [{ ts: "3", prompt: text, source: "user" }] }, from: "Claude · Opus 5.5", to: "Antigravity · Gemini 4 Neon" }));
+  assert.match(section(again, "Carried from earlier moves"), /### Carried from earlier moves\n\(When this chat moved to Codex from Claude · Opus 5\.5[\s\S]*customer sends need explicit approval/);
+});
+
+test("a handoff stays within 60,000 characters, the recent conversation taking what is left", () => {
+  const long = (n) => `${"z".repeat(n)}`;
+  const asked = Array.from({ length: 40 }, (_, i) => say("user", `ask ${i} ${long(2000)}`));
+  const messages = [{ role: "system", kind: "compact", compact: { summary: long(40_000) } }, ...Array.from({ length: 200 }, (_, i) => say(i % 2 ? "assistant" : "user", long(2000)))];
+  const conversations = Array.from({ length: 60 }, (_, i) => ({ id: `s${i}`, backend: "claude", file: `/h/.claude/projects/${long(120)}/s${i}.jsonl`, at: i, current: i === 59 }));
+  const text = handoffPrompt(prompt({
+    messages, asked, conversations, earlier: true, instructions: long(9000), goal: long(5000),
+    changes: { workspace: true, files: Array.from({ length: 80 }, (_, i) => `M src/${long(100)}${i}.ts`), checkouts: [] },
+  }));
+  assert.ok(text.length <= 60_000, `${text.length} characters`);
+  assert.ok(section(text, "Recent conversation, oldest first").length > 2_000, "the conversation still gets room");
+  assert.match(section(text, "This chat's conversations, oldest first"), /\n- and \d+ older\n[\s\S]*s59\.jsonl` \(the one it just left\)$/, "the newest are the ones kept");
 });
 
 test("the chat shows a handoff as where it came from and what was handed over", () => {
-  const text = handoffPrompt({ goal: "Ship it", messages: [say("user", "go")], lines: [], backend: "claude", cwd, from: "Claude · Opus 5.5", to: "Codex · Sol 6.1", instructions: "", working: false });
+  const text = handoffPrompt(prompt({ goal: "Ship it", messages: [say("user", "go")], asked: [say("user", "go")] }));
   // As the dashboard frames it for a worker (native tasks.rs execution_prompt).
   const shown = handoffShown(`${text}\n\nRudder: you work in your own jj workspace. Stay in it.`);
   assert.equal(shown.from, "Claude · Opus 5.5");
-  assert.match(shown.summary, /^## Goal\nShip it\n/);
+  assert.match(shown.summary, /^## Goal\nThe user's latest request: go\nThe chat started with: Ship it\n/);
   assert.doesNotMatch(shown.summary, /What to do now|Rudder: you work/);
   assert.equal(handoffShown("fix the flaky test"), null);
-});
-
-test("a chat that moves again hands on what the last move handed over", () => {
-  const first = handoffPrompt({ goal: "Ship it", messages: [say("user", "go")], lines: [], backend: "claude", cwd, from: "Claude · Opus 5.5", to: "Codex · Sol 6.1", instructions: "", working: false });
-  const marker = { role: "system", kind: "handoff", handoff: handoffShown(first) };
-  const text = handoffPrompt({ goal: "Ship it", messages: [marker, say("assistant", "Summary: ready")], lines: [], backend: "codex", cwd, from: "Codex · Sol 6.1", to: "Claude · Opus 5.5", instructions: "", working: false });
-  assert.match(text, /\(Earlier, Codex took this chat over from Claude · Opus 5\.5, which handed it this:\)\n### Goal\nShip it\n[\s\S]*User: go\n\nCodex: Summary: ready/);
 });
 
 test("a chat can't move to an account the machine's sign-in check found signed out", () => {
@@ -72,14 +186,106 @@ test("a chat can't move to an account the machine's sign-in check found signed o
   assert.equal(handoffRefusal(null, "codex", "main", "Codex"), null, "before the first check nothing is known");
 });
 
-test("OpenCode's edit, write and patch calls name the files it changed", () => {
-  const part = (tool, input) => JSON.stringify({ type: "tool", tool, callID: `call_${tool}`, state: { status: "completed", input } });
-  const lines = [
-    part("edit", { filePath: `${cwd}/src/a.ts`, oldString: "x", newString: "y" }),
-    part("read", { filePath: `${cwd}/README.md` }),
-    part("apply_patch", { patchText: `*** Begin Patch\n*** Add File: ${cwd}/b.rs\n+x\n*** End Patch` }),
-    part("write", { filePath: `${cwd}/src/c.ts`, content: "z" }),
+// Fixtures shaped like Codex 0.170 rollouts, Claude Code 2.1 sessions and agy 1.5 transcripts.
+const jsonl = (entries) => entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+const at = (seconds) => new Date(Date.UTC(2026, 10, 25, 9, 40, seconds)).toISOString();
+
+test("a handoff reads every user message Codex's compaction kept, and lists the chat's conversations oldest first", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-handoff-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, "home");
+  const repo = path.join(root, "repo");
+  const workspace = path.join(repo, ".rudder-workspaces", "w");
+  const hex = Date.parse(at(0)).toString(16).padStart(12, "0");
+  const thread = `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-000000000001`;
+  const claudeId = "a8caccf0-0000-4000-8000-000000000002";
+  const agyId = "b9dbddf1-0000-4000-8000-000000000003";
+  const text = (role, value) => ({ type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text: value }] });
+  const day = path.join(home, ".codex", "sessions", "2026", "11", "25");
+  fs.mkdirSync(day, { recursive: true });
+  const rollout = path.join(day, `rollout-2026-11-25T09-40-00-${thread}.jsonl`);
+  fs.writeFileSync(rollout, jsonl([
+    { timestamp: at(0), type: "session_meta", payload: { id: thread, cli_version: "0.170.0" } },
+    { timestamp: at(1), type: "response_item", payload: text("user", "is this something that actually happened?") },
+    { timestamp: at(2), type: "response_item", payload: text("assistant", "Yes, on Nov 20.") },
+    {
+      timestamp: at(3),
+      type: "compacted",
+      payload: {
+        message: "",
+        replacement_history: [
+          text("user", "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>rules</INSTRUCTIONS>"),
+          text("user", "<environment_context>\n<cwd>/repo</cwd>\n</environment_context>"),
+          text("user", "first, read the alerts"),
+          text("user", "is this something that actually happened?"),
+          { type: "compaction", encrypted_content: "opaque" },
+        ],
+      },
+    },
+    { timestamp: at(4), type: "response_item", payload: text("user", "ok dig into otel overnight") },
+    { timestamp: at(5), type: "response_item", payload: text("assistant", "Digging in.") },
+  ]));
+  const claudeFile = path.join(home, ".claude", "projects", workspace.replace(/[^A-Za-z0-9-]/g, "-"), `${claudeId}.jsonl`);
+  fs.mkdirSync(path.dirname(claudeFile), { recursive: true });
+  fs.writeFileSync(claudeFile, "");
+  const agyFile = path.join(home, ".gemini", "antigravity-cli", "brain", agyId, ".system_generated", "logs", "transcript_full.jsonl");
+  fs.mkdirSync(path.dirname(agyFile), { recursive: true });
+  fs.writeFileSync(agyFile, "");
+  // The record lists them out of order (it sorted them before 11-30).
+  fs.utimesSync(agyFile, new Date(Date.UTC(2026, 10, 21)), new Date(Date.UTC(2026, 10, 21)));
+  fs.utimesSync(claudeFile, new Date(Date.UTC(2026, 10, 23)), new Date(Date.UTC(2026, 10, 23)));
+  const record = { id: "run_x", backend: "codex", status: "running", session: { nativeSessionId: thread, previousSessionIds: [claudeId, "0000-gone", agyId] }, workspace: { path: workspace } };
+  fs.mkdirSync(path.join(repo, ".rudder", "runs", "run_x"), { recursive: true });
+  fs.writeFileSync(path.join(repo, ".rudder", "runs", "run_x", "run.json"), JSON.stringify(record));
+
+  const recent = recentConversation(repo, "run_x", { home });
+  assert.deepEqual(recent.asked.map((m) => m.text), ["first, read the alerts", "is this something that actually happened?", "ok dig into otel overnight"]);
+  assert.equal(recent.earlier, false, "the whole session fits the window");
+  assert.deepEqual(recent.messages.filter((m) => m.role === "assistant").map((m) => m.text), ["Yes, on Nov 20.", "Digging in."]);
+  assert.deepEqual(recent.conversations.map(({ id, backend, file, current }) => ({ id, backend, file, current })), [
+    { id: "0000-gone", backend: null, file: null, current: false },
+    { id: agyId, backend: "antigravity", file: agyFile, current: false },
+    { id: claudeId, backend: "claude", file: claudeFile, current: false },
+    { id: thread, backend: "codex", file: rollout, current: true },
+  ]);
+});
+
+test("the files changed are the workspace's work main lacks and the other checkouts it worked in", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-handoff-vcs-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", JJ_USER: "t", JJ_EMAIL: "t@t" };
+  const sh = (dir, command, args) => execFileSync(command, args, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] }).toString();
+  const origin = path.join(root, "origin.git");
+  sh(root, "git", ["init", "-q", "--bare", "-b", "main", origin]);
+  const repo = path.join(root, "repo");
+  sh(root, "git", ["clone", "-q", origin, repo]);
+  fs.writeFileSync(path.join(repo, "a.txt"), "1\n");
+  sh(repo, "git", ["add", "."]);
+  sh(repo, "git", ["commit", "-qm", "one"]);
+  sh(repo, "git", ["push", "-q", "origin", "HEAD:main"]);
+  sh(repo, "jj", ["git", "init", "--colocate"]);
+  const workspace = path.join(root, "ws");
+  sh(repo, "jj", ["workspace", "add", "--name", "rudder-run_x", workspace]);
+  fs.writeFileSync(path.join(workspace, "mine.txt"), "work\n");
+  fs.writeFileSync(path.join(workspace, "a.txt"), "2\n");
+  fs.writeFileSync(path.join(repo, "theirs.txt"), "the main checkout's own edit\n");
+  const scratch = path.join(root, "scratch-clone");
+  sh(root, "git", ["clone", "-q", origin, scratch]);
+  fs.writeFileSync(path.join(scratch, "notes.md"), "x\n");
+  const messages = [
+    tool("Bash", `cd ${scratch}/sub && ls`),
+    tool("Bash", `cd ${repo} && git log`),
+    tool("Read", "/etc/hosts"),
   ];
-  const text = handoffPrompt({ goal: "g", messages: [], lines, backend: "opencode", cwd, from: "OpenCode · Big Pickle", to: "Claude · Opus 5.5", instructions: "", working: false });
-  assert.match(text, /## Files it changed, newest first\n- `src\/c\.ts`\n- `b\.rs`\n- `src\/a\.ts`\n\n/);
+  fs.mkdirSync(path.join(scratch, "sub"));
+  const record = { id: "run_x", workspace: { path: workspace, workspaceName: "rudder-run_x" } };
+  const changes = await workChanges({ projectDir: repo, record, messages, cwd: workspace, home: path.join(root, "home") });
+  assert.deepEqual(changes, {
+    workspace: true,
+    files: ["M a.txt", "A mine.txt"],
+    checkouts: [{ dir: scratch, kind: "git", files: ["?? notes.md"] }],
+  }, "not the main checkout's edit, nor the main checkout the workspace sits beside");
+  const main = await workChanges({ projectDir: repo, record: { id: "run_m" }, messages: [], cwd: repo, home: root });
+  assert.deepEqual(main.files, ["A theirs.txt"]);
+  await assert.rejects(workChanges({ projectDir: repo, record: { id: "run_y", workspace: { path: workspace } }, messages: [], cwd: workspace, home: root }), /names its workspace .* but not its jj workspace name/);
 });

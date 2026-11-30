@@ -159,6 +159,21 @@ pub(crate) fn parse_model_spec(spec: &str) -> Result<(&str, Option<EffortLevel>,
     Ok((model, effort, parse_account_arg(account_arg)?))
 }
 
+/// A handoff (cloud/worker/handoff.mjs) reaches the new harness as its launch
+/// argument, never typed into a terminal, so unlike a steer it keeps its
+/// spacing: the code blocks and nested lists it quotes stay indented. Line
+/// endings become "\n", and control characters other than newlines and tabs
+/// become spaces.
+pub(crate) fn sanitize_handoff(raw: &str) -> String {
+    raw.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .map(|c| if c == '\n' || c == '\t' || !c.is_control() { c } else { ' ' })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 /// "main" is the CLI's own config dir (`None`); anything else must be an
 /// extra account's id. Whether that account still exists is
 /// `signals::account_env`'s to say.
@@ -233,7 +248,7 @@ impl App {
             Ok(account) => account,
             Err(refusal) => return SteerDelivery::Failed(FailCode::Refused, refusal),
         };
-        let handoff = sanitize_steer_instruction(handoff);
+        let handoff = sanitize_handoff(handoff);
         if handoff.is_empty() {
             return SteerDelivery::Failed(FailCode::Refused, "the handoff is empty".to_string());
         }
@@ -358,5 +373,21 @@ impl App {
         } else {
             SteerDelivery::Failed(FailCode::Refused, format!("it moved to {to}, but {}", unrecorded.join("; ")))
         }
+    }
+}
+
+#[cfg(test)]
+mod sanitize_handoff_tests {
+    use super::sanitize_handoff;
+
+    // A handoff quotes code and nested lists; a steer's whitespace collapsing
+    // flattened them.
+    #[test]
+    fn a_handoff_keeps_its_indentation_and_loses_control_characters() {
+        let raw = "## Its last reply\r\n```rust\n    fn main() {\n\tlet x = 1;\n    }\n```\n- item\n  - nested\x1b[31m\n";
+        assert_eq!(
+            sanitize_handoff(raw),
+            "## Its last reply\n```rust\n    fn main() {\n\tlet x = 1;\n    }\n```\n- item\n  - nested [31m"
+        );
     }
 }

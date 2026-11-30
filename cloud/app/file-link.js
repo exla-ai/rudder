@@ -1,19 +1,14 @@
-// A file a chat message names, opened beside the chat: a Markdown link to a
-// local path or a file:// URL, or inline code that is a path, with its line
-// when the message gives one (file-refs.js marks them). The panel takes the
-// right-hand slot (side-panel.js) that Files, Canvas, the terminal and Notes
-// share, and shows the file in the Files panel's viewer (file-view.js):
-// Markdown as a preview with Edit a toggle away, code in the editor scrolled
-// to the line. A text file saves back to the path it opened from, only while
-// it still holds what was read (an agent's change since is a conflict).
-//
-// Your cloud machine resolves the path: the agent's workspace first, then the
-// project checkout, or anywhere in the machine user's own folders
-// (src/project-files/file-refs.ts). Only agents on your own machine open
-// files; a teammate's shared agent does not.
+// A file or folder a chat message names, opened beside the chat: a Markdown
+// link to a local path or a file:// URL, or inline code that is a path, with
+// its line when the message gives one (file-refs.js marks them). The panel
+// takes the right-hand slot (side-panel.js) that Files, Canvas, the terminal
+// and Notes share. Files open in FileView (Markdown rendered with Edit a toggle
+// away, code scrolled to the line, media previewed), with clickable folder
+// breadcrumbs in the path bar; folders open as an interactive directory listing
+// where clicking any file or subfolder opens it in place.
 import { api, saveLink } from "/app/core.js";
 import { h, icon } from "/app/render.js";
-import { FileView, errorRow } from "/app/file-view.js";
+import { FileView, errorRow, nameOf, pathCrumbs } from "/app/file-view.js";
 import { fileRef, fileRefOfLink } from "/app/file-refs.js";
 import { openSide, closeSide, sideOccupant, placeSide, dragColumn } from "/app/side-panel.js";
 import { UpdateNow } from "/app/home-update.js";
@@ -21,24 +16,54 @@ import { UpdateNow } from "/app/home-update.js";
 const el = h(`<section class="fp fl has-file show-file" aria-label="File">
   <div class="side-grip" aria-hidden="true"></div>
   <header class="fp-head">
-    <span class="fp-title">${icon("file")}<span>File</span></span>
-    <button type="button" class="icon-btn fl-close" aria-label="Close file" title="Close file">${icon("x")}</button>
+    <span class="fp-title"><span class="fl-title-icon">${icon("file")}</span><span class="fl-title-label">File</span></span>
+    <button type="button" class="icon-btn fp-refresh fl-refresh" aria-label="Refresh" title="Refresh">${icon("refresh")}</button>
+    <button type="button" class="icon-btn fl-close" aria-label="Close" title="Close">${icon("x")}</button>
   </header>
-  <div class="fp-body"><div class="fl-message" hidden></div></div>
+  <div class="fp-body">
+    <div class="fl-folder" hidden></div>
+    <div class="fl-message" hidden></div>
+  </div>
 </section>`);
-const bodyEl = el.querySelector(".fp-body"), messageEl = el.querySelector(".fl-message");
+const bodyEl = el.querySelector(".fp-body");
+const folderEl = el.querySelector(".fl-folder");
+const messageEl = el.querySelector(".fl-message");
+const titleIconEl = el.querySelector(".fl-title-icon");
+const titleLabelEl = el.querySelector(".fl-title-label");
+
 el.querySelector(".side-grip").addEventListener("pointerdown", dragColumn);
 el.querySelector(".fl-close").addEventListener("click", async () => { if (await view.discardOk()) closePanel(); });
+el.querySelector(".fl-refresh").addEventListener("click", () => {
+  if (state.folderPath && state.target) void openFileRef(state.target, fileRef(state.folderPath));
+  else void view.refresh();
+});
 
 // target: the chat the file was named in, { ws, run }. `opening` drops the
 // answer to a click another click replaced.
-const state = { target: null, opening: 0, updater: null };
-const view = FileView({ onLink: (path) => { if (state.target) void openFileRef(state.target, fileRef(path)); } });
+const state = { target: null, opening: 0, updater: null, folderPath: null };
+const view = FileView({
+  onFolder: (dir) => { if (state.target) void openFileRef(state.target, fileRef(dir)); },
+  onLink: (path) => { if (state.target) void openFileRef(state.target, fileRef(path)); },
+});
 bodyEl.appendChild(view.el);
 
 // The panel in the slot. Unsaved edits keep it open until they are discarded.
 const panel = { el, close: async () => { if (!(await view.discardOk())) return false; stop(); return true; } };
 const isOpen = () => sideOccupant() === panel;
+
+function setTitle(kind) {
+  const isFolder = kind === "folder";
+  el.setAttribute("aria-label", isFolder ? "Folder" : "File");
+  titleIconEl.innerHTML = icon(isFolder ? "folder" : "file");
+  titleLabelEl.textContent = isFolder ? "Folder" : "File";
+}
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 /** Make the file links in a chat's messages and tool cards (tool-files.js),
  * or in its subagent tray, open here. `target`: { ws, run }. */
@@ -57,20 +82,32 @@ export function mountFileRefs(chat, target) {
 export async function openFileRef(target, ref) {
   if (isOpen() ? !(await view.discardOk()) : !(await openSide(panel))) return;
   state.target = target;
+  state.folderPath = null;
   const mine = ++state.opening;
   dropUpdater();
   view.close();
+  showFolder(null);
   showMessage(h(`<div class="fp-empty">Opening</div>`));
   try {
     const doc = await read(target, ref.path);
     if (mine !== state.opening) return;
     showMessage(null);
+    if (doc.kind === "folder") {
+      setTitle("folder");
+      state.folderPath = doc.path;
+      showFolder(renderFolder(target, doc));
+      return;
+    }
+    setTitle("file");
     await view.open(source(target, doc), doc.path, { line: ref.line, col: ref.col, end: ref.end });
   } catch (e) {
     if (mine !== state.opening) return;
-    const parts = [errorRow(e, "Unable to open this file")];
+    setTitle("file");
+    const parts = [errorRow(e, "Unable to open this path")];
     // A file too large to show still downloads.
-    parts.push(downloadOffer(target, ref.path));
+    if (/too large|over \d+ MB/i.test(e?.message || "")) {
+      parts.push(downloadOffer(target, ref.path));
+    }
     // An older cloud machine: Update now, then the file again.
     if (e?.needsUpdate) {
       state.updater = UpdateNow({ onDone: () => { if (mine === state.opening) void openFileRef(target, ref); } });
@@ -78,6 +115,64 @@ export async function openFileRef(target, ref) {
     }
     showMessage(...parts);
   }
+}
+
+function renderFolder(target, doc) {
+  const wrap = h(`<div class="fl-dir">
+    <div class="fp-file-head fl-dir-head">
+      <span class="fp-path fp-crumbs"></span>
+      <span class="fp-status"></span>
+    </div>
+    <nav class="fp-tree fl-dir-list" aria-label="Folder contents"></nav>
+  </div>`);
+  const pathEl = wrap.querySelector(".fp-path");
+  const statusEl = wrap.querySelector(".fp-status");
+  const listEl = wrap.querySelector(".fl-dir-list");
+  const go = (p) => { void openFileRef(target, fileRef(p)); };
+
+  // Segments above `doc.parent` may sit outside the home's allowed roots, so
+  // only segments at or below the highest allowed ancestor are clickable.
+  let minDepth = doc.path.split("/").filter(Boolean).length + 1;
+  if (doc.parent) {
+    minDepth = Math.max(1, doc.parent.split("/").filter(Boolean).length);
+  }
+  pathEl.replaceChildren(...pathCrumbs(doc.path, go, false, minDepth));
+  pathEl.title = doc.path;
+  queueMicrotask(() => { pathEl.scrollLeft = pathEl.scrollWidth; });
+
+  const count = doc.entries.length;
+  statusEl.textContent = doc.truncated ? `${count}+ items` : `${count} ${count === 1 ? "item" : "items"}`;
+
+  const rows = [];
+  if (doc.parent) {
+    const parentName = nameOf(doc.parent) || "/";
+    const up = h(`<button type="button" class="fp-row fl-up-row" data-kind="folder">${icon("back")}<span class="fp-name">..</span><span class="fl-meta"></span></button>`);
+    up.querySelector(".fl-meta").textContent = parentName;
+    up.title = `Up to ${doc.parent}`;
+    up.addEventListener("click", () => go(doc.parent));
+    rows.push(up);
+  }
+  if (!doc.entries.length) {
+    const empty = h(`<div class="fp-empty">This folder is empty</div>`);
+    rows.push(empty);
+  }
+  for (const entry of doc.entries) {
+    const isDir = entry.kind === "folder";
+    const row = h(`<button type="button" class="fp-row"><span class="fp-name"></span><span class="fl-meta"></span></button>`);
+    row.dataset.kind = entry.kind;
+    row.prepend(h(icon(isDir ? "folder" : "file")));
+    row.querySelector(".fp-name").textContent = entry.name;
+    row.querySelector(".fl-meta").textContent = isDir ? "" : formatBytes(entry.size);
+    row.title = entry.path;
+    row.addEventListener("click", () => go(entry.path));
+    rows.push(row);
+  }
+  if (doc.truncated) {
+    const more = h(`<div class="fp-note">Showing the first ${count} items in this folder</div>`);
+    rows.push(more);
+  }
+  listEl.replaceChildren(...rows);
+  return wrap;
 }
 
 /** The route changed, or the other of two panes took focus: the file stays
@@ -99,8 +194,10 @@ function closePanel() {
 function stop() {
   state.opening++;
   state.target = null;
+  state.folderPath = null;
   dropUpdater();
   view.close();
+  showFolder(null);
   showMessage(null);
 }
 
@@ -118,6 +215,11 @@ function downloadOffer(target, path) {
     catch (e) { errorEl.textContent = e?.message || "The download failed"; errorEl.hidden = false; }
   });
   return box;
+}
+
+function showFolder(node) {
+  folderEl.replaceChildren(...(node ? [node] : []));
+  folderEl.hidden = !node;
 }
 
 function showMessage(...nodes) {

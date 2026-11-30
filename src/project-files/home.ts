@@ -5,7 +5,7 @@ import { readJson } from "../util.js";
 import { readFileRef, saveFileRef, type FileRefDependencies, type FileRefPolicy } from "./file-refs.js";
 import { harnessOutputs } from "./harness-outputs.js";
 import { FILE_LIMITS, ProjectFileError, ProjectFileService } from "./service.js";
-import type { FileDocument, FileDownload, FileScope, FileWriteResult, ProjectFileRequest, ProjectFileResult } from "./types.js";
+import type { FileDocument, FileDownload, FileListing, FileScope, FileWriteResult, ProjectFileRequest, ProjectFileResult } from "./types.js";
 
 /** Used only by the authenticated home RPC receiver, after selecting its own
  * registered project. No browser path or control-plane cwd chooses the root.
@@ -22,7 +22,7 @@ export class HomeProjectFiles {
   }
   /** A file a chat message in this project names (file-refs.ts). The home's
    * own account only: the Cloud route checks that before it asks. */
-  async fileRef(repo: string, request: unknown, policy: FileRefPolicy, signal = AbortSignal.timeout(FILE_LIMITS.timeoutMs)): Promise<FileDocument | FileDownload> {
+  async fileRef(repo: string, request: unknown, policy: FileRefPolicy, signal = AbortSignal.timeout(FILE_LIMITS.timeoutMs)) {
     return this.#bounded(async () => readFileRef(request, this.#fileRefs(repo, policy), signal));
   }
   /** Save a file opened from a chat (file-refs.ts saveFileRef). The home's own account only. */
@@ -32,6 +32,7 @@ export class HomeProjectFiles {
   #fileRefs(repo: string, policy: FileRefPolicy): FileRefDependencies {
     return {
       grants: (bounded) => this.grants(repo, bounded),
+      list: async (scope, path, bounded) => await this.#service(repo).dispatch({ version: 1, operation: "list", scope, path }, bounded) as FileListing,
       read: async (scope, path, knownRevision, bounded) => await this.#service(repo).dispatch(
         { version: 1, operation: "read", scope, path, ...(knownRevision ? { knownRevision } : {}) }, bounded) as FileDocument,
       download: async (scope, path, bounded) => await this.#service(repo).dispatch({ version: 1, operation: "download", scope, path }, bounded) as FileDownload,

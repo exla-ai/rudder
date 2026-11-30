@@ -54,13 +54,28 @@ function validBase64(value: unknown): value is string {
     && (value === "" || BASE64.test(value)) && Buffer.byteLength(value, "base64") <= MEDIA_BYTES;
 }
 
+const MAX_ENTRIES = 500;
+const validAbsPath = (p: unknown): p is string => typeof p === "string" && p.startsWith("/") && p.length <= 4096 && !CONTROL.test(p);
+
 /** Only known fields with bounded values reach the browser. */
 function documentFrom(value: unknown, target: Target) {
   const doc = value as Record<string, unknown> | null;
   const invalid = () => new CloudProjectFileError(502, "Invalid file reply");
-  if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw invalid();
-  if (typeof doc.path !== "string" || !doc.path.startsWith("/") || doc.path.length > 4096 || CONTROL.test(doc.path)
-    || typeof doc.revision !== "string" || !REVISION.test(doc.revision)) throw invalid();
+  if (!doc || typeof doc !== "object" || Array.isArray(doc) || !validAbsPath(doc.path)) throw invalid();
+  if (!target.download && doc.kind === "folder") {
+    if (!(doc.parent === null || validAbsPath(doc.parent)) || typeof doc.truncated !== "boolean"
+      || !Array.isArray(doc.entries) || doc.entries.length > MAX_ENTRIES) throw invalid();
+    const entries = doc.entries.map((raw) => {
+      const e = raw as Record<string, unknown> | null;
+      if (!e || typeof e !== "object" || Array.isArray(e)
+        || typeof e.name !== "string" || !e.name || e.name.length > 512 || e.name.includes("/") || CONTROL.test(e.name)
+        || !validAbsPath(e.path) || (e.kind !== "file" && e.kind !== "folder")
+        || (e.size !== undefined && !(Number.isSafeInteger(e.size) && (e.size as number) >= 0))) throw invalid();
+      return { name: e.name, path: e.path, kind: e.kind, ...(e.size !== undefined ? { size: e.size as number } : {}) };
+    });
+    return { kind: "folder" as const, path: doc.path, parent: doc.parent, entries, truncated: doc.truncated };
+  }
+  if (typeof doc.revision !== "string" || !REVISION.test(doc.revision)) throw invalid();
   if (target.download) {
     if (!validBase64(doc.base64)) throw invalid();
     return { path: doc.path, revision: doc.revision, base64: doc.base64 };

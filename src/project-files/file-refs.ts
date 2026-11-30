@@ -1,9 +1,9 @@
 import { constants } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, opendir, realpath, stat as statPath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { classification, DOWNLOAD_TOO_LARGE, FILE_LIMITS, mediaDocument, ProjectFileError, ProjectFileService, revisionOf, textOf, type FileGrant } from "./service.js";
-import type { FileDocument, FileDownload, FileScope, FileWriteResult } from "./types.js";
+import type { FileDocument, FileDownload, FileEntry, FileListing, FileScope, FileWriteResult } from "./types.js";
 
 /** A file a chat message names (cloud/app/file-refs.js): a Markdown link or
  * inline code holding a path, opened beside the chat, where a text file can
@@ -36,9 +36,13 @@ export type FileRefPolicy = {
   /** Host files are read only under these. */
   roots: readonly string[];
 };
+/** A folder a chat message names, opened in the viewer to browse its files. */
+export type FileRefListing = { kind: "folder"; path: string; parent: string | null; entries: FileEntry[]; truncated: boolean };
 export type FileRefDependencies = {
   /** The project's live file grants: its checkout, and each running agent's workspace. */
   grants(signal: AbortSignal): Promise<FileGrant[]>;
+  /** List a folder through the file service, for a fork only its agent's mount holds. */
+  list?(scope: FileScope, relative: string, signal: AbortSignal): Promise<FileListing>;
   /** Read through the file service, for a fork only its agent's mount holds. */
   read(scope: FileScope, relative: string, knownRevision: string | undefined, signal: AbortSignal): Promise<FileDocument>;
   download(scope: FileScope, relative: string, signal: AbortSignal): Promise<FileDownload>;
@@ -76,12 +80,12 @@ function validRequest(value: unknown): FileRefRequest {
   return request;
 }
 
-/** Read the file `request.path` names, as the chat's agent meant it. The
- * document's `path` is the absolute path it resolved to: later reads (the
- * viewer's refresh) ask for that. */
-export async function readFileRef(value: unknown, dependencies: FileRefDependencies, signal: AbortSignal): Promise<FileDocument | FileDownload> {
+/** Read the file or folder `request.path` names, as the chat's agent meant it.
+ * The result's `path` is the absolute path it resolved to: later reads (the
+ * viewer's refresh or clicking into a folder) ask for that. */
+export async function readFileRef(value: unknown, dependencies: FileRefDependencies, signal: AbortSignal): Promise<FileDocument | FileDownload | FileRefListing> {
   const request = validRequest(value);
-  const input = request.path;
+  const input = request.path.length > 1 ? request.path.replace(/\/+$/, "") : request.path;
   const grants = await dependencies.grants(signal);
   const places = [request.runId, CHECKOUT].map((id) => grants.find((grant) => grant.scope.workspaceId === id)).filter((grant): grant is FileGrant => !!grant);
   const policy = await canonical(dependencies.policy);
@@ -106,20 +110,59 @@ async function canonical(policy: FileRefPolicy): Promise<FileRefPolicy> {
   return { home: policy.home, roots: [...new Set([...policy.roots, ...await Promise.all(policy.roots.map((root) => realpath(root)))])] };
 }
 
+function parentFolder(file: string, real: string, policy: FileRefPolicy): string | null {
+  const up = path.dirname(file);
+  const upReal = path.dirname(real);
+  return up !== file && !outsideReason(up, policy.roots) && !outsideReason(upReal, policy.roots) ? up : null;
+}
+
+async function listFork(file: string, relative: string, fork: FileGrant, dependencies: FileRefDependencies, policy: FileRefPolicy, signal: AbortSignal): Promise<FileRefListing> {
+  if (!dependencies.list) throw new ProjectFileError("unsupported", "Folder browsing is not available for this workspace");
+  const listing = await dependencies.list(fork.scope, relative, signal);
+  return {
+    kind: "folder",
+    path: file,
+    parent: relative ? path.dirname(file) : parentFolder(file, file, policy),
+    entries: listing.entries.map((entry) => ({
+      name: entry.name,
+      path: path.join(file, entry.name),
+      kind: entry.kind,
+      ...(entry.size !== undefined ? { size: entry.size } : {}),
+    })),
+    truncated: listing.truncated,
+  };
+}
+
 async function readAt(file: string, places: FileGrant[], request: FileRefRequest, dependencies: FileRefDependencies,
-  policy: FileRefPolicy, signal: AbortSignal): Promise<FileDocument | FileDownload> {
+  policy: FileRefPolicy, signal: AbortSignal): Promise<FileDocument | FileDownload | FileRefListing> {
   const { knownRevision } = request;
   // A fork's files exist only in its agent's mount: the file service reads them there.
   const fork = places.find((place) => place.access.kind === "namespace" && inside(place.root, file) !== null);
   if (!fork) return readHost(file, request, policy, signal);
   const relative = inside(fork.root, file)!;
-  if (!relative) throw new ProjectFileError("unsupported", "That is a folder. Only files open in the viewer");
-  if (request.download) return { ...await dependencies.download(fork.scope, relative, signal), path: file };
+  if (!relative) {
+    if (request.download) throw new ProjectFileError("unsupported", "That is a folder. Open it to download a file inside");
+    return listFork(file, "", fork, dependencies, policy, signal);
+  }
+  if (request.download) {
+    try { return { ...await dependencies.download(fork.scope, relative, signal), path: file }; }
+    catch (error) {
+      if (error instanceof ProjectFileError && error.code === "unsupported") {
+        throw new ProjectFileError("unsupported", "That is a folder. Open it to download a file inside");
+      }
+      throw error;
+    }
+  }
   const kind = classification(file).kind;
   const limit = kind === "image" || kind === "pdf" ? FILE_LIMITS.mediaBytes : FILE_REF_LIMITS.textBytes;
   let doc: FileDocument;
   try { doc = await dependencies.read(fork.scope, relative, knownRevision, signal); }
-  catch (error) { throw error instanceof ProjectFileError && error.code === "large" ? tooLarge(limit) : error; }
+  catch (error) {
+    if (error instanceof ProjectFileError && error.code === "unsupported" && dependencies.list) {
+      return listFork(file, relative, fork, dependencies, policy, signal);
+    }
+    throw error instanceof ProjectFileError && error.code === "large" ? tooLarge(limit) : error;
+  }
   if (doc.kind === "image" || doc.kind === "pdf" || doc.kind === "binary") return { ...doc, path: file };
   if (typeof doc.text === "string" && Buffer.byteLength(doc.text) > limit) throw tooLarge(limit);
   return shown(file, doc.revision, doc.text, doc.unchanged === true);
@@ -132,7 +175,45 @@ function shown(file: string, revision: string, text: string | undefined, unchang
   return unchanged ? { path: file, revision, mime: format.mime, kind, unchanged: true } : { path: file, revision, mime: format.mime, kind, text };
 }
 
-async function readHost(file: string, request: FileRefRequest, policy: FileRefPolicy, signal: AbortSignal): Promise<FileDocument | FileDownload> {
+async function listHost(handle: FileHandle, file: string, real: string, policy: FileRefPolicy, signal: AbortSignal): Promise<FileRefListing> {
+  const directory = await opendir(process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : real);
+  const entries: FileEntry[] = [];
+  let examined = 0;
+  let truncated = false;
+  for await (const entry of directory) {
+    signal.throwIfAborted();
+    if (entry.name === ".git" || entry.name === ".jj") continue;
+    if (++examined > FILE_LIMITS.entries) { truncated = true; break; }
+    const childReal = path.join(real, entry.name);
+    let kind: "file" | "folder" | null = null;
+    let size: number | undefined;
+    if (entry.isSymbolicLink()) {
+      try {
+        const target = await realpath(childReal);
+        if (outsideReason(target, policy.roots)) continue;
+        const st = await statPath(target);
+        if (st.isDirectory()) kind = "folder";
+        else if (st.isFile()) { kind = "file"; size = st.size; }
+      } catch { continue; }
+    } else if (entry.isDirectory()) {
+      kind = "folder";
+    } else if (entry.isFile()) {
+      kind = "file";
+      try { size = (await lstat(childReal)).size; } catch { continue; }
+    }
+    if (!kind) continue;
+    entries.push({
+      name: entry.name,
+      path: path.join(file, entry.name),
+      kind,
+      ...(size !== undefined ? { size } : {}),
+    });
+  }
+  entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "folder" ? -1 : 1));
+  return { kind: "folder", path: file, parent: parentFolder(file, real, policy), entries, truncated };
+}
+
+async function readHost(file: string, request: FileRefRequest, policy: FileRefPolicy, signal: AbortSignal): Promise<FileDocument | FileDownload | FileRefListing> {
   const { knownRevision } = request;
   const check = (at: string) => {
     const reason = outsideReason(at, policy.roots);
@@ -150,13 +231,16 @@ async function readHost(file: string, request: FileRefRequest, policy: FileRefPo
   } catch (error) { throw fsError(error); }
   try {
     const stat = await handle.stat();
-    if (stat.isDirectory()) throw new ProjectFileError("unsupported", "That is a folder. Only files open in the viewer");
-    if (!stat.isFile()) throw new ProjectFileError("unsupported", "Only regular files open in the viewer");
-    // The descriptor is the file the checks passed: a folder above it swapped
+    // The descriptor is the path the checks passed: a folder above it swapped
     // for a symlink after realpath is refused.
     const named = process.platform === "linux" ? null : await lstat(real);
     const opened = named ? named.ino === stat.ino && named.dev === stat.dev : await realpath(`/proc/self/fd/${handle.fd}`) === real;
     if (!opened) throw new ProjectFileError("changed", "The file moved while opening it");
+    if (stat.isDirectory()) {
+      if (request.download) throw new ProjectFileError("unsupported", "That is a folder. Open it to download a file inside");
+      return await listHost(handle, file, real, policy, signal);
+    }
+    if (!stat.isFile()) throw new ProjectFileError("unsupported", "Only regular files and folders open in the viewer");
     const format = classification(file);
     const media = format.kind === "image" || format.kind === "pdf";
     const limit = request.download ? FILE_LIMITS.downloadBytes : media ? FILE_LIMITS.mediaBytes : FILE_REF_LIMITS.textBytes;

@@ -21,6 +21,36 @@ const utf8Bytes = (text) => new TextEncoder().encode(text).length;
 export const parentOf = (path) => path.split("/").slice(0, -1).join("/");
 export const nameOf = (path) => path.split("/").pop() || "";
 
+/** Clickable path segments for an absolute path. When `lastClickable` is false
+ * (an open file), the final segment is the file's own name. */
+export function pathCrumbs(path, onOpen, lastClickable = false, minDepth = 2) {
+  const parts = path.split("/").filter(Boolean);
+  const nodes = [];
+  parts.forEach((part, index) => {
+    const slash = document.createElement("span");
+    slash.className = "fl-crumb-sep";
+    slash.textContent = "/";
+    nodes.push(slash);
+    const full = `/${parts.slice(0, index + 1).join("/")}`;
+    const clickable = (index < parts.length - 1 || lastClickable) && index + 1 >= minDepth;
+    if (clickable) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fl-crumb";
+      btn.textContent = part;
+      btn.title = `Open ${full}`;
+      btn.addEventListener("click", () => onOpen(full));
+      nodes.push(btn);
+    } else {
+      const span = document.createElement("span");
+      span.className = index === parts.length - 1 ? "fl-crumb-current" : "fl-crumb-root";
+      span.textContent = part;
+      nodes.push(span);
+    }
+  });
+  return nodes;
+}
+
 export function iconButton(className, label, html, run) {
   const b = h(`<button type="button" class="${className}">${html}</button>`);
   b.setAttribute("aria-label", label);
@@ -135,10 +165,11 @@ window.addEventListener("beforeunload", (e) => { if ([...views].some((v) => v.di
  * the file while it had unsaved edits.
  *   onBack: the narrow layout's back button. onLink(path): a relative link in
  *   a preview. onChange(): a file opened or closed. */
-export function FileView({ onBack = null, onLink, onChange = () => {} }) {
+export function FileView({ onBack = null, onFolder = null, onLink, onChange = () => {} }) {
   const el = h(`<div class="fp-file" hidden>
     <div class="fp-file-head">
       <button type="button" class="icon-btn fp-back" aria-label="Back to files" title="Back to files">${icon("back")}</button>
+      <button type="button" class="icon-btn fp-up" hidden aria-label="Open containing folder" title="Open containing folder">${icon("folder")}</button>
       <span class="fp-path"></span>
       <span class="fp-modes" role="group" aria-label="View"></span>
       <span class="fp-status" role="status"></span>
@@ -150,9 +181,15 @@ export function FileView({ onBack = null, onLink, onChange = () => {} }) {
   </div>`);
   const $ = (s) => el.querySelector(s);
   const pathEl = $(".fp-path"), modesEl = $(".fp-modes"), statusEl = $(".fp-status"), saveBtn = $(".fp-save");
-  const bannerEl = $(".fp-banner"), contentEl = $(".fp-content"), backBtn = $(".fp-back");
+  const bannerEl = $(".fp-banner"), contentEl = $(".fp-content"), backBtn = $(".fp-back"), upBtn = $(".fp-up");
   backBtn.hidden = !onBack;
   if (onBack) backBtn.addEventListener("click", onBack);
+  if (onFolder) {
+    upBtn.addEventListener("click", () => {
+      const parent = file?.path ? parentOf(file.path) : "";
+      if (parent && parent !== "/") onFolder(parent);
+    });
+  }
   saveBtn.addEventListener("click", () => { void save(); });
   $(".fp-download").addEventListener("click", () => { void download(); });
 
@@ -191,11 +228,20 @@ export function FileView({ onBack = null, onLink, onChange = () => {} }) {
     const mine = { source, path, doc: null, base: "", revision: "", mode: "view", line, col, end, editor: null, editable: false, readOnlyReason: "", latest: null, closed: false };
     file = mine;
     el.hidden = false;
-    // Left to right inside the right-to-left box that ellipsizes its start:
-    // an absolute path keeps its leading slash.
-    const bdi = document.createElement("bdi");
-    bdi.textContent = path;
-    pathEl.replaceChildren(bdi);
+    const parent = parentOf(path);
+    upBtn.hidden = !onFolder || !parent || parent === "/";
+    if (onFolder && path.startsWith("/") && parent && parent !== "/") {
+      pathEl.classList.add("fp-crumbs");
+      pathEl.replaceChildren(...pathCrumbs(path, onFolder, false));
+      queueMicrotask(() => { pathEl.scrollLeft = pathEl.scrollWidth; });
+    } else {
+      pathEl.classList.remove("fp-crumbs");
+      // Left to right inside the right-to-left box that ellipsizes its start:
+      // an absolute path keeps its leading slash.
+      const bdi = document.createElement("bdi");
+      bdi.textContent = path;
+      pathEl.replaceChildren(bdi);
+    }
     pathEl.title = path;
     statusEl.textContent = "Opening";
     modesEl.replaceChildren();

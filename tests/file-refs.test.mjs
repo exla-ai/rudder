@@ -42,11 +42,15 @@ test("inline code is a file reference only when it is exactly a path", () => {
     ["cloud/Dockerfile", ref("cloud/Dockerfile")],
     ["app/[id]/page.tsx", ref("app/[id]/page.tsx")],
     ["file:///workspace/rudder-scratch/notes.md", ref("/workspace/rudder-scratch/notes.md")],
+    ["src/", ref("src")],
+    ["ios/appstore/screenshots/", ref("ios/appstore/screenshots")],
+    ["~/notes/", ref("~/notes")],
+    ["file:///workspace/rudder-scratch/", ref("/workspace/rudder-scratch")],
   ]) assert.deepEqual(fileRefOfCode(code), want, code);
   for (const code of [
     "console.log", "res.json", "response.json", "$.css", "mutex.lock", ".map", "e.target", "v1.2.3", "0.5", "localhost:3000", "12:30",
-    "/api/app/file-ref", "text/plain", "origin/main", "@types/node", "src/", "src/**/*.ts", "npm run check",
-    "std::fs::read", "https://example.com/a.md", "C:\\code\\a.ts", "~", "..", "src/../a.ts", "a//b.ts", "",
+    "/api/app/file-ref", "/api/app/files/", "/app/settings/", "text/plain", "origin/main", "@types/node", "src/**/*.ts", "npm run check",
+    "std::fs::read", "https://example.com/a.md", "C:\\code\\a.ts", "~", "~/", "/", "..", "src/../a.ts", "a//b.ts", "",
   ]) assert.equal(fileRefOfCode(code), null, code);
 });
 
@@ -55,16 +59,20 @@ test("a Markdown link is a file reference when its target is local", () => {
     ["/home/rudder/.claude/plans/plan.md", ref("/home/rudder/.claude/plans/plan.md")],
     ["~/notes/today.md", ref("~/notes/today.md")],
     ["src/foo.ts", ref("src/foo.ts")],
+    ["src/", ref("src")],
+    ["~/notes/", ref("~/notes")],
     ["src/foo.ts#L42", ref("src/foo.ts", 42)],
     ["src/foo.ts#L42C3-L50", ref("src/foo.ts", 42, 3)],
     ["src/foo.ts:9", ref("src/foo.ts", 9)],
     ["docs/My%20Plan.md", ref("docs/My Plan.md")],
     ["file:///workspace/code/a.md", ref("/workspace/code/a.md")],
+    ["file:///workspace/code/exla-ai-rudder/ios/appstore/screenshots", ref("/workspace/code/exla-ai-rudder/ios/appstore/screenshots")],
+    ["file:///workspace/code/exla-ai-rudder/ios/appstore/screenshots/", ref("/workspace/code/exla-ai-rudder/ios/appstore/screenshots")],
     ["file://localhost/workspace/code/a.md#L3", ref("/workspace/code/a.md", 3)],
   ]) assert.deepEqual(fileRefOfHref(href), want, href);
   for (const href of [
     "https://github.com/a/b", "mailto:a@b.c", "#section", "?q=1", "//cdn.example.com/x.js", "/app/settings", "/api/app/state",
-    "file://otherhost/etc/passwd", "file:///", "src/", "~", "",
+    "file://otherhost/etc/passwd", "file:///", "~", "",
   ]) assert.equal(fileRefOfHref(href), null, href);
 });
 
@@ -135,7 +143,16 @@ test("a file reference resolves in the agent's workspace, then the checkout, the
   assert.deepEqual(await m.open("blob.txt", { download: true }), { path: blob.path, revision: blob.revision, base64: "AAECAw==" });
   assert.equal((await m.open("big.txt", { download: true })).base64.length, Math.ceil((2 * 1024 * 1024 + 1) / 3) * 4, "too large to show still downloads");
   await assert.rejects(m.open("big.txt"), /over 2 MB/);
-  await assert.rejects(m.open("src"), /That is a folder/);
+  const dir = await m.open("src");
+  assert.equal(dir.kind, "folder");
+  assert.equal(dir.path, path.join(m.agent, "src"), "a relative folder resolves in the agent's workspace first");
+  assert.equal(dir.parent, m.agent);
+  assert.deepEqual(dir.entries, [{ name: "both.ts", path: path.join(m.agent, "src", "both.ts"), kind: "file", size: 6 }]);
+  const checkoutDir = await m.open(m.checkout);
+  assert.equal(checkoutDir.kind, "folder");
+  assert.equal(checkoutDir.entries[0].kind, "folder", "subfolders sort before files");
+  assert.equal(checkoutDir.entries[0].name, "src");
+  await assert.rejects(m.open("src", { download: true }), /That is a folder/);
   await assert.rejects(readFileRef({ version: 1, runId: "../x", path: "a" }, {}, AbortSignal.timeout(1000)), /Invalid file request/);
 });
 
@@ -217,6 +234,20 @@ test("Cloud passes through only bounded media preview documents", async () => {
   }
   reply = { ...metadata, mime: "application/octet-stream", kind: "binary" };
   assert.deepEqual(await get(), reply, "a file with no preview opens to download");
+  const folder = {
+    kind: "folder",
+    path: "/workspace/code/app/ios/appstore/screenshots",
+    parent: "/workspace/code/app/ios/appstore",
+    entries: [
+      { name: "APP_IPHONE_67", path: "/workspace/code/app/ios/appstore/screenshots/APP_IPHONE_67", kind: "folder" },
+      { name: "README.md", path: "/workspace/code/app/ios/appstore/screenshots/README.md", kind: "file", size: 42 },
+    ],
+    truncated: false,
+  };
+  reply = folder;
+  assert.deepEqual(await get(), folder, "a folder listing passes through cleanly");
+  reply = { ...folder, entries: [{ name: "../escape", path: "/workspace/escape", kind: "file" }] };
+  await assert.rejects(get(), (e) => e.status === 502);
   reply = image;
   const query = String(new URLSearchParams({ workspaceId: "repo_1", runId: "run_1", path: image.path, download: "1" }));
   assert.deepEqual(await routes.download(query, "owner", AbortSignal.timeout(1000)), { path: image.path, revision: image.revision, base64: PNG });

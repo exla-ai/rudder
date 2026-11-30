@@ -53,8 +53,8 @@ function decode(text) {
   try { return decodeURIComponent(text); } catch { return null; }
 }
 
-/** The file a Markdown link points at, or null for a web address, an in-app
- * page or an anchor. Any local target counts: the link says it is one. */
+/** The file or folder a Markdown link points at, or null for a web address, an
+ * in-app page or an anchor. Any local target counts: the link says it is one. */
 export function fileRefOfHref(href) {
   const raw = String(href ?? "").trim();
   if (!raw || raw.length > MAX_PATH * 3 || raw.startsWith("#") || raw.startsWith("?") || raw.startsWith("//")) return null;
@@ -62,8 +62,9 @@ export function fileRefOfHref(href) {
     let url;
     try { url = new URL(raw); } catch { return null; }
     if (url.host && url.hostname !== "localhost") return null;
-    const path = decode(url.pathname);
-    if (!path || path === "/" || path.endsWith("/") || CONTROL.test(path)) return null;
+    const decoded = decode(url.pathname);
+    const path = decoded && decoded.length > 1 ? decoded.replace(/\/+$/, "") : decoded;
+    if (!path || path === "/" || CONTROL.test(path)) return null;
     const at = hashLine(url.hash);
     return fileRef(path, at.line, at.col);
   }
@@ -74,19 +75,24 @@ export function fileRefOfHref(href) {
   const hashAt = raw.indexOf("#");
   const hash = hashAt < 0 ? "" : raw.slice(hashAt);
   const bare = (hashAt < 0 ? raw : raw.slice(0, hashAt)).split("?")[0];
-  const path = decode(bare);
-  if (!path || path.length > MAX_PATH || CONTROL.test(path) || path.endsWith("/") || path === "~") return null;
+  const decoded = decode(bare);
+  const path = decoded && decoded.length > 1 ? decoded.replace(/\/+$/, "") : decoded;
+  if (!path || path.length > MAX_PATH || CONTROL.test(path) || path === "/" || path === "~") return null;
   const fromHash = hashLine(hash);
   const split = splitLine(path);
   return fromHash.line ? fileRef(split.path, fromHash.line, fromHash.col) : fileRef(split.path, split.line, split.col);
 }
 
-/** The file inline code names, when the code is exactly a path. */
+/** The file or folder inline code names, when the code is exactly a path. */
 export function fileRefOfCode(text) {
   const raw = String(text ?? "").trim();
   if (!raw || raw.length > MAX_CODE || /\s/.test(raw)) return null;
   if (/^file:\/\//i.test(raw)) return fileRefOfHref(raw);
-  const { path, line, col } = splitLine(raw);
+  if (/^\/(?:app|api)(?:\/|$)/.test(raw)) return null;
+  // A trailing slash (`src/`, `ios/appstore/`, `~/notes/`) names a folder explicitly.
+  const folder = raw.length > 1 && raw.endsWith("/") && !raw.includes(":");
+  const { path, line, col } = folder ? { path: raw.slice(0, -1), line: 0, col: 0 } : splitLine(raw);
+  if (!path || path === "~") return null;
   let rest = path;
   let rooted = false;
   if (rest.startsWith("~/")) { rest = rest.slice(2); rooted = true; }
@@ -97,6 +103,7 @@ export function fileRefOfCode(text) {
   // `.` and `..` only lead a relative path, as in `../shared/types.ts`.
   const lead = rooted ? 0 : parts.findIndex((p) => p !== "." && p !== "..");
   if (lead < 0 || parts.slice(lead).some((p) => p === "." || p === "..")) return null;
+  if (folder) return fileRef(path, 0, 0);
   const ext = EXTENSION.exec(name);
   if (parts.length === 1 && !rooted) {
     // A bare name: `README.md`, `Dockerfile`. Not `.map`, `res.json` or `v2.1`.

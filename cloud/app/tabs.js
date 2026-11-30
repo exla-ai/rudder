@@ -9,9 +9,10 @@
 // collapses its group to the chip, which then says how many tabs it hides and
 // whether one of their agents is working or needs you; the tab on screen
 // stays out beside it. The chip's menu (right click, the context-menu key or
-// Shift+F10) opens a tab in the project, collapses the other projects, sets
-// the project's color, or closes the group's tabs. Which groups are collapsed
-// belongs to this device; a project's color belongs to the account.
+// Shift+F10) opens a tab in the project, collapses the other projects, moves
+// the group left or right, sets the project's color, or closes the group's
+// tabs. Which groups are collapsed and their order belong to this device; a
+// project's color belongs to the account.
 //
 // A tab you leave keeps its screens mounted, out of sight at the size they
 // had, so its chat, scroll, draft and focus are where you left them, and its
@@ -26,11 +27,12 @@
 // the previous and next project, to the tab last used there. Cmd+click on a
 // link opens it in a tab at the end of its project's group. A browser keeps
 // those keys for its own tabs.
-// Drag a tab to reorder it within its group.
+// Drag a tab to reorder it within its group, or a chip to move its project's
+// group, its tabs with it, among the other projects'.
 import { h, icon, setText, reconcile } from "/app/render.js";
 import { ls, PLATFORM } from "/app/core.js";
 import { tabDragPosition } from "/app/tab-drag.js";
-import { COLORS, arrange, groupColors, groupsOf, ownColor, placeFor, regroup } from "/app/tab-groups.js";
+import { COLORS, arrange, groupColors, groupsOf, moveGroup, ownColor, placeFor, regroup } from "/app/tab-groups.js";
 import { rowMenu, showAgentMenu } from "/app/agent-menu.js";
 import { teamAgent } from "/app/team.js";
 
@@ -209,7 +211,14 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
   function groupMenu(key, at, chip) {
     const name = projectName(key);
     const own = tabs.filter((t) => groupOf(t) === key);
-    const others = groupsOf(tabs, groupOf).filter((g) => g.key !== null && g.key !== key);
+    const projects = groupsOf(tabs, groupOf).filter((g) => g.key !== null);
+    const others = projects.filter((g) => g.key !== key);
+    const place = projects.findIndex((g) => g.key === key);
+    const shift = (to) => {
+      const positions = tabPositions();
+      reorderGroup(key, to);
+      settle(positions);
+    };
     showAgentMenu({
       ...at,
       label: name,
@@ -225,6 +234,8 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
             paint();
           },
         },
+        { label: "Move left", icon: "back", disabled: place === 0, run: () => shift(place - 1) },
+        { label: "Move right", icon: "chevron", disabled: place === projects.length - 1, run: () => shift(place + 1) },
         "divider",
         {
           label: "Color",
@@ -248,6 +259,37 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     if (list.contains(focused) && focused !== document.activeElement) focused.focus({ preventScroll: true });
     const group = tabs.filter((t) => groupOf(t) === groupOf(tab));
     announcement.textContent = `${describe(tab).title}, tab ${group.indexOf(tab) + 1} of ${group.length}`;
+  }
+
+  // Project `key`'s group, its tabs with it, to place `to` among the projects'.
+  function reorderGroup(key, to) {
+    const focused = document.activeElement;
+    tabs = moveGroup(tabs, key, to, groupOf);
+    save();
+    paint();
+    if (list.contains(focused) && focused !== document.activeElement) focused.focus({ preventScroll: true });
+    const projects = groupsOf(tabs, groupOf).filter((g) => g.key !== null);
+    announcement.textContent = `${projectName(key)}, project ${to + 1} of ${projects.length}`;
+  }
+
+  // What a drag moves among, each an item of one or more elements side by
+  // side: a tab among the tabs of its group in sight, or a chip, with its
+  // group's tabs in sight, among the other projects' chips and tabs.
+  function dragItems(grabbed) {
+    const seen = [...list.children].filter((x) => !x.hidden);
+    const blocks = grabbed.classList.contains("tab-chip")
+      ? seen.reduce((out, x) => {
+        if (x.classList.contains("tab-chip")) out.push([x]);
+        else if (out.length && x.dataset.group === out.at(-1)[0].dataset.group) out.at(-1).push(x);
+        return out;
+      }, [])
+      : seen.filter((x) => x.classList.contains("tab") && x.dataset.group === grabbed.dataset.group).map((x) => [x]);
+    const origin = list.getBoundingClientRect().left - list.scrollLeft;
+    return blocks.map((els) => {
+      const left = els[0].getBoundingClientRect().left - origin;
+      const right = els.at(-1).getBoundingClientRect().right - origin;
+      return { els, left, right, center: (left + right) / 2 };
+    });
   }
 
   function tabPositions() {
@@ -284,14 +326,14 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     if (edge && proximity) list.scrollLeft += Math.sign(proximity) * Math.min(16, Math.ceil(16 * Math.abs(proximity) / edge));
     const { to, offset } = tabDragPosition(d, bounds, list);
     if (to !== d.to) {
-      d.items.forEach(({ tab }, i) => {
+      d.items.forEach(({ els }, i) => {
         if (i === d.from) return;
         const shift = i > d.from && i <= to ? -d.stride : i < d.from && i >= to ? d.stride : 0;
-        tab.style.transform = shift ? `translateX(${shift}px)` : "";
+        for (const x of els) x.style.transform = shift ? `translateX(${shift}px)` : "";
       });
       d.to = to;
     }
-    d.tab.style.transform = `translateX(${offset}px)`;
+    for (const x of d.items[d.from].els) x.style.transform = `translateX(${offset}px)`;
     if (list.scrollLeft !== scroll) d.frame = requestAnimationFrame(renderDrag);
   }
 
@@ -302,43 +344,48 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     cancelAnimationFrame(d.frame);
     const positions = animated ? tabPositions() : [];
     list.removeAttribute("data-reordering");
-    d.tab.removeAttribute("data-dragging");
-    for (const { tab } of d.items) tab.style.removeProperty("transform");
+    for (const { els } of d.items) {
+      for (const x of els) {
+        x.removeAttribute("data-dragging");
+        x.style.removeProperty("transform");
+      }
+    }
     if (list.hasPointerCapture(d.pointer)) list.releasePointerCapture(d.pointer);
-    const at = (i) => tabs.findIndex((t) => t.id === d.items[i].tab.dataset.key);
-    if (commit) reorder(at(d.from), at(d.to));
+    const first = d.items[d.from].els[0];
+    if (commit && first.classList.contains("tab-chip")) {
+      if (d.to !== d.from) reorderGroup(first.dataset.group, d.to);
+    } else if (commit) {
+      const at = (i) => tabs.findIndex((t) => t.id === d.items[i].els[0].dataset.key);
+      reorder(at(d.from), at(d.to));
+    }
     if (animated) settle(positions);
   }
 
   list.addEventListener("pointerdown", (e) => {
     if (drag || !e.isPrimary || e.button !== 0) return;
     draggedClick = false;
-    const button = e.target.closest(".tab-b");
-    if (!button || tabs.length < 2) return;
-    const tab = button.closest(".tab");
-    drag = { tab, pointer: e.pointerId, start: e.clientX, grab: e.clientX - tab.getBoundingClientRect().left };
+    const grabbed = e.target.closest(".tab-b")?.closest(".tab") || e.target.closest(".tab-chip");
+    if (!grabbed || tabs.length < 2) return;
+    drag = { grabbed, pointer: e.pointerId, start: e.clientX, grab: e.clientX - grabbed.getBoundingClientRect().left };
   });
   window.addEventListener("pointermove", (e) => {
     const d = drag;
     if (!d || e.pointerId !== d.pointer) return;
     if (!d.items) {
       if (Math.abs(e.clientX - d.start) < 6) return;
-      // A tab moves among the tabs of its group in sight.
-      const peers = [...list.children].filter((x) => x.classList.contains("tab") && !x.hidden && x.dataset.group === d.tab.dataset.group);
-      if (peers.length < 2) { drag = null; return; }
+      const items = dragItems(d.grabbed);
+      if (items.length < 2) { drag = null; return; }
       cancelSettle();
-      const origin = list.getBoundingClientRect().left - list.scrollLeft;
-      d.items = peers.map((tab) => {
-        const rect = tab.getBoundingClientRect();
-        return { tab, left: rect.left - origin, center: rect.left - origin + rect.width / 2 };
-      });
-      d.from = d.to = d.items.findIndex(({ tab }) => tab === d.tab);
-      d.width = d.tab.getBoundingClientRect().width;
-      d.right = peers.at(-1).getBoundingClientRect().right - origin;
-      d.stride = d.width + parseFloat(getComputedStyle(list).columnGap);
+      d.items = items;
+      d.from = d.to = items.findIndex(({ els }) => els[0] === d.grabbed);
+      const moving = items[d.from];
+      d.width = moving.right - moving.left;
+      d.right = items.at(-1).right;
+      // Items sit evenly apart: the space between two is the space between any two.
+      d.stride = d.width + items[1].left - items[0].right;
       list.setPointerCapture(d.pointer);
       list.setAttribute("data-reordering", "");
-      d.tab.setAttribute("data-dragging", "");
+      for (const x of moving.els) x.setAttribute("data-dragging", "");
       draggedClick = true;
     }
     d.x = e.clientX;
@@ -489,7 +536,9 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     lastUsed.set(groupOf(cur()), active);
     // Each project's chip, then its tabs; pages of no project have no chip.
     const groups = groupsOf(tabs, groupOf);
-    colors = groupColors(groups.filter((g) => g.key !== null).map((g) => g.key), chosenColor);
+    const projects = groups.filter((g) => g.key !== null).map((g) => g.key);
+    list.toggleAttribute("data-groups-reorderable", projects.length > 1);
+    colors = groupColors(projects, chosenColor);
     const items = groups.flatMap((g) => (g.key === null ? g.tabs : [g, ...g.tabs]));
     reconcile(list, items, (x) => (x.tabs ? `g:${x.key}` : x.id),
       (x) => (x.tabs

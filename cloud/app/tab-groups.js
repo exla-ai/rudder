@@ -3,8 +3,8 @@
 // project's workspace id, or null for a page with no project of yours (the
 // home screen, Settings, All agents, a teammate's agent). The list keeps each
 // group's tabs side by side: the tabs with no project first, then one run per
-// project, in the order the projects first appear. Each project has a color
-// (groupColors).
+// project, in the order the projects first appear or were moved to
+// (moveGroup). Each project has a color (groupColors).
 
 /** The list in that order, each group's tabs keeping their own order. */
 export function arrange(tabs, keyOf) {
@@ -47,6 +47,17 @@ export function groupsOf(tabs, keyOf) {
     out.at(-1).tabs.push(t);
   }
   return out;
+}
+
+/**
+ * An arranged list with project `key`'s group moved to place `to` among the
+ * projects' groups. Pages of no project stay first.
+ */
+export function moveGroup(tabs, key, to, keyOf) {
+  const groups = groupsOf(tabs, keyOf);
+  const none = groups[0]?.key === null ? groups.shift().tabs : [];
+  groups.splice(to, 0, ...groups.splice(groups.findIndex((g) => g.key === key), 1));
+  return [...none, ...groups.flatMap((g) => g.tabs)];
 }
 
 // A project's color, on its chip, under its tabs and beside it in the

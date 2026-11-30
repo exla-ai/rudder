@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { COLORS, arrange, groupColors, groupsOf, ownColor, placeFor, regroup } from "../cloud/app/tab-groups.js";
+import { COLORS, arrange, groupColors, groupsOf, moveGroup, ownColor, placeFor, regroup } from "../cloud/app/tab-groups.js";
 
 // A tab is its id; its group is the letter before the digit, "-" for no project.
 const tab = (id) => ({ id });
@@ -44,6 +44,13 @@ test("a tab that leaves for a page of no project joins those at the start", () =
   const none = list("a1 a2");
   none[1].id = "-1";
   assert.equal(ids(regroup(none, none[1], keyOf)), "-1 a1");
+});
+
+test("a project's group moves with all its tabs, and pages of no project stay first", () => {
+  const tabs = list("-1 a1 a2 b1 c1 c2");
+  assert.equal(ids(moveGroup(tabs, "a", 2, keyOf)), "-1 b1 c1 c2 a1 a2");
+  assert.equal(ids(moveGroup(tabs, "c", 0, keyOf)), "-1 c1 c2 a1 a2 b1");
+  assert.equal(ids(moveGroup(list("a1 b1"), "b", 0, keyOf)), "b1 a1");
 });
 
 test("groups read off in order", () => {

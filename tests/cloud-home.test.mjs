@@ -891,6 +891,31 @@ nodeTest("agent stats: output speed over the last five responses and context lef
     assert.deepEqual(codex.speed.responses.map((r) => [r.tokens, r.ms]), [[390, 4000], [410, 4000]]);
     assert.equal(codex.speed.tokensPerSecond, 100);
     assert.deepEqual(codex.context, { used: 30_000, window: 475_000, at: Date.parse(at(20.02)), modelWindow: 475_000, autoCompactWindow: null, compactedAt: Date.parse(at(20)) });
+
+    // Antigravity: a response with tool calls runs from its created_at to its
+    // first MODEL tool step; a finished tool-free response at the end of the
+    // log ends at transcript_full.jsonl's mtime, while an earlier tool-free
+    // reply before a user turn has no recorded end time and is skipped.
+    const agyId = "ad37a2cd-509e-4441-ad7e-4ce9fb8a2273";
+    const agyLogs = path.join(home, ".gemini", "antigravity-cli", "brain", agyId, ".system_generated", "logs");
+    fs.mkdirSync(agyLogs, { recursive: true });
+    const agyFile = path.join(agyLogs, "transcript_full.jsonl");
+    fs.writeFileSync(agyFile, jsonl([
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at(0), content: "<USER_REQUEST>\ncheck status\n</USER_REQUEST>" },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(0), model: "gemini-4-carbon-medium", input_tokens: 4000, cache_read_tokens: 12_000, output_tokens: 400, tool_calls: [{ name: "run_command", args: { CommandLine: '"ls"', toolSummary: '"List files"' } }] },
+      { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", created_at: at(8), content: `Created At: ${at(8)}\nCompleted At: ${at(10)}\nok` },
+      { step_index: 3, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(10), model: "gemini-4-carbon-medium", input_tokens: 2000, cache_read_tokens: 16_000, output_tokens: 250, content: "First pass done." },
+      { step_index: 4, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at(120), content: "<USER_REQUEST>\nship it\n</USER_REQUEST>" },
+      { step_index: 5, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(120), model: "gemini-4-carbon-medium", input_tokens: 2500, cache_read_tokens: 18_000, output_tokens: 600, content: "Shipped." },
+    ]));
+    const agyEndSec = Date.parse(at(132)) / 1000;
+    fs.utimesSync(agyFile, agyEndSec, agyEndSec);
+    const agyRepo = fixtureRepo({ id: "run-8", backend: "antigravity", task: "check status", session: { nativeSessionId: agyId } });
+    repos.push(agyRepo);
+    const agy = readTranscript(agyRepo, "run-8", { limit: 50, home }).stats;
+    assert.equal(agy.model, "gemini-4-carbon-medium");
+    assert.deepEqual(agy.speed.responses.map((r) => [r.tokens, r.ms]), [[400, 8000], [600, 12_000]]);
+    assert.equal(agy.speed.tokensPerSecond, 50);
   } finally {
     for (const dir of [home, ...repos]) fs.rmSync(dir, { recursive: true, force: true });
   }

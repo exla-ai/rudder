@@ -77,6 +77,12 @@ impl SpeedTrack {
         self.request_at = Some(ts);
     }
 
+    /// Antigravity: one finished `PLANNER_RESPONSE` timed from its `created_at`
+    /// to the start of its first tool step (or the log's mtime on a final reply).
+    pub(crate) fn antigravity_response(&mut self, start: u64, end: u64, output: u64) {
+        self.push(Response { start: Some(start), end, tokens: output, done: true });
+    }
+
     fn push(&mut self, response: Response) {
         self.responses.push(response);
         if self.responses.len() > 20 {

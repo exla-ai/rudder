@@ -183,7 +183,7 @@ export function readTranscript(repoDir, runId, { limit = 300, home, before = nul
   // The numbers are extra: a model catalog or settings file that cannot be
   // read says so in `stats.error` and the conversation still shows.
   try {
-    base.stats = page.stats.result(home);
+    base.stats = page.stats.result(home, file);
   } catch (error) {
     base.stats = { error: error instanceof Error ? error.message : String(error) };
   }
@@ -1121,20 +1121,64 @@ function antigravityCallInput(args) {
   return oneLine(value("toolSummary") || Object.keys(args).map((key) => `${key} ${value(key)}`).join(", "));
 }
 
-// The model agy answered with last. agy names no context window and its steps
-// carry no timing, so there is no speed or context to show.
+// Antigravity stamps each PLANNER_RESPONSE with when it started (`created_at`),
+// its model and its token counts (`output_tokens` includes thinking). When a
+// response calls tools, its first MODEL result step starts as soon as the
+// response ends; when a finished response has no tool calls and is still the
+// newest step in `transcript_full.jsonl`, the file's mtime is when agy wrote
+// it. Earlier tool-free replies before a later user message have no recorded
+// end time and are skipped; agy names no context window.
 export function antigravityStats() {
   let model = null;
+  let pending = null;
+  const responses = [];
   return {
     add(step) {
-      if (step.type === "PLANNER_RESPONSE" && typeof step.model === "string" && step.model) {
-        model = step.model;
+      const ts = toMillis(step.created_at);
+      if (step.type === "PLANNER_RESPONSE") {
+        pending = null;
+        if (typeof step.model === "string" && step.model) {
+          model = step.model;
+        }
+        const tokens = Number(step.output_tokens) || 0;
+        if (step.status === "DONE" && ts !== null && tokens > 0) {
+          pending = {
+            start: ts,
+            tokens,
+            hasCalls: Array.isArray(step.tool_calls) && step.tool_calls.length > 0,
+          };
+        }
+        return;
       }
+      if (!pending) {
+        return;
+      }
+      if (pending.hasCalls && step.source === "MODEL") {
+        const end = ts ?? agyHeaderMillis(step.content, "Created At");
+        if (end !== null) {
+          keepResponse(responses, { start: pending.start, end, tokens: pending.tokens, done: true });
+        }
+      }
+      pending = null;
     },
-    result() {
-      return { model, speed: null, context: null };
+    result(_home, file = null) {
+      const list = pending && !pending.hasCalls && file ? withAgyFileEnd(responses, pending, file) : responses;
+      return { model, speed: speedOf(list), context: null };
     },
   };
+}
+
+function agyHeaderMillis(content, label) {
+  const match = typeof content === "string" ? new RegExp(`^${label}:\\s*(\\S+)`, "m").exec(content) : null;
+  return match ? toMillis(match[1]) : null;
+}
+
+function withAgyFileEnd(responses, pending, file) {
+  const stat = statOrNull(file);
+  const end = stat ? Math.floor(stat.mtimeMs) : null;
+  return end !== null && end > pending.start
+    ? [...responses, { start: pending.start, end, tokens: pending.tokens, done: true }]
+    : responses;
 }
 
 // ---------------------------------------------------------------------------

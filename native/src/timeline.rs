@@ -560,6 +560,78 @@ pub(crate) fn analyze_codex_rollout(
     true
 }
 
+fn agy_header_millis(content: &str, label: &str) -> Option<u64> {
+    content.lines().find_map(|line| {
+        let rest = line.strip_prefix(label)?.strip_prefix(':')?;
+        iso_millis(rest.trim())
+    })
+}
+
+/// Fold one Antigravity `transcript_full.jsonl` into `summary`.
+pub(crate) fn analyze_antigravity_transcript(
+    content: &str,
+    mtime_ms: Option<u64>,
+    since_ms: u64,
+    summary: &mut TimelineSummary,
+) {
+    let mut speed = crate::agent_stats::SpeedTrack::default();
+    let mut pending: Option<(u64, u64, bool)> = None;
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(step) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let ts = step.get("created_at").and_then(|v| v.as_str()).and_then(iso_millis);
+        let kind = step.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if kind == "PLANNER_RESPONSE" {
+            pending = None;
+            let count = |k: &str| step.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+            let input = count("input_tokens");
+            let cached = count("cache_read_tokens");
+            let output = count("output_tokens");
+            summary.input += input + cached;
+            summary.output += output;
+            if let Some(model) = step.get("model").and_then(|v| v.as_str()).filter(|m| !m.is_empty()) {
+                latest_model(summary, ts.unwrap_or(0), model);
+            }
+            if step.get("status").and_then(|v| v.as_str()) == Some("DONE") {
+                if let Some(start) = ts.filter(|_| output > 0) {
+                    let has_calls = step
+                        .get("tool_calls")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|calls| !calls.is_empty());
+                    pending = Some((start, output, has_calls));
+                }
+            }
+            continue;
+        }
+        let Some((start, output, has_calls)) = pending.take() else {
+            continue;
+        };
+        if has_calls && step.get("source").and_then(|v| v.as_str()) == Some("MODEL") {
+            let text = step.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(end) = ts.or_else(|| agy_header_millis(text, "Created At")) {
+                speed.antigravity_response(start, end, output);
+                if end >= since_ms && end > start {
+                    summary.model_ms += end - start;
+                }
+            }
+        }
+    }
+    if let Some((start, output, false)) = pending {
+        if let Some(end) = mtime_ms.filter(|end| *end > start) {
+            speed.antigravity_response(start, end, output);
+            if end >= since_ms {
+                summary.model_ms += end - start;
+            }
+        }
+    }
+    latest_speed(summary, speed.speed());
+}
+
 fn merge(into: &mut TimelineSummary, from: &TimelineSummary) {
     if let Some(context) = &from.context { latest_context(into, context.clone()); }
     if let Some((ts, model)) = &from.model { latest_model(into, *ts, model); }
@@ -750,13 +822,18 @@ pub(crate) fn compute_timeline_in(
             }
         }
         Backend::Opencode => {}
-        // Totals only: Antigravity's transcript carries usage but no per-call
-        // timing Rudder can split into model and tool time.
         Backend::Antigravity => {
             if let Some(session) = request.session_id.as_deref() {
-                let usage = crate::antigravity::token_usage(session);
-                summary.input += usage.input;
-                summary.output += usage.output;
+                if let Some(path) = crate::antigravity::transcript_path(session) {
+                    let mtime_ms = fs::metadata(&path)
+                        .ok()
+                        .and_then(|meta| meta.modified().ok())
+                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                        .map(|dur| dur.as_millis() as u64);
+                    if let Ok(content) = fs::read_to_string(&path) {
+                        analyze_antigravity_transcript(&content, mtime_ms, since_ms, &mut summary);
+                    }
+                }
             }
         }
     }
@@ -1011,5 +1088,26 @@ mod tests {
         let (start, last) = read_timeline_file(&dir, "r1");
         assert_eq!((start, last.map(|s| s.output)), (Some(800), Some(500)));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn antigravity_transcript_tracks_speed_from_tool_starts_and_final_mtime() {
+        let raw = [
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-30T22:00:00Z","content":"hi"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T22:00:00Z","model":"gemini-4-carbon-medium","input_tokens":1000,"cache_read_tokens":4000,"output_tokens":400,"tool_calls":[{"name":"run_command","args":{}}]}"#,
+            r#"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-30T22:00:08Z","content":"Created At: 2026-11-30T22:00:08Z\nCompleted At: 2026-11-30T22:00:10Z\nok"}"#,
+            r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T22:00:10Z","model":"gemini-4-carbon-medium","input_tokens":1200,"cache_read_tokens":5000,"output_tokens":200,"content":"Done earlier."}"#,
+            r#"{"step_index":4,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-30T22:05:00Z","content":"one more"}"#,
+            r#"{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T22:05:00Z","model":"gemini-4-carbon-medium","input_tokens":1300,"cache_read_tokens":6000,"output_tokens":600,"content":"All set."}"#,
+        ]
+        .join("\n");
+        let final_end = iso_millis("2026-11-30T22:05:12Z");
+        let mut summary = TimelineSummary::default();
+        analyze_antigravity_transcript(&raw, final_end, 0, &mut summary);
+        // Step 1: 400 tokens in 8 s; step 3 had no tool call and a later user turn,
+        // so it is skipped; step 5 (newest): 600 tokens in 12 s -> 1000 / 20 s = 50 tok/s.
+        let speed = summary.speed.expect("antigravity speed");
+        assert_eq!((speed.tokens, speed.ms), (1000, 20_000));
+        assert_eq!(summary.model.as_ref().map(|(_, m)| m.as_str()), Some("gemini-4-carbon-medium"));
     }
 }

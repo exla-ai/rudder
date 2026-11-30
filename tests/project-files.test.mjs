@@ -101,9 +101,9 @@ test("saved changes refresh content and revision; removed files report missing",
   await assert.rejects(service.dispatch(req("read", "README.md")), { code: "missing" });
 });
 
-test("traversal, absolute paths, platform variants and private infrastructure fail closed", async (t) => {
+test("traversal, absolute paths, platform variants and version control folders fail closed", async (t) => {
   const { service } = await fixture(t);
-  for (const relative of ["../outside.txt", "docs/../../outside.txt", "/etc/passwd", "C:/private", "docs\\..\\outside.txt", "docs//index.html", "./README.md", "README.md\0", ".git/config", ".GIT/config", ".jj/repo/store", ".env", ".env.local", ".rudder-workspaces/other/data", "RUDDER_SHARED.md", "private.key"]) {
+  for (const relative of ["../outside.txt", "docs/../../outside.txt", "/etc/passwd", "C:/private", "docs\\..\\outside.txt", "docs//index.html", "./README.md", "README.md\0", ".git/config", ".GIT/config", ".jj/repo/store", ".rudder-workspaces/other/data"]) {
     await assert.rejects(service.dispatch(req("read", relative)), (e) => ["denied", "invalid"].includes(e.code), relative);
   }
   assert.throws(() => validateFilePath("a/../b"));
@@ -257,7 +257,8 @@ test("any project file downloads through the relay as a link that serves its byt
   const file = await relay.download("account-a", params("binary.bin"));
   assert.deepEqual(file, { path: "binary.bin", revision: file.revision, base64: Buffer.from([0, 255, 2, 3]).toString("base64") });
   await writeFile(path.join(root, ".env"), "TOKEN=1\n");
-  await assert.rejects(relay.download("account-a", params(".env")), /Private project metadata/);
+  assert.equal(Buffer.from((await relay.download("account-a", params(".env"))).base64, "base64").toString(), "TOKEN=1\n");
+  await assert.rejects(relay.download("account-a", params(".jj/repo")), /Version control and Rudder folders/);
   await assert.rejects(relay.query("account-a", new URL(`http://x/api/app/project-files?${params("binary.bin")}`)), { status: 400 }, "a plain GET never carries a file's bytes");
   await assert.rejects(relay.download("account-a", params("binary.bin").replace("download", "read")), { status: 400 });
   await truncate(path.join(root, "binary.bin"), FILE_LIMITS.downloadBytes + 1);
@@ -319,7 +320,7 @@ test("saves replace a file only while it still holds the revision the editor rea
 
   const current = (await service.dispatch(req("read", "README.md"))).revision;
   for (const [relative, text, code] of [["binary.bin", "x", "unsupported"], ["image.png", "x", "unsupported"], ["missing.md", "x", "missing"],
-    [".env", "x", "denied"], ["README.md", "x".repeat(FILE_LIMITS.writeBytes + 1), "large"], ["README.md", "nul\u0000", "invalid"]]) {
+    [".jj/x", "x", "denied"], ["README.md", "x".repeat(FILE_LIMITS.writeBytes + 1), "large"], ["README.md", "nul\u0000", "invalid"]]) {
     checks = 0;
     await assert.rejects(write(relative, current, text), { code }, relative);
   }

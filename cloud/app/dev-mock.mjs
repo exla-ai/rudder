@@ -1218,7 +1218,6 @@ function fileRefMock(res, url) {
   const absolute = asked.startsWith("~/") ? `/home/rudder/${asked.slice(2)}` : asked.startsWith("/") ? path.posix.normalize(asked) : null;
   const candidates = absolute ? [absolute] : [path.posix.join(MOCK_CHECKOUT, asked)];
   for (const file of candidates) {
-    if (/\/\.(ssh|aws|config)\/|\/\.env/.test(file)) return json(res, 400, { error: "This file can hold keys or tokens, so the viewer does not open it" });
     let value = hostFiles[file];
     const rel = file.startsWith(`${MOCK_CHECKOUT}/`) ? file.slice(MOCK_CHECKOUT.length + 1) : null;
     if (value === undefined && rel !== null) {

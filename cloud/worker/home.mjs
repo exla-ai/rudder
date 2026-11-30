@@ -1055,10 +1055,10 @@ async function handleRpc(method, params) {
   }
   if (method === "fileRef") {
     // A file a chat message names, opened read only beside the chat: in the
-    // agent's workspace, the checkout or the home user's own folders, minus
-    // the deny list (src/project-files/file-refs.ts).
+    // agent's workspace, the checkout or the home user's own folders
+    // (src/project-files/file-refs.ts).
     return (await fileService()).fileRef(project.dir, params.request, {
-      home: HOME, homes: [HOME, PERSIST_HOME], roots: [HOME, VOLUME, os.tmpdir()],
+      home: HOME, roots: [HOME, VOLUME, os.tmpdir()],
     });
   }
   if (method === "vibeprint") {

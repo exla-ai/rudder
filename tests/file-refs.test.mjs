@@ -10,7 +10,7 @@ async function load(entry) {
   const result = await build({ entryPoints: [new URL(entry, import.meta.url).pathname], bundle: true, write: false, platform: "node", format: "esm", target: "node22" });
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 }
-const { privateReason, readFileRef, PRIVATE_FILE, SYSTEM_FILE } = await load("../src/project-files/file-refs.ts");
+const { readFileRef } = await load("../src/project-files/file-refs.ts");
 const { FileRefRoutes } = await load("../cloud/src/project-files/file-refs.ts");
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1sAAAAASUVORK5CYII=";
@@ -67,34 +67,7 @@ test("a Markdown link is a file reference when its target is local", () => {
   ]) assert.equal(fileRefOfHref(href), null, href);
 });
 
-test("the deny list keeps keys, tokens and system files out of the viewer", () => {
-  const homes = ["/home/rudder", "/workspace/home"];
-  for (const file of [
-    "/home/rudder/.ssh/id_ed25519", "/home/rudder/.ssh/config", "/home/rudder/.aws/credentials", "/home/rudder/.config/gh/hosts.yml",
-    "/home/rudder/.npmrc", "/home/rudder/.netrc", "/home/rudder/.git-credentials", "/home/rudder/.fly-token", "/home/rudder/.claude.json",
-    "/home/rudder/.bash_history", "/home/rudder/.local/share/keyrings/login.keyring", "/workspace/home/.config/netlify/config.json",
-    "/home/rudder/.claude/.credentials.json", "/workspace/home/.codex/auth.json", "/home/rudder/.claude/api-key.txt",
-    "/workspace/code/app/.env", "/workspace/code/app/.env.local", "/workspace/code/app/certs/server.pem", "/workspace/code/app/tls.key",
-    "/workspace/code/app/.git/config", "/workspace/code/app/.jj/repo/store", "/workspace/code/app/.rudder/runs/r1/run.json",
-    "/workspace/code/app/RUDDER_SHARED.md", "/workspace/code/app/deploy/credentials.json", "/tmp/x/.docker/config.json",
-    "/home/rudder/.claude/settings.json", "/workspace/home/.claude/settings.json", "/home/rudder/.claude/settings.local.json",
-    "/workspace/code/app/.claude/settings.local.json", "/home/rudder/.codex/config.toml", "/workspace/home/.codex/config.toml",
-    // Antigravity's login and settings, beside its brain folder.
-    "/home/rudder/.gemini/antigravity-cli/antigravity-oauth-token", "/workspace/home/.gemini/antigravity-cli/settings.json",
-    "/home/rudder/.gemini/config/mcp_config.json", "/home/rudder/.gemini/antigravity-cli/brain/c1/oauth-token.txt",
-  ]) assert.equal(privateReason(file, homes), PRIVATE_FILE, file);
-  for (const file of ["/proc/self/environ", "/sys/kernel/notes", "/dev/sda", "/run/secrets/token"]) assert.equal(privateReason(file, homes), SYSTEM_FILE, file);
-  for (const file of [
-    "/home/rudder/.claude/plans/dreamy-launching-firefly.md", "/workspace/home/.claude/projects/p/memory/MEMORY.md",
-    "/home/rudder/.codex/AGENTS.md", "/home/rudder/projects/a/README.md", "/workspace/rudder-scratch/file-links/notes.md",
-    "/home/rudder/.gemini/antigravity-cli/brain/c1/mockups/hoodie.jpg", "/workspace/home/.gemini/antigravity-cli/brain/c1/lookbook.md",
-    "/workspace/code/app/src/keyboard.ts", "/workspace/code/app/.github/workflows/ci.yml",
-    // Only the home folders' own settings are private: a project's are not.
-    "/workspace/code/app/.claude/settings.json", "/workspace/code/app/.vscode/settings.json", "/workspace/code/app/.cargo/config.toml",
-  ]) assert.equal(privateReason(file, homes), null, file);
-});
-
-/** A home with a project checkout, an agent workspace, a plan and a secret. */
+/** A home with a project checkout, an agent workspace, a plan and a key. */
 async function machine(t) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "rudder-file-refs-")));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -116,7 +89,7 @@ async function machine(t) {
   const dependencies = {
     grants: async () => [grant("checkout", checkout), grant("run_1", agent)],
     read: async () => { throw new Error("host grants never read through the file service"); },
-    policy: { home, homes: [home], roots: [home, path.join(root, "code"), path.join(root, "ws"), path.dirname(scratch)] },
+    policy: { home, roots: [home, path.join(root, "code"), path.join(root, "ws"), path.dirname(scratch)] },
   };
   const open = (p, extra = {}) => readFileRef({ version: 1, runId: "run_1", path: p, ...extra }, dependencies, AbortSignal.timeout(5000));
   return { root, home, checkout, agent, scratch, dependencies, open };
@@ -133,20 +106,19 @@ test("a file reference resolves in the agent's workspace, then the checkout, the
   assert.deepEqual([doc.path, doc.kind, doc.text], [path.join(m.home, ".claude", "plans", "plan.md"), "markdown", "# Plan\n"]);
   assert.deepEqual(await m.open(doc.path, { knownRevision: doc.revision }), { path: doc.path, revision: doc.revision, mime: "text/markdown", kind: "markdown", unchanged: true });
   await assert.rejects(m.open("src/missing.ts"), /^ProjectFileError: File not found: src\/missing\.ts$/);
-  await assert.rejects(m.open("~/.ssh/id_ed25519"), (e) => e.message === PRIVATE_FILE);
-  await assert.rejects(m.open("innocent.txt"), (e) => e.message === PRIVATE_FILE, "a symlink to a private file stays private");
+  assert.equal((await m.open("~/.ssh/id_ed25519")).text, "PRIVATE KEY\n", "a file that holds a key opens like any other");
+  assert.equal((await m.open("innocent.txt")).text, "PRIVATE KEY\n");
   await assert.rejects(m.open(path.join(m.root, "outside")), /Only files under/);
   const blob = await m.open("blob.txt");
   assert.deepEqual(blob, { path: path.join(m.checkout, "blob.txt"), revision: blob.revision, mime: "application/octet-stream", kind: "binary" }, "no preview, but it opens to download");
   assert.deepEqual(await m.open("blob.txt", { download: true }), { path: blob.path, revision: blob.revision, base64: "AAECAw==" });
   assert.equal((await m.open("big.txt", { download: true })).base64.length, Math.ceil((2 * 1024 * 1024 + 1) / 3) * 4, "too large to show still downloads");
-  await assert.rejects(m.open("~/.ssh/id_ed25519", { download: true }), (e) => e.message === PRIVATE_FILE);
   await assert.rejects(m.open("big.txt"), /over 2 MB/);
   await assert.rejects(m.open("src"), /That is a folder/);
   await assert.rejects(readFileRef({ version: 1, runId: "../x", path: "a" }, {}, AbortSignal.timeout(1000)), /Invalid file request/);
 });
 
-test("a file in the chat's own workspace under .rudder-workspaces opens; its private files and other chats' workspaces do not", async (t) => {
+test("a file in a workspace under .rudder-workspaces opens, by its full path or the chat's own relative path", async (t) => {
   const m = await machine(t);
   const spaces = path.join(m.root, "code", "app", ".rudder-workspaces", "app-1");
   const mine = path.join(spaces, "run_1"), theirs = path.join(spaces, "run_2");
@@ -159,9 +131,9 @@ test("a file in the chat's own workspace under .rudder-workspaces opens; its pri
   m.dependencies.grants = async () => [checkout, { ...checkout, scope: { ...checkout.scope, workspaceId: "run_1" }, root: mine }];
   assert.equal((await m.open(path.join(mine, "docs", "README.md"))).text, "# Mine\n", "by its full path");
   assert.equal((await m.open("docs/README.md")).text, "# Mine\n", "by its path in the workspace");
-  for (const file of [path.join(mine, ".env"), ".rudder/state.json", path.join(theirs, "README.md")]) {
-    await assert.rejects(m.open(file), (e) => e.message === PRIVATE_FILE, file);
-  }
+  assert.equal((await m.open(".env")).text, "KEY=1\n");
+  assert.equal((await m.open(".rudder/state.json")).text, "{}\n");
+  assert.equal((await m.open(path.join(theirs, "README.md"))).text, "# Theirs\n", "another chat's workspace too");
 });
 
 test("file references preview screenshots from scratch and PDFs from the checkout", async (t) => {

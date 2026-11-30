@@ -7,9 +7,9 @@
 // with its syntax colored, scrolled to the line.
 //
 // Your cloud machine resolves the path: the agent's workspace first, then the
-// project checkout, or anywhere in the machine user's own folders, minus files
-// that can hold keys or tokens (src/project-files/file-refs.ts). Only agents
-// on your own machine open files; a teammate's shared agent does not.
+// project checkout, or anywhere in the machine user's own folders
+// (src/project-files/file-refs.ts). Only agents on your own machine open
+// files; a teammate's shared agent does not.
 import { api, saveLink } from "/app/core.js";
 import { h, icon } from "/app/render.js";
 import { FileView, errorRow } from "/app/file-view.js";

@@ -12,9 +12,10 @@ import type { FileDocument, FileDownload, FileScope } from "./types.js";
  * A relative path is the agent's: it resolves against the agent's live
  * workspace first, then the project checkout. A file inside a Linux overlay
  * fork is read through the file service, which sees the agent's own mount.
- * Any other file comes from the home's filesystem, when it is under one of
- * the home user's folders, is a regular text file, image or PDF within the
- * preview limits, and neither the requested nor resolved path is denied below. */
+ * Any other file comes from the home's filesystem, when both the requested
+ * and resolved path are under one of the roots and it is a regular file within
+ * the preview limits. No file is held back for what it may hold (keys, tokens,
+ * another harness's folder): only the machine's own account opens them. */
 export const FILE_REF_LIMITS = { textBytes: 2 * 1024 * 1024, pathChars: 4096 } as const;
 const CHECKOUT = "checkout";
 const RUN_ID = /^[A-Za-z0-9._-]{1,256}$/;
@@ -23,12 +24,10 @@ const CONTROL = /[\x00-\x1f\x7f]/;
 
 /** `download`: the file's bytes to save, whatever its kind, instead of a preview. */
 export type FileRefRequest = { version: 1; runId: string; path: string; knownRevision?: string; download?: true };
-/** Where host files may come from, and the home folders whose hidden files are private. */
+/** Where host files may come from. */
 export type FileRefPolicy = {
   /** `~` in a path. */
   home: string;
-  /** The home user's home folders: HOME, and the volume folder its dotfiles link into on Cloud. */
-  homes: readonly string[];
   /** Host files are read only under these. */
   roots: readonly string[];
 };
@@ -41,32 +40,6 @@ export type FileRefDependencies = {
   policy: FileRefPolicy;
 };
 
-// ---------- Deny list ----------
-
-export const PRIVATE_FILE = "This file can hold keys or tokens, so the viewer does not open it";
-export const SYSTEM_FILE = "System files do not open in the viewer";
-const SYSTEM = ["/proc", "/sys", "/dev", "/run"];
-/** Folders, at any depth, that hold keys, tokens or repository internals. */
-const PRIVATE_FOLDERS = new Set([".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".fly", ".gcloud", "gcloud",
-  ".password-store", "keyrings", ".terraform.d", ".git", ".jj", ".rudder", ".rudder-workspaces", ".rudder-worktrees"]);
-/** Files, at any depth, that hold keys or tokens. */
-const PRIVATE_NAMES = new Set([".npmrc", ".netrc", ".pypirc", ".git-credentials", ".credentials.json", "credentials",
-  "credentials.json", "credentials.toml", "auth.json", ".claude.json", "RUDDER_SHARED.md", ".vault-token", ".htpasswd", ".pgpass",
-  // Claude Code's local settings, in a project or a home folder, can hold API keys in `env`.
-  "settings.local.json"]);
-// .env files, key files, SSH keys and shell or REPL histories (commands typed with tokens in them).
-const PRIVATE_NAME = /^\.env(?:\.|$)|\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg)$|^id_(?:rsa|dsa|ecdsa|ed25519)|^\.[\w.-]*history$|_history$/i;
-/** The hidden folders of a home folder that open: agents keep plans, memory
- * and instructions there, and Antigravity the images and documents it makes
- * (its brain folder; the rest of .gemini holds its login). Every other hidden
- * file or folder in a home folder (.config, .local, .bashrc, a token file)
- * stays private. */
-const OPEN_HOME_FOLDERS = [".claude", ".codex", ".gemini/antigravity-cli/brain"];
-/** Their settings, which can hold API keys (an `env` block, an MCP server's key). */
-const HOME_SETTINGS = new Set([".claude/settings.json", ".codex/config.toml"]);
-/** Inside those, anything named like a secret. */
-const SECRET_LIKE = /(?:^|[._-])(?:auth|oauth|credentials?|secrets?|tokens?|passwords?|api[._-]?keys?|private[._-]?keys?)(?:[._-]|$)/i;
-
 /** `file` relative to `folder`, or null when it is not inside it. */
 export function inside(folder: string, file: string): string | null {
   if (file === folder) return "";
@@ -74,26 +47,7 @@ export function inside(folder: string, file: string): string | null {
   return file.startsWith(prefix) ? file.slice(prefix.length) : null;
 }
 
-/** Why the viewer does not open this absolute, normalized path, or null.
- * `own` is the chat's own folders (its agent's workspace and the checkout):
- * a workspace lives under `.rudder-workspaces`, so for a file in one of them
- * only the path below that folder is checked for private names. */
-export function privateReason(file: string, homes: readonly string[], own: readonly string[] = []): string | null {
-  if (SYSTEM.some((root) => inside(root, file) !== null)) return SYSTEM_FILE;
-  const below = own.map((folder) => inside(folder, file)).filter((rest): rest is string => rest !== null);
-  const parts = (below.length ? below.reduce((a, b) => (a.length <= b.length ? a : b)) : file).split("/").filter(Boolean);
-  if (parts.some((part) => PRIVATE_FOLDERS.has(part) || PRIVATE_NAMES.has(part) || PRIVATE_NAME.test(part))) return PRIVATE_FILE;
-  for (const home of homes) {
-    const rest = inside(home, file);
-    if (!rest) continue;
-    if (HOME_SETTINGS.has(rest)) return PRIVATE_FILE;
-    const open = OPEN_HOME_FOLDERS.map((folder) => inside(folder, rest)).find((below): below is string => below !== null);
-    if (open === undefined ? rest.startsWith(".") : open.split("/").some((part) => SECRET_LIKE.test(part))) return PRIVATE_FILE;
-  }
-  return null;
-}
-
-/** Why a host file outside the home user's folders does not open, or null. */
+/** Why a host file outside the roots does not open, or null. */
 export function outsideReason(file: string, roots: readonly string[]): string | null {
   return roots.some((root) => inside(root, file) !== null) ? null : `Only files under ${roots.join(", ")} open in the viewer`;
 }
@@ -138,22 +92,17 @@ export async function readFileRef(value: unknown, dependencies: FileRefDependenc
   throw new ProjectFileError("missing", `File not found: ${input}`);
 }
 
-/** The policy's folders, also as the paths they resolve to. */
+/** The policy's roots, also as the paths they resolve to. */
 async function canonical(policy: FileRefPolicy): Promise<FileRefPolicy> {
-  const both = async (folders: readonly string[]) => [...new Set([...folders, ...await Promise.all(folders.map((folder) => realpath(folder)))])];
-  return { home: policy.home, homes: await both(policy.homes), roots: await both(policy.roots) };
+  return { home: policy.home, roots: [...new Set([...policy.roots, ...await Promise.all(policy.roots.map((root) => realpath(root)))])] };
 }
 
 async function readAt(file: string, places: FileGrant[], request: FileRefRequest, dependencies: FileRefDependencies,
   policy: FileRefPolicy, signal: AbortSignal): Promise<FileDocument | FileDownload> {
   const { knownRevision } = request;
-  const own = [...new Set([...places.map((place) => place.root), ...await Promise.all(places.map((place) => realpath(place.root).catch(() => place.root)))])];
-  // (A fork's folder that only its agent's mount holds has no other name here.)
-  const reason = privateReason(file, policy.homes, own);
-  if (reason) throw new ProjectFileError("denied", reason);
   // A fork's files exist only in its agent's mount: the file service reads them there.
   const fork = places.find((place) => place.access.kind === "namespace" && inside(place.root, file) !== null);
-  if (!fork) return readHost(file, request, policy, own, signal);
+  if (!fork) return readHost(file, request, policy, signal);
   const relative = inside(fork.root, file)!;
   if (!relative) throw new ProjectFileError("unsupported", "That is a folder. Only files open in the viewer");
   if (request.download) return { ...await dependencies.download(fork.scope, relative, signal), path: file };
@@ -174,10 +123,10 @@ function shown(file: string, revision: string, text: string | undefined, unchang
   return unchanged ? { path: file, revision, mime: format.mime, kind, unchanged: true } : { path: file, revision, mime: format.mime, kind, text };
 }
 
-async function readHost(file: string, request: FileRefRequest, policy: FileRefPolicy, own: readonly string[], signal: AbortSignal): Promise<FileDocument | FileDownload> {
+async function readHost(file: string, request: FileRefRequest, policy: FileRefPolicy, signal: AbortSignal): Promise<FileDocument | FileDownload> {
   const { knownRevision } = request;
   const check = (at: string) => {
-    const reason = outsideReason(at, policy.roots) ?? privateReason(at, policy.homes, own);
+    const reason = outsideReason(at, policy.roots);
     if (reason) throw new ProjectFileError("denied", reason);
   };
   check(file);
@@ -185,7 +134,7 @@ async function readHost(file: string, request: FileRefRequest, policy: FileRefPo
   let handle: FileHandle;
   try {
     // What the path names after every symlink is checked too: a link in a
-    // project never reaches a private file.
+    // project never reaches outside the roots.
     real = await realpath(file);
     check(real);
     handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

@@ -456,7 +456,7 @@ harness (opencode-ai 1.19.5 in the image); one right-side panel for Files,
 Canvas, Notes, the agent's terminal (xterm.js, read only) and file links;
 notes per agent (`.rudder/runs/<id>/notes.md`, replacing RUDDER_NOTES.md);
 file paths in messages and tool cards open in the viewer (the home reads them
-for the owner only, with a deny list); Goal active in the chat header;
+for the owner only, keys and tokens included); Goal active in the chat header;
 teammate and subagent messages as From cards; compaction as a folded card
 with sizes, duration and summary, live while Claude compacts (run.json
 `compactingSince` from the pane), and Compact now in the meter popover; the

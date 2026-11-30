@@ -40,10 +40,11 @@ export function validateFilePath(value: unknown): string {
   }
   if (value === "") return "";
   if (value.split("/").some((part) => part === ".." || part === "." || part === "")) throw new ProjectFileError("invalid", "Invalid project file path");
-  // Private infrastructure and credentials are never document assets.
-  if (value.split("/").some((part) => /^\.(git|jj|rudder|rudder-workspaces|rudder-worktrees|ssh|gnupg)$/i.test(part)
-    || /^\.env(?:\.|$)/i.test(part) || /^(?:RUDDER_SHARED\.md|\.credentials\.json|\.npmrc|\.netrc)$/i.test(part)
-    || /\.(?:pem|key|p12|pfx)$/i.test(part))) throw new ProjectFileError("denied", "Private project metadata is not available in the viewer");
+  // Version control and Rudder's own folders: a save there could break the
+  // project's history. Files that hold keys or tokens open like any other.
+  if (value.split("/").some((part) => /^\.(git|jj|rudder|rudder-workspaces|rudder-worktrees)$/i.test(part))) {
+    throw new ProjectFileError("denied", "Version control and Rudder folders do not open in the viewer");
+  }
   return value;
 }
 function validateRequest(request: ProjectFileRequest): void {

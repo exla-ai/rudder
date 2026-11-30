@@ -1,1 +1,4 @@
-A Rudder iPhone-ra mostantól elérhető az App Store-ban.
+- Fájlok közvetlen szerkesztése és mentése a chatüzenetek hivatkozásaiból, valamint oldalak, dokumentumok és képek előnézete minden projekt Artifacts mappájában.
+- Automatikus modell- és fiókfolytatás az előfizetési keret kimerülésekor, fiókonként lenyitható kihasználtságmérőkkel.
+- Aktív feladat átmozgatása a Claude Code, a Codex és az Antigravity között a teljes promptkontextus és a megállási pont megőrzésével.
+- Egyszeri MCP-szerverbeállítás a felhőgépen futó összes ágenshez, tisztább hibakártyák és tördelt eszközkimenet telefonkijelzőn.

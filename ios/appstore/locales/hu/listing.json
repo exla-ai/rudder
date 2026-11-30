@@ -1,6 +1,6 @@
 {
-  "name": "Rudder: AI-ágensek irányítása",
-  "subtitle": "Irányítsd ágenseid telefonról",
-  "keywords": "programozás,kód,kódolás,fejlesztő,terminál,cli,felhő,távoli,asszisztens,automatizálás,llm,hang,mi",
-  "promotionalText": "A kódoló ágenseid akkor is dolgoznak, amikor távol vagy. A Rudder megmutatja, melyik mit csinál, szól, ha valamelyiknek szüksége van rád, és telefonról válaszolhatsz."
+  "name": "Rudder: Irányíts kódágenseket",
+  "subtitle": "Kód jóváhagyása és kiadása",
+  "keywords": "ai,git,ssh,cli,ide,pr,diff,terminal,cloud,dev,remote,voice,llm,programozás,fejlesztő,kódolás,felhő",
+  "promotionalText": "Csukd le a laptopot, a kódoló ágenseid tovább dolgoznak. Válaszolj, hagyj jóvá terveket, szerkessz fájlokat, és beszélj a Claude Code, Codex és Antigravity ágensekkel."
 }

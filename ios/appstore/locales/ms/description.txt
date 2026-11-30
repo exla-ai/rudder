@@ -1,17 +1,25 @@
-Rudder menjalankan ejen pengekodan anda (Claude Code dan Codex) pada mesin awan dan meletakkannya di dalam poket anda: baca perbualan mereka, jawab soalan mereka, luluskan perubahan, mulakan tugasan baharu dan gabungkan hasil kerja dari telefon anda.
+Rudder menjalankan ejen pengekodan anda pada mesin awan yang sentiasa aktif dan meletakkannya di dalam poket anda. Jalankan Claude Code, Codex dan Antigravity serentak menggunakan langganan sedia ada anda, dengan setiap tugasan diasingkan dalam ruang kerja tersendiri supaya ejen selari tidak sesekali bertembung.
 
-Lihat setiap projek dan ejen sepintas lalu. Apabila ejen ada soalan, memerlukan kelulusan atau pelannya sudah siap, Rudder meletakkannya di bahagian atas dan memaparkan lencana, supaya anda boleh menjawab dengan beberapa ketikan dan membiarkannya meneruskan kerja.
+Tutup komputer riba dan ejen anda terus bekerja. Apabila satu ejen mempunyai soalan, memerlukan kelulusan arahan atau selesai menyediakan pelan, Rudder meletakkannya di bahagian paling atas giliran Needs You supaya anda boleh menjawab dalam dua ketikan dan membiarkannya meneruskan kerja.
 
-Dari telefon, anda boleh:
-- Membaca perbualan setiap ejen semasa ia bekerja, dan menghantar mesej kepadanya.
-- Menjawab soalan, meluluskan tindakan dan meluluskan pelan.
-- Memulakan ejen baharu pada mana-mana projek dan memilih modelnya.
-- Melampirkan foto, tangkapan skrin dan fail pada mesej.
-- Bercakap dengan Rudder: tanya apa yang sedang dibuat oleh ejen anda, atau beritahu apa yang perlu mereka buat, dengan suara.
-- Log masuk Claude Code atau Codex pada mesin awan anda tanpa komputer riba.
-- Menerima ringkasan pagi tentang apa yang dibuat oleh ejen anda sejak semalam.
-- Menyemak mesin awan anda, ruang kerjanya dan penggunaan pelan langganan anda.
+PANDU DARI TELEFON ATAU IPAD
+- Tonton transkrip langsung secara masa nyata, termasuk panggilan alat, diff dan subejen.
+- Jawab soalan aneka pilihan atau ditaip, luluskan atau tolak arahan berserta nota, dan semak pelan pelaksanaan penuh.
+- Mulakan tugasan baharu pada mana-mana repositori dan pilih harness, model serta tahap penaakulan bagi setiap giliran.
+- Buka dan edit fail terus daripada mesej sembang, semak imbas pepohon ruang kerja anda, serta pratonton halaman, dokumen dan imej yang dijana.
+- Lampirkan tangkapan skrin, foto kamera dan fail terus pada mana-mana prompt.
 
-Rudder juga mempunyai aplikasi Mac dan alat baris perintah. Semuanya kekal segerak: mulakan ejen pada komputer riba dan ikutinya pada telefon.
+BERCAKAP DENGAN RUDDER TANPA TANGAN
+- Ketik mikrofon untuk bertanya apa yang sedang dilakukan oleh ejen anda merentas projek atau pandu satu ejen dengan suara semasa berjalan atau berulang-alik.
+- Terus mendengar dan menjawab di latar belakang walaupun skrin anda dikunci.
 
-Rudder percuma dan bersumber terbuka. Anda log masuk dengan Apple, Google atau GitHub, dan ejen menggunakan pelan Claude atau ChatGPT anda sendiri.
+DIBINA UNTUK GERAK KERJA PANJANG
+- Sambungan automatik: susun model atau akaun sandaran supaya sesi diteruskan secara automatik apabila langganan mencapai had penggunaan.
+- Meter penggunaan pelan secara langsung dan log masuk terus ke akaun ejen dari telefon anda, tanpa memerlukan komputer riba.
+- Gabung atau cipta pull request dengan satu ketikan apabila kerja sedia untuk disemak.
+- Ringkasan pagi pilihan pada jam 9:01 pagi yang merumuskan kerja yang telah digabung, siap atau terhenti semalaman.
+
+SATU RUANG KERJA DI MANA-MANA
+Rudder kekal selaras merentas iPhone, iPad, aplikasi Mac, aplikasi web dan CLI terminal. Mulakan empat tugasan di meja anda, nyahsekat tugasan semasa berada di luar, dan kembali kepada diff yang telah siap.
+
+Rudder adalah percuma dan sumber terbuka. Log masuk dengan Apple, Google atau GitHub dan gunakan pelan Claude, ChatGPT atau Google anda sendiri.

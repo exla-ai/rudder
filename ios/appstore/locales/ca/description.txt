@@ -1,17 +1,25 @@
-Rudder executa els teus agents de codi (Claude Code i Codex) en una màquina al núvol i te'ls posa a la butxaca: llegeix les seves converses, respon les seves preguntes, aprova canvis, inicia tasques noves i fusiona la feina des del mòbil.
+Rudder executa els teus agents de codi en una màquina al núvol sempre activa i te'ls posa a la butxaca. Executa Claude Code, Codex i Antigravity en paral·lel amb les subscripcions que ja pagues, amb cada tasca aïllada al seu propi espai de treball perquè els agents mai no xoquen entre si.
 
-Veus tots els projectes i agents d'un cop d'ull. Quan un agent té una pregunta, necessita una aprovació o té un pla a punt, Rudder el posa a dalt de tot i mostra un distintiu, perquè puguis respondre amb uns quants tocs i deixar que continuï.
+Tanca el portàtil i els agents continuen treballant. Quan un té un dubte, necessita aprovar una ordre o acaba un pla, Rudder el posa al capdamunt de la cua Et necessita perquè puguis respondre en dos tocs i deixar que continuï.
 
-Des del mòbil pots:
-- Llegir la conversa de cada agent mentre treballa i enviar-li un missatge.
-- Respondre preguntes, aprovar accions i aprovar plans.
-- Iniciar un agent nou en qualsevol projecte i triar-ne el model.
-- Adjuntar fotos, captures de pantalla i fitxers a un missatge.
-- Parlar amb Rudder: pregunta què fan els teus agents, o digues-los què han de fer, amb la veu.
-- Iniciar la sessió de Claude Code o Codex a la teva màquina al núvol sense cap portàtil.
-- Rebre cada matí un resum del que han fet els teus agents des d'ahir.
-- Consultar la teva màquina al núvol, els seus espais de treball i l'ús del teu pla.
+CONTROLA DES DEL MÒBIL O L'IPAD
+- Segueix les transcripcions en directe en temps real, incloses les crides d'eines, els diffs i els subagents.
+- Respon preguntes d'opció múltiple o obertes, aprova o rebutja ordres amb una nota i revisa plans d'implementació complets.
+- Inicia tasques noves en qualsevol repositori i tria l'entorn, el model i el nivell de raonament a cada torn.
+- Obre i edita fitxers directament des dels missatges del xat, explora l'arbre de l'espai de treball i previsualitza pàgines, documents i imatges generades.
+- Adjunta captures de pantalla, fotos de la càmera i fitxers directament a qualsevol instrucció.
 
-Rudder també té una app per a Mac i una eina de línia d'ordres. Es mantenen sincronitzades: inicia un agent al portàtil i segueix-lo al mòbil.
+PARLA AMB RUDDER MANS LLIURES
+- Toca el micròfon per preguntar què fan els agents als teus projectes o guia'n un en veu alta mentre camines o et desplaces.
+- Continua escoltant i responent en segon pla amb la pantalla bloquejada.
 
-Rudder és gratuït i de codi obert. Inicies la sessió amb Apple, Google o GitHub, i els agents fan servir el teu propi pla de Claude o ChatGPT.
+DISSENYAT PER A EXECUCIONS LLARGUES
+- Continuació automàtica: configura models o comptes de reserva perquè la conversa continuï sola quan una subscripció arribi al límit d'ús.
+- Comptadors d'ús del pla en temps real i inici de sessió directe als comptes dels agents des del mòbil, sense necessitat de portàtil.
+- Fusió o creació de pull request amb un sol toc quan la feina estigui a punt per revisar.
+- Resum matinal opcional a les 9:01 amb tot el que s'ha fusionat, acabat o aturat durant la nit.
+
+UN SOL ESPAI DE TREBALL A TOT ARREU
+Rudder es manté sincronitzat a l'iPhone, l'iPad, l'aplicació per a Mac, l'aplicació web i la CLI de terminal. Inicia quatre tasques a l'escriptori, desbloqueja-les quan siguis fora i torna amb els diffs acabats.
+
+Rudder és gratuït i de codi obert. Inicia la sessió amb Apple, Google o GitHub i fes servir el teu propi pla de Claude, ChatGPT o Google.

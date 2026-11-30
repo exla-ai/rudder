@@ -1,1 +1,4 @@
-Rudder pentru iPhone este acum în App Store.
+- Editează și salvează fișiere direct din linkurile din mesajele de chat și previzualizează pagini, documente și imagini în dosarul Artifacts al fiecărui proiect.
+- Continuare automată pe alte modele și conturi când se epuizează limita abonamentului, cu indicatoare de consum extensibile per cont.
+- Mută o sarcină activă între Claude Code, Codex și Antigravity păstrând întregul context al promptului și punctul în care s-a oprit.
+- Configurează serverele MCP o singură dată pentru toți agenții de pe mașina ta cloud, plus carduri de eroare mai clare și output al instrumentelor adaptat pentru ecranul telefonului.

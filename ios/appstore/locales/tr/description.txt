@@ -1,17 +1,25 @@
-Rudder, kod ajanlarını (Claude Code ve Codex) bir bulut makinesinde çalıştırır ve cebine getirir: telefonundan konuşmalarını oku, sorularını yanıtla, değişiklikleri onayla, yeni görevler başlat ve işleri merge et.
+Rudder, kodlama ajanlarını sürekli açık bir bulut makinesinde çalıştırır ve cebine taşır. Halihazırda ödediğin aboneliklerle Claude Code, Codex ve Antigravity ajanlarını yan yana çalıştır; her görev kendi çalışma alanında izole edildiği için paralel ajanlar asla çakışmaz.
 
-Tüm projelerini ve ajanlarını tek bakışta gör. Bir ajanın sorusu olduğunda, onaya ihtiyaç duyduğunda ya da planı hazır olduğunda Rudder onu en üste taşır ve bir rozet gösterir; sen de birkaç dokunuşla yanıt verip devam etmesini sağlarsın.
+Laptopunu kapat, ajanların çalışmaya devam etsin. Bir ajanın sorusu olduğunda, komut onayı gerektiğinde veya bir planı tamamladığında Rudder onu Seni Bekleyenler sırasının en üstüne taşır; iki dokunuşla yanıtlayıp çalışmayı sürdürmesini sağlarsın.
 
-Telefonundan şunları yapabilirsin:
-- Her ajanın konuşmasını çalışırken oku ve ona mesaj gönder.
-- Soruları yanıtla, işlemleri ve planları onayla.
-- Herhangi bir projede yeni bir ajan başlat ve modelini seç.
-- Mesaja fotoğraf, ekran görüntüsü ve dosya ekle.
-- Rudder ile konuş: ajanlarının ne yaptığını sor ya da ne yapacaklarını sesinle söyle.
-- Dizüstü bilgisayar olmadan bulut makinende Claude Code veya Codex oturumu aç.
-- Ajanlarının dünden beri neler yaptığını anlatan bir sabah özeti al.
-- Bulut makineni, çalışma alanlarını ve plan kullanımını kontrol et.
+TELEFONDAN VEYA IPAD'DEN YÖNET
+- Araç çağrıları, diff'ler ve alt ajanlar dahil canlı işlem akışını gerçek zamanlı izle.
+- Çoktan seçmeli veya yazılı soruları yanıtla, komutları not ekleyerek onayla ya da reddet ve kapsamlı uygulama planlarını incele.
+- İstediğin depoda yeni görevler başlat; her adımda ajan ortamını, modeli ve akıl yürütme düzeyini seç.
+- Sohbet mesajlarından doğrudan dosyaları açıp düzenle, çalışma alanı dosya ağacına göz at ve oluşturulan sayfaları, belgeleri ve görselleri önizle.
+- Ekran görüntülerini, kamera fotoğraflarını ve dosyaları doğrudan herhangi bir isteme ekle.
 
-Rudder'ın bir Mac uygulaması ve bir komut satırı aracı da var. Hepsi eşzamanlı kalır: dizüstü bilgisayarında bir ajan başlat, telefonundan takip et.
+RUDDER İLE ELLER SERBEST KONUŞ
+- Yürürken veya yoldayken mikrofona dokunup ajanlarının projelerde ne yaptığını sor ya da bir ajanı sesle yönlendir.
+- Ekranın kilitliyken bile arka planda dinlemeye ve yanıtlamaya devam eder.
 
-Rudder ücretsiz ve açık kaynaklıdır. Apple, Google veya GitHub ile oturum açarsın; ajanlar senin kendi Claude veya ChatGPT planını kullanır.
+UZUN ÇALIŞMALAR İÇİN TASARLANDI
+- Otomatik devam: yedek modelleri veya hesapları sıraya diz; bir abonelik kullanım sınırına ulaştığında sohbet kesintisiz devam etsin.
+- Canlı abonelik kullanım göstergeleri ve laptop gerekmeden telefonundan ajan hesaplarına doğrudan giriş.
+- İş incelemeye hazır olduğunda tek dokunuşla merge veya pull request oluşturma.
+- Gece boyunca birleştirilen, tamamlanan veya takılan işleri özetleyen isteğe bağlı 09:01 sabah özeti.
+
+HER YERDE TEK ÇALIŞMA ALANI
+Rudder; iPhone, iPad, Mac uygulaması, web uygulaması ve terminal CLI arasında senkronize kalır. Masanda dört görev başlat, dışarıdayken engellerini kaldır ve hazır diff'lere geri dön.
+
+Rudder ücretsiz ve açık kaynaklıdır. Apple, Google veya GitHub ile giriş yap; kendi Claude, ChatGPT veya Google planını kullan.

@@ -1,17 +1,25 @@
-Rudder kjører kodeagentene dine (Claude Code og Codex) på en skymaskin og gir deg dem i lomma: les samtalene deres, svar på spørsmålene deres, godkjenn endringer, start nye oppgaver og merge arbeid fra mobilen.
+Rudder kjører kodeagentene dine på en skybasert maskin som alltid er på, og legger dem rett i lomma di. Kjør Claude Code, Codex og Antigravity side om side på abonnementene du allerede betaler for, der hver oppgave er isolert i sitt eget arbeidsområde slik at parallelle agenter aldri kolliderer.
 
-Se alle prosjekter og agenter med ett blikk. Når en agent har et spørsmål, trenger en godkjenning eller har en plan klar, legger Rudder den øverst og viser et merke, slik at du kan svare med noen få trykk og la den jobbe videre.
+Lukk laptopen, så jobber agentene videre. Når en agent har et spørsmål, trenger godkjenning av en kommando eller er ferdig med en plan, legger Rudder den øverst i Needs You-køen din slik at du kan svare med to trykk og la den fortsette.
 
-Fra mobilen kan du:
-- Lese samtalen til hver agent mens den jobber, og sende den en melding.
-- Svare på spørsmål, godkjenne handlinger og godkjenne planer.
-- Starte en ny agent i et hvilket som helst prosjekt og velge modell.
-- Legge ved bilder, skjermbilder og filer i en melding.
-- Snakke med Rudder: spør hva agentene dine gjør, eller si hva de skal gjøre, med stemmen.
-- Logge Claude Code eller Codex inn på skymaskinen din uten en bærbar PC.
-- Få en morgenoppsummering av hva agentene dine har gjort siden i går.
-- Sjekke skymaskinen din, arbeidsområdene på den og hvor mye av abonnementet du har brukt.
+STYR FRA MOBILEN ELLER IPAD
+- Følg direkte transkripsjoner i sanntid, inkludert verktøykall, differ og underagenter.
+- Svar på flervalgsspørsmål eller åpne spørsmål, godkjenn eller avvis kommandoer med et notat, og gå gjennom komplette implementeringsplaner.
+- Start nye oppgaver på hvilket som helst repo og velg rammeverk, modell og resonneringsnivå for hver runde.
+- Åpne og rediger filer direkte fra chatmeldinger, bla i arbeidsområdets filstruktur og forhåndsvis genererte sider, dokumenter og bilder.
+- Legg ved skjermbilder, kamerabilder og filer direkte i enhver instruks.
 
-Rudder finnes også som Mac-app og kommandolinjeverktøy. De holdes synkronisert: start en agent på den bærbare og følg den på mobilen.
+SNAKK MED RUDDER HÅNDFRITT
+- Trykk på mikrofonen for å spørre hva agentene dine gjør på tvers av prosjekter, eller styr en agent med stemmen mens du går eller pendler.
+- Fortsetter å lytte og svare i bakgrunnen mens skjermen er låst.
 
-Rudder er gratis og har åpen kildekode. Du logger inn med Apple, Google eller GitHub, og agentene bruker ditt eget Claude- eller ChatGPT-abonnement.
+BYGGET FOR LANGE KJØRINGER
+- Automatisk videreføring: sett opp reservemodeller eller reservekontoer slik at en økt fortsetter automatisk når et abonnement når bruksgrensen.
+- Sanntidsmålere for abonnementsbruk og direkte pålogging til agentkontoer fra mobilen, helt uten laptop.
+- Flett inn eller opprett pull request med ett trykk når arbeidet er klart til gjennomgang.
+- Valgfri morgenoppsummering kl. 09:01 som viser hva som ble flettet inn, fullført eller stoppet opp i løpet av natten.
+
+ETT ARBEIDSOMRÅDE OVERALT
+Rudder holder seg synkronisert mellom iPhone, iPad, Mac-appen, nettappen og CLI i terminalen. Start fire oppgaver ved skrivebordet, fjern hindringer mens du er ute, og kom tilbake til ferdige differ.
+
+Rudder er gratis og åpen kildekode. Logg inn med Apple, Google eller GitHub, og bruk ditt eget Claude-, ChatGPT- eller Google-abonnement.

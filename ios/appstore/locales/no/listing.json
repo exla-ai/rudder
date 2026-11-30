@@ -1,6 +1,6 @@
 {
   "name": "Rudder: Styr kodeagenter",
-  "subtitle": "Styr agenter fra mobilen",
-  "keywords": "ai,ki,koding,kode,utvikler,programmering,terminal,cli,sky,fjernstyring,assistent,stemme,llm,remote",
-  "promotionalText": "Kodeagentene dine jobber videre mens du er borte. Rudder viser hva hver av dem gjør, sier fra når en trenger deg, og lar deg svare fra mobilen."
+  "subtitle": "Godkjenn og lever kode overalt",
+  "keywords": "ai,ki,git,ssh,cli,ide,pr,diff,terminal,cloud,sky,dev,remote,stemme,llm,utvikler,programmering,prompt",
+  "promotionalText": "Lukk laptopen, så jobber kodeagentene dine videre. Svar på spørsmål, godkjenn planer, rediger filer og snakk med Claude Code, Codex og Antigravity fra mobilen."
 }

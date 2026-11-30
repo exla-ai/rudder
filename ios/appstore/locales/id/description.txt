@@ -1,17 +1,25 @@
-Rudder menjalankan agen coding Anda (Claude Code dan Codex) di mesin cloud dan menaruhnya di saku Anda: baca percakapan mereka, jawab pertanyaan mereka, setujui perubahan, mulai tugas baru, dan merge hasil kerja dari ponsel.
+Rudder menjalankan agen coding Anda di mesin cloud yang selalu aktif dan menaruhnya di saku Anda. Jalankan Claude Code, Codex, dan Antigravity berdampingan menggunakan langganan yang sudah Anda miliki, dengan setiap tugas terisolasi di workspace masing-masing agar agen paralel tidak pernah bentrok.
 
-Lihat semua proyek dan agen sekilas. Saat sebuah agen punya pertanyaan, butuh persetujuan, atau rencananya sudah siap, Rudder menaruhnya di paling atas dan menampilkan badge, sehingga Anda bisa menjawab dengan beberapa ketukan dan membiarkannya lanjut bekerja.
+Tutup laptop dan agen Anda tetap bekerja. Saat ada agen yang punya pertanyaan, butuh persetujuan perintah, atau selesai menyusun rencana, Rudder menaruhnya di urutan teratas antrean Needs You agar Anda bisa menjawab dalam dua ketukan dan membiarkannya lanjut bekerja.
 
-Dari ponsel, Anda bisa:
-- Membaca percakapan tiap agen selagi ia bekerja, dan mengiriminya pesan.
-- Menjawab pertanyaan, menyetujui tindakan, dan menyetujui rencana.
-- Memulai agen baru di proyek mana pun dan memilih modelnya.
-- Melampirkan foto, tangkapan layar, dan file ke pesan.
-- Berbicara dengan Rudder: tanyakan apa yang sedang dikerjakan agen Anda, atau beri tahu apa yang harus mereka kerjakan, lewat suara.
-- Login Claude Code atau Codex di mesin cloud Anda tanpa laptop.
-- Menerima ringkasan pagi tentang apa yang dikerjakan agen Anda sejak kemarin.
-- Memeriksa mesin cloud Anda, workspace di dalamnya, dan pemakaian paket langganan Anda.
+KENDALIKAN DARI PONSEL ATAU IPAD
+- Pantau transkrip langsung secara real time, termasuk pemanggilan tool, diff, dan subagen.
+- Jawab pertanyaan pilihan ganda atau ketikan bebas, setujui atau tolak perintah disertai catatan, dan tinjau rencana implementasi lengkap.
+- Mulai tugas baru di repositori mana pun serta pilih harness, model, dan tingkat penalaran di setiap giliran.
+- Buka dan edit file langsung dari pesan chat, telusuri pohon workspace, serta pratinjau halaman, dokumen, dan gambar yang dihasilkan.
+- Lampirkan tangkapan layar, foto kamera, dan file langsung ke prompt mana pun.
 
-Rudder juga punya aplikasi Mac dan alat command line. Semuanya tetap sinkron: mulai agen di laptop, lalu ikuti dari ponsel.
+BICARA KE RUDDER TANPA SENTUH
+- Ketuk mikrofon untuk menanyakan apa yang sedang dikerjakan agen di berbagai proyek atau arahkan agen dengan suara saat berjalan kaki maupun di perjalanan.
+- Tetap mendengarkan dan menjawab di latar belakang saat layar terkunci.
 
-Rudder gratis dan open source. Anda masuk dengan Apple, Google, atau GitHub, dan agen memakai paket Claude atau ChatGPT milik Anda sendiri.
+DIRANCANG UNTUK PROSES PANJANG
+- Kelanjutan otomatis: siapkan model atau akun cadangan agar percakapan berlanjut otomatis saat kuota langganan habis.
+- Meteran pemakaian paket secara langsung dan login akun agen langsung dari ponsel, tanpa perlu laptop.
+- Merge atau buat pull request dalam satu ketukan saat pekerjaan siap ditinjau.
+- Ringkasan pagi opsional pukul 09.01 yang merangkum apa yang sudah di-merge, selesai, atau tertahan semalaman.
+
+SATU WORKSPACE DI MANA SAJA
+Rudder selalu tersinkronisasi di iPhone, iPad, aplikasi Mac, aplikasi web, dan CLI terminal. Mulai empat tugas di meja kerja, buka hambatannya saat di luar, dan kembali dengan diff yang sudah jadi.
+
+Rudder gratis dan open source. Masuk dengan Apple, Google, atau GitHub dan gunakan paket Claude, ChatGPT, atau Google milik Anda sendiri.

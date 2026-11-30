@@ -1,1 +1,4 @@
-Rudder iPhonelle on nyt App Storessa.
+- Muokkaa ja tallenna tiedostoja suoraan keskusteluviestien linkeistä sekä esikatsele sivuja, dokumentteja ja kuvia jokaisen projektin Artifacts-kansiossa.
+- Automaattinen mallin ja tilin vaihto tilauksen käyttörajan täyttyessä sekä laajennettavat tilikohtaiset käyttömittarit.
+- Siirrä aktiivinen tehtävä Claude Code, Codex ja Antigravity -agenttien välillä säilyttäen koko keskustelukonteksti ja pysäytyskohta.
+- Määritä MCP-palvelimet kerralla kaikille pilvikoneesi agenteille, minkä lisäksi virhekortit ovat selkeämpiä ja työkalujen tulosteet rivittyvät siististi puhelimen näytölle.

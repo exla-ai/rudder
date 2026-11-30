@@ -1,17 +1,25 @@
-Rudder spúšťa vašich kódovacích agentov (Claude Code a Codex) na cloudovom stroji a dáva vám ich do vrecka: čítajte ich konverzácie, odpovedajte na ich otázky, schvaľujte zmeny, zadávajte nové úlohy a zlučujte prácu priamo z telefónu.
+Rudder spúšťa vašich kódovacích agentov na neustále zapnutom cloudovom stroji a vkladá vám ich do vrecka. Spúšťajte Claude Code, Codex a Antigravity bok po boku na predplatných, ktoré už platíte, pričom každá úloha beží izolovane vo vlastnom pracovnom priestore, takže paralelní agenti nikdy nekolidujú.
 
-Všetky projekty a agentov vidíte na prvý pohľad. Keď má agent otázku, potrebuje schválenie alebo má pripravený plán, Rudder ho zobrazí navrchu a označí odznakom, takže odpoviete niekoľkými ťuknutiami a agent môže pokračovať.
+Zavrite notebook a vaši agenti pokračujú v práci. Keď má agent otázku, potrebuje schváliť príkaz alebo dokončí plán, Rudder ho presunie na vrch radu Čaká na vás, aby ste odpovedali dvomi ťuknutiami a nechali ho pokračovať.
 
-Z telefónu môžete:
-- Čítať konverzáciu každého agenta počas práce a poslať mu správu.
-- Odpovedať na otázky, schvaľovať akcie a schvaľovať plány.
-- Spustiť nového agenta v ľubovoľnom projekte a vybrať mu model.
-- Prikladať k správam fotky, snímky obrazovky a súbory.
-- Rozprávať sa s aplikáciou Rudder: hlasom sa opýtať, čo vaši agenti robia, alebo im povedať, čo majú urobiť.
-- Prihlásiť Claude Code alebo Codex na svojom cloudovom stroji bez notebooku.
-- Dostávať ranný prehľad toho, čo vaši agenti od včera urobili.
-- Skontrolovať svoj cloudový stroj, jeho pracovné priestory a využitie svojho predplatného.
+RIAĎTE CEZ TELEFÓN ALEBO IPAD
+- Sledujte živé prepisy v reálnom čase vrátane volaní nástrojov, diffov a subagentov.
+- Odpovedajte na otázky s výberom možností alebo textom, schvaľujte či zamietajte príkazy s poznámkou a kontrolujte celé implementačné plány.
+- Spúšťajte nové úlohy v ľubovoľnom repozitári a pre každý krok vyberte prostredie agenta, model a úroveň uvažovania.
+- Otvárajte a upravujte súbory priamo zo správ v chate, prehliadajte strom pracovného priestoru a zobrazujte ukážky vygenerovaných stránok, dokumentov a obrázkov.
+- Pripojte snímky obrazovky, fotky z fotoaparátu a súbory priamo k ľubovoľnému promptu.
 
-Rudder má aj aplikáciu pre Mac a nástroj pre príkazový riadok. Všetko zostáva synchronizované: spustite agenta na notebooku a sledujte ho na telefóne.
+HOVORTE S RUDDEROM BEZ RÚK
+- Ťuknite na mikrofón a opýtajte sa, na čom agenti pracujú naprieč projektmi, alebo jedného usmernite hlasom počas chôdze či cestovania.
+- Počúva a odpovedá na pozadí, aj keď máte zamknutú obrazovku.
 
-Rudder je zadarmo a má otvorený zdrojový kód. Prihlásite sa cez Apple, Google alebo GitHub a agenti používajú vaše vlastné predplatné Claude alebo ChatGPT.
+NAVRHNUTÝ NA DLHÉ BEHY
+- Automatické pokračovanie: nastavte záložné modely alebo účty, aby konverzácia plynulo pokračovala, keď predplatné narazí na limit spotreby.
+- Živé ukazovatele čerpania limitov a priame prihlásenie do účtov agentov z telefónu bez potreby notebooku.
+- Zlúčenie zmien alebo vytvorenie pull requestu jedným ťuknutím, keď je práca pripravená na kontrolu.
+- Voliteľný ranný súhrn o 9:01 s prehľadom toho, čo sa cez noc zlúčilo, dokončilo alebo zastavilo.
+
+JEDEN PRACOVNÝ PRIESTOR VŠADE
+Rudder zostáva synchronizovaný na zariadeniach iPhone a iPad, v aplikácii pre Mac, webovej aplikácii a terminálovom CLI. Spustite štyri úlohy pri stole, odblokujte ich na cestách a vráťte sa k hotovým diffom.
+
+Rudder je bezplatný a open source. Prihláste sa cez Apple, Google alebo GitHub a používajte vlastný paušál Claude, ChatGPT alebo Google.

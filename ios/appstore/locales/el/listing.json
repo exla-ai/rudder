@@ -1,6 +1,6 @@
 {
   "name": "Rudder: Έλεγχος coding agents",
-  "subtitle": "Κατεύθυνε agents από το κινητό",
-  "keywords": "ai,κώδικας,προγραμματισμός,developer,terminal,cli,cloud,απομακρυσμένα,βοηθός,φωνή,llm,code",
-  "promotionalText": "Οι coding agents σου συνεχίζουν να δουλεύουν όσο λείπεις. Το Rudder δείχνει τι κάνει ο καθένας, σε ειδοποιεί όταν κάποιος σε χρειάζεται και απαντάς από το κινητό."
+  "subtitle": "Έγκριση & έκδοση κώδικα παντού",
+  "keywords": "ai,προγραμματισμός,developer,terminal,cli,cloud,ssh,git,diff,pr,ide,editor,remote,φωνή,llm,prompt",
+  "promotionalText": "Κλείσε το laptop και οι agents συνεχίζουν. Απάντησε ερωτήσεις, έγκρινε πλάνα, άλλαξε αρχεία και μίλα με Claude Code, Codex και Antigravity από το κινητό."
 }

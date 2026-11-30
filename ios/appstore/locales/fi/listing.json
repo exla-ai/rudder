@@ -1,6 +1,6 @@
 {
   "name": "Rudder: Ohjaa koodausagentteja",
-  "subtitle": "Ohjaa agentteja puhelimesta",
-  "keywords": "tekoäly,ai,koodaus,koodi,kehittäjä,ohjelmointi,terminaali,cli,pilvi,etäkäyttö,avustaja,ääni,llm",
-  "promotionalText": "Koodausagenttisi jatkavat töitä, kun olet poissa. Rudder näyttää, mitä kukin tekee, kertoo, kun jokin niistä tarvitsee sinua, ja antaa sinun vastata puhelimesta."
+  "subtitle": "Hyväksy ja julkaise mistä vain",
+  "keywords": "tekoäly,ai,koodi,kehittäjä,ohjelmointi,terminal,cli,pilvi,cloud,ssh,git,diff,pr,ide,etä,ääni,llm",
+  "promotionalText": "Sulje läppäri ja agentit jatkavat työtä. Vastaa kysymyksiin, hyväksy suunnitelmat, muokkaa tiedostoja ja ohjaa puhelimella: Claude Code, Codex ja Antigravity."
 }

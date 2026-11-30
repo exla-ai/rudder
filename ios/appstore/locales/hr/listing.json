@@ -1,6 +1,6 @@
 {
-  "name": "Rudder: Upravljaj AI agentima",
-  "subtitle": "Upravljaj agentima s mobitela",
-  "keywords": "programiranje,kod,kodiranje,developer,programer,terminal,cli,cloud,asistent,automatizacija,llm,glas",
-  "promotionalText": "Tvoji agenti za kodiranje rade i dok te nema. Rudder pokazuje što koji radi, javlja kad te neki treba i omogućuje ti da odgovoriš s mobitela."
+  "name": "Rudder: Vodi coding agente",
+  "subtitle": "Odobri i isporuči kod svugdje",
+  "keywords": "ai,git,ssh,cli,ide,pr,diff,terminal,cloud,dev,remote,voice,llm,programiranje,programer,kodiranje",
+  "promotionalText": "Zatvori laptop i tvoji coding agenti nastavljaju raditi. Odgovaraj na pitanja, odobri planove, uredi datoteke i pričaj uz Claude Code, Codex i Antigravity s mobitela."
 }

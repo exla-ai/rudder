@@ -1,6 +1,6 @@
 {
-  "name": "Rudder: Dirige tus agentes IA",
-  "subtitle": "Tus agentes desde tu celular",
-  "keywords": "ai,código,programar,programación,desarrollador,terminal,cli,nube,cloud,asistente,voz,llm,coding,dev",
-  "promotionalText": "Tus agentes de programación siguen trabajando cuando no estás. Rudder muestra qué hace cada uno, te avisa cuando uno te necesita y te deja responder desde tu celular."
+  "name": "Rudder: Guía agentes de código",
+  "subtitle": "Aprueba y despliega donde sea",
+  "keywords": "ia,ai,programar,desarrollador,terminal,cli,nube,cloud,ssh,git,diff,pr,ide,remoto,voz,llm,prompt,dev",
+  "promotionalText": "Cierra tu laptop y tus agentes siguen trabajando. Responde preguntas, aprueba planes, edita archivos y habla con Claude Code, Codex y Antigravity en tu celular."
 }

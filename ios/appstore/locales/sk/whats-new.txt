@@ -1,1 +1,4 @@
-Rudder pre iPhone je už v App Store.
+- Upravujte a ukladajte súbory priamo z odkazov v správach chatu a zobrazujte ukážky stránok, dokumentov a obrázkov v priečinku Artifacts každého projektu.
+- Automatické pokračovanie cez záložné modely a účty po vyčerpaní limitu paušálu s rozbaliteľnými ukazovateľmi spotreby pre každý účet.
+- Presuňte aktívnu úlohu medzi Claude Code, Codex a Antigravity so zachovaním celého kontextu promptu a miesta zastavenia.
+- Nastavte servery MCP raz pre všetkých agentov na vašom cloudovom stroji, spolu s prehľadnejšími kartami chýb a zalamovaním výstupu nástrojov na obrazovke telefónu.

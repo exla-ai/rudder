@@ -1,17 +1,25 @@
-Rudder ajaa koodausagenttejasi (Claude Code ja Codex) pilvikoneella ja tuo ne taskuusi: lue niiden keskusteluja, vastaa niiden kysymyksiin, hyväksy muutoksia, aloita uusia tehtäviä ja yhdistä työt puhelimesta.
+Rudder ajaa koodausagenttejasi aina päällä olevalla pilvikoneella ja tuo ne taskuusi. Käytä Claude Code, Codex ja Antigravity -agentteja rinnakkain tilauksilla, joista jo maksat. Jokainen tehtävä on eristetty omaan työtilaansa, joten rinnakkaiset agentit eivät koskaan törmää toisiinsa.
 
-Näet kaikki projektit ja agentit yhdellä silmäyksellä. Kun agentilla on kysymys, se tarvitsee hyväksynnän tai sen suunnitelma on valmis, Rudder nostaa sen ylimmäksi ja näyttää merkin, joten voit vastata muutamalla napautuksella ja antaa sen jatkaa.
+Sulje kannettava ja agenttisi jatkavat työtä. Kun yhdellä on kysymys, komento odottaa hyväksyntää tai suunnitelma valmistuu, Rudder nostaa sen Tarvitsee sinua -jonon kärkeen, jotta voit vastata kahdella napautuksella ja päästää sen jatkamaan.
 
-Puhelimesta voit:
-- Lukea kunkin agentin keskustelua sen työskennellessä ja lähettää sille viestin.
-- Vastata kysymyksiin sekä hyväksyä toimia ja suunnitelmia.
-- Käynnistää uuden agentin missä tahansa projektissa ja valita sen mallin.
-- Liittää viestiin valokuvia, näyttökuvia ja tiedostoja.
-- Puhua Rudderille: kysy äänellä, mitä agenttisi tekevät, tai kerro niille, mitä tehdä.
-- Kirjata Claude Coden tai Codexin sisään pilvikoneellasi ilman kannettavaa.
-- Saada aamukoosteen siitä, mitä agenttisi ovat tehneet eilisen jälkeen.
-- Tarkistaa pilvikoneesi, sen työtilat ja tilauksesi käytön.
+OHJAA PUHELIMELLA TAI IPADILLA
+- Seuraa suoria keskustelulokeja reaaliajassa, mukaan lukien työkalukutsut, diffit ja aliagentit.
+- Vastaa monivalinta- tai tekstikysymyksiin, hyväksy tai hylkää komentoja viestin kera ja tarkista valmiit toteutussuunnitelmat.
+- Käynnistä uusia tehtäviä mihin tahansa repositorioon ja valitse ajoympäristö, malli ja päättelytaso vuorokohtaisesti.
+- Avaa ja muokkaa tiedostoja suoraan keskusteluviesteistä, selaa työtilan hakemistopuuta ja esikatsele luotuja sivuja, dokumentteja ja kuvia.
+- Liitä kuvakaappauksia, kameran kuvia ja tiedostoja suoraan mihin tahansa kehotteeseen.
 
-Rudderilla on myös Mac-sovellus ja komentorivityökalu. Ne pysyvät synkronoituina: käynnistä agentti kannettavallasi ja seuraa sitä puhelimesta.
+PUHU RUDDERILLE ILMAN KÄSIÄ
+- Napauta mikrofonia ja kysy, mitä agenttisi tekevät eri projekteissa, tai ohjaa agenttia ääneen kävellessäsi tai työmatkalla.
+- Jatkaa kuuntelua ja vastaamista taustalla myös näytön ollessa lukittuna.
 
-Rudder on ilmainen ja avointa lähdekoodia. Kirjaudut sisään Applen, Googlen tai GitHubin tunnuksilla, ja agentit käyttävät omaa Claude- tai ChatGPT-tilaustasi.
+RAKENNETTU PITKIIN AJOIHIN
+- Automaattinen jatkuminen: aseta varamalleja tai -tilejä jonoon, jotta keskustelu jatkuu automaattisesti tilauksen käyttörajan täyttyessä.
+- Reaaliaikaiset käyttömittarit ja suora kirjautuminen agenttitileillesi puhelimella ilman kannettavaa.
+- Yhdistä muutokset tai luo pull request yhdellä napautuksella, kun työ on valmis katselmointiin.
+- Valinnainen aamukooste klo 9.01 kokoaa yhteen yön aikana yhdistetyt, valmistuneet tai pysähtyneet työt.
+
+YKSI TYÖTILA KAIKKIALLA
+Rudder pysyy ajan tasalla laitteiden välillä: iPhone, iPad, Mac-sovellus, verkkosovellus ja päätteen CLI. Käynnistä neljä tehtävää työpöydän ääressä, poista esteet matkalla ja palaa valmiiden diffien ääreen.
+
+Rudder on ilmainen ja avointa lähdekoodia. Kirjaudu sisään Apple-, Google- tai GitHub-tilillä ja käytä omaa Claude-, ChatGPT- tai Google-tilaustasi.

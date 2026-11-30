@@ -1,17 +1,25 @@
-Rudder draait je coding agents (Claude Code en Codex) op een cloudmachine en stopt ze in je broekzak: lees hun gesprekken, beantwoord hun vragen, keur wijzigingen goed, start nieuwe taken en merge werk vanaf je telefoon.
+Rudder draait je coding agents op een altijd actieve cloudmachine en stopt ze in je broekzak. Draai Claude Code, Codex en Antigravity naast elkaar op de abonnementen waar je al voor betaalt, met elke taak geïsoleerd in een eigen workspace zodat parallelle agents nooit met elkaar botsen.
 
-Zie al je projecten en agents in één oogopslag. Heeft een agent een vraag, een goedkeuring nodig of een plan klaar, dan zet Rudder die bovenaan met een badge. Zo antwoord je met een paar tikken en kan de agent verder.
+Klap je laptop dicht en je agents werken gewoon door. Zodra een agent een vraag heeft, goedkeuring voor een commando vraagt of klaar is met een plan, zet Rudder die bovenaan je Needs You-wachtrij zodat je met twee tikken antwoordt en de taak direct verdergaat.
 
-Vanaf je telefoon kun je:
-- Het gesprek van elke agent meelezen terwijl die werkt, en een bericht sturen.
-- Vragen beantwoorden, acties goedkeuren en plannen goedkeuren.
-- Een nieuwe agent starten op elk project en het model kiezen.
-- Foto's, screenshots en bestanden aan een bericht toevoegen.
-- Met Rudder praten: vraag met je stem wat je agents doen, of vertel ze wat ze moeten doen.
-- Claude Code of Codex aanmelden op je cloudmachine, zonder laptop.
-- Elke ochtend een overzicht krijgen van wat je agents sinds gisteren hebben gedaan.
-- Je cloudmachine, de workspaces en het verbruik van je abonnement bekijken.
+STUUR BIJ VANAF JE TELEFOON OF IPAD
+- Volg live transcripties in realtime, inclusief tool-aanroepen, diffs en subagents.
+- Beantwoord meerkeuze- of open vragen, keur commando's goed of wijs ze af met een notitie, en beoordeel volledige implementatieplannen.
+- Start nieuwe taken op elke repository en kies per beurt de harness, het model en het redeneerniveau.
+- Open en bewerk bestanden rechtstreeks vanuit chatberichten, blader door je workspace-boom en bekijk gegenereerde pagina's, documenten en afbeeldingen.
+- Voeg screenshots, camerafoto's en bestanden rechtstreeks toe aan elke prompt.
 
-Rudder heeft ook een Mac-app en een command line tool. Ze blijven gesynchroniseerd: start een agent op je laptop en volg die op je telefoon.
+PRAAT HANDSFREE MET RUDDER
+- Tik op de microfoon om te vragen waar je agents per project mee bezig zijn of stuur er hardop een bij tijdens het wandelen of reizen.
+- Blijft op de achtergrond luisteren en antwoorden terwijl je scherm vergrendeld is.
 
-Rudder is gratis en open source. Je logt in met Apple, Google of GitHub, en de agents gebruiken je eigen Claude- of ChatGPT-abonnement.
+GEBOUWD VOOR LANGE SESSIES
+- Automatische voortzetting: zet back-upmodellen of -accounts klaar zodat een sessie automatisch doorgaat wanneer een abonnement zijn gebruikslimiet bereikt.
+- Live verbruiksmeters voor je abonnementen en direct inloggen op je agent-accounts vanaf je telefoon, zonder laptop.
+- Met één tik mergen of een pull request aanmaken zodra het werk klaar is voor review.
+- Optioneel ochtendoverzicht om 09:01 uur met een samenvatting van wat er vannacht is gemerged, afgerond of vastgelopen.
+
+OVERAL ÉÉN WORKSPACE
+Rudder blijft gesynchroniseerd tussen iPhone, iPad, de Mac-app, de webapp en de terminal-CLI. Start vier taken achter je bureau, deblokkeer ze onderweg en kom terug bij afgeronde diffs.
+
+Rudder is gratis en open source. Log in met Apple, Google of GitHub en gebruik je eigen Claude-, ChatGPT- of Google-abonnement.

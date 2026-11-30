@@ -1,1 +1,4 @@
-O Rudder para iPhone já está na App Store.
+- Edite e salve arquivos diretamente pelos links nas mensagens do chat, além de visualizar páginas, documentos e imagens na pasta Artifacts de cada projeto.
+- Continuação automática de modelo e conta quando a franquia do plano acaba, com medidores de uso expansíveis por conta.
+- Mova uma tarefa ativa entre Claude Code, Codex e Antigravity preservando todo o contexto do prompt e o ponto de parada.
+- Configure servidores MCP uma única vez para todos os agentes na sua máquina na nuvem, além de cartões de erro mais limpos e quebra de linha na saída das ferramentas em telas de celular.

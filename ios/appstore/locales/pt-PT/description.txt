@@ -1,17 +1,25 @@
-O Rudder executa os seus agentes de código (Claude Code e Codex) numa máquina na cloud e põe-nos no seu bolso: leia as conversas, responda às perguntas, aprove alterações, inicie novas tarefas e faça merge do trabalho a partir do telemóvel.
+O Rudder executa os seus agentes de código numa máquina na cloud sempre ativa e coloca-os no seu bolso. Execute Claude Code, Codex e Antigravity lado a lado com as subscrições que já paga, com cada tarefa isolada no seu próprio espaço de trabalho para que agentes em paralelo nunca entrem em conflito.
 
-Veja todos os projetos e agentes num relance. Quando um agente tem uma pergunta, precisa de uma aprovação ou tem um plano pronto, o Rudder coloca-o no topo e mostra um indicador, para que possa responder em poucos toques e deixá-lo continuar.
+Feche o portátil e os seus agentes continuam a trabalhar. Quando um agente tem uma dúvida, precisa da aprovação de um comando ou termina um plano, o Rudder coloca-o no topo da fila Precisa de si para responder com dois toques e deixá-lo prosseguir.
 
-A partir do telemóvel pode:
-- Ler a conversa de cada agente enquanto trabalha e enviar-lhe uma mensagem.
-- Responder a perguntas, aprovar ações e aprovar planos.
-- Iniciar um novo agente em qualquer projeto e escolher o modelo.
-- Anexar fotografias, capturas de ecrã e ficheiros a uma mensagem.
-- Falar com o Rudder: pergunte por voz o que os seus agentes estão a fazer ou diga-lhes o que fazer.
-- Iniciar sessão no Claude Code ou no Codex na sua máquina na cloud sem um portátil.
-- Receber todas as manhãs um resumo do que os seus agentes fizeram desde ontem.
-- Consultar a sua máquina na cloud, os espaços de trabalho e a utilização do seu plano.
+CONTROLE NO TELEMÓVEL OU IPAD
+- Acompanhe transcrições em tempo real, incluindo chamadas de ferramentas, diffs e subagentes.
+- Responda a perguntas de escolha múltipla ou por escrito, aprove ou recuse comandos com uma nota e reveja planos completos de implementação.
+- Inicie novas tarefas em qualquer repositório e escolha o agente, o modelo e o nível de raciocínio em cada turno.
+- Abra e edite ficheiros diretamente a partir das mensagens do chat, navegue na árvore do espaço de trabalho e pré-visualize páginas, documentos e imagens gerados.
+- Anexe capturas de ecrã, fotografias da câmara e ficheiros diretamente a qualquer prompt.
 
-O Rudder também tem uma app para Mac e uma ferramenta de linha de comandos. Ficam sincronizadas: inicie um agente no portátil e acompanhe-o no telemóvel.
+FALE COM O RUDDER EM MÃOS-LIVRES
+- Toque no microfone para perguntar o que os seus agentes estão a fazer nos vários projetos ou oriente um em voz alta enquanto caminha ou se desloca.
+- Continua a ouvir e a responder em segundo plano mesmo com o ecrã bloqueado.
 
-O Rudder é gratuito e de código aberto. Inicia sessão com a Apple, o Google ou o GitHub, e os agentes usam o seu próprio plano do Claude ou do ChatGPT.
+FEITO PARA EXECUÇÕES LONGAS
+- Continuação automática: configure modelos ou contas de reserva para que a conversa continue automaticamente quando uma subscrição atingir o limite de utilização.
+- Medidores de utilização do plano em tempo real e início de sessão direto nas contas dos agentes a partir do telemóvel, sem precisar do portátil.
+- Merge ou criação de pull request com um toque quando o trabalho estiver pronto para revisão.
+- Resumo matinal opcional às 9:01 com o que foi integrado, concluído ou bloqueado durante a noite.
+
+UM ESPAÇO DE TRABALHO EM TODO O LADO
+O Rudder mantém-se sincronizado entre iPhone, iPad, a aplicação para Mac, a aplicação web e a CLI no terminal. Inicie quatro tarefas na secretária, desbloqueie-as quando estiver fora e regresse com os diffs prontos.
+
+O Rudder é gratuito e open source. Inicie sessão com Apple, Google ou GitHub e utilize o seu próprio plano Claude, ChatGPT ou Google.

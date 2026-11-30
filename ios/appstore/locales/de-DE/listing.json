@@ -1,6 +1,6 @@
 {
   "name": "Rudder: Coding-Agenten steuern",
-  "subtitle": "Agenten vom Handy aus steuern",
-  "keywords": "ki,ai,programmieren,entwickler,code,terminal,cli,cloud,remote,assistent,automatisierung,llm,sprache",
-  "promotionalText": "Deine Coding-Agenten arbeiten weiter, wenn du weg bist. Rudder zeigt, was jeder gerade tut, meldet sich, wenn einer dich braucht, und du antwortest vom Handy aus."
+  "subtitle": "Überall freigeben & deployen",
+  "keywords": "ki,ai,code,entwickler,programmieren,terminal,cli,cloud,ssh,git,diff,pr,ide,editor,remote,sprache,llm",
+  "promotionalText": "Klapp den Laptop zu und deine Agenten arbeiten weiter. Fragen klären, Pläne freigeben, Dateien ändern und per Handy mit Claude Code, Codex und Antigravity reden."
 }

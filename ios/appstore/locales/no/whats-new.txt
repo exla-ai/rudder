@@ -1,1 +1,4 @@
-Rudder for iPhone er nå i App Store.
+- Rediger og lagre filer direkte fra lenker i chatmeldinger, og forhåndsvis sider, dokumenter og bilder i hvert prosjekts Artifacts-mappe.
+- Automatisk videreføring mellom modeller og kontoer når kvoten på abonnementet går tom, med utvidbare bruksmålere per konto.
+- Flytt en aktiv oppgave mellom Claude Code, Codex og Antigravity med full kontekst og stoppunkt bevart.
+- Konfigurer MCP-servere én gang for alle agenter på skymaskinen din, i tillegg til ryddigere feilkort og linjebrutt verktøyutdata på mobilskjermer.

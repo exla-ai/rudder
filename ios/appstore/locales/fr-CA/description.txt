@@ -1,17 +1,25 @@
-Rudder exécute vos agents de programmation (Claude Code et Codex) sur une machine infonuagique et les met dans votre poche : lisez leurs conversations, répondez à leurs questions, approuvez les modifications, démarrez de nouvelles tâches et fusionnez le travail à partir de votre téléphone.
+Rudder exécute vos agents de programmation sur une machine infonuagique toujours active et les met dans votre poche. Faites tourner Claude Code, Codex et Antigravity côte à côte avec les abonnements que vous payez déjà, chaque tâche étant isolée dans son propre espace de travail pour que les agents parallèles n'entrent jamais en conflit.
 
-Voyez tous vos projets et vos agents d'un seul coup d'œil. Lorsqu'un agent a une question, a besoin d'une approbation ou a un plan prêt, Rudder le place en haut de la liste et affiche une pastille. Vous répondez en quelques touchers et il poursuit son travail.
+Fermez le portable et vos agents continuent de travailler. Lorsqu'un agent a une question, demande d'approuver une commande ou termine un plan, Rudder le place tout en haut de votre file En attente de vous pour que vous puissiez répondre en deux touchers et le laisser poursuivre.
 
-À partir de votre téléphone, vous pouvez :
-- Lire la conversation de chaque agent pendant qu'il travaille et lui envoyer un message.
-- Répondre aux questions, approuver des actions et approuver des plans.
-- Démarrer un nouvel agent dans n'importe quel projet et choisir son modèle.
-- Joindre des photos, des captures d'écran et des fichiers à un message.
-- Parler à Rudder : demandez de vive voix ce que font vos agents, ou dites-leur quoi faire.
-- Ouvrir une session Claude Code ou Codex sur votre machine infonuagique sans ordinateur portable.
-- Recevoir chaque matin un résumé de ce que vos agents ont fait depuis la veille.
-- Vérifier votre machine infonuagique, ses espaces de travail et l'utilisation de votre forfait.
+DIRIGEZ DEPUIS VOTRE TÉLÉPHONE OU IPAD
+- Suivez les transcriptions en direct en temps réel, incluant les appels d'outils, les diffs et les sous-agents.
+- Répondez à des questions à choix multiples ou ouvertes, approuvez ou refusez des commandes avec une note et révisez les plans d'implémentation complets.
+- Lancez de nouvelles tâches sur n'importe quel dépôt et choisissez l'environnement, le modèle et le niveau de raisonnement à chaque tour.
+- Ouvrez et modifiez des fichiers directement depuis les messages de clavardage, parcourez l'arborescence de l'espace de travail et prévisualisez les pages, documents et images générés.
+- Joignez des captures d'écran, des photos de l'appareil photo et des fichiers directement à n'importe quelle requête.
 
-Rudder offre aussi une application Mac et un outil en ligne de commande. Tout reste synchronisé : démarrez un agent sur votre portable et suivez-le sur votre téléphone.
+PARLEZ À RUDDER EN MAINS LIBRES
+- Touchez le microphone pour demander ce que font vos agents dans vos projets ou dirigez-en un à voix haute en marchant ou dans vos déplacements.
+- Continue d'écouter et de répondre en arrière-plan même lorsque l'écran est verrouillé.
 
-Rudder est gratuit et à code source ouvert. Vous ouvrez une session avec Apple, Google ou GitHub, et les agents utilisent votre propre forfait Claude ou ChatGPT.
+CONÇU POUR LES LONGUES EXÉCUTIONS
+- Continuité automatique : configurez des modèles ou comptes de relève pour qu'une conversation se poursuive automatiquement lorsqu'un abonnement atteint sa limite d'utilisation.
+- Indicateurs d'utilisation du forfait en direct et connexion directe à vos comptes d'agents depuis votre téléphone, sans portable requis.
+- Fusion ou création de pull request en un toucher dès que le travail est prêt pour révision.
+- Résumé matinal facultatif à 9 h 01 récapitulant ce qui a été fusionné, terminé ou bloqué pendant la nuit.
+
+UN SEUL ESPACE DE TRAVAIL PARTOUT
+Rudder reste synchronisé sur iPhone, iPad, l'application Mac, l'application Web et le CLI de terminal. Lancez quatre tâches à votre bureau, débloquez-les pendant vos déplacements et revenez devant des diffs terminés.
+
+Rudder est gratuit et à code source ouvert. Connectez-vous avec Apple, Google ou GitHub et utilisez votre propre forfait Claude, ChatGPT ou Google.

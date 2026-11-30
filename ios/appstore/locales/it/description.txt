@@ -1,17 +1,25 @@
-Rudder esegue i tuoi agenti di coding (Claude Code e Codex) su una macchina cloud e te li mette in tasca: leggi le loro conversazioni, rispondi alle loro domande, approva le modifiche, avvia nuove attività e fai il merge del lavoro dal telefono.
+Rudder esegue i tuoi agenti di coding su una macchina cloud sempre attiva e li mette in tasca. Usa Claude Code, Codex e Antigravity fianco a fianco con gli abbonamenti che già paghi: ogni attività è isolata nel proprio workspace, così gli agenti in parallelo non entrano mai in conflitto.
 
-Vedi tutti i progetti e gli agenti a colpo d'occhio. Quando un agente ha una domanda, ha bisogno di un'approvazione o ha un piano pronto, Rudder lo porta in cima e mostra un badge, così rispondi in pochi tocchi e lo lasci proseguire.
+Chiudi il laptop e i tuoi agenti continuano a lavorare. Quando uno ha una domanda, richiede l'approvazione di un comando o completa un piano, Rudder lo porta in cima alla coda Needs You così puoi rispondere in due tocchi e lasciarlo proseguire.
 
-Dal telefono puoi:
-- Leggere la conversazione di ogni agente mentre lavora e inviargli un messaggio.
-- Rispondere alle domande, approvare azioni e approvare piani.
-- Avviare un nuovo agente su qualsiasi progetto e sceglierne il modello.
-- Allegare foto, screenshot e file a un messaggio.
-- Parlare con Rudder: chiedi a voce cosa stanno facendo i tuoi agenti, oppure di' loro cosa fare.
-- Accedere a Claude Code o Codex sulla tua macchina cloud senza un portatile.
-- Ricevere ogni mattina un riepilogo di ciò che i tuoi agenti hanno fatto da ieri.
-- Controllare la tua macchina cloud, i suoi workspace e l'utilizzo del tuo piano.
+GUIDA DA TELEFONO O IPAD
+- Segui le trascrizioni in tempo reale, inclusi tool call, diff e subagenti.
+- Rispondi a domande a scelta multipla o aperte, approva o rifiuta comandi con una nota e rivedi piani di implementazione completi.
+- Avvia nuove attività su qualsiasi repository scegliendo harness, modello e livello di ragionamento a ogni turno.
+- Apri e modifica file direttamente dai messaggi della chat, esplora l'albero del workspace e visualizza in anteprima pagine, documenti e immagini generati.
+- Allega screenshot, foto della fotocamera e file direttamente a qualsiasi prompt.
 
-Rudder ha anche un'app per Mac e uno strumento da riga di comando. Restano sincronizzati: avvia un agente sul portatile e seguilo dal telefono.
+PARLA CON RUDDER A MANI LIBERE
+- Tocca il microfono per chiedere cosa stanno facendo gli agenti nei vari progetti o guidane uno a voce mentre cammini o sei in viaggio.
+- Continua ad ascoltare e rispondere in background anche a schermo bloccato.
 
-Rudder è gratuito e open source. Accedi con Apple, Google o GitHub, e gli agenti usano il tuo piano Claude o ChatGPT.
+PROGETTATO PER SESSIONI LUNGHE
+- Continuazione automatica: imposta modelli o account di riserva così la sessione prosegue da sola quando un abbonamento raggiunge il limite di utilizzo.
+- Indicatori di consumo del piano in tempo reale e accesso diretto agli account degli agenti dal telefono, senza bisogno del laptop.
+- Merge o creazione di pull request con un tocco quando il lavoro è pronto per la revisione.
+- Riepilogo mattutino facoltativo alle 9:01 con ciò che è stato unito, completato o si è bloccato durante la notte.
+
+UN UNICO WORKSPACE OVUNQUE
+Rudder resta sincronizzato tra iPhone, iPad, l'app per Mac, l'app web e la CLI da terminale. Avvia quattro attività alla scrivania, sbloccale mentre sei fuori e torna con i diff già pronti.
+
+Rudder è gratuito e open source. Accedi con Apple, Google o GitHub e usa il tuo piano Claude, ChatGPT o Google.

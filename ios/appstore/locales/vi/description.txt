@@ -1,17 +1,25 @@
-Rudder chạy các agent lập trình của bạn (Claude Code và Codex) trên một máy chủ đám mây và đặt chúng vào túi bạn: đọc hội thoại, trả lời câu hỏi, duyệt thay đổi, bắt đầu tác vụ mới và merge kết quả ngay trên điện thoại.
+Rudder chạy các agent lập trình của bạn trên máy cloud luôn bật và gói gọn chúng trong túi bạn. Chạy song song Claude Code, Codex và Antigravity bằng chính các gói thuê bao bạn đang dùng; mỗi tác vụ được cô lập trong không gian làm việc riêng để các agent chạy song song không bao giờ xung đột.
 
-Xem mọi dự án và agent chỉ trong nháy mắt. Khi một agent có câu hỏi, cần bạn duyệt hoặc đã có kế hoạch sẵn sàng, Rudder đưa nó lên đầu và hiển thị huy hiệu, để bạn trả lời sau vài lần chạm rồi cho nó làm tiếp.
+Gập laptop lại và các agent vẫn tiếp tục làm việc. Khi một agent có câu hỏi, cần duyệt lệnh hoặc hoàn tất kế hoạch, Rudder đưa tác vụ đó lên đầu hàng đợi Cần bạn xử lý để bạn phản hồi chỉ với hai chạm và cho agent chạy tiếp.
 
-Từ điện thoại, bạn có thể:
-- Đọc hội thoại của từng agent trong lúc nó làm việc và gửi tin nhắn cho nó.
-- Trả lời câu hỏi, duyệt hành động và duyệt kế hoạch.
-- Khởi chạy agent mới trên bất kỳ dự án nào và chọn model cho nó.
-- Đính kèm ảnh, ảnh chụp màn hình và tệp vào tin nhắn.
-- Nói chuyện với Rudder: hỏi các agent đang làm gì, hoặc bảo chúng phải làm gì, bằng giọng nói.
-- Đăng nhập Claude Code hoặc Codex trên máy chủ đám mây mà không cần laptop.
-- Nhận bản tóm tắt buổi sáng về những gì các agent đã làm từ hôm qua.
-- Kiểm tra máy chủ đám mây, các workspace và mức sử dụng gói của bạn.
+ĐIỀU KHIỂN TỪ ĐIỆN THOẠI HOẶC IPAD
+- Xem trực tiếp luồng hội thoại theo thời gian thực, gồm lời gọi công cụ, diff và các subagent.
+- Trả lời câu hỏi trắc nghiệm hoặc nhập văn bản, duyệt hay từ chối lệnh kèm ghi chú và xem toàn bộ kế hoạch triển khai.
+- Khởi tạo tác vụ mới trên bất kỳ kho mã nào, chọn bộ khung agent, mô hình và mức suy luận cho từng lượt.
+- Mở và chỉnh sửa tệp ngay từ tin nhắn chat, duyệt cây thư mục workspace và xem trước trang web, tài liệu, hình ảnh được tạo ra.
+- Đính kèm ảnh chụp màn hình, ảnh chụp camera và tệp trực tiếp vào bất kỳ prompt nào.
 
-Rudder còn có ứng dụng Mac và công cụ dòng lệnh. Tất cả luôn đồng bộ: khởi chạy một agent trên laptop rồi theo dõi nó trên điện thoại.
+TRÒ CHUYỆN RẢNH TAY VỚI RUDDER
+- Chạm vào micro để hỏi các agent đang làm gì trên các dự án hoặc chỉ đạo bằng giọng nói khi đang đi bộ hay di chuyển.
+- Tiếp tục lắng nghe và phản hồi trong nền ngay cả khi màn hình đã khóa.
 
-Rudder miễn phí và mã nguồn mở. Bạn đăng nhập bằng Apple, Google hoặc GitHub, và các agent dùng chính gói Claude hoặc ChatGPT của bạn.
+THIẾT KẾ CHO CÁC PHIÊN CHẠY DÀI
+- Tự động tiếp nối: xếp sẵn mô hình hoặc tài khoản dự phòng để phiên chat tự động chạy tiếp khi một gói thuê bao chạm giới hạn sử dụng.
+- Thanh đo mức dùng gói theo thời gian thực và đăng nhập trực tiếp tài khoản agent từ điện thoại, không cần laptop.
+- Merge hoặc tạo pull request chỉ với một chạm khi công việc sẵn sàng để review.
+- Bản tóm tắt buổi sáng lúc 9:01 (tùy chọn) tổng hợp những gì đã merge, hoàn tất hoặc bị chững lại qua đêm.
+
+MỘT WORKSPACE ĐỒNG BỘ MỌI NƠI
+Rudder luôn đồng bộ giữa iPhone, iPad, ứng dụng Mac, ứng dụng web và CLI trên terminal. Khởi chạy bốn tác vụ tại bàn làm việc, gỡ vướng khi đang ở ngoài và quay lại với các bản diff đã hoàn chỉnh.
+
+Rudder miễn phí và là mã nguồn mở. Đăng nhập bằng Apple, Google hoặc GitHub và dùng chính gói Claude, ChatGPT hoặc Google của bạn.

@@ -1,1 +1,4 @@
-Rudder pour iPhone est maintenant offert dans l'App Store.
+- Modifiez et enregistrez des fichiers directement depuis les liens dans les messages de clavardage, et prévisualisez les pages, documents et images dans le dossier Artifacts de chaque projet.
+- Continuité automatique entre modèles et comptes lorsque la limite du forfait est atteinte, avec indicateurs de consommation extensibles par compte.
+- Déplacez une tâche active entre Claude Code, Codex et Antigravity en conservant tout le contexte de la requête et le point d'arrêt exact.
+- Configurez les serveurs MCP une seule fois pour tous les agents sur votre machine infonuagique, avec des cartes d'erreur plus claires et un affichage des sorties d'outils adapté aux écrans de téléphone.

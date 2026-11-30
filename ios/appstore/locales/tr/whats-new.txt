@@ -1,1 +1,4 @@
-iPhone için Rudder artık App Store'da.
+- Sohbet mesajlarındaki bağlantılardan dosyaları doğrudan düzenleyip kaydet; ayrıca her projenin Artifacts klasöründeki sayfaları, belgeleri ve görselleri önizle.
+- Plan kullanım kotası dolduğunda genişletilebilir hesap bazlı kullanım göstergeleriyle otomatik model ve hesap geçişi.
+- Aktif bir görevi tüm istem bağlamı ve kaldığı nokta korunarak Claude Code, Codex ve Antigravity arasında taşı.
+- Bulut makinendeki tüm ajanlar için MCP sunucularını tek seferde yapılandır; ayrıca daha net hata kartları ve telefon ekranına uyumlu araç çıktıları.

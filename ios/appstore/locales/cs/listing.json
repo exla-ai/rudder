@@ -1,6 +1,6 @@
 {
   "name": "Rudder: Řiďte kódovací agenty",
-  "subtitle": "Řiďte agenty z telefonu",
-  "keywords": "ai,programování,kód,vývojář,vývoj,terminál,cli,cloud,vzdálený,asistent,automatizace,llm,hlas,git",
-  "promotionalText": "Vaši kódovací agenti pracují dál, i když jste pryč. Rudder ukáže, co který dělá, upozorní, když vás některý potřebuje, a umožní odpovědět z telefonu."
+  "subtitle": "Schvalujte a vydávejte kód",
+  "keywords": "ai,programování,vývojář,terminál,terminal,cli,cloud,ssh,git,diff,pr,ide,editor,vzdáleně,hlas,llm,dev",
+  "promotionalText": "Zavřete notebook a agenti pracují dál. Odpovídejte na dotazy, schvalujte plány, upravujte soubory a mluvte s Claude Code, Codex a Antigravity z telefonu."
 }

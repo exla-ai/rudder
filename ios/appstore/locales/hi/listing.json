@@ -1,6 +1,6 @@
 {
   "name": "Rudder: कोडिंग एजेंट संभालें",
-  "subtitle": "अपने फ़ोन से एजेंट संभालें",
-  "keywords": "AI,coding,code,developer,programming,terminal,CLI,cloud,remote,LLM,कोड,डेवलपर,प्रोग्रामिंग,असिस्टेंट",
-  "promotionalText": "आपके कोडिंग एजेंट आपके दूर रहने पर भी काम करते रहते हैं। Rudder दिखाता है कि हर एजेंट क्या कर रहा है, किसी को आपकी ज़रूरत हो तो बताता है, और आप फ़ोन से जवाब दे सकते हैं।"
+  "subtitle": "कहीं भी कोड अप्रूव व शिप करें",
+  "keywords": "ai,git,ssh,cli,ide,pr,diff,terminal,cloud,dev,remote,voice,llm,prompt,डेवलपर,प्रोग्रामिंग,रिमोट",
+  "promotionalText": "लैपटॉप बंद करें और कोडिंग एजेंट काम जारी रखते हैं। फ़ोन से सवालों के जवाब दें, प्लान मंज़ूर करें, फ़ाइलें बदलें और Claude Code, Codex व Antigravity से बात करें।"
 }

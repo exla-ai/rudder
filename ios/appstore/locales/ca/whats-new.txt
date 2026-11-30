@@ -1,1 +1,4 @@
-Rudder per a iPhone ja és a l'App Store.
+- Edita i desa fitxers directament des dels enllaços als missatges del xat, i previsualitza pàgines, documents i imatges a la carpeta Artifacts de cada projecte.
+- Continuació automàtica de models i comptes quan s'esgota l'ús del pla, amb comptadors de consum desplegables per compte.
+- Mou una tasca activa entre Claude Code, Codex i Antigravity conservant tot el context de la conversa i el punt exacte on s'havia aturat.
+- Configura els servidors MCP una sola vegada per a tots els agents de la teva màquina al núvol, amb targetes d'error més clares i sortida d'eines ajustada a la pantalla del mòbil.

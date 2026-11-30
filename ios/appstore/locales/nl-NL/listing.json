@@ -1,6 +1,6 @@
 {
   "name": "Rudder: Coding agents sturen",
-  "subtitle": "Stuur agents vanaf je telefoon",
-  "keywords": "ai,code,programmeren,ontwikkelaar,developer,terminal,cli,cloud,assistent,automatisering,llm,spraak",
-  "promotionalText": "Je coding agents werken door terwijl jij weg bent. Rudder laat zien wat elke agent doet, meldt wanneer er een je nodig heeft en laat je antwoorden vanaf je telefoon."
+  "subtitle": "Keur goed & ship code overal",
+  "keywords": "ai,git,ssh,cli,ide,pr,diff,terminal,cloud,dev,remote,spraak,llm,programmeren,ontwikkelaar,editor",
+  "promotionalText": "Sluit je laptop en je coding agents gaan door. Beantwoord vragen, keur plannen goed, bewerk bestanden en praat vanaf je telefoon met Claude Code, Codex en Antigravity."
 }

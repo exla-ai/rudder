@@ -1,6 +1,6 @@
 {
   "name": "Rudder: Controlează agenții AI",
-  "subtitle": "Ghidează agenții de pe telefon",
-  "keywords": "programare,cod,coding,dezvoltator,programator,terminal,cli,cloud,asistent,automatizare,llm,voce",
-  "promotionalText": "Agenții tăi de programare lucrează și când ești plecat. Rudder îți arată ce face fiecare, te anunță când unul are nevoie de tine și te lasă să răspunzi de pe telefon."
+  "subtitle": "Aprobă și livrează cod oriunde",
+  "keywords": "dev,programare,programator,dezvoltator,git,ssh,cli,ide,pr,diff,terminal,cloud,remote,voce,llm,prompt",
+  "promotionalText": "Închide laptopul și agenții tăi de cod continuă treaba. Răspunde, aprobă planuri, editează fișiere și vorbește cu Claude Code, Codex și Antigravity de pe telefon."
 }

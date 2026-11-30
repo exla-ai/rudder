@@ -1,17 +1,25 @@
-Rudder pokreće tvoje agente za kodiranje (Claude Code i Codex) na računalu u oblaku i stavlja ih u tvoj džep: čitaj njihove razgovore, odgovaraj na pitanja, odobravaj izmjene, pokreći nove zadatke i spajaj njihov rad s mobitela.
+Rudder pokreće tvoje agente za kodiranje na stalno uključenom cloud računalu i stavlja ih u tvoj džep. Pokreni Claude Code, Codex i Antigravity paralelno na pretplatama koje već plaćaš, uz svaki zadatak izoliran u vlastitom radnom prostoru kako se paralelni agenti nikada ne bi sudarali.
 
-Sve projekte i agente vidiš na prvi pogled. Kad agent ima pitanje, treba odobrenje ili ima spreman plan, Rudder ga stavlja na vrh i prikazuje značku, pa odgovoriš u nekoliko dodira i pustiš ga da nastavi.
+Zatvori laptop i tvoji agenti nastavljaju raditi. Kada neki ima pitanje, traži odobrenje naredbe ili dovrši plan, Rudder ga stavlja na vrh tvog reda Needs You kako bi mogao odgovoriti u dva dodira i pustiti ga da nastavi.
 
-S mobitela možeš:
-- Čitati razgovor svakog agenta dok radi i poslati mu poruku.
-- Odgovarati na pitanja, odobravati radnje i odobravati planove.
-- Pokrenuti novog agenta na bilo kojem projektu i odabrati mu model.
-- Priložiti fotografije, snimke zaslona i datoteke uz poruku.
-- Razgovarati s aplikacijom Rudder: glasom pitati što tvoji agenti rade ili im reći što da naprave.
-- Prijaviti Claude Code ili Codex na svom računalu u oblaku bez laptopa.
-- Dobiti jutarnji sažetak onoga što su tvoji agenti napravili od jučer.
-- Provjeriti svoje računalo u oblaku, njegove radne prostore i potrošnju svoje pretplate.
+UPRAVLJAJ S MOBITELA ILI IPADA
+- Prati prijenos transkripata uživo u stvarnom vremenu, uključujući pozive alata, diffove i podagente.
+- Odgovaraj na ponuđena ili otvorena pitanja, odobri ili odbij naredbe uz bilješku i pregledaj cjelovite planove implementacije.
+- Pokreni nove zadatke na bilo kojem repozitoriju te odaberi okruženje, model i razinu zaključivanja za svaki korak.
+- Otvaraj i uređuj datoteke izravno iz poruka u chatu, pregledavaj stablo radnog prostora i prikaži generirane stranice, dokumente i slike.
+- Priloži snimke zaslona, fotografije s kamere i datoteke izravno u bilo koji upit.
 
-Rudder ima i aplikaciju za Mac te alat za naredbeni redak. Ostaju usklađeni: pokreni agenta na laptopu i prati ga na mobitelu.
+RAZGOVARAJ S RUDDEROM BEZ RUKU
+- Dodirni mikrofon kako bi pitao što tvoji agenti rade na projektima ili usmjerio jednog glasom dok hodaš ili putuješ.
+- Nastavlja slušati i odgovarati u pozadini dok je zaslon zaključan.
 
-Rudder je besplatan i otvorenog koda. Prijavljuješ se putem računa Apple, Google ili GitHub, a agenti koriste tvoju vlastitu pretplatu na Claude ili ChatGPT.
+IZGRAĐEN ZA DUGA IZVOĐENJA
+- Automatski nastavak: postavi rezervne modele ili račune kako bi chat automatski nastavio s radom kad pretplata dosegne limit potrošnje.
+- Prikaz potrošnje plana uživo i izravna prijava na račune agenata s mobitela, bez potrebe za laptopom.
+- Spajanje ili otvaranje pull requesta jednim dodirom kada je posao spreman za pregled.
+- Opcionalni jutarnji sažetak u 9:01 s pregledom onoga što je spojeno, dovršeno ili zapelo preko noći.
+
+JEDAN RADNI PROSTOR POSVUDA
+Rudder ostaje sinkroniziran na uređajima iPhone i iPad, u Mac aplikaciji, web aplikaciji i terminal CLI alatu. Pokreni četiri zadatka za radnim stolom, odblokiraj ih dok si vani i vrati se na gotove diffove.
+
+Rudder je besplatan i otvorenog koda. Prijavi se putem usluga Apple, Google ili GitHub i koristi vlastiti Claude, ChatGPT ili Google plan.

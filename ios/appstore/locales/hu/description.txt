@@ -1,17 +1,25 @@
-A Rudder egy felhőbeli gépen futtatja a kódoló ágenseidet (Claude Code és Codex), és a zsebedbe teszi őket: a telefonodról olvashatod a beszélgetéseiket, válaszolhatsz a kérdéseikre, jóváhagyhatod a módosításokat, új feladatokat indíthatsz, és összefésülheted a munkájukat.
+A Rudder mindig bekapcsolt felhőgépen futtatja a kódoló ágenseidet, és a zsebedbe teszi őket. Futtasd egymás mellett a Claude Code, Codex és Antigravity ágenseket a meglévő előfizetéseiddel: minden feladat saját, izolált munkaterületet kap, így a párhuzamos ágensek soha nem ütköznek.
 
-Minden projektet és ágenst egy pillantással áttekinthetsz. Ha egy ágensnek kérdése van, jóváhagyásra vár, vagy elkészült egy tervvel, a Rudder a lista tetejére teszi és jelvénnyel jelöli, így néhány koppintással válaszolhatsz, az ágens pedig folytathatja a munkát.
+Csukd le a laptopot, és az ágenseid tovább dolgoznak. Amikor valamelyiknek kérdése van, parancs jóváhagyására vár, vagy elkészült egy tervvel, a Rudder a Needs You sor elejére teszi, hogy két koppintással válaszolhass, és már mehessen is tovább a munka.
 
-A telefonodról:
-- Olvashatod az egyes ágensek beszélgetését munka közben, és üzenetet küldhetsz nekik.
-- Válaszolhatsz a kérdésekre, jóváhagyhatod a műveleteket és a terveket.
-- Új ágenst indíthatsz bármelyik projekten, és kiválaszthatod a modelljét.
-- Fényképeket, képernyőképeket és fájlokat csatolhatsz az üzenetekhez.
-- Beszélhetsz a Rudderrel: hanggal megkérdezheted, min dolgoznak az ágenseid, vagy megmondhatod nekik, mit csináljanak.
-- Laptop nélkül bejelentkeztetheted a Claude Code-ot vagy a Codexet a felhőbeli gépeden.
-- Reggeli összefoglalót kaphatsz arról, mit végeztek az ágenseid tegnap óta.
-- Ellenőrizheted a felhőbeli gépedet, a munkaterületeit és az előfizetésed felhasználását.
+IRÁNYÍTÁS TELEFONRÓL VAGY IPADRŐL
+- Kövesd élőben a valós idejű átiratokat, beleértve az eszközhívásokat, a diffeket és az alágenseket.
+- Válaszolj feleletválasztós vagy szabad szöveges kérdésekre, hagyj jóvá vagy utasíts el parancsokat megjegyzéssel, és nézd át a teljes megvalósítási terveket.
+- Indíts új feladatokat bármelyik tárolón, és válaszd ki körönként a keretrendszert, a modellt és a gondolkodási szintet.
+- Nyiss meg és szerkessz fájlokat közvetlenül a chatüzenetekből, böngészd a munkaterület fáját, és nézd meg a generált oldalak, dokumentumok és képek előnézetét.
+- Csatolj képernyőképeket, kamerafotókat és fájlokat közvetlenül bármelyik prompthoz.
 
-A Rudderhez Mac-alkalmazás és parancssori eszköz is tartozik. Ezek szinkronban maradnak: indíts el egy ágenst a laptopodon, és kövesd a telefonodon.
+BESZÉLJ A RUDDERREL SZABAD KÉZZEL
+- Koppints a mikrofonra, és kérdezd meg, min dolgoznak az ágenseid a projektekben, vagy irányítsd őket hanggal séta vagy utazás közben.
+- Zárolt képernyő mellett is tovább figyel és válaszol a háttérben.
 
-A Rudder ingyenes és nyílt forráskódú. Apple-, Google- vagy GitHub-fiókkal jelentkezhetsz be, az ágensek pedig a saját Claude- vagy ChatGPT-előfizetésedet használják.
+HOSSZÚ FUTÁSOKRA TERVEZVE
+- Automatikus folytatás: állíts sorba tartalék modelleket vagy fiókokat, hogy a munkamenet automatikusan folytatódjon, ha egy előfizetés eléri a keretét.
+- Élő előfizetési keretmérők és közvetlen bejelentkezés az ágensfiókokba telefonról, laptop nélkül.
+- Egykoppintásos merge vagy pull request létrehozás, amikor a munka készen áll az ellenőrzésre.
+- Opcionális reggel 9:01-es összefoglaló arról, mi került merge-ölésre, mi készült el, és mi akadt el éjszaka.
+
+EGYETLEN MUNKATERÜLET MINDENHOL
+A Rudder szinkronban marad iPhone-on, iPaden, a Mac alkalmazásban, a webes felületen és a terminálos CLI-ben. Indíts el négy feladatot az asztalodnál, oldd fel az elakadásokat útközben, és érj vissza kész diffekhez.
+
+A Rudder ingyenes és nyílt forráskódú. Jelentkezz be Apple-, Google- vagy GitHub-fiókkal, és használd a saját Claude-, ChatGPT- vagy Google-előfizetésedet.

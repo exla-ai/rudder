@@ -2239,12 +2239,16 @@ fn antigravity_terminal_done_ends_a_workers_turn_only() {
         message: String::new(),
     };
     use signals::SignalState;
-    assert_eq!(signals::antigravity_status_signal(&status("done"), false), Some(SignalState::Done));
-    assert_eq!(signals::antigravity_status_signal(&status("done"), true), None, "an orchestrator's plan ends its turn");
+    assert_eq!(signals::antigravity_status_signal(&status("done"), false, false), Some(SignalState::Done));
+    assert_eq!(signals::antigravity_status_signal(&status("done"), true, false), None, "an orchestrator's plan ends its turn");
     // A sign-in that resolved at startup (`blocked:auth`, then `idle`) lifts
     // the wait it latched.
-    assert_eq!(signals::antigravity_status_signal(&status("idle"), false), Some(SignalState::Working));
-    assert_eq!(signals::antigravity_status_signal(&status("working"), true), Some(SignalState::Working));
+    assert_eq!(signals::antigravity_status_signal(&status("idle"), false, false), Some(SignalState::Working));
+    assert_eq!(signals::antigravity_status_signal(&status("working"), true, false), Some(SignalState::Working));
+    // A used-up quota reports `error` then `idle`: the failed turn stays
+    // failed until the next turn starts working.
+    assert_eq!(signals::antigravity_status_signal(&status("idle"), false, true), None);
+    assert_eq!(signals::antigravity_status_signal(&status("working"), false, true), Some(SignalState::Working));
 }
 
 #[test]

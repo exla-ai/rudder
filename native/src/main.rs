@@ -23360,7 +23360,11 @@ What to do\n\
                             .flatten()
                             .or_else(|| {
                                 agy_status.as_ref().and_then(|status| {
-                                    signals::antigravity_status_signal(status, is_orchestrator)
+                                    signals::antigravity_status_signal(
+                                        status,
+                                        is_orchestrator,
+                                        matches!(run.wait_signal, Some(WaitSignal::Error(_))),
+                                    )
                                 })
                             });
                         hook_signal_seen |= signal.is_some();

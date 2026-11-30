@@ -822,7 +822,8 @@ div.compact { margin: 18px 0; }
 .tool.error .t-icon { background: color-mix(in srgb, var(--failed) 18%, transparent); color: var(--failed); }
 .tool.error .t-name { color: var(--failed); }
 .tool-out { margin: 2px 0 0; border-radius: 4px 4px 12px 12px; background: var(--code-bg); border: 1px solid var(--line); overflow: hidden; }
-.tool-out pre { margin: 0; padding: 10px 12px; overflow: auto; max-height: 420px; -webkit-overflow-scrolling: touch; }
+/* Tool output wraps: an error or a long log line reads in place, no sideways scroll. */
+.tool-out pre { margin: 0; padding: 10px 12px; overflow: auto; max-height: 420px; -webkit-overflow-scrolling: touch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool.error .tool-out pre { color: var(--failed); }
 .tool-out .t-more { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--line); padding: 2px 4px 2px 12px; font-size: 12px; color: var(--muted); }
 .tool-out .t-more button { border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 12.5px; min-height: 34px; padding: 0 8px; }

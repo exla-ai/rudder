@@ -1803,7 +1803,7 @@ function openAttachMenu(anchor, pick) {
     // A Mac or desktop browser has no camera to point: the file dialog it opens is Photos again.
     if (src.kind === "camera" && !coarse) continue;
     const locked = ATTACH_DOCS_ONLY && src.kind !== "files";
-    const b = h(`<button type="button" role="menuitem">${icon(src.icon)}<span class="m-label"><span></span>${locked ? "<small>Update the app in TestFlight</small>" : ""}</span></button>`);
+    const b = h(`<button type="button" role="menuitem">${icon(src.icon)}<span class="m-label"><span></span>${locked ? "<small>Update the app</small>" : ""}</span></button>`);
     b.querySelector(".m-label > span").textContent = src.label;
     b.disabled = locked;
     b.addEventListener("click", () => { close(); pick(src); });

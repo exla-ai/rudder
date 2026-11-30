@@ -6,7 +6,7 @@
  * src/analytics.ts). Do Not Track and Global Privacy Control turn it off.
  *
  * What is sent: page views (path, referrer domain, utm tags, screen width),
- * clicks on the links that matter (Get started, Download for Mac, TestFlight,
+ * clicks on the links that matter (Get started, Download for Mac, App Store,
  * docs, GitHub, npm), install-line copies, and which sections were seen.
  * Never query strings other than utm_*, never anything typed. */
 (function () {
@@ -49,7 +49,7 @@
     if (same && u.pathname.indexOf("/download/mac") === 0) return "download_mac";
     if (same && u.pathname.indexOf("/docs") === 0) return "docs";
     if (same && u.pathname === "/setup") return "setup";
-    if (u.host === "testflight.apple.com") return "testflight";
+    if (u.host === "apps.apple.com") return "app_store";
     if (u.host === "github.com") return "github";
     if (u.host === "www.npmjs.com") return "npm";
     if (u.host === "twitter.com" || u.host === "x.com") return "x";

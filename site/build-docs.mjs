@@ -155,7 +155,7 @@ stays exactly where you left it the whole time.</p>
 
   setup: {
     title: "Set up Rudder",
-    lede: "From the invite to agents running, about five minutes. Start on your phone; the laptop is optional.",
+    lede: "From install to agents running, about five minutes. Start on your phone; the laptop is optional.",
     toc: [
       ["app", "1. Get the app"],
       ["sign-in", "2. Sign in"],
@@ -168,9 +168,7 @@ stays exactly where you left it the whole time.</p>
 <video class="setup-video" controls playsinline preload="metadata" poster="/media/setup-poster.jpg" src="/media/setup.mp4" style="width:100%;height:auto;border-radius:12px;margin:0 0 1.5rem;background:#000" aria-label="Setting up Rudder, start to finish (2 minutes)"></video>
 
 <h2 id="app">1. Get the app</h2>
-<p>Rudder for iPhone is in beta on TestFlight. Open the invite email from
-TestFlight on your phone, tap <strong>View in TestFlight</strong>, install TestFlight
-if it asks, then install <strong>Rudder</strong>. No iPhone? Everything below also
+<p>Install <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">Rudder from the App Store</a> on your iPhone. No iPhone? Everything below also
 works in your phone's browser at
 <a href="https://app.rudder.exla.ai/app">app.rudder.exla.ai/app</a>.</p>
 

@@ -35,12 +35,12 @@ This branch contains v4 alpha foundations. Install the prerelease with
 <p>
   <a href="https://rudder.exla.ai/app"><img alt="Open in your browser" src="https://img.shields.io/badge/Open_in_your-Browser-111318?style=for-the-badge&logo=googlechrome&logoColor=white&labelColor=111318" height="36"></a>
   <a href="https://rudder.exla.ai/download/mac"><img alt="Download for Mac" src="https://img.shields.io/badge/Download_for-Mac-111318?style=for-the-badge&logo=apple&logoColor=white&labelColor=111318" height="36"></a>
-  <a href="https://testflight.apple.com/join/JV4dwM6E"><img alt="Get it for iPhone on TestFlight" src="https://img.shields.io/badge/iPhone-TestFlight-5B7CFA?style=for-the-badge&logo=apple&logoColor=white&labelColor=111318" height="36"></a>
+  <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068"><img alt="Download for iPhone on the App Store" src="https://img.shields.io/badge/iPhone-App_Store-5B7CFA?style=for-the-badge&logo=apple&logoColor=white&labelColor=111318" height="36"></a>
   <a href="https://www.npmjs.com/package/@exla/rudder"><img alt="Install the terminal app from npm" src="https://img.shields.io/badge/Terminal-npm_i_--g_@exla/rudder-111318?style=for-the-badge&logo=npm&logoColor=white&labelColor=CB3837" height="36"></a>
 </p>
 
 Same agents everywhere: the web app at [rudder.exla.ai/app](https://rudder.exla.ai/app),
-the signed Mac app, the iPhone app (beta on TestFlight), or the terminal.
+the signed Mac app, the iPhone app on the App Store, or the terminal.
 
 ## Install
 

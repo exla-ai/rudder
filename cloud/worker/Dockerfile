@@ -268,6 +268,9 @@ COPY cloud/worker/home-host.mjs ./home-host.mjs
 COPY cloud/worker/transcripts.mjs ./transcripts.mjs
 COPY cloud/worker/transcript-search.mjs ./transcript-search.mjs
 COPY cloud/worker/handoff.mjs ./handoff.mjs
+COPY cloud/worker/usage-fallback.mjs ./usage-fallback.mjs
+COPY cloud/worker/mcp-hub.mjs ./mcp-hub.mjs
+COPY cloud/worker/artifacts.mjs ./artifacts.mjs
 COPY cloud/worker/account-usage.mjs ./account-usage.mjs
 COPY cloud/worker/subagents.mjs ./subagents.mjs
 COPY cloud/worker/outside-agents.mjs ./outside-agents.mjs

@@ -14,6 +14,21 @@ is OAuth with dynamic client registration and PKCE, redirected to Cloud's
 Open: servers that only sign in apps they registered themselves (GitHub,
 Asana) need a token header; a running chat sees a new server after it restarts.
 
+Artifacts: every harness (Claude, Codex, Antigravity and now OpenCode, whose
+run config gets the `rudder_agents` server) has `artifact_publish` and
+`artifact_list` (native `artifacts.rs`). An agent publishes an HTML page,
+Markdown, an image or a PDF by path or content; it is kept at
+`<project>/.rudder/artifacts/<id>/` (meta.json plus one content file), and
+publishing with the id again replaces it in place. The home answers the
+`artifacts` RPC (`cloud/worker/artifacts.mjs`), Cloud serves
+`/api/app/artifacts` (`cloud/src/artifact-routes.ts`), and the app shows an
+Artifacts folder under each open project in the sidebar, a section on the
+project screen and a viewer at `/app/p/<project>/artifacts/<id>` with Open
+chat and Copy link (`cloud/app/artifacts.js`). Pages and SVGs are served from
+a 15 minute capability link with a CSP sandbox and no same-origin, so an
+agent's script never runs as Rudder's origin. Not released. Open: a PDF in
+the iPhone app's web view, deleting an artifact from the app.
+
 Sign in with Apple (App Store 4.8): the iPhone sign-in screen has the system
 "Continue with Apple" button next to Google. The app posts Apple's identity
 token to `POST /api/app/apple-signin`, which verifies it (Apple's keys from

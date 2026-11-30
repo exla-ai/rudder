@@ -1492,7 +1492,23 @@ fn configure_agent_tools(command: &mut TerminalCommand, backend: Backend,
                 .env
                 .push((signals::ANTIGRAVITY_MCP_ENV.into(), script.display().to_string()));
         }
-        Backend::Opencode => {}
+        // OpenCode merges the run's OPENCODE_CONFIG file (Rudder's plugin,
+        // signals.rs) over the user's config, so the server goes in that file.
+        Backend::Opencode => {
+            let path = command
+                .env
+                .iter()
+                .find(|(key, _)| key == "OPENCODE_CONFIG")
+                .map(|(_, value)| std::path::PathBuf::from(value))
+                .context("an OpenCode agent has no OPENCODE_CONFIG for Rudder's tools")?;
+            let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)
+                .with_context(|| format!("parse {}", path.display()))?;
+            let mut launch = vec![exe.display().to_string()];
+            launch.extend(arguments);
+            config["mcp"] = serde_json::json!({"rudder_agents": {"type": "local", "command": launch, "enabled": true}});
+            fs::write(&path, serde_json::to_vec(&config)?)
+                .with_context(|| format!("write {}", path.display()))?;
+        }
     }
     Ok(())
 }

@@ -16,6 +16,7 @@ import { GoalChip } from "/app/goal-chip.js";
 import { filesButton, followFiles } from "/app/files-panel.js";
 import { canvasButton, followCanvas } from "/app/canvas-panel.js";
 import { FilesHubScreen } from "/app/files-hub.js";
+import { ArtifactScreen, ArtifactsFolder, ArtifactsSection, onArtifactsChange } from "/app/artifacts.js";
 import { NOTES_ICON, followNotes, notesButton, openNotes } from "/app/notes.js";
 import { followTerminal, setTerminal, terminalOpen } from "/app/terminal-panel.js";
 import { followShell, setShell, shellOpen } from "/app/shell-panel.js";
@@ -715,6 +716,7 @@ function parseRoute(path) {
   if (parts[1] === "p" && parts[2]) {
     const ws = decodeURIComponent(parts[2]);
     if (parts[3] === "a" && parts[4]) return { name: "agent", ws, run: decodeURIComponent(parts[4]), path };
+    if (parts[3] === "artifacts" && parts[4]) return { name: "artifact", ws, id: decodeURIComponent(parts[4]), path };
     return { name: "project", ws, path };
   }
   return { name: "home", path: "/app" };
@@ -800,6 +802,9 @@ const FULL_PAGE = new Set(["join", "slack-link"]);
 function buildScreen(route, paneOpts = {}) {
   if (route.name === "project") return ProjectScreen(route.ws);
   if (route.name === "agent") return AgentScreen(route.ws, route.run, paneOpts);
+  if (route.name === "artifact") {
+    return ArtifactScreen({ ws: route.ws, id: route.id, back: projectPath(route.ws), goBack, openChat: (run) => navigate(agentPath(route.ws, run)) });
+  }
   if (route.name === "digest") return DigestScreen(route.id);
   if (route.name === "settings") return SettingsScreen();
   if (route.name === "machine") return MachineScreen({ navigate, store, onOpenProject: (ws) => navigate(projectPath(ws)) });
@@ -932,6 +937,10 @@ function DesktopShell() {
   const openSet = new Set(ls.get("rudder.sideOpen", []));
   const saveOpen = () => ls.set("rudder.sideOpen", [...openSet]);
   let openedFor;
+  // Each project's Artifacts folder (artifacts.js), under its agents. A
+  // list landing repaints the shell, which names artifact tabs from it.
+  const folders = new Map();
+  const stopArtifacts = onArtifactsChange(() => update());
   let planView = null;
   let route = null;
   const life = new AbortController();
@@ -1648,6 +1657,9 @@ function DesktopShell() {
         const onProject = route?.name === "project" && route.ws === ws;
         pEl.classList.toggle("on", onProject);
         if (onProject) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+        let folder = folders.get(ws);
+        if (!folder) { folder = ArtifactsFolder(ws); folders.set(ws, folder); pEl.appendChild(folder.el); }
+        folder.update({ shown: open, route });
         const list = pEl.querySelector(".ds-agents");
         // An agent being moved holds its list still until it is let go.
         if (list === drag?.list) return;
@@ -1659,19 +1671,23 @@ function DesktopShell() {
         const hidden = (p.agents || []).length - agents.length;
         let moreEl = pEl.querySelector(".ds-more");
         if (hidden > 0) {
-          if (!moreEl) { moreEl = h(`<a class="ds-more" data-link></a>`); pEl.appendChild(moreEl); }
+          if (!moreEl) { moreEl = h(`<a class="ds-more" data-link></a>`); pEl.insertBefore(moreEl, folder.el); }
           moreEl.href = projectPath(ws);
           setText(moreEl, `${hidden} earlier`);
         } else moreEl?.remove();
         if (!agents.length && !hidden) list.replaceChildren(h(`<div class="ds-none">No agents yet</div>`));
       });
     if (!projects.length) projectsEl.replaceChildren(h(`<div class="ds-none">${s ? "No projects yet" : "Loading…"}</div>`));
+    for (const [ws, folder] of folders) {
+      if (!projects.some((p) => p.workspaceId === ws)) { folder.destroy(); folders.delete(ws); }
+    }
 
     // The plan beside the screen, for the project on screen.
     const p = route?.ws ? findProject(route.ws) : null;
     if (splitShown) panes[1 - focused].screen?.update?.();
     // Two agents side by side take the room the plan column would.
-    const showPlan = hasPlanColumn() && !!planOf(p) && !splitShown;
+    // An artifact gets the room too.
+    const showPlan = hasPlanColumn() && !!planOf(p) && !splitShown && route?.name !== "artifact";
     planCol.hidden = !showPlan;
     el.classList.toggle("with-plan", showPlan);
     if (!showPlan) { if (planView) { planView.el.remove(); planView = null; } return; }
@@ -1692,6 +1708,8 @@ function DesktopShell() {
       // A row lifted as the layout changes: its stand-in lives on the body.
       if (drag) { clearTimeout(drag.timer); drag.stop.abort(); drag.ghost?.remove(); drag = null; }
       planUsage.destroy();
+      for (const folder of folders.values()) folder.destroy();
+      stopArtifacts();
       tabs.destroy();
       for (const p of panes) p.screen?.destroy?.();
       el.remove();
@@ -3864,6 +3882,7 @@ function ProjectScreen(ws) {
       <div class="section ports-sec" hidden><div class="section-head"><h2>Previews</h2></div><div class="ports"></div></div>
       <div class="groups"></div>
       <div class="p-empty"></div>
+      <div class="arts-slot"></div>
       <div class="section closed-sec" hidden>
         <button type="button" class="btn small closed-toggle" aria-expanded="false"></button>
         <div class="closed-group" hidden>
@@ -4101,8 +4120,15 @@ function ProjectScreen(ws) {
     } else emptySlot.replaceChildren();
     paintClosed(p);
   }
+  // What this project's agents published to look at (artifacts.js).
+  const artifacts = ArtifactsSection(ws);
+  el.querySelector(".arts-slot").replaceWith(artifacts.el);
   const stopMarkdownReady = onMarkdownReady(update);
-  return { el, update, destroy: stopMarkdownReady };
+  return {
+    el,
+    update() { update(); artifacts.update(); },
+    destroy() { stopMarkdownReady(); artifacts.destroy(); },
+  };
 }
 
 /* ------------------------------------------------------------------ */

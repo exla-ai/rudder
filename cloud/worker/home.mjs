@@ -52,6 +52,7 @@ import { BUCK2_CACHE_HOST, removeBuck2CacheConfig, startBuck2Cache } from "./buc
 import { agentWorkspaceMode, createMachineStatsCollector, projectWarmBadge } from "./cache-stats.mjs";
 import { ensureCodexTrust } from "./codex-trust.mjs";
 import { createMcpHub } from "./mcp-hub.mjs";
+import { artifactsRpc } from "./artifacts.mjs";
 import { createSlashCommands } from "./slash-commands.mjs";
 import { createVibeprintHosts } from "./vibeprint-host.mjs";
 import { createHostUpdates, hostInfo, offeredHomeUpdate, readHostUpdateFailure, takeHomeUpdateRequest, writeHomeUpdateStatus } from "./home-host.mjs";
@@ -1093,6 +1094,10 @@ async function handleRpc(method, params) {
   }
   if (method === "projectGuide") {
     return (await agentSetupService()).projectGuide(project.dir);
+  }
+  if (method === "artifacts") {
+    // What the project's agents published for the user to look at (artifacts.mjs).
+    return artifactsRpc(project.dir, params);
   }
   if (method === "agentNotes") {
     // One agent's notes, in its run folder, which only the user writes (src/project-files/agent-notes.ts).

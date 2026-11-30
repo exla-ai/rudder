@@ -27,14 +27,18 @@
 // /app/__mock/invite (prints a join link), /app/__mock/files/agent-edit (an agent rewrites README.md
 // in run_a1's workspace, to see the Files panel's conflict banner). Orgs, invites, Slack and a plan are mocked too,
 // and so is the team view (two teammates in Exla, one asleep; uses cloud/dist/team.js).
+// Artifacts use the real worker/artifacts.mjs and cloud/dist/artifact-routes.js on fixture
+// folders in the temp dir (rudder and wagerpals have some).
 // The digest uses the real worker/digest.mjs and cloud/dist/digest.js (build cloud first).
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { digestRun } from "../worker/digest.mjs";
 import { readTranscript, showAttachments } from "../worker/transcripts.mjs";
+import { artifactsRpc } from "../worker/artifacts.mjs";
 import { buildShell, buildVendor } from "../scripts/build-app.mjs";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -871,6 +875,107 @@ async function serveStatic(req, res, url) {
   res.end(files.get(name));
 }
 
+// ---------- Artifacts (cloud/worker/artifacts.mjs through cloud/dist/artifact-routes.js) ----------
+// Each project with artifacts is a folder laid out as the home's checkout
+// (.rudder/artifacts, .rudder/runs, .rudder/closed), made fresh at start.
+const artifactLib = await import("../dist/artifact-routes.js").catch(() => null);
+const artifactDirs = new Map(); // ws -> folder
+const ARTIFACT_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent latency</title>
+<style>body{margin:0;font:15px/1.5 system-ui,sans-serif;color:#1b1a17;background:#faf8f4}main{max-width:880px;margin:0 auto;padding:28px 20px}h1{font-size:24px;margin:0 0 4px}p{color:#6b665e;margin:0 0 20px}
+.k{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:24px}.k div{background:#fff;border:1px solid #e8e4db;border-radius:12px;padding:14px}.k b{display:block;font-size:26px}.k span{font-size:13px;color:#6b665e}
+.bars{background:#fff;border:1px solid #e8e4db;border-radius:12px;padding:16px}.row{display:flex;align-items:center;gap:10px;margin:8px 0;font-size:13px}.row i{display:block;height:12px;border-radius:6px;background:#2f56d8}.row span{width:90px;color:#6b665e}
+#sb{margin-top:18px;font-size:13px;color:#6b665e}</style></head>
+<body><main><h1>Agent latency, last 7 days</h1><p>First token and full turn, p50 and p95, by harness.</p>
+<div class="k"><div><b>1.8 s</b><span>First token p50</span></div><div><b>4.6 s</b><span>First token p95</span></div><div><b>38 s</b><span>Turn p50</span></div><div><b>2m 12s</b><span>Turn p95</span></div></div>
+<div class="bars"><div class="row"><span>Claude</span><i style="width:62%"></i>1.6 s</div><div class="row"><span>Codex</span><i style="width:70%"></i>1.9 s</div><div class="row"><span>OpenCode</span><i style="width:81%"></i>2.2 s</div><div class="row"><span>Antigravity</span><i style="width:90%"></i>2.5 s</div></div>
+<div id="sb"></div></main>
+<script>let s="origin "+self.origin;try{localStorage.getItem("x");s+=", storage open"}catch{s+=", no storage"}try{parent.document.title;s+=", parent readable"}catch{s+=", parent closed"}document.getElementById("sb").textContent="Sandbox check: "+s+".";</script></body></html>`;
+const ARTIFACT_DOC = `# Release notes, 5.2
+
+## New
+
+- **Artifacts.** Agents publish pages, docs and images with \`artifact_publish\`. They show under each project in the sidebar.
+- The model picker remembers the last effort per harness.
+
+## Fixed
+
+| Area | Fix |
+| --- | --- |
+| Sidebar | A closed project keeps its scroll position |
+| Phone | The composer no longer jumps on the first keystroke |
+
+\`\`\`sh
+rudder update
+\`\`\`
+`;
+const ARTIFACT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><rect width="640" height="400" fill="#faf8f4"/><rect x="0" y="0" width="180" height="400" fill="#f0ede6"/><g fill="#d9d4ca"><rect x="20" y="28" width="96" height="12" rx="6"/><rect x="20" y="70" width="140" height="10" rx="5"/><rect x="36" y="96" width="120" height="10" rx="5"/><rect x="36" y="120" width="104" height="10" rx="5"/></g><g fill="#2f56d8" opacity=".85"><rect x="36" y="150" width="12" height="12" rx="3"/></g><rect x="56" y="151" width="90" height="10" rx="5" fill="#bdb6aa"/><rect x="210" y="30" width="400" height="40" rx="10" fill="#fff" stroke="#e8e4db"/><rect x="210" y="90" width="400" height="230" rx="14" fill="#fff" stroke="#e8e4db"/><rect x="232" y="114" width="220" height="14" rx="7" fill="#d9d4ca"/><rect x="232" y="140" width="320" height="10" rx="5" fill="#ebe7df"/><rect x="232" y="160" width="290" height="10" rx="5" fill="#ebe7df"/><rect x="210" y="338" width="400" height="44" rx="12" fill="#fff" stroke="#2f56d8"/></svg>`;
+const ARTIFACT_ONBOARDING = `# Onboarding flow\n\n1. Sign in with GitHub.\n2. Pick a repository.\n3. Start the first agent from the task box.\n\nThe cloud machine warms while you choose, so the first agent starts in seconds.\n`;
+const ARTIFACT_SETTLE = `<!doctype html><meta charset="utf-8"><body style="font:15px system-ui;margin:24px"><h1>Settlement tests</h1><p>118 of 118 passing.</p></body>`;
+function artifactFixtures() {
+  const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-mock-artifacts-"));
+  process.on("exit", () => fs.rmSync(base, { recursive: true, force: true }));
+  const projects = {
+    wsp_rudder: {
+      runs: { run_a1: "Phone app for agent control", run_a2: "Fix flaky Ctrl+W chord test", run_a3: "Tailnet HTTPS for previews", run_a6: "Explore opencode resume" },
+      closed: { run_c2: "Try the new search ranking" },
+      artifacts: [
+        { id: "agent-latency-3f9a1c", title: "Agent latency, last 7 days", description: "First token and full turn by harness", kind: "html", file: "content.html", body: ARTIFACT_PAGE, runId: "run_a1", backend: "claude", model: "opus", age: 12, revision: 3 },
+        { id: "release-notes-5-2-b81e07", title: "Release notes, 5.2", kind: "markdown", file: "content.md", body: ARTIFACT_DOC, runId: "run_a2", backend: "codex", model: "gpt-6.1-sol", age: 50, revision: 1 },
+        { id: "sidebar-mockup-0c44d2", title: "Sidebar with an Artifacts folder", kind: "image", file: "content.svg", body: ARTIFACT_SVG, runId: "run_a3", backend: "claude", model: "sonnet", age: 3 * 60, revision: 2 },
+        { id: "onboarding-flow-91ad3e", title: "Onboarding flow", kind: "markdown", file: "content.md", body: ARTIFACT_ONBOARDING, runId: "run_c2", backend: "codex", model: "gpt-6.1-sol", age: 26 * 60, revision: 1 },
+        { id: "cache-hit-rates-5e2b90", title: "Cache hit rates by project", kind: "html", file: "content.html", body: ARTIFACT_SETTLE, runId: "run_a6", backend: "opencode", model: "anthropic/claude-sonnet", age: 2 * 24 * 60, revision: 1 },
+        { id: "token-budget-77c1a0", title: "Token budget sketch", kind: "markdown", file: "content.md", body: "# Token budget\n\nA chat that was deleted made this.\n", runId: "run_gone", backend: "antigravity", model: "gemini-3-pro", age: 4 * 24 * 60, revision: 1 },
+        { id: "worker-image-sizes-2a6f11", title: "Worker image sizes", kind: "markdown", file: "content.md", body: "# Worker image sizes\n\n| Layer | Size |\n| --- | --- |\n| base | 410 MB |\n| tools | 220 MB |\n", runId: "run_a1", backend: "claude", model: "opus", age: 6 * 24 * 60, revision: 1 },
+      ],
+    },
+    wsp_wager: {
+      runs: { run_b1: "Settle bets on resolution" },
+      closed: {},
+      artifacts: [
+        { id: "settlement-tests-1b2c3d", title: "Settlement test report", kind: "html", file: "content.html", body: ARTIFACT_SETTLE, runId: "run_b1", backend: "claude", model: "opus", age: 8, revision: 1 },
+      ],
+    },
+  };
+  for (const [ws, p] of Object.entries(projects)) {
+    const dir = path.join(base, ws);
+    for (const [id, title] of Object.entries(p.runs)) write(path.join(dir, ".rudder", "runs", id, "run.json"), JSON.stringify({ id, taskSummary: title }));
+    for (const [id, title] of Object.entries(p.closed)) write(path.join(dir, ".rudder", "closed", id, "run.json"), JSON.stringify({ id, taskSummary: title }));
+    for (const a of p.artifacts) {
+      const at = T0 - a.age * MIN;
+      write(path.join(dir, ".rudder", "artifacts", a.id, a.file), a.body);
+      write(path.join(dir, ".rudder", "artifacts", a.id, "meta.json"), JSON.stringify({
+        id: a.id, title: a.title, description: a.description ?? null, kind: a.kind, file: a.file, runId: a.runId,
+        backend: a.backend, model: a.model, createdAt: at - (a.revision - 1) * 40 * MIN, updatedAt: at, revision: a.revision,
+      }));
+    }
+    // An agent's own files beside them, which the list leaves out.
+    write(path.join(dir, ".rudder", "artifacts", "scratch-notes.txt"), "not an artifact\n");
+    artifactDirs.set(ws, dir);
+  }
+}
+artifactFixtures();
+const artifactRoutes = artifactLib && new artifactLib.ArtifactRoutes({
+  workspace: (_account, ws) => {
+    if (!(freshProjects ?? projects).some((p) => p.workspaceId === ws)) throw new Error("No such project");
+    return { homeId: "home_mock", repoId: ws };
+  },
+  rpc: async (_home, params) => {
+    const dir = artifactDirs.get(params.workspaceId);
+    if (dir) return artifactsRpc(dir, params);
+    if (params.op === "list") return { artifacts: [] };
+    throw new Error("no such artifact in this project");
+  },
+});
+async function artifactsMock(req, res, url) {
+  if (!artifactRoutes) return json(res, 500, { error: "Build cloud first (npm --prefix cloud run build) for cloud/dist/artifact-routes.js" });
+  try {
+    await artifactRoutes.handle(req, res, url, "mock_account");
+  } catch (error) {
+    json(res, 404, { error: error.message });
+  }
+}
+
 // ---------- Team view (cloud/src/team.ts, through its built module) ----------
 const teamLib = await import("../dist/team.js").catch(() => null);
 const HR = 60 * MIN;
@@ -1501,6 +1606,8 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
   if (p === "/api/auth/sign-out" && req.method === "POST") { signedOut = true; return json(res, 200, { success: true }); }
+  // An artifact's view link is its own authorization, as in Cloud.
+  if (artifactRoutes?.serveView(req, res, url)) return;
 
   if (p.startsWith("/api/app/")) {
     await delay(120 + Math.random() * 180);
@@ -1527,6 +1634,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/api/app/vibeprint") return vibeprintMock(req, res, url);
     if (p === "/api/app/mcp") return mcpRoute(req, res);
+    if (p === "/api/app/artifacts") return artifactsMock(req, res, url);
     if (p === "/api/app/agent-setup" && req.method === "GET") return json(res, 200, setupOverview());
     if (p === "/api/app/agent-setup/actions" && req.method === "POST") return setupAction(res, await readBody(req));
     if (p === "/api/app/agent-setup/files") {

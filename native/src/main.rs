@@ -84,6 +84,7 @@ mod agent_link;
 mod workspace_cli;
 mod vfs_cli;
 mod agent_mcp;
+mod artifacts;
 mod agent_broker;
 mod launch;
 use crate::launch::*;

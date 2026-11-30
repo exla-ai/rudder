@@ -1,0 +1,64 @@
+/* Artifacts (artifacts.js): the sidebar folder under a project, the project
+   screen's section and the viewer. */
+
+/* A row: the kind in a small tile, the title, then the harness's logo, the
+   chat it came from and when. */
+.art-row { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); }
+.art-ic { flex: none; width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--surface-2); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
+.art-ic svg { width: 15px; height: 15px; }
+.art-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.art-n { font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-m { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.art-logo { flex: none; display: inline-flex; }
+.art-logo:empty { display: none; }
+.art-logo .harness-logo { width: 11px; height: 11px; color: var(--ink); }
+.art-c { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.art-sep, .art-time { flex: none; }
+
+/* The sidebar folder, under the project's agents in the same indented column. */
+.ds-arts { margin: 0 0 6px 18px; padding-left: 6px; border-left: 1px solid var(--line); }
+.ds-proj:has(> .ds-arts:not([hidden])) > .ds-agents:not([hidden]) { margin-bottom: 0; }
+.ds-arts-h { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; padding: 4px 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 600; text-align: left; cursor: pointer; }
+.ds-arts-h:hover { background: var(--surface-2); color: var(--ink); }
+.ds-arts-h svg { width: 14px; height: 14px; flex: none; }
+.ds-arts-h .ds-arts-chev { width: 11px; height: 11px; color: var(--faint); transition: transform 140ms; }
+.ds-arts-h[aria-expanded="true"] .ds-arts-chev { transform: rotate(90deg); }
+.ds-arts-l { flex: 1; min-width: 0; }
+.ds-arts-c { font-size: 11.5px; font-weight: 600; color: var(--faint); }
+.ds-arts-list { display: flex; flex-direction: column; gap: 1px; padding-bottom: 2px; }
+.ds-art { min-height: 40px; padding: 5px 8px; border-radius: 9px; }
+.ds-art:hover { background: var(--surface-2); }
+.ds-art.on { background: var(--surface-3); }
+.ds-art.on .art-ic { background: var(--surface); }
+.ds-arts-more { align-self: flex-start; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; padding: 2px 8px 6px 46px; cursor: pointer; }
+.ds-arts-more:hover { color: var(--ink); }
+@media (prefers-reduced-motion: reduce) { .ds-arts-h .ds-arts-chev { transition: none; } }
+
+/* The project screen's section. */
+.arts-row { padding: 12px 14px; gap: 12px; }
+.arts-row .art-ic { width: 36px; height: 36px; border-radius: 10px; }
+.arts-row .art-ic svg { width: 18px; height: 18px; }
+.arts-row .art-n { font-size: 15px; font-weight: 600; }
+.arts-row .art-m { font-size: 13px; gap: 5px; }
+.arts-row .art-logo .harness-logo { width: 13px; height: 13px; }
+
+/* The viewer. */
+.artifact-screen .topbar { border-bottom-color: var(--line); }
+.art-src { gap: 5px; }
+.art-src .art-logo .harness-logo { width: 12px; height: 12px; }
+.art-chat { min-width: 0; flex: 0 1 auto; border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-chat:hover { text-decoration: underline; }
+.art-gone { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.art-src .art-sep, .art-when { flex: none; }
+.art-open-chat { flex: none; margin-right: 2px; }
+.art-open-chat svg { width: 16px; height: 16px; }
+@media (max-width: 560px) { .art-open-chat, .art-reload { display: none; } }
+.art-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* Pages and PDFs bring their own colors; most assume a white page. */
+.art-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }
+.art-image { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; padding: 16px; background: var(--surface-2); }
+.art-image img { display: block; max-width: 100%; max-height: calc(100% - 4px); object-fit: contain; border-radius: 8px; box-shadow: var(--shadow-2); background: #fff; }
+.art-doc { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 16px 56px; }
+.art-doc .md { max-width: 760px; margin: 0 auto; font-size: 15px; line-height: 1.6; }
+.art-doc .md img { max-width: 100%; }
+.art-status { margin: auto; padding: 24px 16px; color: var(--muted); font-size: 14px; text-align: center; }

@@ -35,6 +35,7 @@ import { tabDragPosition } from "/app/tab-drag.js";
 import { COLORS, arrange, groupColors, groupsOf, moveGroup, ownColor, placeFor, regroup } from "/app/tab-groups.js";
 import { rowMenu, showAgentMenu } from "/app/agent-menu.js";
 import { teamAgent } from "/app/team.js";
+import { artifactTitle } from "/app/artifacts.js";
 
 const KEY = "rudder.tabs"; // { tabs: [{ id, path, split }], active, collapsed: [ws] }
 const MAC = PLATFORM === "mac";
@@ -56,7 +57,7 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
   const groupOf = (t) => {
     const r = parseRoute(t.path);
     if (r.name === "agent" && t.split?.panes.some((p) => p.ws === r.ws && p.run === r.run)) return t.split.panes[0].ws;
-    return r.name === "agent" || r.name === "project" ? r.ws : null;
+    return r.name === "agent" || r.name === "project" || r.name === "artifact" ? r.ws : null;
   };
   const projectName = (ws) => {
     const p = findProject(ws);
@@ -497,6 +498,7 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
       return { title: agentTitle(a), status: a ? agentStatus(a) : null };
     }
     if (r.name === "project") return { title: findProject(r.ws)?.name || "Project", ic: "code" };
+    if (r.name === "artifact") return { title: artifactTitle(r.ws, r.id) || "Artifact", ic: "globe" };
     const [title, ic] = PAGES[r.name] || PAGES.home;
     return { title, ic };
   }

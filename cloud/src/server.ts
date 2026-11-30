@@ -44,6 +44,7 @@ import { PrivatePreviewRoutes } from "./private-access/preview-routes.js";
 import { ProjectFileRoutes } from "./project-files/routes.js";
 import { VibeprintRoutes } from "./vibeprint-routes.js";
 import { McpRoutes } from "./mcp-routes.js";
+import { ArtifactRoutes } from "./artifact-routes.js";
 import { startControlTelemetry, type ControlSnapshot, type ControlTelemetry } from "./telemetry.js";
 import { createBuilderRelay } from "./builder-relay.js";
 import { BuilderPoolError, builderPolicy, createBuilderPool, type BuilderFly, type BuilderPool } from "./builders.js";
@@ -996,6 +997,10 @@ const server = http.createServer({ noDelay: true }, async (req, res) => {
     }
     // A file download link is its own authorization (project-files/downloads.ts).
     if (projectFileRoutes.serveDownload(req, res, url)) {
+      return;
+    }
+    // So is an artifact's view link, sandboxed off Rudder's origin (artifact-routes.ts).
+    if (artifactRoutes.serveView(req, res, url)) {
       return;
     }
     if (url.pathname.startsWith("/api/app/")) {
@@ -7959,6 +7964,14 @@ const mcpRoutes = new McpRoutes({
   rpc: (homeId, params, timeoutMs) => homeRpc(homeId, "mcp", params as JsonRecord, timeoutMs),
   redirectUri: `${baseURL.replace(/\/+$/, "")}/api/mcp/callback`,
 });
+// What each project's agents published to look at (cloud/worker/artifacts.mjs).
+const artifactRoutes = new ArtifactRoutes({
+  workspace: (accountId, workspaceId) => {
+    const { home, repo } = requireHomeRepo(accountId, workspaceId);
+    return { homeId: home.id, repoId: repo.id };
+  },
+  rpc: (homeId, params, signal) => homeRpc(homeId, "artifacts", params as JsonRecord, 20_000, signal),
+});
 const shellRelay = new ShellRelay({
   home: async (accountId) => {
     const known = findHomeRow(accountId);
@@ -7983,6 +7996,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
   if (await privatePreviewRoutes.handle(req,res,url,account.accountId)) return;
   if (await vibeprintRoutes.handle(req, res, url, account.accountId)) return;
   if (await mcpRoutes.handle(req, res, url, account.accountId)) return;
+  if (await artifactRoutes.handle(req, res, url, account.accountId)) return;
   const captureOrgEvent = (accountId: string, name: string, props?: Record<string, unknown>) =>
     captureProductEvent(accountId, name, { ...props, platform: requestPlatform(req) });
   if (await handleOrgApi(req, res, url, account, { store: orgStore, sendJson, readJsonBody, baseURL, capture: captureOrgEvent })) {

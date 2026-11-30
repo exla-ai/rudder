@@ -9,7 +9,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { runCloudCommand } from "../dist/cloud.js";
 import { canonicalPreviewUrl, cloudPreviews, previewAccess, previewReachable } from "../dist/tailscale-preview.js";
-import { createTailnetPreviews, previewOrigin, probePreview, projectForPreviewPath, tailnetStatus } from "../cloud/worker/tailscale-previews.mjs";
+import { createTailnetPreviews, discoverProjectPreviewProcesses, ignoredPreviewProcess, previewOrigin, probePreview, probeTailnetUrl, projectForPreviewPath, tailnetStatus } from "../cloud/worker/tailscale-previews.mjs";
+import { runTailnetLink } from "../cloud/worker/tailnet-link.mjs";
 
 const host = "rudder-home.example.ts.net";
 const online = () => ({ BackendState: "Running", Self: { HostName: "rudder-home", DNSName: `${host}.`, Online: true } });
@@ -772,4 +773,257 @@ test("local status deadline closes inherited pipes held by a forked CLI descenda
   assert.equal(await localTailnetStatus({ command, timeoutMs: 350 }), null);
   assert.ok(performance.now() - before < 1200);
   assert.ok(fs.existsSync(pidFile), "the forked descendant actually inherited the output pipe");
+});
+
+test("retirement handles real Tailscale 'handler does not exist' exit on the inactive protocol", async () => {
+  const configured = { TCP: {}, Web: {} };
+  const realTailscaleExecute = async (args) => {
+    if (args[0] === "status") return { code: 0, stdout: JSON.stringify(scopedOnline()), stderr: "" };
+    if (args[0] === "serve" && args[1] === "status") return { code: 0, stdout: JSON.stringify(configured), stderr: "" };
+    const mode = args.find((arg) => /^--(?:http|https)=/.test(arg));
+    const port = Number(mode.split("=")[1]);
+    const isHttps = mode.startsWith("--https=");
+    const service = `${host}:${port}`;
+    if (args.includes("off")) {
+      const hasMode = configured.TCP[port]?.[isHttps ? "HTTPS" : "HTTP"] === true;
+      if (!hasMode) {
+        return { code: 1, stdout: "", stderr: "error: failed to remove web serve: handler does not exist\n" };
+      }
+      delete configured.TCP[port];
+      delete configured.Web[service];
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    configured.TCP[port] = isHttps ? { HTTPS: true } : { HTTP: true };
+    configured.Web[service] = { Handlers: { "/": { Proxy: args.at(-1) } } };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+
+  const owned = [];
+  const directory = new PrivatePreviewDirectory({
+    timeoutMs: 100,
+    ownedPorts: [],
+    onOwnedPorts: (ports) => owned.push(ports),
+    processMatches: async () => true,
+    probe: async () => true,
+    execute: realTailscaleExecute,
+  });
+  await directory.reconcile([scopedListener()]);
+  assert.equal(directory.snapshot().length, 1);
+  // Replacement attempt on the same port retires HTTPS cleanly despite HTTP handler not existing.
+  await directory.reconcile([scopedListener({ attemptId: "attempt-b", processStart: "101" })]);
+  assert.equal(directory.snapshot()[0]?.attemptId, "attempt-b");
+  await directory.reconcile([]);
+  assert.deepEqual(directory.snapshot(), []);
+  assert.deepEqual(owned.at(-1), []);
+
+  const legacyOwned = [];
+  const legacy = createTailnetPreviews({
+    probe: async () => true,
+    onOwnedPorts: (ports) => legacyOwned.push(ports),
+    execute: realTailscaleExecute,
+  });
+  await legacy.reconcile([listener()]);
+  assert.equal(legacy.snapshot().length, 1);
+  await legacy.reconcile([]);
+  assert.deepEqual(legacyOwned.at(-1), []);
+});
+
+test("dual-stack IPv4 + IPv6 observations for the same process do not self-collide", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-preview-dualstack-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const workspacePath = path.join(root, "workspace");
+  const procRoot = path.join(root, "proc");
+  const pidRoot = path.join(procRoot, "42");
+  fs.mkdirSync(workspacePath, { recursive: true });
+  fs.mkdirSync(path.join(pidRoot, "fd"), { recursive: true });
+  fs.mkdirSync(path.join(pidRoot, "net"), { recursive: true });
+  fs.symlinkSync(workspacePath, path.join(pidRoot, "cwd"));
+  fs.symlinkSync("socket:[123]", path.join(pidRoot, "fd", "5"));
+  fs.symlinkSync("socket:[124]", path.join(pidRoot, "fd", "6"));
+  fs.writeFileSync(path.join(pidRoot, "stat"), `42 (vite) S ${Array(18).fill("0").join(" ")} 100 0`);
+  const row = (address, inode) => `0: ${address}:0BB8 00000000:0000 0A 0 0 0 0 0 ${inode}`;
+  fs.writeFileSync(path.join(pidRoot, "net", "tcp"), `header\n${row("0100007F", 123)}\n`);
+  fs.writeFileSync(path.join(pidRoot, "net", "tcp6"), `header\n${row("00000000000000000000000001000000", 124)}\n`);
+  const observations = await observeLinuxPreviewListeners([{ ...binding, workspacePath, pid: 42, processStart: "100", role: "preview" }], { procRoot });
+  assert.equal(observations.length, 2);
+  const h = privateHarness();
+  await h.directory.reconcile(observations);
+  assert.equal(h.directory.snapshot().length, 1);
+  assert.equal(h.directory.snapshot()[0].origin, "http://127.0.0.1:3000/");
+});
+
+test("supervisor restart adopts matching Serve routes and retires leftover same-port routes", async () => {
+  const existingRoute = {
+    TCP: { "3000": { HTTPS: true }, "4000": { HTTPS: true } },
+    Web: {
+      [`${host}:3000`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3000/" } } },
+      [`${host}:4000`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:4000/" } } },
+    },
+  };
+  const calls = [];
+  const owned = [];
+  const directory = new PrivatePreviewDirectory({
+    timeoutMs: 100,
+    ownedPorts: [3000, 4000],
+    onOwnedPorts: (ports) => owned.push(ports),
+    processMatches: async () => true,
+    probe: async () => true,
+    execute: async (args) => {
+      calls.push(args);
+      if (args[0] === "status") return { code: 0, stdout: JSON.stringify(scopedOnline()), stderr: "" };
+      if (args[0] === "serve" && args[1] === "status") return { code: 0, stdout: JSON.stringify(existingRoute), stderr: "" };
+      if (args.includes("off")) {
+        const port = args.find((a) => a.includes("=")).split("=")[1];
+        delete existingRoute.TCP[port];
+        delete existingRoute.Web[`${host}:${port}`];
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+  await directory.reconcile([scopedListener()]);
+  assert.equal(directory.snapshot().length, 1);
+  assert.equal(directory.snapshot()[0].port, 3000);
+  assert.equal(calls.some((args) => args.join(" ") === "serve --https=4000 off"), true, "stopped journaled port 4000 is retired on boot");
+  assert.equal(calls.some((args) => args.includes("--bg") && args.includes("--https=3000")), false, "already-matching route 3000 is adopted without re-serving");
+  assert.deepEqual(owned.at(-1), [3000]);
+});
+
+test("userspace tailscale nc probe verifies HTTP status and rejects 502 upstream failures", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-tailscale-nc-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let statusLine = "HTTP/1.1 200 OK";
+  const server = net.createServer((sock) => {
+    sock.once("data", () => {
+      sock.end(`${statusLine}\r\nContent-Length: 2\r\n\r\nok`);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const backendPort = server.address().port;
+  const fakeBin = path.join(root, "bin");
+  fs.mkdirSync(fakeBin);
+  fs.writeFileSync(path.join(fakeBin, "tailscale"), `#!${process.execPath}
+const net = require("node:net");
+const s = net.connect(${backendPort}, "127.0.0.1");
+process.stdin.pipe(s);
+s.pipe(process.stdout);
+s.on("end", () => process.exit(0));
+`, { mode: 0o755 });
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}:${savedPath}`;
+  t.after(() => { process.env.PATH = savedPath; });
+
+  const { previewReachable: reachable } = await import("../dist/tailscale-preview.js");
+  assert.equal(await probeTailnetUrl(`http://${host}:3000/`, { socket: "/tmp/fake.sock", timeoutMs: 1000 }), true);
+  assert.equal(await reachable(`http://${host}:3000/`, { socket: "/tmp/fake.sock", timeoutMs: 1000 }), true);
+  statusLine = "HTTP/1.1 502 Bad Gateway";
+  assert.equal(await probeTailnetUrl(`http://${host}:3000/`, { socket: "/tmp/fake.sock", timeoutMs: 1000 }), false);
+  assert.equal(await reachable(`http://${host}:3000/`, { socket: "/tmp/fake.sock", timeoutMs: 1000 }), false);
+});
+
+test("dashboard-owned project discovery finds dev servers and excludes Rudder/agent/cache processes", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-proc-discover-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const codeDir = path.join(root, "code");
+  const appDir = path.join(codeDir, "web-app");
+  const procRoot = path.join(root, "proc");
+  fs.mkdirSync(path.join(appDir, "src"), { recursive: true });
+  fs.mkdirSync(path.join(procRoot, "net"), { recursive: true });
+  const uid = typeof process.getuid === "function" ? process.getuid() : 1500;
+  const writeProc = (pid, comm, cmdline, cwd, inodes) => {
+    const dir = path.join(procRoot, String(pid));
+    fs.mkdirSync(path.join(dir, "fd"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "net"), { recursive: true });
+    fs.symlinkSync(cwd, path.join(dir, "cwd"));
+    fs.writeFileSync(path.join(dir, "comm"), `${comm}\n`);
+    fs.writeFileSync(path.join(dir, "cmdline"), `${cmdline.join("\0")}\0`);
+    fs.writeFileSync(path.join(dir, "stat"), `${pid} (${comm}) S ${Array(18).fill("0").join(" ")} ${500 + pid} 0`);
+    inodes.forEach((inode, idx) => fs.symlinkSync(`socket:[${inode}]`, path.join(dir, "fd", String(idx + 3))));
+  };
+  // PID 200: vite dev server on 5173 (dual-stack v4+v6).
+  writeProc(200, "node", ["node", "/repo/node_modules/.bin/vite", "dev"], path.join(appDir, "src"), [1001, 1002]);
+  // PID 201: agy agent harness listening on internal API port 38981 inside project cwd (must be excluded!).
+  writeProc(201, "agy", ["/home/rudder/.local/bin/agy"], appDir, [1003]);
+  // PID 202: sccache daemon on 4226 inside project cwd (must be excluded!).
+  writeProc(202, "sccache", ["/usr/local/bin/sccache"], appDir, [1004]);
+  // PID 203: Buck2 cache on 127.0.0.2:9092 (must be excluded!).
+  writeProc(203, "python3", ["python3", "-m", "http.server"], appDir, [1005]);
+
+  const tcpRows = [
+    "header",
+    `0: 0100007F:${(5173).toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0 0 0 0 0 1001`,
+    `1: 0100007F:${(38981).toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0 0 0 0 0 1003`,
+    `2: 0100007F:${(4226).toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0 0 0 0 0 1004`,
+    `3: 0200007F:${(9092).toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0 0 0 0 0 1005`,
+  ].join("\n");
+  const tcp6Rows = [
+    "header",
+    `0: 00000000000000000000000001000000:${(5173).toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0 0 0 0 0 1002`,
+  ].join("\n");
+  for (const target of [procRoot, path.join(procRoot, "200")]) {
+    fs.writeFileSync(path.join(target, "net", "tcp"), tcpRows);
+    fs.writeFileSync(path.join(target, "net", "tcp6"), tcp6Rows);
+  }
+
+  assert.equal(ignoredPreviewProcess({ pid: 201, comm: "agy", cmdline: ["agy"] }), true);
+  assert.equal(ignoredPreviewProcess({ pid: 202, comm: "sccache", cmdline: ["sccache"] }), true);
+  const discovered = discoverProjectPreviewProcesses(
+    [{ workspaceId: "wsp_web", name: "web-app", dir: appDir }],
+    { procRoot, uid, selfPid: 1, ignoreHosts: ["127.0.0.2"] },
+  );
+  assert.equal(discovered.length, 1);
+  assert.deepEqual(discovered[0], {
+    workspaceId: "wsp_web",
+    workspacePath: fs.realpathSync(appDir),
+    pid: 200,
+    processStart: "700",
+    port: 5173,
+    origin: "http://127.0.0.1:5173/",
+    protocol: "http",
+    label: "vite dev",
+  });
+});
+
+test("tailnet-link serves, checks over the tailnet, falls back when HTTPS is off, and turns both modes off", async () => {
+  const calls = [];
+  let stdout = "";
+  let stderr = "";
+  let httpsEnabled = true;
+  const run = async (argv) => {
+    stdout = "";
+    stderr = "";
+    return runTailnetLink(argv, {
+      env: { RUDDER_TAILSCALE_SOCKET: "/tmp/ts.sock" },
+      checkTcp: async (h, p) => h === "127.0.0.1" && p === 5173,
+      command: async (args, opts) => {
+        calls.push({ args, socket: opts.socket });
+        if (args[0] === "status") return { code: 0, stdout: JSON.stringify(online()), stderr: "" };
+        if (args.includes("--https=5173") && args.includes("--bg") && !httpsEnabled) {
+          return { code: 1, stdout: "", stderr: "HTTPS is not enabled on your tailnet" };
+        }
+        if (args.includes("--http=5173") && args.includes("off")) {
+          return { code: 1, stdout: "", stderr: "error: failed to remove web serve: handler does not exist" };
+        }
+        return { code: 0, stdout: "served", stderr: "" };
+      },
+      fetchTailnet: async (url) => ({ statusLine: "HTTP/1.1 200 OK", statusCode: 200, url }),
+      stdout: (t) => { stdout += t; },
+      stderr: (t) => { stderr += t; },
+    });
+  };
+
+  assert.equal(await run(["5173", "app"]), 0);
+  assert.equal(stdout.trim(), `https://${host}:5173/app`);
+  assert.match(stderr, /checked over the tailnet: HTTP\/1\.1 200 OK/);
+  assert.equal(calls[0].socket, "/tmp/ts.sock");
+
+  httpsEnabled = false;
+  assert.equal(await run(["5173"]), 0);
+  assert.equal(stdout.trim(), `http://${host}:5173/`);
+
+  assert.equal(await run(["off", "5173"]), 0);
+  assert.match(stderr, /stopped serving 5173/);
+
+  assert.equal(await run(["9999"]), 1);
+  assert.match(stderr, /nothing is listening on localhost:9999/);
 });

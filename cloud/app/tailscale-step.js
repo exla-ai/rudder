@@ -26,10 +26,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The machine's name on the tailnet: rudder-home of rudder-home.tail1234.ts.net.
 function deviceName(t) {
-  return t.dnsName ? t.dnsName.split(".")[0] : t.hostname;
+  return t?.dnsName ? t.dnsName.split(".")[0] : (t?.hostname || "rudder-home");
 }
 function connectedAs(t) {
-  return `${deviceName(t)}${t.tailnetName ? ` on ${t.tailnetName}` : ""}`;
+  return `${deviceName(t)}${t?.tailnetName ? ` on ${t.tailnetName}` : ""}`;
 }
 
 /** Where Tailscale is on the machine, from home.tailnet. */

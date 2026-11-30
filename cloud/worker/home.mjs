@@ -38,7 +38,7 @@ import { createLoginRunner, stripAnsi } from "./logins.mjs";
 import { collectDigestRuns } from "./digest.mjs";
 import { readProjectPlan } from "./plan.mjs";
 import { readClosedChats } from "./closed-chats.mjs";
-import { runTailnetCommand } from "./tailscale-previews.mjs";
+import { discoverProjectPreviewProcesses, ignoredPreviewProcess, probeTailnetUrl, runTailnetCommand } from "./tailscale-previews.mjs";
 import { createTailscale } from "./tailscale-login.mjs";
 import { createTerminalTransport } from "./terminal-transport.mjs";
 import { createMachineShell } from "./machine-shell.mjs";
@@ -128,7 +128,7 @@ const PERSIST_HOME = path.join(VOLUME, "home");
 const HOME = os.homedir() || process.env.HOME || "/home/rudder";
 // "Update now" (Alt+r in a dashboard here): status.json and request, home-host.mjs.
 const HOME_UPDATE_DIR = path.join(HOME, ".rudder", "home-update");
-const TS_SOCKET = process.env.RUDDER_TAILSCALE_SOCKET || "/tmp/tailscaled.sock";
+const TS_SOCKET = process.env.RUDDER_TAILSCALE_SOCKET || path.join(os.tmpdir(), "tailscaled.sock");
 const TS_HOSTNAME = (process.env.RUDDER_TAILSCALE_HOSTNAME || "rudder-home").trim();
 // 1.5s: a prompt an agent is blocked on should reach the phone quickly.
 const STATE_INTERVAL_MS = 1500;
@@ -196,15 +196,29 @@ async function privatePreviewService() {
       import(fromDist("private-access/home.js")), import(fromDist("private-access/previews.js")),
     ]);
     privatePreviews ??= new HomePrivatePreviews(homeId, new PrivatePreviewDirectory({
+      timeoutMs: 15_000,
+      allowPrivateHttp: true,
       execute: async (args, signal) => {
         signal.throwIfAborted();
-        return runTailnetCommand(args, { socket: TS_SOCKET, timeoutMs: 1500 });
+        return runTailnetCommand(args, { socket: TS_SOCKET, timeoutMs: 15_000 });
       },
-      processMatches: async (item) => new URL(item.origin).hostname !== BUCK2_CACHE_HOST
-        && await privatePreviews.processMatches(item),
+      probe: (url, timeoutMs) => probeTailnetUrl(url, { socket: TS_SOCKET, timeoutMs }),
+      processMatches: async (item) => {
+        if (new URL(item.origin).hostname === BUCK2_CACHE_HOST) return false;
+        if (!(await privatePreviews.processMatches(item))) return false;
+        try {
+          const comm = fs.readFileSync(`/proc/${item.pid}/comm`, "utf8").trim();
+          const cmdline = fs.readFileSync(`/proc/${item.pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+          if (ignoredPreviewProcess({ pid: item.pid, comm, cmdline }, { rudderDist })) return false;
+        } catch { return false; }
+        return true;
+      },
       ownedPorts: readPreviewPorts(),
       onOwnedPorts: writePreviewPorts,
-    }));
+    }), undefined, undefined, (nonFabricProjects) => discoverProjectPreviewProcesses(
+      nonFabricProjects.map((entry) => projects.get(entry.workspaceId) ?? entry),
+      { rudderDist, ignoreHosts: [BUCK2_CACHE_HOST] },
+    ));
   }
   return privatePreviews;
 }
@@ -1061,10 +1075,14 @@ async function handleRpc(method, params) {
   }
   // The app's Tailscale step: Connect answers with the sign-in link.
   if (method === "tailscaleConnect") {
-    return await tailscale.connect();
+    const started = await tailscale.connect();
+    if (tailscale.snapshot().online) await scanPorts();
+    return started;
   }
   if (method === "tailscaleDisconnect") {
-    return await tailscale.disconnect();
+    const stopped = await tailscale.disconnect();
+    await scanPorts();
+    return stopped;
   }
   // The app's Search everything: messages in every chat on this machine (transcript-search.mjs).
   if (method === "searchChats") {
@@ -1884,11 +1902,19 @@ async function publishState() {
       // Control-plane authorization binds these to this authenticated Home.
       previews: privatePreviews?.snapshot(project.workspaceId) ?? [],
       ports: (privatePreviews?.snapshot(project.workspaceId) ?? [])
-        .map(({ port, url, id }) => ({ port, label: "Project preview", url, https: true, access: "tailnet", previewId: id })),
+        .map(({ port, url, id }) => ({
+          port,
+          label: privatePreviews?.labelFor(project.workspaceId, port) || "Project preview",
+          url,
+          https: url.startsWith("https:"),
+          access: "tailnet",
+          previewId: id,
+        })),
     });
   }
   runWatch.watch(watched);
-  const state = { type: "state", projects: list, tailnet: { ...tailscale.snapshot(), https: ports.length ? true : null }, credentials, logins: logins.snapshot(), host: hostInfo(process.env) };
+  const httpsState = ports.length ? ports.every((entry) => entry.url.startsWith("https:")) : null;
+  const state = { type: "state", projects: list, tailnet: { ...tailscale.snapshot(), https: httpsState }, credentials, logins: logins.snapshot(), host: hostInfo(process.env) };
   const json = JSON.stringify(state);
   if (json === lastStateJson) {
     return;
@@ -2125,15 +2151,23 @@ const TAILNET_STATUS_MS = 60_000;
 let tailnetReadAt = 0;
 
 async function scanPorts() {
+  const before = tailscale.snapshot();
+  const pendingJoin = before.backendState === "Starting" || before.backendState === "NeedsMachineAuth";
+  if (pendingJoin || Date.now() - tailnetReadAt >= TAILNET_STATUS_MS) {
+    tailnetReadAt = Date.now();
+    await tailscale.refresh();
+  }
   const service = await privatePreviewService();
   // Concurrent discovery callers await the same fresh reconciliation, including
   // exact-current native custody checks around each asynchronous readiness probe.
-  await service.reconcile([...projects.values()].filter(project => project.status !== "cloning"));
-  ports = [...projects.values()].flatMap(project => service.snapshot(project.workspaceId));
-  // Read-only status does not share the superseded Serve writer or infer roles.
-  if (Date.now() - tailnetReadAt >= TAILNET_STATUS_MS) {
-    tailnetReadAt = Date.now();
-    await tailscale.refresh();
+  await service.reconcile([...projects.values()].filter(project => project.status !== "cloning" && !project.coordinator));
+  const nextPorts = [...projects.values()].flatMap(project => service.snapshot(project.workspaceId));
+  if (JSON.stringify(nextPorts.map((p) => [p.id, p.url])) !== JSON.stringify(ports.map((p) => [p.id, p.url]))) {
+    ports = nextPorts;
+    lastStateJson = "";
+    scheduleStateSoon();
+  } else {
+    ports = nextPorts;
   }
 }
 
@@ -3082,6 +3116,7 @@ function buildChildEnv(vaultEnv) {
     RUDDER_DISABLE_UPDATE_CHECK: "1",
     RUDDER_DISABLE_ONBOARD_INSTALL: "1",
     RUDDER_BURST_SOCKET: BURST_SOCKET,
+    RUDDER_TAILSCALE_SOCKET: TS_SOCKET,
     RUDDER_HOME_UPDATE_DIR: HOME_UPDATE_DIR,
   };
   // Nothing an agent runs should be able to read the machine's own credentials.

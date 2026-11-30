@@ -1,6 +1,11 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import os from "node:os";
+import path from "node:path";
+import { Duplex } from "node:stream";
+import tls from "node:tls";
 
 type RecordValue = Record<string, unknown>;
 const object = (value: unknown): RecordValue => value !== null && typeof value === "object" && !Array.isArray(value)
@@ -72,7 +77,7 @@ export function previewAccess(value: unknown, dnsName: string, deviceId?: string
 
 export async function localTailnetStatus(options: { timeoutMs?: number; command?: string; socket?: string } = {}): Promise<unknown> {
   const deadline = performance.now() + Math.max(1, options.timeoutMs ?? 5000);
-  const socket = options.socket ?? process.env.RUDDER_TAILSCALE_SOCKET ?? (process.env.RUDDER_CLOUD_RUNTIME === "home" ? "/tmp/tailscaled.sock" : undefined);
+  const socket = options.socket ?? process.env.RUDDER_TAILSCALE_SOCKET ?? (process.env.RUDDER_CLOUD_RUNTIME === "home" ? path.join(os.tmpdir(), "tailscaled.sock") : undefined);
   const args = [...(socket ? ["--socket", socket] : []), "status", "--json"];
   const commands = options.command ? [options.command] : process.platform === "darwin"
     ? ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"] : ["tailscale"];
@@ -104,7 +109,72 @@ export async function localTailnetStatus(options: { timeoutMs?: number; command?
   return null;
 }
 
-export function previewReachable(url: string, timeoutMs = 3000): Promise<boolean> {
+function probeViaTailscaleNc(target: URL, socket: string, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const port = Number(target.port || (target.protocol === "https:" ? 443 : 80));
+    const child = spawn("tailscale", ["--socket", socket, "nc", target.hostname, String(port)], {
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const duplex = new Duplex({
+      read() {},
+      write(chunk, encoding, callback) { child.stdin.write(chunk, encoding, callback); },
+      final(callback) { child.stdin.end(callback); },
+      destroy(error, callback) {
+        try { child.kill("SIGKILL"); } catch { /* exited */ }
+        callback(error);
+      },
+    });
+    child.stdout.on("data", (chunk) => duplex.push(chunk));
+    child.stdout.on("end", () => duplex.push(null));
+    child.on("error", (error) => duplex.destroy(error));
+    let stream: Duplex = duplex;
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stream.destroy();
+      duplex.destroy();
+      try { child.kill("SIGKILL"); } catch { /* exited */ }
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), Math.max(1, timeoutMs));
+    const send = () => {
+      const requestPath = `${target.pathname || "/"}${target.search || ""}`;
+      stream.write(`HEAD ${requestPath} HTTP/1.1\r\nHost: ${target.host}\r\nUser-Agent: rudder-preview-probe\r\nConnection: close\r\n\r\n`);
+    };
+    if (target.protocol === "https:") {
+      const tlsSocket = tls.connect({ socket: duplex, servername: target.hostname }, send);
+      tlsSocket.once("error", () => finish(false));
+      stream = tlsSocket;
+    } else {
+      duplex.once("error", () => finish(false));
+      send();
+    }
+    let head = "";
+    stream.on("data", (chunk) => {
+      head += Buffer.from(chunk).toString("latin1");
+      const lineEnd = head.indexOf("\r\n");
+      if (lineEnd < 0 && head.length < 4096) return;
+      const status = /^HTTP\/1\.[01]\s+(\d{3})\b/.exec(lineEnd >= 0 ? head.slice(0, lineEnd) : head);
+      const code = status ? Number(status[1]) : 0;
+      finish(code >= 100 && code !== 502);
+    });
+    stream.once("end", () => finish(false));
+  });
+}
+
+export function previewReachable(url: string, timeoutMs: number | { timeoutMs?: number; socket?: string } = 3000): Promise<boolean> {
+  const options = typeof timeoutMs === "number" ? { timeoutMs } : timeoutMs;
+  const budgetMs = Math.max(1, options.timeoutMs ?? 3000);
+  let parsed: URL | null = null;
+  try { parsed = new URL(url); } catch { return Promise.resolve(false); }
+  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) return Promise.resolve(false);
+  const defaultHomeSocket = process.env.RUDDER_CLOUD_RUNTIME === "home" && fs.existsSync("/tmp/tailscaled.sock") ? "/tmp/tailscaled.sock" : undefined;
+  const socket = options.socket ?? process.env.RUDDER_TAILSCALE_SOCKET ?? defaultHomeSocket;
+  if (socket && /^[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net$/i.test(parsed.hostname)) {
+    return probeViaTailscaleNc(parsed, socket, budgetMs);
+  }
   return new Promise((resolve) => {
     let request: http.ClientRequest | undefined;
     let settled = false;
@@ -117,13 +187,11 @@ export function previewReachable(url: string, timeoutMs = 3000): Promise<boolean
     };
     // A TCP accept does not establish an ACL-capable HTTP route. A total
     // deadline also bounds DNS, TLS and peers that dribble partial headers.
-    const timer = setTimeout(() => finish(false), Math.max(1, timeoutMs));
+    const timer = setTimeout(() => finish(false), budgetMs);
     try {
-      const target = new URL(url);
-      if (!["http:", "https:"].includes(target.protocol) || target.username || target.password) return finish(false);
-      request = (target.protocol === "https:" ? https : http).request(target, { method: "HEAD" }, (response) => {
+      request = (parsed.protocol === "https:" ? https : http).request(parsed, { method: "HEAD" }, (response) => {
         response.destroy();
-        finish(true);
+        finish(response.statusCode !== 502);
       });
       request.once("error", () => finish(false));
       request.end();

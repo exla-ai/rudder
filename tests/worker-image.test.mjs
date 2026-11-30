@@ -37,4 +37,7 @@ test("the worker image copies every module its worker modules import", async () 
     }
   }
   assert.deepEqual(missing, []);
+  assert.ok(copied.has("tailnet-link.mjs"), "tailnet-link.mjs must be copied into the worker image");
+  assert.match(dockerfile, /apt-get install -y --no-install-recommends tailscale\b/);
+  assert.match(dockerfile, /\/usr\/local\/bin\/tailnet-link\b/);
 });

@@ -175,3 +175,41 @@ test('authenticated preview HTTP routes pass only explicit registration requests
   response=await fetch(base+'/api/app/previews/register?workspace=cloud-repository',{method:'POST',body:'x'.repeat(4097)});assert.equal(response.status,413);
   response=await fetch(base+'/api/app/previews?workspace=cloud-repository&tenant=forged');assert.equal(response.status,400);
 });
+
+test('HomePrivatePreviews discovers dashboard-owned project dev servers without touching Fabric projects',{skip:process.platform!=='linux'},async t=>{
+  const task='/workspace/rudder-scratch/tailnet-check';await fs.mkdir(task,{recursive:true});
+  const dir=await fs.mkdtemp(path.join(task,'legacy-preview-'));t.after(async()=>{await fs.rm(dir,{recursive:true,force:true});});
+  await fs.mkdir(path.join(dir,'.rudder/engine'),{recursive:true});
+  await fs.writeFile(path.join(dir,'.rudder/engine/owner.json'),JSON.stringify({format_version:1,authority:'legacy-native'}));
+  const childFile=path.join(dir,'dev.cjs');await fs.writeFile(childFile,"const s=require('node:http').createServer((q,r)=>r.end('dev'));s.listen(0,'127.0.0.1',()=>process.send({port:s.address().port}));");
+  const child=fork(childFile,{cwd:dir,stdio:['ignore','ignore','ignore','ipc'],execArgv:[]});
+  t.after(async()=>{if(child.exitCode===null){child.kill();await once(child,'exit');}});
+  const [{port}]=await once(child,'message');const start=await processStartToken(child.pid);
+  let config={},running=true;
+  let home;
+  const directory=new PrivatePreviewDirectory({timeoutMs:500,processMatches:item=>home.processMatches(item),
+    async execute(args){
+      if(args[0]==='status')return {code:0,stdout:JSON.stringify({BackendState:'Running',Self:{ID:'device-1',Online:true,DNSName:'rudder.tail-test.ts.net.'}}),stderr:''};
+      if(args[0]==='serve' && args[1]==='status')return {code:0,stdout:JSON.stringify(config),stderr:''};
+      if(args.includes('--bg')){config={TCP:{[port]:{HTTPS:true}},Web:{[`rudder.tail-test.ts.net:${port}`]:{Handlers:{'/':{Proxy:`http://127.0.0.1:${port}/`}}}}};return {code:0,stdout:'',stderr:''};}
+      if(args.includes('off')){
+        const isHttps=args.some(a=>a.startsWith('--https='));
+        if(!config.TCP?.[port]?.[isHttps?'HTTPS':'HTTP'])return {code:1,stdout:'',stderr:'error: failed to remove web serve: handler does not exist'};
+        config={};return {code:0,stdout:'',stderr:''};
+      }
+      return {code:0,stdout:'',stderr:''};
+    },
+    async probe(url){const target=url.startsWith('https://rudder.tail-test.ts.net:')?`http://127.0.0.1:${port}/`:url;return (await fetch(target,{signal:AbortSignal.timeout(500)})).ok;},
+  });
+  home=new HomePrivatePreviews('authenticated-home',directory,async()=>{assert.fail('legacy-native must not spawn native query');},undefined,
+    projects=>running?[{workspaceId:projects[0].workspaceId,workspacePath:dir,pid:child.pid,processStart:start,port,origin:`http://127.0.0.1:${port}/`,label:'vite dev'}]:[]);
+  await home.reconcile([{workspaceId:'legacy-repo',dir}]);
+  const snap=home.snapshot('legacy-repo');
+  assert.equal(snap.length,1);
+  assert.equal(snap[0].url,`https://rudder.tail-test.ts.net:${port}/`);
+  assert.equal(home.labelFor('legacy-repo',port),'vite dev');
+  running=false;
+  await home.reconcile([{workspaceId:'legacy-repo',dir}]);
+  assert.deepEqual(home.snapshot('legacy-repo'),[]);
+  assert.deepEqual(config,{});
+});

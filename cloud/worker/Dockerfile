@@ -295,6 +295,7 @@ COPY cloud/worker/terminal-transport.mjs ./terminal-transport.mjs
 COPY cloud/worker/machine-shell.mjs ./machine-shell.mjs
 COPY cloud/worker/tailscale-previews.mjs ./tailscale-previews.mjs
 COPY cloud/worker/tailscale-login.mjs ./tailscale-login.mjs
+COPY cloud/worker/tailnet-link.mjs ./tailnet-link.mjs
 COPY cloud/worker/cache-env.sh ./cache-env.sh
 COPY cloud/worker/cache-proxy.mjs ./cache-proxy.mjs
 COPY cloud/worker/cache-stats.mjs ./cache-stats.mjs
@@ -311,7 +312,8 @@ COPY cloud/worker/coordinator-mcp.mjs ./coordinator-mcp.mjs
 COPY cloud/worker/burst.mjs ./burst.mjs
 COPY cloud/worker/builder.mjs ./builder.mjs
 RUN printf '#!/bin/sh\nexec node /opt/rudder-worker/burst.mjs "$@"\n' > /usr/local/bin/rudder-burst \
-  && chmod 0755 /usr/local/bin/rudder-burst
+  && printf '#!/bin/sh\nexec node /opt/rudder-worker/tailnet-link.mjs "$@"\n' > /usr/local/bin/tailnet-link \
+  && chmod 0755 /usr/local/bin/rudder-burst /usr/local/bin/tailnet-link
 
 COPY cloud/worker/entrypoint.sh /usr/local/bin/rudder-worker
 COPY cloud/worker/root-bootstrap.sh /usr/local/bin/rudder-worker-root-bootstrap

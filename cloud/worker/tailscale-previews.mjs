@@ -1,6 +1,10 @@
 import http from "node:http";
-import { execFile } from "node:child_process";
+import https from "node:https";
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
+import { Duplex } from "node:stream";
+import tls from "node:tls";
 
 /** Resolve a listener's cwd to one managed project, independent of list order. */
 export function projectForPreviewPath(cwd, projects) {
@@ -105,11 +109,13 @@ export function probePreview(origin, timeoutMs = 1500) {
       resolve(ready);
     };
     // Bound total probe time, independently of partial-header/socket activity.
-    const timer = setTimeout(() => finish(false), timeoutMs);
+    const timer = setTimeout(() => finish(false), Math.max(1, timeoutMs));
     try {
-      request = http.request(origin, { method: "HEAD" }, (response) => {
+      const target = new URL(origin);
+      if (!["http:", "https:"].includes(target.protocol) || target.username || target.password) return finish(false);
+      request = (target.protocol === "https:" ? https : http).request(target, { method: "HEAD" }, (response) => {
         response.destroy();
-        finish(true); // 401/404/405 are still a real HTTP server.
+        finish(response.statusCode !== 502); // 401/404/405 are still a real HTTP server.
       });
       request.on("error", () => finish(false));
       request.end();
@@ -117,6 +123,209 @@ export function probePreview(origin, timeoutMs = 1500) {
       finish(false);
     }
   });
+}
+
+/** Dial a tailnet URL through `tailscale nc`, verifying TLS for https: even in userspace mode. */
+export function fetchOverTailnet(url, { socket, method = "HEAD", timeoutMs = 10_000, spawnProcess = spawn } = {}) {
+  return new Promise((resolve, reject) => {
+    let target;
+    try { target = new URL(url); } catch (error) { reject(error); return; }
+    if (!["http:", "https:"].includes(target.protocol) || target.username || target.password) {
+      reject(new Error(`unsupported tailnet URL: ${url}`));
+      return;
+    }
+    const port = Number(target.port || (target.protocol === "https:" ? 443 : 80));
+    const args = [...(socket ? ["--socket", socket] : []), "nc", target.hostname, String(port)];
+    const child = spawnProcess("tailscale", args, { stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-2000); });
+    const duplex = new Duplex({
+      read() {},
+      write(chunk, encoding, callback) { child.stdin.write(chunk, encoding, callback); },
+      final(callback) { child.stdin.end(callback); },
+      destroy(error, callback) {
+        try { child.kill("SIGKILL"); } catch { /* exited */ }
+        callback(error);
+      },
+    });
+    child.stdout.on("data", (chunk) => duplex.push(chunk));
+    child.stdout.on("end", () => duplex.push(null));
+    child.on("error", (error) => duplex.destroy(error));
+    let stream = duplex;
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stream.destroy();
+      duplex.destroy();
+      try { child.kill("SIGKILL"); } catch { /* exited */ }
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => finish(new Error(`timed out after ${timeoutMs}ms`)), Math.max(1, timeoutMs));
+    const send = () => {
+      const requestPath = `${target.pathname || "/"}${target.search || ""}`;
+      stream.write(`${method} ${requestPath} HTTP/1.1\r\nHost: ${target.host}\r\nUser-Agent: rudder-tailnet\r\nConnection: close\r\n\r\n`);
+    };
+    if (target.protocol === "https:") {
+      const tlsSocket = tls.connect({ socket: duplex, servername: target.hostname }, send);
+      tlsSocket.once("error", (error) => finish(error));
+      stream = tlsSocket;
+    } else {
+      duplex.once("error", (error) => finish(error));
+      send();
+    }
+    let head = "";
+    stream.on("data", (chunk) => {
+      head += Buffer.from(chunk).toString("latin1");
+      const lineEnd = head.indexOf("\r\n");
+      if (lineEnd < 0 && head.length < 4096) return;
+      const statusLine = (lineEnd >= 0 ? head.slice(0, lineEnd) : head).trim();
+      const match = /^HTTP\/1\.[01]\s+(\d{3})\b/.exec(statusLine);
+      finish(null, { statusLine, statusCode: match ? Number(match[1]) : 0 });
+    });
+    stream.once("end", () => finish(new Error(stderr.trim() || "connection closed before HTTP status")));
+  });
+}
+
+export async function probeTailnetUrl(url, { socket, timeoutMs = 5000, spawnProcess = spawn } = {}) {
+  let target;
+  try { target = new URL(url); } catch { return false; }
+  if (socket && /^[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net$/i.test(target.hostname)) {
+    try {
+      const { statusCode } = await fetchOverTailnet(url, { socket, method: "HEAD", timeoutMs, spawnProcess });
+      return statusCode >= 100 && statusCode !== 502;
+    } catch {
+      return false;
+    }
+  }
+  return probePreview(url, timeoutMs);
+}
+
+const INFRA_COMMS = new Set([
+  "tailscaled", "tailscale", "rudder-native", "rudder",
+  "claude", "codex", "agy", "antigravity", "opencode",
+  "sccache", "bazel-remote", "hallpass", "sshd", "init", "tini",
+]);
+
+export function ignoredPreviewProcess(info, { selfPid = process.pid, rudderDist = "" } = {}) {
+  if (!info || info.pid <= 1 || info.pid === selfPid) return true;
+  if (INFRA_COMMS.has(info.comm)) return true;
+  const cmdline = Array.isArray(info.cmdline) ? info.cmdline : [];
+  const first = path.basename(cmdline[0] || "");
+  const second = path.basename(cmdline[1] || "");
+  if (INFRA_COMMS.has(first) || /^(rudder|rudder\.js|sccache|bazel-remote)$/.test(second)) return true;
+  const joined = cmdline.join(" ");
+  return /\/opt\/rudder(-worker)?\//.test(joined)
+    || /\/claude\/versions\/|\/antigravity-cli\//.test(joined)
+    || Boolean(rudderDist && joined.includes(rudderDist));
+}
+
+export function previewPortLabel(comm, cmdline = []) {
+  const args = cmdline.slice(1).map((arg) => path.basename(arg));
+  const interesting = args.find((arg) => /^(next|vite|astro|remix|nuxt|webpack|parcel|esbuild|serve|http-server|uvicorn|gunicorn|flask|fastapi|rails|django|manage\.py|storybook|wrangler)$/.test(arg));
+  if (interesting) {
+    const index = args.indexOf(interesting);
+    const sub = args[index + 1];
+    return [interesting, sub && !sub.startsWith("-") ? sub : null].filter(Boolean).join(" ").slice(0, 40);
+  }
+  return String(comm || "Preview").slice(0, 40) || "Preview";
+}
+
+function workspaceRootForPreviewPath(cwd, projectDir) {
+  const root = path.resolve(projectDir);
+  const target = path.resolve(cwd);
+  const rel = path.relative(root, target);
+  if (rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) return root;
+  for (const directory of [".rudder-workspaces", ".rudder-worktrees"]) {
+    const container = path.join(path.dirname(root), directory);
+    const sub = path.relative(container, target);
+    if (sub && sub !== ".." && !sub.startsWith(`..${path.sep}`) && !path.isAbsolute(sub)) {
+      return path.join(container, sub.split(path.sep)[0]);
+    }
+  }
+  return root;
+}
+
+/** Discover HTTP candidate listeners inside managed projects from /proc. */
+export function discoverProjectPreviewProcesses(projects, {
+  procRoot = "/proc",
+  selfPid = process.pid,
+  uid = typeof process.getuid === "function" ? process.getuid() : null,
+  rudderDist = "",
+  ignoreHosts = [],
+} = {}) {
+  const eligible = [...projects].filter((p) => p && typeof p.dir === "string" && typeof p.workspaceId === "string" && !p.coordinator);
+  if (!eligible.length) return [];
+  const ignoredHostSet = new Set(ignoreHosts.map((h) => String(h).toLowerCase()));
+  const byInode = new Map();
+  for (const [file, family] of [["net/tcp", 4], ["net/tcp6", 6]]) {
+    let text = "";
+    try { text = fs.readFileSync(path.join(procRoot, file), "utf8"); } catch { continue; }
+    for (const line of text.split("\n").slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length < 10 || cols[3] !== "0A" || cols[9] === "0") continue;
+      const [address, portHex] = cols[1].split(":");
+      const port = parseInt(portHex, 16);
+      const rawOrigin = previewOrigin({ port, workspaceId: "_", address, family });
+      if (!rawOrigin) continue;
+      const parsed = new URL(rawOrigin);
+      if (ignoredHostSet.has(parsed.hostname.toLowerCase())) continue;
+      if (!byInode.has(cols[9])) byInode.set(cols[9], { port, family, origin: parsed.href });
+    }
+  }
+  if (!byInode.size) return [];
+  const projectById = new Map(eligible.map((p) => [p.workspaceId, p]));
+  let pids = [];
+  try { pids = fs.readdirSync(procRoot).filter((name) => /^\d+$/.test(name)); } catch { return []; }
+  const out = [];
+  for (const name of pids) {
+    const pid = Number(name);
+    if (pid <= 1 || pid === selfPid) continue;
+    const pidDir = path.join(procRoot, name);
+    if (uid !== null) {
+      try { if (fs.statSync(pidDir).uid !== uid) continue; } catch { continue; }
+    }
+    let cwd;
+    try { cwd = fs.readlinkSync(path.join(pidDir, "cwd")); } catch { continue; }
+    const workspaceId = projectForPreviewPath(cwd, eligible);
+    if (!workspaceId) continue;
+    let comm = "";
+    let cmdline = [];
+    let stat = "";
+    try {
+      comm = fs.readFileSync(path.join(pidDir, "comm"), "utf8").trim();
+      cmdline = fs.readFileSync(path.join(pidDir, "cmdline"), "utf8").split("\0").filter(Boolean);
+      stat = fs.readFileSync(path.join(pidDir, "stat"), "utf8");
+    } catch { continue; }
+    if (ignoredPreviewProcess({ pid, comm, cmdline }, { selfPid, rudderDist })) continue;
+    const end = stat.lastIndexOf(")");
+    const fields = end > 0 ? stat.slice(end + 2).trim().split(/\s+/) : [];
+    const processStart = fields[19];
+    if (!processStart || !/^\d+$/.test(processStart) || fields[0] === "Z" || fields[0] === "X") continue;
+    let fds = [];
+    try { fds = fs.readdirSync(path.join(pidDir, "fd")).slice(0, 4096); } catch { continue; }
+    const perPort = new Map();
+    for (const fd of fds) {
+      let target = "";
+      try { target = fs.readlinkSync(path.join(pidDir, "fd", fd)); } catch { continue; }
+      const match = /^socket:\[(\d+)\]$/.exec(target);
+      const sock = match ? byInode.get(match[1]) : undefined;
+      if (!sock) continue;
+      // Prefer IPv4 loopback when one dual-stack process holds both v4 and v6 sockets.
+      const prev = perPort.get(sock.port);
+      if (!prev || (prev.family === 6 && sock.family === 4)) perPort.set(sock.port, sock);
+    }
+    if (!perPort.size) continue;
+    const project = projectById.get(workspaceId);
+    const workspacePath = workspaceRootForPreviewPath(cwd, project.dir);
+    const label = previewPortLabel(comm, cmdline);
+    for (const sock of perPort.values()) {
+      out.push({ workspaceId, workspacePath, pid, processStart, port: sock.port, origin: sock.origin, protocol: "http", label });
+    }
+  }
+  return out.sort((a, b) => a.port - b.port || a.pid - b.pid);
 }
 
 /** Owns only the discovered project's ports on Rudder's dedicated tailscaled.
@@ -143,13 +352,15 @@ export function createTailnetPreviews({ execute, hostname = "rudder-home", probe
     catch (error) { return { code: -1, stdout: "", stderr: error.message }; }
   }
 
+  const serveRemoved = (result) => result.code === 0 || /handler does not exist/i.test(result.stderr || "");
+
   async function remove(entry) {
     if (ports.delete(entry.port)) onChange();
     // A command may time out after applying its config. Remove both private
     // modes rather than leave an old proxy pointing at a reused local port.
     const secure = await command(["serve", `--https=${entry.port}`, "off"]);
     const plain = await command(["serve", `--http=${entry.port}`, "off"]);
-    if (secure.code === 0 && plain.code === 0 && owned.delete(entry.port)) onOwnedPorts([...owned]);
+    if (serveRemoved(secure) && serveRemoved(plain) && owned.delete(entry.port)) onOwnedPorts([...owned]);
   }
 
   async function update() {

@@ -27,11 +27,15 @@ export type PrivatePreview = PreviewListener & {
   ready: true;
   observedAt: number;
 };
-export type TailnetCommandResult = { code: number; stdout: string };
+export type TailnetCommandResult = { code: number; stdout: string; stderr?: string };
 export type TailnetCommand = (args: string[], signal: AbortSignal) => Promise<TailnetCommandResult>;
 export type PreviewTrace = { correlationId: string; stage: string; at: number };
 const sameBinding = (a: PreviewBinding, b: PreviewBinding) => a.tenantId === b.tenantId && a.projectId === b.projectId
   && a.workspaceId === b.workspaceId && a.attemptId === b.attemptId;
+const sameProcess = (a: PreviewListener, b: PreviewListener) => sameBinding(a, b) && a.workspacePath === b.workspacePath
+  && a.pid === b.pid && a.processStart === b.processStart && a.protocol === b.protocol;
+const serveRemoved = (result: TailnetCommandResult | undefined) => !!result
+  && (result.code === 0 || /handler does not exist/i.test(result.stderr ?? ""));
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.length > 0 && !value.includes("\0");
 const identity = (item: PreviewListener, deviceId: string) => createHash("sha256").update(JSON.stringify([
   item.tenantId, item.projectId, item.workspaceId, item.attemptId, item.workspacePath,
@@ -89,12 +93,28 @@ function forwardsToListener(value: unknown, item: PreviewListener, dnsName: stri
   return matches > 0 && !mismatch;
 }
 
+function servedProtocol(value: unknown, port: number): "https" | "http" | null {
+  const tcp = object(object(object(value).TCP)[String(port)]);
+  const keys = Object.keys(tcp);
+  if (keys.length === 1 && tcp.HTTPS === true) return "https";
+  if (keys.length === 1 && tcp.HTTP === true) return "http";
+  return null;
+}
+function forwardsToSameLoopbackPort(value: unknown, port: number, dnsName: string): boolean {
+  return (["http://127.0.0.1", "http://[::1]", "https://127.0.0.1", "https://[::1]"] as const).some((base) =>
+    forwardsToListener(value, { origin: `${base}:${port}/`, port } as PreviewListener, dnsName));
+}
+
 /** No login/up/auth-key command: persisted tailscaled identity remains authoritative. */
 export const executeTailnetCommand: TailnetCommand = (args, signal) => new Promise((resolve) => {
   const socket = process.env.RUDDER_TAILSCALE_SOCKET;
   execFile("tailscale", [...(socket ? ["--socket", socket] : []), ...args], {
     signal, killSignal: "SIGKILL", timeout: 5000, maxBuffer: 2 * 1024 * 1024, encoding: "utf8",
-  }, (error, stdout) => resolve({ code: error ? -1 : 0, stdout: error ? "" : stdout }));
+  }, (error, stdout, stderr) => resolve({
+    code: error ? -1 : 0,
+    stdout: error ? "" : stdout,
+    stderr: stderr || (error ? String((error as NodeJS.ErrnoException).code || "command failed") : ""),
+  }));
 });
 
 /** Bounds dependencies too, including a fake/hung backend that ignores abort. */
@@ -247,9 +267,9 @@ export class PrivatePreviewDirectory {
     this.routes.delete(port);
     if (this.unsettled.has(port)) return false;
     const secure = await this.command(["serve", `--https=${port}`, "off"], port);
-    if (!secure || secure.code !== 0) return false;
+    if (!serveRemoved(secure)) return false;
     const plain = await this.command(["serve", `--http=${port}`, "off"], port);
-    if (!plain || plain.code !== 0) return false;
+    if (!serveRemoved(plain)) return false;
     this.owned.delete(port); this.claimedTargets.delete(port); this.uncertain.delete(port); this.journal();
     return true;
   }
@@ -264,8 +284,11 @@ export class PrivatePreviewDirectory {
     const collisions = new Set<number>();
     for (const item of listeners.length <= (this.options.maxListeners ?? 64) ? listeners : []) {
       if (!validListener(item)) continue;
-      // A private Serve port has one target. Ambiguous targets fail closed.
-      if (next.has(item.port) && identity(next.get(item.port)!, "") !== identity(item, "")) collisions.add(item.port);
+      // A single dual-stack process can bind IPv4 and IPv6 on the same port;
+      // distinct processes or attempts sharing a port fail closed.
+      const prior = next.get(item.port);
+      if (prior && sameProcess(prior, item)) continue;
+      if (prior && identity(prior, "") !== identity(item, "")) collisions.add(item.port);
       else next.set(item.port, { ...item });
     }
     for (const port of collisions) next.delete(port);
@@ -339,8 +362,24 @@ export class PrivatePreviewDirectory {
     const publicPorts = funnelPorts(serve);
     // Retire old journal entries and uncertain effects before any publication.
     const blocked = new Set<number>();
+    const adopted = new Set<number>();
     for (const port of new Set([...existing, ...publicPorts])) {
       const previous = this.routes.get(port);
+      const wanted = this.desired.get(port);
+      const mode = servedProtocol(serve, port);
+      const modeAllowed = mode === "https" || (mode === "http" && this.options.allowPrivateHttp === true);
+      if (!previous && !this.claimedTargets.has(port) && !this.uncertain.has(port) && !publicPorts.has(port) && existing.has(port)) {
+        // After a supervisor restart or `tailnet-link PORT`, adopt a private
+        // Serve route that already proxies to the exact desired listener, and
+        // allow retiring a journaled route still pointing at its own port.
+        if (wanted && modeAllowed && forwardsToListener(serve, wanted, dnsName)) {
+          this.claimedTargets.set(port, { item: wanted, dnsName });
+          adopted.add(port);
+          if (!this.owned.has(port)) { this.owned.add(port); this.journal(); }
+        } else if (this.owned.has(port) && !wanted && forwardsToSameLoopbackPort(serve, port, dnsName)) {
+          continue;
+        }
+      }
       const target = previous ? { item: previous, dnsName: previous.dnsName } : this.claimedTargets.get(port);
       if (!this.owned.has(port) || publicPorts.has(port) || (existing.has(port)
         && (!target || !forwardsToListener(serve, target.item, target.dnsName)))) {
@@ -364,11 +403,13 @@ export class PrivatePreviewDirectory {
     }
     if (forgot) this.journal();
     for (const port of this.owned) {
+      if (adopted.has(port) && !this.uncertain.has(port)) continue;
       const route = this.routes.get(port);
       const desired = this.desired.get(port);
       if (!route || !desired || identity(desired, deviceId) !== route.id || this.uncertain.has(port)) {
         if (publicPorts.has(port)) { this.routes.delete(port); continue; }
-        if (!(await this.retire(port))) blocked.add(port);
+        if (await this.retire(port)) existing.delete(port);
+        else blocked.add(port);
       }
     }
     for (const item of this.desired.values()) {
@@ -382,6 +423,11 @@ export class PrivatePreviewDirectory {
       if (!ready) { if (this.owned.has(item.port)) await this.retire(item.port); continue; }
       if (this.unsettled.has(item.port) || this.uncertain.has(item.port)) continue;
       let url = this.routes.get(item.port)?.id === id ? this.routes.get(item.port)!.url : undefined;
+      if (!url && existing.has(item.port) && !publicPorts.has(item.port) && forwardsToListener(serve, item, dnsName)) {
+        const mode = servedProtocol(serve, item.port);
+        if (mode === "https") url = `https://${dnsName}:${item.port}/`;
+        else if (mode === "http" && this.options.allowPrivateHttp === true) url = `http://${dnsName}:${item.port}/`;
+      }
       if (!url) {
         // Journal before the effect. A timeout can have installed a route.
         this.owned.add(item.port); this.journal();

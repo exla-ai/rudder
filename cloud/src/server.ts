@@ -43,6 +43,7 @@ import { CanonicalTerminalRelay } from "./private-access/terminal-relay.js";
 import { PrivatePreviewRoutes } from "./private-access/preview-routes.js";
 import { ProjectFileRoutes } from "./project-files/routes.js";
 import { VibeprintRoutes } from "./vibeprint-routes.js";
+import { McpRoutes } from "./mcp-routes.js";
 import { startControlTelemetry, type ControlSnapshot, type ControlTelemetry } from "./telemetry.js";
 import { createBuilderRelay } from "./builder-relay.js";
 import { BuilderPoolError, builderPolicy, createBuilderPool, type BuilderFly, type BuilderPool } from "./builders.js";
@@ -972,6 +973,9 @@ const server = http.createServer({ noDelay: true }, async (req, res) => {
       return;
     }
     if (url.pathname.startsWith("/api/integrations/") && await integrations.handlePublicApi(req, res, url)) {
+      return;
+    }
+    if (await mcpRoutes.handlePublic(req, res, url)) {
       return;
     }
     if (url.pathname === "/api/app/pair/start" || url.pathname === "/api/app/pair/finish") {
@@ -7944,6 +7948,17 @@ const vibeprintRoutes = new VibeprintRoutes({
   },
   rpc: (homeId, params, signal) => homeRpc(homeId, "vibeprint", params as JsonRecord, 10_000, signal),
 });
+// MCP servers shared by every harness on the account's machine, and their
+// sign-in redirect (cloud/worker/mcp-hub.mjs).
+const mcpRoutes = new McpRoutes({
+  home: async (accountId) => {
+    const known = findHomeRow(accountId);
+    if (!known || known.status === "deleting") throw new Error("You have no cloud machine yet. Add a project to start one.");
+    return (await homeWithControl(accountId)).id;
+  },
+  rpc: (homeId, params, timeoutMs) => homeRpc(homeId, "mcp", params as JsonRecord, timeoutMs),
+  redirectUri: `${baseURL.replace(/\/+$/, "")}/api/mcp/callback`,
+});
 const shellRelay = new ShellRelay({
   home: async (accountId) => {
     const known = findHomeRow(accountId);
@@ -7967,6 +7982,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
   if (await projectFileRoutes.handle(req, res, url, account.accountId)) return;
   if (await privatePreviewRoutes.handle(req,res,url,account.accountId)) return;
   if (await vibeprintRoutes.handle(req, res, url, account.accountId)) return;
+  if (await mcpRoutes.handle(req, res, url, account.accountId)) return;
   const captureOrgEvent = (accountId: string, name: string, props?: Record<string, unknown>) =>
     captureProductEvent(accountId, name, { ...props, platform: requestPlatform(req) });
   if (await handleOrgApi(req, res, url, account, { store: orgStore, sendJson, readJsonBody, baseURL, capture: captureOrgEvent })) {

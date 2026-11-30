@@ -1254,6 +1254,67 @@ function agentNotesMock(res, url, body) {
 // eye's check sends it a made-up diff for the agent, as the home sends the real one.
 const vibeprintOn = new Map(); // ws -> start time
 const vibeprintTracked = new Map(); // `${ws}/${run}` -> { lastAt }
+// MCP servers (cloud/worker/mcp-hub.mjs): a machine with all four harnesses,
+// one server signed in, one waiting for sign-in, one local that fails, and
+// two set up in a single harness. A sign-in "finishes" 3s after it starts.
+const mcpMock = {
+  harnesses: [
+    { id: "claude", name: "Claude Code", installed: true },
+    { id: "codex", name: "Codex", installed: true },
+    { id: "antigravity", name: "Antigravity", installed: true },
+    { id: "opencode", name: "OpenCode", installed: true },
+  ],
+  servers: new Map([
+    ["context7", { name: "context7", kind: "remote", url: "https://mcp.context7.com/mcp", headerKeys: [], harnesses: ["claude", "codex", "antigravity", "opencode"], signedIn: false, tools: 2 }],
+    ["linear", { name: "linear", kind: "remote", url: "https://mcp.linear.app/mcp", headerKeys: [], harnesses: ["claude", "codex", "antigravity", "opencode"], signedIn: false, needsSignIn: true, tools: 23 }],
+    ["filesystem", { name: "filesystem", kind: "local", command: "npx -y @modelcontextprotocol/server-filesystem /workspace", envKeys: [], harnesses: ["claude", "codex"], signedIn: false, error: "It exited (code 1): Error: Access denied - path outside allowed directories: /workspace" }],
+  ]),
+  found: [
+    { name: "posthog", kind: "remote", url: "https://mcp.posthog.com/mcp", harnesses: ["claude"] },
+    { name: "offstage", kind: "local", command: "npx -y --package=@exla/offstage offstage-mcp", harnesses: ["codex", "opencode"] },
+  ],
+};
+function mcpView() {
+  return {
+    hub: { port: 47391 },
+    harnesses: mcpMock.harnesses,
+    servers: [...mcpMock.servers.values()].sort((a, b) => a.name.localeCompare(b.name)).map(({ tools, needsSignIn, error, ...s }) => s),
+    found: mcpMock.found,
+  };
+}
+async function mcpRoute(req, res) {
+  if (req.method === "GET") return json(res, 200, mcpView());
+  const body = await readBody(req);
+  const s = mcpMock.servers.get(body.name);
+  await new Promise((r) => setTimeout(r, 400));
+  if (body.op === "check") {
+    if (!s) return json(res, 400, { error: `No server named ${body.name}` });
+    if (s.error) return json(res, 200, { ok: false, error: s.error, at: new Date().toISOString() });
+    if (s.needsSignIn && !s.signedIn) return json(res, 200, { ok: false, needsSignIn: true, error: "Needs sign-in", at: new Date().toISOString() });
+    return json(res, 200, { ok: true, tools: s.tools, toolNames: [], at: new Date().toISOString() });
+  }
+  if (body.op === "signin") {
+    setTimeout(() => { if (s) s.signedIn = true; }, 3000);
+    return json(res, 200, { url: "/app/settings" });
+  }
+  if (body.op === "save") {
+    if (body.server) {
+      const v = body.server;
+      mcpMock.servers.set(body.name, { name: body.name, kind: v.url ? "remote" : "local", ...(v.url ? { url: v.url, headerKeys: Object.keys(v.headers ?? {}) } : { command: [v.command, ...(v.args ?? [])].join(" "), envKeys: Object.keys(v.env ?? {}) }), harnesses: v.harnesses, signedIn: false, needsSignIn: /linear|notion|sentry|vercel|figma|stripe|supabase|posthog|neon|atlassian/.test(v.url ?? ""), tools: 12 });
+    } else if (s) s.harnesses = body.harnesses;
+    return json(res, 200, mcpView());
+  }
+  if (body.op === "adopt") {
+    const f = mcpMock.found.find((x) => x.name === body.name);
+    mcpMock.found = mcpMock.found.filter((x) => x.name !== body.name);
+    mcpMock.servers.set(body.name, { ...f, harnesses: mcpMock.harnesses.map((x) => x.id), signedIn: false, needsSignIn: f.kind === "remote", tools: 9, headerKeys: [], envKeys: [] });
+    return json(res, 200, mcpView());
+  }
+  if (body.op === "remove") { mcpMock.servers.delete(body.name); return json(res, 200, mcpView()); }
+  if (body.op === "signout") { if (s) s.signedIn = false; return json(res, 200, mcpView()); }
+  return json(res, 400, { error: "Unknown MCP request" });
+}
+
 async function vibeprintMock(req, res, url) {
   const body = req.method === "POST" ? await readBody(req) : null;
   const ws = body ? body.workspace : url.searchParams.get("workspace");
@@ -1454,6 +1515,7 @@ const server = http.createServer(async (req, res) => {
       return projectFiles(req, res, url, req.method === "POST" ? await readBody(req) : null);
     }
     if (p === "/api/app/vibeprint") return vibeprintMock(req, res, url);
+    if (p === "/api/app/mcp") return mcpRoute(req, res);
     if (p === "/api/app/agent-setup" && req.method === "GET") return json(res, 200, setupOverview());
     if (p === "/api/app/agent-setup/actions" && req.method === "POST") return setupAction(res, await readBody(req));
     if (p === "/api/app/agent-setup/files") {

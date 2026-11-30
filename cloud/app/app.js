@@ -43,6 +43,7 @@ import { TeamScreen, loadTeamFor, teamAgent, teamPath, hasTeam, memberName, firs
 import { ALL_PATH, AllAgentsScreen, allAgentPath, allAgentsButton, coordinatorTool } from "/app/all-agents.js";
 import { TailscaleRow, tailscaleState } from "/app/tailscale-step.js";
 import { MachineScreen, WarmChip } from "/app/machine-panel.js";
+import { openMcpPanel } from "/app/mcp-panel.js";
 
 function dayLabel(ms) {
   const d = new Date(ms), now = new Date();
@@ -641,6 +642,7 @@ function openAddProject() {
 function openSettings() { navigate("/app/settings"); }
 function openMachine() { navigate("/app/machine"); }
 app.openMachine = openMachine;
+app.openMcp = openMcpPanel;
 
 // Everything this app keeps in localStorage belongs to the signed-in account
 // (its org scope, last screen, drafts, the tour seen), so a different account

@@ -1344,6 +1344,20 @@ export function saveLists(file, lists) {
  * account)` is the environment an agent on that account runs with (its
  * CLAUDE_CONFIG_DIR or CODEX_HOME), so each list is the agent's own.
  */
+// Every harness's MCP command opens Rudder's MCP servers sheet
+// (cloud/app/mcp-panel.js), which sets a server up once for all of them. The
+// TUI's own menu took over the pane, so steering stopped until someone
+// pressed Esc in the terminal, and its sign-in ended at a localhost page.
+const MCP_COMMANDS = new Set(["mcp", "mcps"]);
+export function withRudderMcp(list) {
+  return {
+    ...list,
+    commands: list.commands.map((command) => MCP_COMMANDS.has(command.name)
+      ? { name: command.name, description: "MCP servers: add one, sign in and share it with every agent", opens: "mcp", ...(command.aliases ? { aliases: command.aliases } : {}) }
+      : command),
+  };
+}
+
 export function createSlashCommands({ envFor, log, projectDirs, file }) {
   let saveTimer = null;
   const save = () => {
@@ -1508,6 +1522,10 @@ export function createSlashCommands({ envFor, log, projectDirs, file }) {
   }
 
   async function forRun(repoDir, runId) {
+    return withRudderMcp(await listFor(repoDir, runId));
+  }
+
+  async function listFor(repoDir, runId) {
     const record = readRun(repoDir, runId);
     const { backend, input } = inputFor(record);
     const entry = await ensure(backend, input, { wait: true });

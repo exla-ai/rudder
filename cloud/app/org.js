@@ -195,6 +195,10 @@ export function SettingsScreen() {
   const agentsSec = section("Agents");
   const agentsCard = app.accountsCard?.();
   if (agentsCard) agentsSec.body.appendChild(agentsCard.el);
+  // MCP servers for every agent on the machine (mcp-panel.js), as /mcp opens it.
+  const mcpBtn = h(`<button type="button" class="btn block set-mcp">${icon("server")}<span>MCP servers</span><span class="chev">${icon("chevron")}</span></button>`);
+  mcpBtn.addEventListener("click", () => app.openMcp?.());
+  agentsSec.body.appendChild(mcpBtn);
   // Tailscale on the cloud machine: connect, or disconnect (tailscale-step.js).
   const tailscaleSec = section("Tailscale");
   const tailscaleCard = TailscaleCard();

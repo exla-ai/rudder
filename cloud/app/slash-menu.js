@@ -12,7 +12,7 @@
 // chat's model sheet instead: that is the app's control for them.
 
 import { h, setText } from "/app/render.js";
-import { api, coarse, ls } from "/app/core.js";
+import { api, app, coarse, ls } from "/app/core.js";
 import { labelOf, rank } from "/app/slash-rank.js";
 
 // Saved on this device: an index of the last SAVED_LISTS agents' lists,
@@ -212,6 +212,13 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
   // opens in the terminal, which goes at once. A row found by its alias puts
   // the alias in the box, as Claude does.
   function pick({ command: c, alias }, how) {
+    // /mcp in any harness: Rudder's MCP servers sheet (mcp-panel.js).
+    if (c.opens === "mcp") {
+      setValue("");
+      close();
+      app.openMcp();
+      return;
+    }
     if (c.opens === "model" && chipWorks()) {
       setValue("");
       close();
@@ -240,6 +247,14 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     // particular /summarize and /compact leave the same compaction marker.
     if (data()?.backend === "opencode" && m[1] !== c.name) {
       ta.value = `/${c.name}${rest ? ` ${rest}` : ""}`;
+    }
+    if (c.opens === "mcp") {
+      e.preventDefault();
+      e.stopPropagation();
+      setValue("");
+      close();
+      app.openMcp();
+      return;
     }
     if (c.opens === "model" && !rest && chipWorks()) {
       e.preventDefault();

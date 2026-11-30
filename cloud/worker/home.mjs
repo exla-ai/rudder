@@ -50,6 +50,7 @@ import { startCacheProxy } from "./cache-proxy.mjs";
 import { BUCK2_CACHE_HOST, removeBuck2CacheConfig, startBuck2Cache } from "./buck2-cache.mjs";
 import { agentWorkspaceMode, createMachineStatsCollector, projectWarmBadge } from "./cache-stats.mjs";
 import { ensureCodexTrust } from "./codex-trust.mjs";
+import { createMcpHub } from "./mcp-hub.mjs";
 import { createSlashCommands } from "./slash-commands.mjs";
 import { createVibeprintHosts } from "./vibeprint-host.mjs";
 import { createHostUpdates, hostInfo, offeredHomeUpdate, readHostUpdateFailure, takeHomeUpdateRequest, writeHomeUpdateStatus } from "./home-host.mjs";
@@ -226,6 +227,17 @@ const tailscale = createTailscale({
 const baseChildEnv = buildChildEnv(vault?.env ?? {});
 const accountAvailabilityFile = path.join(PERSIST_HOME, ".rudder", "account-availability.json");
 baseChildEnv.RUDDER_ACCOUNT_AVAILABILITY = accountAvailabilityFile;
+// MCP servers set up once for every harness (mcp-hub.mjs): the local hub that
+// signs remote servers in, and the registry written into each harness's config.
+const mcpHub = createMcpHub({
+  home: HOME,
+  stateDir: path.join(PERSIST_HOME, ".rudder", "mcp"),
+  baseEnv: baseChildEnv,
+  accountsOf: async (backend, env) => (await accounts.listAccounts(env))[backend].map(({ id }) => accounts.accountEnv(backend, id, env)),
+  log,
+});
+mcpHub.start();
+mcpHub.apply().catch((error) => log(`mcp: ${error.message}`));
 // Keep the Cloud credential in the local proxy. Buck2 uses an account-local
 // REAPI endpoint and the proxy's authenticated S3 backend.
 let cacheProxy = null;
@@ -1088,6 +1100,9 @@ async function handleRpc(method, params) {
   if (method === "transcriptDetail") {
     // A tool's output, a subagent's work or a compaction's summary, opened in the chat.
     return transcriptDetail(project.dir, String(params.runId || ""), { ...transcriptPage(params), id: String(params.id || "") });
+  }
+  if (method === "mcp") {
+    return await mcpHub.handle(params);
   }
   if (method === "slashCommands") {
     return await slashCommands.forRun(project.dir, String(params.runId || ""));
@@ -2910,6 +2925,9 @@ async function refreshVaultRepoFiles() {
   appliedVaultJson = freshJson;
   deferredRepoFiles.length = 0;
   writeVaultFiles(fresh.files, deferredRepoFiles);
+  // The vault's ~/.claude.json and ~/.codex/config.toml are the laptop's:
+  // the MCP servers set up in Rudder go back in.
+  mcpHub.apply().catch((error) => log(`mcp: ${error.message}`));
   acceptClaudeDialogs([]);
   // A GitHub token added since boot takes effect now; failed clones retry when
   // the repo list is reconciled right after this.

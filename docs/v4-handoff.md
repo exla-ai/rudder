@@ -1,5 +1,19 @@
 # Rudder v4 handoff (2026-11-04)
 
+MCP servers (2026-11-30): `/mcp` in any harness and Settings, Agents, MCP
+servers open one list for the whole machine (`cloud/app/mcp-panel.js`,
+`cloud/src/mcp-routes.ts`, `cloud/worker/mcp-hub.mjs`). The home keeps the
+registry in `~/.rudder/mcp/servers.json` and writes each server into Claude
+Code (`claude mcp add-json --scope user`, every account), Codex (`codex mcp
+add`, every account), Antigravity (`mcp_config.json`) and OpenCode
+(`opencode.json`), again after every vault write. Remote servers go through
+the hub on `127.0.0.1:47391/mcp/<name>`, which adds headers and Rudder's OAuth
+token (refreshed when it expires), so one sign-in serves every harness. Sign-in
+is OAuth with dynamic client registration and PKCE, redirected to Cloud's
+`/api/mcp/callback`, which hands the code to the home. Streamable HTTP only.
+Open: servers that only sign in apps they registered themselves (GitHub,
+Asana) need a token header; a running chat sees a new server after it restarts.
+
 Sign in with Apple (App Store 4.8): the iPhone sign-in screen has the system
 "Continue with Apple" button next to Google. The app posts Apple's identity
 token to `POST /api/app/apple-signin`, which verifies it (Apple's keys from

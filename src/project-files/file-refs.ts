@@ -57,9 +57,11 @@ const PRIVATE_NAMES = new Set([".npmrc", ".netrc", ".pypirc", ".git-credentials"
 // .env files, key files, SSH keys and shell or REPL histories (commands typed with tokens in them).
 const PRIVATE_NAME = /^\.env(?:\.|$)|\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg)$|^id_(?:rsa|dsa|ecdsa|ed25519)|^\.[\w.-]*history$|_history$/i;
 /** The hidden folders of a home folder that open: agents keep plans, memory
- * and instructions there. Every other hidden file or folder directly in a
- * home folder (.config, .local, .bashrc, a token file) stays private. */
-const OPEN_HOME_FOLDERS = new Set([".claude", ".codex"]);
+ * and instructions there, and Antigravity the images and documents it makes
+ * (its brain folder; the rest of .gemini holds its login). Every other hidden
+ * file or folder in a home folder (.config, .local, .bashrc, a token file)
+ * stays private. */
+const OPEN_HOME_FOLDERS = [".claude", ".codex", ".gemini/antigravity-cli/brain"];
 /** Their settings, which can hold API keys (an `env` block, an MCP server's key). */
 const HOME_SETTINGS = new Set([".claude/settings.json", ".codex/config.toml"]);
 /** Inside those, anything named like a secret. */
@@ -84,10 +86,9 @@ export function privateReason(file: string, homes: readonly string[], own: reado
   for (const home of homes) {
     const rest = inside(home, file);
     if (!rest) continue;
-    const [top, ...below] = rest.split("/");
-    if (top.startsWith(".") && !OPEN_HOME_FOLDERS.has(top)) return PRIVATE_FILE;
     if (HOME_SETTINGS.has(rest)) return PRIVATE_FILE;
-    if (OPEN_HOME_FOLDERS.has(top) && below.some((part) => SECRET_LIKE.test(part))) return PRIVATE_FILE;
+    const open = OPEN_HOME_FOLDERS.map((folder) => inside(folder, rest)).find((below): below is string => below !== null);
+    if (open === undefined ? rest.startsWith(".") : open.split("/").some((part) => SECRET_LIKE.test(part))) return PRIVATE_FILE;
   }
   return null;
 }

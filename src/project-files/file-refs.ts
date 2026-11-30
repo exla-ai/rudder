@@ -2,12 +2,13 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { classification, DOWNLOAD_TOO_LARGE, FILE_LIMITS, mediaDocument, ProjectFileError, revisionOf, textOf, type FileGrant } from "./service.js";
-import type { FileDocument, FileDownload, FileScope } from "./types.js";
+import { classification, DOWNLOAD_TOO_LARGE, FILE_LIMITS, mediaDocument, ProjectFileError, ProjectFileService, revisionOf, textOf, type FileGrant } from "./service.js";
+import type { FileDocument, FileDownload, FileScope, FileWriteResult } from "./types.js";
 
 /** A file a chat message names (cloud/app/file-refs.js): a Markdown link or
- * inline code holding a path, opened read only beside the chat. Only the
- * home's own account asks (cloud/src/project-files/file-refs.ts).
+ * inline code holding a path, opened beside the chat, where a text file can
+ * be edited and saved. Only the home's own account asks
+ * (cloud/src/project-files/file-refs.ts).
  *
  * A relative path is the agent's: it resolves against the agent's live
  * workspace first, then the project checkout, then the folders its harness
@@ -25,6 +26,9 @@ const CONTROL = /[\x00-\x1f\x7f]/;
 
 /** `download`: the file's bytes to save, whatever its kind, instead of a preview. */
 export type FileRefRequest = { version: 1; runId: string; path: string; knownRevision?: string; download?: true };
+/** A save of a file the viewer opened: `path` is the absolute path its read
+ * resolved to, `baseRevision` the revision that read returned. */
+export type FileRefSave = { version: 1; runId: string; path: string; baseRevision: string; text: string };
 /** Where host files may come from. */
 export type FileRefPolicy = {
   /** `~` in a path. */
@@ -38,6 +42,8 @@ export type FileRefDependencies = {
   /** Read through the file service, for a fork only its agent's mount holds. */
   read(scope: FileScope, relative: string, knownRevision: string | undefined, signal: AbortSignal): Promise<FileDocument>;
   download(scope: FileScope, relative: string, signal: AbortSignal): Promise<FileDownload>;
+  /** Save through the file service, into a fork's own mount like an agent edit. */
+  write(scope: FileScope, relative: string, baseRevision: string, text: string, signal: AbortSignal): Promise<FileWriteResult>;
   /** The folders the chat's harness saves its own files in (harness-outputs.ts). */
   outputs(runId: string, signal: AbortSignal): Promise<string[]>;
   policy: FileRefPolicy;
@@ -175,6 +181,52 @@ async function readHost(file: string, request: FileRefRequest, policy: FileRefPo
     return shown(file, revision, text, false);
   } catch (error) { throw error instanceof ProjectFileError ? error : fsError(error); }
   finally { await handle.close(); }
+}
+
+// ---------- Saving ----------
+
+function validSave(value: unknown): FileRefSave {
+  const request = value as FileRefSave | undefined;
+  if (!request || typeof request !== "object" || Object.keys(request).some((key) => !["version", "runId", "path", "baseRevision", "text"].includes(key))
+    || request.version !== 1 || typeof request.runId !== "string" || !RUN_ID.test(request.runId)
+    || typeof request.path !== "string" || !path.isAbsolute(request.path) || path.normalize(request.path) !== request.path
+    || request.path.length > FILE_REF_LIMITS.pathChars || CONTROL.test(request.path)
+    || typeof request.baseRevision !== "string" || !REVISION.test(request.baseRevision) || typeof request.text !== "string") {
+    throw new ProjectFileError("invalid", "Invalid file save");
+  }
+  return request;
+}
+
+/** Save a file the viewer opened from a chat, at the path its read resolved
+ * to, only while it still holds `baseRevision`: a change made since (by an
+ * agent) is a conflict, never replaced. Both kinds of place save through the
+ * project file service's own write (a temporary file and one rename): a fork's
+ * file in its agent's mount, any other file as the one file of a grant at its
+ * folder, under the same roots reads allow. */
+export async function saveFileRef(value: unknown, dependencies: FileRefDependencies, signal: AbortSignal): Promise<FileWriteResult> {
+  const request = validSave(value);
+  const file = request.path;
+  const grants = await dependencies.grants(signal);
+  const places = [request.runId, CHECKOUT].map((id) => grants.find((grant) => grant.scope.workspaceId === id)).filter((grant): grant is FileGrant => !!grant);
+  const fork = places.find((place) => place.access.kind === "namespace" && inside(place.root, file) !== null);
+  if (fork) {
+    const relative = inside(fork.root, file)!;
+    if (!relative) throw new ProjectFileError("unsupported", "That is a folder. Only files can be saved");
+    return { ...await dependencies.write(fork.scope, relative, request.baseRevision, request.text, signal), path: file };
+  }
+  const policy = await canonical(dependencies.policy);
+  const check = (at: string) => {
+    if (outsideReason(at, policy.roots)) throw new ProjectFileError("denied", `Only files under ${policy.roots.join(", ")} can be saved here`);
+  };
+  check(file);
+  let real: string;
+  try { real = await realpath(file); } catch (error) { throw fsError(error); }
+  check(real);
+  const scope: FileScope = { projectId: "file-ref", workspaceId: request.runId, attemptId: "host", ownerEpoch: 0 };
+  const grant: FileGrant = { scope, root: path.dirname(real), access: { kind: "host" }, only: path.basename(real) };
+  const result = await new ProjectFileService(async () => grant).dispatch(
+    { version: 1, operation: "write", scope, path: grant.only!, baseRevision: request.baseRevision, text: request.text }, signal) as FileWriteResult;
+  return { ...result, path: file };
 }
 
 /** A filesystem failure as a message the viewer shows; never a raw errno with a path. */

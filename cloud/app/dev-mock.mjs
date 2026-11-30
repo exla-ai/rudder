@@ -1315,16 +1315,25 @@ const hostFiles = {
   "/home/rudder/.claude/plans/dreamy-launching-firefly.md": "# Offstage snapshot plan\n\nSnapshot the agent's Mac session before each run, so a failed run restores in seconds. Background is in [the research notes](dreamy-launching-firefly-notes.md).\n\n## Steps\n\n- [x] Take an APFS snapshot when the run starts\n- [x] Keep the last three per agent\n- [ ] Restore on failure, then retry once\n- [ ] Show the restore in the agent's chat\n\n## Full Opus/Fable design\n\n| Piece | Owner | Notes |\n|---|---|---|\n| Snapshot daemon | `offstage/snapd.ts` | runs as root |\n| Restore | `offstage/restore.ts` | needs a reboot on Intel |\n| Retention | `offstage/prune.ts` | three per agent |\n\n### Snapshot\n\n```ts\nexport async function snapshot(run: string): Promise<string> {\n  const name = `rudder-${run}`;\n  await apfs.create(name);\n  return name;\n}\n```\n\n> Restores never touch `/Users/*/Library/Keychains`.\n\n## Open questions\n\n1. Does Fable need its own volume?\n2. How long does a restore take on an M1 Air?\n",
   "/home/rudder/.claude/plans/dreamy-launching-firefly-notes.md": "# Research notes\n\nAPFS snapshots are copy on write, so taking one costs about 40 ms.\n\nBack to [the plan](dreamy-launching-firefly.md).\n",
 };
-function fileRefMock(res, url) {
+// Saves from the viewer, by absolute path (nothing is written to disk).
+const fileRefEdits = new Map();
+function fileRefMock(res, url, body) {
   if (homeMode !== "running") return json(res, 503, { error: "the cloud machine is not connected yet; it may still be starting" });
   if (fileRefMode === "old" && homeVersion !== CLOUD_VERSION) return json(res, 400, { error: `Your cloud machine runs Rudder ${homeVersion}, which does not have this yet.`, needsUpdate: true });
+  if (body) {
+    const current = fileRefEdits.get(body.path) ?? hostFiles[body.path];
+    if (current === undefined) return json(res, 400, { error: "Saving here is mocked only for the home folder's files" });
+    if (revisionOf(current) !== body.baseRevision) return json(res, 200, { path: body.path, outcome: "conflict" });
+    fileRefEdits.set(body.path, body.text);
+    return json(res, 200, { path: body.path, outcome: "saved", revision: revisionOf(body.text) });
+  }
   const asked = url.searchParams.get("path") || "";
   const run = url.searchParams.get("runId") || "";
   const known = url.searchParams.get("knownRevision") || undefined;
   const absolute = asked.startsWith("~/") ? `/home/rudder/${asked.slice(2)}` : asked.startsWith("/") ? path.posix.normalize(asked) : null;
   const candidates = absolute ? [absolute] : [path.posix.join(MOCK_CHECKOUT, asked)];
   for (const file of candidates) {
-    let value = hostFiles[file];
+    let value = fileRefEdits.get(file) ?? hostFiles[file];
     const rel = file.startsWith(`${MOCK_CHECKOUT}/`) ? file.slice(MOCK_CHECKOUT.length + 1) : null;
     if (value === undefined && rel !== null) {
       value = (fileTrees[run] ?? fileTrees.checkout)[rel] ?? fileTrees.checkout[rel];
@@ -1646,7 +1655,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/app/project-guide" && req.method === "GET") {
       return json(res, 200, projectGuides[url.searchParams.get("workspaceId")] ?? { files: [{ path: "README.md", kind: "file", linksTo: null, imports: [], readBy: [] }], shared: false });
     }
-    if (p === "/api/app/file-ref" && req.method === "GET") return fileRefMock(res, url);
+    if (p === "/api/app/file-ref") return fileRefMock(res, url, req.method === "POST" ? await readBody(req) : null);
     if (p === "/api/app/agent-notes") return agentNotesMock(res, url, req.method === "POST" ? await readBody(req) : null);
     if (p === "/api/app/digests" && req.method === "GET") {
       return json(res, 200, { digests: digestStore.map(digestPreviewOf), timeZone: "America/Los_Angeles" });

@@ -1,12 +1,13 @@
 import type { IncomingMessage } from "node:http";
-import { CloudProjectFileError } from "./relay.js";
+import { CloudProjectFileError, jsonBody, SAVE_BODY_BYTES, SAVE_TOO_LARGE } from "./relay.js";
 
-/** A file a chat message names, opened read only beside the chat
- * (cloud/app/file-link.js): in the agent's workspace, the project checkout or
- * the home user's own folders. Only the home's own account reaches it, as
- * with an agent's notes: a teammate never does, even in a project shared with
- * them. The home resolves the path and applies the deny list
- * (src/project-files/file-refs.ts); this checks who asks and what comes back. */
+/** A file a chat message names, opened beside the chat (cloud/app/file-link.js),
+ * where a text file can be edited and saved: in the agent's workspace, the
+ * project checkout or the home user's own folders. Only the home's own account
+ * reaches it, as with an agent's notes: a teammate never does, even in a
+ * project shared with them. The home resolves the path and checks the save's
+ * revision (src/project-files/file-refs.ts); this checks who asks and what
+ * comes back. */
 export const FILE_REF_PATH = "/api/app/file-ref";
 
 type Dependencies = {
@@ -22,6 +23,8 @@ const RUN_ID = /^[A-Za-z0-9._-]{1,256}$/;
 const REVISION = /^[a-f0-9]{64}$/;
 const CONTROL = /[\x00-\x1f\x7f]/;
 const TEXT_BYTES = 2 * 1024 * 1024;
+/** Saves carry at most this much UTF-8 text (FILE_LIMITS.writeBytes on the home). */
+const WRITE_BYTES = 1024 * 1024;
 const MEDIA_BYTES = 16 * 1024 * 1024;
 const TEXT_MIMES = new Set(["text/plain", "text/css", "text/html", "text/markdown"]);
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
@@ -88,27 +91,59 @@ function documentFrom(value: unknown, target: Target) {
   return { ...base, text: doc.text };
 }
 
+/** A save's JSON body: the path its read resolved to and that read's revision. */
+type Save = { workspaceId: string; runId: string; path: string; baseRevision: string; text: string };
+function saveFrom(body: unknown): Save {
+  const value = body as Record<string, unknown> | null;
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).some((key) => !["workspaceId", "runId", "path", "baseRevision", "text"].includes(key))
+    || typeof value.workspaceId !== "string" || !value.workspaceId || value.workspaceId.length > 256
+    || typeof value.runId !== "string" || !RUN_ID.test(value.runId)
+    || typeof value.path !== "string" || !value.path.startsWith("/") || value.path.length > 4096 || CONTROL.test(value.path)
+    || typeof value.baseRevision !== "string" || !REVISION.test(value.baseRevision) || typeof value.text !== "string") {
+    throw new CloudProjectFileError(400, "Invalid file save");
+  }
+  if (Buffer.byteLength(value.text) > WRITE_BYTES) throw new CloudProjectFileError(413, SAVE_TOO_LARGE);
+  return { workspaceId: value.workspaceId, runId: value.runId, path: value.path, baseRevision: value.baseRevision, text: value.text };
+}
+
 export class FileRefRoutes {
   constructor(private readonly dependencies: Dependencies) {}
-  /** GET: read the file. Already behind account auth. */
+  /** GET: read the file. POST: save it. Already behind account auth. */
   async handle(req: IncomingMessage, url: URL, accountId: string, signal: AbortSignal): Promise<unknown> {
-    if (req.method !== "GET") throw new CloudProjectFileError(405, "Use GET to open a file");
+    if (req.method === "POST") {
+      if (url.search) throw new CloudProjectFileError(400, "Send the save as JSON");
+      return this.#save(saveFrom(await jsonBody(req, SAVE_BODY_BYTES, SAVE_TOO_LARGE, signal)), accountId, signal);
+    }
+    if (req.method !== "GET") throw new CloudProjectFileError(405, "Use GET to open a file and POST to save one");
     return this.#read(targetFrom(url, false), accountId, signal);
+  }
+  async #save(save: Save, accountId: string, signal: AbortSignal): Promise<unknown> {
+    const { workspaceId, ...request } = save;
+    const reply = await this.#ask(workspaceId, accountId, "fileRefSave", { version: 1, ...request }, signal) as Record<string, unknown> | null;
+    if (reply?.outcome === "conflict" && reply.path === save.path) return { path: save.path, outcome: "conflict" };
+    if (reply?.outcome !== "saved" || reply.path !== save.path || typeof reply.revision !== "string" || !REVISION.test(reply.revision)) {
+      throw new CloudProjectFileError(502, "Invalid file save reply");
+    }
+    return { path: save.path, outcome: "saved", revision: reply.revision };
   }
   /** The file's bytes for a download link (downloads.ts). `query` is a GET's, with download=1. */
   async download(query: string, accountId: string, signal: AbortSignal): Promise<{ path: string; base64: string }> {
     return await this.#read(targetFrom(new URL(`${FILE_REF_PATH}?${query}`, "http://app"), true), accountId, signal) as { path: string; base64: string };
   }
   async #read(target: Target, accountId: string, signal: AbortSignal): Promise<unknown> {
+    const { workspaceId, ...request } = target;
+    return documentFrom(await this.#ask(workspaceId, accountId, "fileRef", { version: 1, ...request }, signal), target);
+  }
+  /** One call to the account's own home, for an agent on it. */
+  async #ask(workspaceId: string, accountId: string, method: string, request: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     const homeId = this.dependencies.ownHome(accountId);
     if (!homeId) throw new CloudProjectFileError(404, "Your cloud machine is not connected");
-    let reply: unknown;
     try {
-      if (this.dependencies.workspace(accountId, target.workspaceId).homeId !== homeId) {
+      if (this.dependencies.workspace(accountId, workspaceId).homeId !== homeId) {
         throw new CloudProjectFileError(403, "Files open only for agents on your own cloud machine");
       }
-      const { workspaceId, ...request } = target;
-      reply = await this.dependencies.rpc(homeId, "fileRef", { workspaceId, request: { version: 1, ...request } }, signal);
+      return await this.dependencies.rpc(homeId, method, { workspaceId, request }, signal);
     } catch (error) {
       // The home's own message and status reach the browser ("File not
       // found: ...", a sleeping home), and an older home's Update now.
@@ -118,6 +153,5 @@ export class FileRefRoutes {
       }
       throw error;
     }
-    return documentFrom(reply, target);
   }
 }

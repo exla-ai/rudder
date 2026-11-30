@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { build } from "esbuild";
@@ -10,7 +10,7 @@ async function load(entry) {
   const result = await build({ entryPoints: [new URL(entry, import.meta.url).pathname], bundle: true, write: false, platform: "node", format: "esm", target: "node22" });
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 }
-const { readFileRef } = await load("../src/project-files/file-refs.ts");
+const { readFileRef, saveFileRef } = await load("../src/project-files/file-refs.ts");
 const { harnessOutputs } = await load("../src/project-files/harness-outputs.ts");
 const { FileRefRoutes } = await load("../cloud/src/project-files/file-refs.ts");
 
@@ -223,6 +223,59 @@ test("Cloud passes through only bounded media preview documents", async () => {
   await assert.rejects(get({ download: "1" }), (e) => e.status === 400, "a plain GET never carries download bytes");
   reply = { ...image, base64: "A-==" };
   await assert.rejects(routes.download(query, "owner", AbortSignal.timeout(1000)), (e) => e.status === 502);
+});
+
+test("a file opened from a chat saves at the path it opened from, only while it holds what was read", async (t) => {
+  const m = await machine(t);
+  const save = (file, baseRevision, text) => saveFileRef({ version: 1, runId: "run_1", path: file, baseRevision, text }, m.dependencies, AbortSignal.timeout(5000));
+  const doc = await m.open("~/.claude/plans/plan.md");
+  assert.deepEqual(await save(doc.path, doc.revision, "# Plan\n\nEdited\n"), { path: doc.path, outcome: "saved", revision: (await m.open(doc.path)).revision });
+  assert.equal(await readFile(doc.path, "utf8"), "# Plan\n\nEdited\n");
+  assert.deepEqual(await readdir(path.dirname(doc.path)), ["plan.md"], "no temporary file is left");
+  // An agent changed it since: nothing is replaced.
+  assert.deepEqual(await save(doc.path, doc.revision, "# Mine\n"), { path: doc.path, outcome: "conflict" });
+  assert.equal(await readFile(doc.path, "utf8"), "# Plan\n\nEdited\n");
+  // A file in an agent's workspace under .rudder-workspaces saves too.
+  const brief = path.join(m.root, "code", "app", ".rudder-workspaces", "app-1", "run_1", "BRIEF.md");
+  await mkdir(path.dirname(brief), { recursive: true });
+  await writeFile(brief, "# Brief\n");
+  const opened = await m.open(brief);
+  assert.equal((await save(brief, opened.revision, "# Brief\n\nOwner edit\n")).outcome, "saved");
+  assert.equal(await readFile(brief, "utf8"), "# Brief\n\nOwner edit\n");
+  // A symlink saves into what it names, which must be under the roots too.
+  await save(path.join(m.checkout, "innocent.txt"), (await m.open("innocent.txt")).revision, "NEW KEY\n");
+  assert.equal(await readFile(path.join(m.home, ".ssh", "id_ed25519"), "utf8"), "NEW KEY\n");
+  await writeFile(path.join(m.root, "outside", "x.txt"), "x\n");
+  await assert.rejects(save(path.join(m.root, "outside", "x.txt"), "a".repeat(64), "y"), /can be saved here/);
+  await assert.rejects(save("plan.md", doc.revision, "x"), /Invalid file save/, "only the absolute path a read resolved to");
+  await assert.rejects(save(path.join(m.checkout, "blob.txt"), (await m.open("blob.txt")).revision, "x"), /Only UTF-8 text files/);
+});
+
+test("Cloud saves a chat's file only for the machine's own account and passes back only the outcome", async () => {
+  const calls = [];
+  let reply = { path: "/workspace/code/app/a.md", outcome: "saved", revision: "b".repeat(64) };
+  const routes = new FileRefRoutes({
+    ownHome: (account) => (account === "owner" ? "home_1" : "home_2"),
+    workspace: () => ({ homeId: "home_1" }),
+    rpc: async (homeId, method, params) => { calls.push([homeId, method, params]); return reply; },
+  });
+  const post = async (account, body) => {
+    const raw = Buffer.from(JSON.stringify(body));
+    const req = Object.assign((async function* () { yield raw; })(), { method: "POST", headers: { "content-type": "application/json" }, destroy() {} });
+    return routes.handle(req, new URL("https://x/api/app/file-ref"), account, AbortSignal.timeout(1000));
+  };
+  const body = { workspaceId: "repo_1", runId: "run_1", path: "/workspace/code/app/a.md", baseRevision: "a".repeat(64), text: "# A\n" };
+  assert.deepEqual(await post("owner", body), { path: body.path, outcome: "saved", revision: "b".repeat(64) });
+  assert.deepEqual(calls, [["home_1", "fileRefSave", { workspaceId: "repo_1", request: { version: 1, runId: "run_1", path: body.path, baseRevision: body.baseRevision, text: "# A\n" } }]]);
+  reply = { path: body.path, outcome: "conflict", text: "secret" };
+  assert.deepEqual(await post("owner", body), { path: body.path, outcome: "conflict" });
+  reply = { path: "/elsewhere", outcome: "saved", revision: "b".repeat(64) };
+  await assert.rejects(post("owner", body), (e) => e.status === 502);
+  await assert.rejects(post("teammate", body), (e) => e.status === 403);
+  assert.equal(calls.length, 3, "a teammate never reaches the home");
+  await assert.rejects(post("owner", { ...body, path: "a.md" }), (e) => e.status === 400);
+  await assert.rejects(post("owner", { ...body, extra: 1 }), (e) => e.status === 400);
+  await assert.rejects(post("owner", { ...body, text: "x".repeat(1024 * 1024 + 1) }), (e) => e.status === 413);
 });
 
 test("only the machine's own account opens files, and an older machine offers Update now", async () => {

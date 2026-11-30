@@ -1081,13 +1081,14 @@ async function handleRpc(method, params) {
   if (method === "projectFiles") {
     return (await fileService()).dispatch(project.dir, params.request);
   }
-  if (method === "fileRef") {
-    // A file a chat message names, opened read only beside the chat: in the
-    // agent's workspace, the checkout or the home user's own folders
+  if (method === "fileRef" || method === "fileRefSave") {
+    // A file a chat message names, opened beside the chat and saved from it:
+    // in the agent's workspace, the checkout or the home user's own folders
     // (src/project-files/file-refs.ts).
-    return (await fileService()).fileRef(project.dir, params.request, {
-      home: HOME, roots: [HOME, VOLUME, os.tmpdir()],
-    });
+    const policy = { home: HOME, roots: [HOME, VOLUME, os.tmpdir()] };
+    return method === "fileRef"
+      ? (await fileService()).fileRef(project.dir, params.request, policy)
+      : (await fileService()).fileRefSave(project.dir, params.request, policy);
   }
   if (method === "vibeprint") {
     return await vibeprint.handle(project, params);

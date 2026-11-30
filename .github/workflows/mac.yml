@@ -37,9 +37,10 @@ jobs:
           OFFSTAGE_API_KEY: ${{ secrets.OFFSTAGE_API_KEY }}
           OFFSTAGE_API_URL: https://api.offstage.cloud
           SIGNING_CHECK: ${{ inputs.signing_check }}
-          ASC_KEY_ID: ${{ inputs.signing_check && secrets.ASC_KEY_ID || '' }}
-          ASC_ISSUER_ID: ${{ inputs.signing_check && secrets.ASC_ISSUER_ID || '' }}
-          ASC_KEY_P8: ${{ inputs.signing_check && secrets.ASC_KEY_P8 || '' }}
+          # Notarized with the Exla team's key, whose agreements are in effect.
+          ASC_KEY_ID: ${{ inputs.signing_check && secrets.IOS_ASC_KEY_ID || '' }}
+          ASC_ISSUER_ID: ${{ inputs.signing_check && secrets.IOS_ASC_ISSUER_ID || '' }}
+          ASC_KEY_P8: ${{ inputs.signing_check && secrets.IOS_ASC_KEY_P8 || '' }}
           MAC_DEVELOPER_ID_P12: ${{ inputs.signing_check && secrets.MAC_DEVELOPER_ID_P12 || '' }}
           MAC_DEVELOPER_ID_PASSWORD: ${{ inputs.signing_check && secrets.MAC_DEVELOPER_ID_PASSWORD || '' }}
         run: node .offstage/mac.mjs

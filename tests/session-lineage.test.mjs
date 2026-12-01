@@ -256,6 +256,28 @@ test("a chat reads back page by page to the session's start, past the tail read,
     assert.equal(codex.pages.length, 3);
     assert.deepEqual(codex.messages.map((m) => m.text), [...Array.from({ length: 30 }, (_, i) => `base ${i}`), ...Array.from({ length: 30 }, (_, i) => `fork ${i}`)]);
     assert.equal(new Set(codex.messages.map((m) => m.id)).size, 60);
+
+    // Antigravity editable prompts and record-level edit gates.
+    const agyId = "aaaa1111-2222-3333-4444-555555555555";
+    const agyLogs = path.join(home, ".gemini", "antigravity-cli", "brain", agyId, ".system_generated", "logs");
+    fs.mkdirSync(agyLogs, { recursive: true });
+    fs.writeFileSync(path.join(agyLogs, "transcript_full.jsonl"), jsonl([
+      { step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-01-02T00:00:00Z", content: "<USER_REQUEST>first agy ask</USER_REQUEST>" },
+      { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-01-02T00:00:02Z", content: "working" },
+      { step_index: 4, type: "USER_INPUT", status: "DONE", created_at: "2026-01-02T00:01:00Z", content: "<USER_REQUEST>second agy ask</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>" },
+    ]));
+    const agyRunDir = path.join(repo, ".rudder", "runs", "run-agy");
+    fs.mkdirSync(agyRunDir, { recursive: true });
+    const agyRecord = { id: "run-agy", backend: "antigravity", status: "completed", executionProfile: "native", task: "first agy ask", session: { nativeSessionId: agyId } };
+    fs.writeFileSync(path.join(agyRunDir, "run.json"), JSON.stringify(agyRecord));
+    assert.deepEqual(readTranscript(repo, "run-agy", { limit: 20, home }).edits, [
+      { messageId: "s0", entry: "s0", text: "first agy ask" },
+      { messageId: "s4", entry: "s4", text: "second agy ask" },
+    ]);
+    for (const gated of [{ status: "merged" }, { mode: "rudder-plan" }, { gam: { role: "builder" } }, { executionProfile: "claude-sdk" }]) {
+      fs.writeFileSync(path.join(agyRunDir, "run.json"), JSON.stringify({ ...agyRecord, ...gated }));
+      assert.deepEqual(readTranscript(repo, "run-agy", { limit: 20, home }).edits, []);
+    }
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

@@ -216,7 +216,7 @@ function accountLine(harness, id, model = null) {
  * Under the harness tabs: the account its agents run on. One account is a
  * line; several are a choice, `selected` checked, the signed-out ones off.
  */
-function paintAccounts(el, harness, { selected, onPick, model = null }) {
+function paintAccounts(el, harness, { selected, onPick, model = null, allowAtLimit = false }) {
   const list = accountsOf(harness.id);
   const addable = ADDABLE.has(harness.id);
   el.hidden = false;
@@ -237,7 +237,8 @@ function paintAccounts(el, harness, { selected, onPick, model = null }) {
     const label = accountUsageLabel(a) ? "At limit" : refusal ? (a.signedIn ? "Check failed" : "Signed out") : PLAN_LABEL[a.plan] || a.plan || "";
     setText(b.querySelector(".mp-acct-p"), label);
     b.setAttribute("aria-checked", String(a.id === selected));
-    b.disabled = Boolean(refusal);
+    const signedOut = !(a.ok || a.signedIn);
+    b.disabled = allowAtLimit ? signedOut : Boolean(refusal);
     b.title = accountLine(harness, a.id);
     b.addEventListener("click", () => onPick(a.id));
     return b;
@@ -556,10 +557,13 @@ const FALLBACK_PICKER = {
   effortFor,
   effortWord,
   paintTabs,
+  paintAccounts,
   paintModels,
   paintEfforts,
   modelSearch,
   showListError,
+  accountsOf,
+  defaultAccount,
   availableDefault,
   accountName,
   accountRefusal,

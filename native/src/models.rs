@@ -246,12 +246,26 @@ pub(crate) fn known_model(backend: Backend, model: &str) -> Option<String> {
     if base.is_empty() {
         return None;
     }
-    model_suggestions_for(backend, "").into_iter().find_map(|suggestion| match suggestion.action {
-        SuggestionAction::ChooseModel { model: known, .. } if known.eq_ignore_ascii_case(base) => {
-            Some(format!("{known}{suffix}"))
+    let choices: Vec<String> = model_suggestions_for(backend, "")
+        .into_iter()
+        .filter_map(|suggestion| match suggestion.action {
+            SuggestionAction::ChooseModel { model: known, .. } => Some(known),
+            _ => None,
+        })
+        .collect();
+    if let Some(exact) = choices.iter().find(|known| known.eq_ignore_ascii_case(base)) {
+        return Some(format!("{exact}{suffix}"));
+    }
+    if base.len() >= 3 && base.chars().all(|c| c.is_ascii_alphabetic()) {
+        let dash_tier = format!("-{}", base.to_ascii_lowercase());
+        if let Some(first) = choices
+            .iter()
+            .find(|known| known.to_ascii_lowercase().ends_with(&dash_tier))
+        {
+            return Some(format!("{first}{suffix}"));
         }
-        _ => None,
-    })
+    }
+    None
 }
 
 /// `/model [backend] <model> [effort]`: the backend, the model as its known
@@ -1472,8 +1486,11 @@ pub(crate) fn fallback_model_rows() -> Vec<(Backend, &'static str, &'static str)
         // gpt-6-astra is listed for ChatGPT auth (it was API-key only at
         // launch); gpt-5.4 and the 5.4/5.3 codex variants were retired from
         // ChatGPT auth.
+        (Backend::Codex, "gpt-6.2-astra", "frontier · hardest tasks"),
+        (Backend::Codex, "gpt-6.2-sol", "flagship · latest"),
         (Backend::Codex, "gpt-6.1-sol", "flagship · default"),
-        (Backend::Codex, "gpt-6-astra", "frontier · hardest tasks"),
+        (Backend::Codex, "gpt-6.1-terra", "balanced"),
+        (Backend::Codex, "gpt-6-astra", "prior frontier"),
         (Backend::Codex, "gpt-5.6-sol", "prior flagship"),
         (Backend::Codex, "gpt-5.6-terra", "balanced"),
         (Backend::Codex, "gpt-5.6-luna", "fast · cheapest"),

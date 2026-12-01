@@ -1962,26 +1962,63 @@ fn antigravity_workers_run_unattended_and_planners_plan_first() {
 
 #[test]
 fn antigravity_resumes_its_conversation_and_refuses_to_fake_a_fork() {
+    let mut env = env_guard();
+    let root = unique_test_repo("agy-fork-command");
+    let home = root.join("home");
+    env.set_home(&root, &home);
+    std::env::set_var("RUDDER_HOME", home.join(".rudder"));
+
+    let session = "7f0c2a52-1b9e-4c55-9f43-2d0a8e6c1b10";
     let mut run = test_agent_run("agy-1", "fix the tests");
     run.backend = Backend::Antigravity;
     run.model = "gemini-4-argon".into();
     run.effort = Some(EffortLevel::Low);
-    let resume = antigravity_resume_command(&run, "7f0c2a52-1b9e-4c55-9f43-2d0a8e6c1b10");
+    let resume = antigravity_resume_command(&run, session);
     assert!(resume
         .args
         .windows(2)
-        .any(|w| w[0] == "--conversation" && w[1] == "7f0c2a52-1b9e-4c55-9f43-2d0a8e6c1b10"));
+        .any(|w| w[0] == "--conversation" && w[1] == session));
     assert!(resume.args.iter().any(|arg| arg == "--dangerously-skip-permissions"));
     assert!(!resume.args.iter().any(|arg| arg == "--effort"), "{:?}", resume.args);
     // A new goal goes in at launch: agy drops what is typed while it starts.
-    let regoal = antigravity_continue_command(&run, "7f0c2a52-1b9e-4c55-9f43-2d0a8e6c1b10", "now fix the lint");
-    assert!(regoal.args.windows(2).any(|w| w[0] == "--conversation" && w[1] == "7f0c2a52-1b9e-4c55-9f43-2d0a8e6c1b10"));
+    let regoal = antigravity_continue_command(&run, session, "now fix the lint");
+    assert!(regoal.args.windows(2).any(|w| w[0] == "--conversation" && w[1] == session));
     assert!(regoal.args.windows(2).any(|w| w[0] == "-i" && w[1] == "now fix the lint"), "{:?}", regoal.args);
 
-    let refused = fork_command(Backend::Antigravity, "", None, "7f0c2a52", Some("go"));
-    assert_eq!(refused.err().as_deref(), Some(ANTIGRAVITY_NO_FORK));
-    assert!(chat_edit::edit_unsupported(Backend::Antigravity).is_some_and(|why| why.contains("/rewind")));
+    let missing = fork_command(
+        Backend::Antigravity,
+        "",
+        None,
+        "00000000-0000-4000-8000-000000000000",
+        Some("go"),
+    );
+    assert!(missing.is_err());
+
+    let logs = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("brain")
+        .join(session)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let sample = concat!(
+        r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-19T05:10:00Z","content":"say pong"}"#, "\n",
+        r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-3.8-flash","input_tokens":10,"cache_read_tokens":0,"output_tokens":5,"content":"PONG"}"#, "\n",
+    );
+    fs::write(logs.join("transcript_full.jsonl"), sample).unwrap();
+    fs::write(logs.join("transcript.jsonl"), sample).unwrap();
+
+    let forked = fork_command(Backend::Antigravity, "gemini-4-argon", Some(EffortLevel::Low), session, Some("go"))
+        .expect("fork antigravity conversation");
+    let new_cid = antigravity_command_conversation_id(&forked).expect("forked --conversation id");
+    assert_ne!(new_cid, session);
+    assert!(uuid::Uuid::parse_str(&new_cid).is_ok(), "{new_cid:?}");
+    assert!(forked.args.windows(2).any(|w| w[0] == "-i" && w[1] == "go"), "{:?}", forked.args);
+    assert!(antigravity::transcript_path(&new_cid).unwrap().is_file());
     assert!(fork_command(Backend::Claude, "opus", None, "abc", None).is_ok());
+
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// agy 1.5.14 launched with `-i` and `--remote-control` makes two
@@ -34872,4 +34909,417 @@ fn a_failed_helper_turn_reaches_its_parent_as_an_error_reply() {
         Some("the helper's turn failed: Individual quota reached. Resets in 3h36m1s.")
     );
     let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn delivery_scan_and_claude_transcript_path_resolve_custom_accounts() {
+    let mut env = env_guard();
+    let root = unique_test_repo("delivery-custom-account");
+    let home = root.join("home");
+    env.set_home(&root, &home);
+    let rudder_home = home.join(".rudder");
+    std::env::set_var("RUDDER_HOME", &rudder_home);
+    let cwd = root.join("ws");
+    fs::create_dir_all(&cwd).unwrap();
+
+    let sent_ms = delivery::unix_ms();
+    let stamp = system_time_to_iso(SystemTime::now());
+    let claude_sid = "11111111-2222-4333-8444-555555555555";
+    let claude_account = config::account_dir(Backend::Claude, "work").unwrap();
+    let claude_file = claude_account
+        .join("projects")
+        .join(encode_claude_project_dir(&cwd))
+        .join(format!("{claude_sid}.jsonl"));
+    fs::create_dir_all(claude_file.parent().unwrap()).unwrap();
+    let claude_turn = serde_json::json!({
+        "type": "user",
+        "timestamp": stamp,
+        "message": {
+            "role": "user",
+            "content": "<pasted_content id=\"ab12\">line one\nline two</pasted_content id=\"ab12\">",
+        },
+    });
+    fs::write(&claude_file, format!("{claude_turn}\n")).unwrap();
+
+    assert_eq!(claude_transcript_path_for(&cwd, claude_sid, None), None);
+    assert_eq!(
+        claude_transcript_path_for(&cwd, claude_sid, Some("work")),
+        Some(claude_file.clone())
+    );
+
+    let codex_sid = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+    let codex_account = config::account_dir(Backend::Codex, "work").unwrap();
+    let codex_file = codex_account
+        .join("sessions/2026/12/01")
+        .join(format!("rollout-2026-12-01T00-00-00-{codex_sid}.jsonl"));
+    fs::create_dir_all(codex_file.parent().unwrap()).unwrap();
+    let codex_turn = serde_json::json!({
+        "timestamp": stamp,
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "ship the fix"}],
+        },
+    });
+    fs::write(&codex_file, format!("{codex_turn}\n")).unwrap();
+
+    let results = delivery::scan(vec![
+        delivery::ScanRequest {
+            id: 1,
+            backend: Backend::Claude,
+            cwd: cwd.clone(),
+            session_id: Some(claude_sid.into()),
+            account: None,
+            text: "line one\nline two".into(),
+            sent_ms,
+            launched: false,
+            path: None,
+            offset: None,
+        },
+        delivery::ScanRequest {
+            id: 2,
+            backend: Backend::Claude,
+            cwd: cwd.clone(),
+            session_id: Some(claude_sid.into()),
+            account: Some("work".into()),
+            text: "line one\nline two".into(),
+            sent_ms,
+            launched: false,
+            path: None,
+            offset: None,
+        },
+        delivery::ScanRequest {
+            id: 3,
+            backend: Backend::Codex,
+            cwd: cwd.clone(),
+            session_id: Some(codex_sid.into()),
+            account: Some("work".into()),
+            text: "ship the fix".into(),
+            sent_ms,
+            launched: false,
+            path: None,
+            offset: None,
+        },
+    ]);
+    assert!(!results[0].taken);
+    assert!(results[1].taken);
+    assert!(results[2].taken);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn helper_reply_steer_defers_on_transient_menu_or_draft_while_human_steer_fails_fast() {
+    let mut env = env_guard();
+    let dir = unique_test_repo("helper-reply-defer");
+    let home = dir.join("home");
+    env.set_home(&dir, &home);
+    std::env::set_var("RUDDER_HOME", home.join(".rudder"));
+
+    let script = r#"stty raw -echo 2>/dev/null || true
+printf '────────────────────\r\n❯ a draft in box\r\n────────────────────\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\r\n'
+: > draft-ready
+while [ ! -f show-menu ]; do sleep .01; done
+printf '\033[2J\033[HSelect model\r\n  enter to select · esc to close\r\n'
+: > menu-ready
+while [ ! -f show-idle ]; do sleep .01; done
+printf '\033[2J\033[H────────────────────\r\n❯ \r\n────────────────────\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\r\n'
+: > idle-ready
+dd bs=1 count=16 of=injected 2>/dev/null
+sleep 30"#;
+    let pane = TerminalPane::spawn_shell_or_command(
+        Some(TerminalCommand::with_args("/bin/sh", ["-c", script])),
+        TerminalPaneOptions {
+            size: TerminalSize { rows: 12, cols: 80 },
+            cwd: Some(dir.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut app = App::new();
+    app.cwd = dir.clone();
+    let mut run = test_agent_run("parent-agent", "implement feature");
+    run.cwd = dir.clone();
+    run.backend = Backend::Claude;
+    run.status = AgentStatus::Running;
+    run.plain_process = true;
+    run.session_id = Some("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into());
+    run.terminal = Some(pane);
+    // Mark pane older than STARTUP_WAIT / settled so composer_blocked_at is reached directly.
+    run.last_worker_input_at = Some(Instant::now() - Duration::from_secs(10));
+    app.agents.push(run);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let wait_file = |app: &mut App, name: &str| {
+        while !dir.join(name).exists() {
+            assert!(Instant::now() < deadline, "timed out waiting for {name}");
+            app.poll_agents();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.poll_agents();
+    };
+
+    wait_file(&mut app, "draft-ready");
+    while app.composer_blocked_at(0) != Some(InputBlock::ComposerNotEmpty) {
+        assert!(Instant::now() < deadline, "draft was not observed");
+        app.poll_agents();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let inbox = dir.join(".rudder/steer");
+    let receipts = dir.join(".rudder/steer-receipts");
+    fs::create_dir_all(&inbox).unwrap();
+    let helper_file = inbox.join("0001-helper.json");
+    fs::write(
+        &helper_file,
+        serde_json::json!({
+            "requestId": "helper-reply-0123456789abcdef",
+            "kind": "steer",
+            "taskId": "parent-agent",
+            "instruction": "helper findings",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let human_draft_file = inbox.join("0002-human-draft.json");
+    fs::write(
+        &human_draft_file,
+        serde_json::json!({
+            "requestId": "human-req-0001",
+            "kind": "steer",
+            "taskId": "parent-agent",
+            "instruction": "human note",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    app.steer_inbox_due = None;
+    app.poll_steer_inbox();
+    assert!(helper_file.is_file(), "helper steer stays in inbox on ComposerNotEmpty");
+    assert!(!receipts.join("helper-reply-0123456789abcdef.json").exists());
+    assert!(app.steer_inbox_due.is_some());
+    assert!(!human_draft_file.exists(), "human steer is consumed immediately");
+    let draft_receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(receipts.join("human-req-0001.json")).unwrap()).unwrap();
+    assert_eq!(draft_receipt["status"], "failed");
+    assert_eq!(draft_receipt["code"], "composer_not_empty");
+
+    fs::write(dir.join("show-menu"), "").unwrap();
+    wait_file(&mut app, "menu-ready");
+    while app.composer_blocked_at(0) != Some(InputBlock::MenuOpen) {
+        assert!(Instant::now() < deadline, "menu was not observed");
+        app.poll_agents();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let human_menu_file = inbox.join("0003-human-menu.json");
+    fs::write(
+        &human_menu_file,
+        serde_json::json!({
+            "requestId": "human-req-0002",
+            "kind": "steer",
+            "taskId": "parent-agent",
+            "instruction": "human note two",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    app.steer_inbox_due = None;
+    app.poll_steer_inbox();
+    assert!(helper_file.is_file(), "helper steer stays in inbox on MenuOpen");
+    assert!(!receipts.join("helper-reply-0123456789abcdef.json").exists());
+    assert!(app.steer_inbox_due.is_some());
+    let menu_receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(receipts.join("human-req-0002.json")).unwrap()).unwrap();
+    assert_eq!(menu_receipt["status"], "failed");
+    assert_eq!(menu_receipt["code"], "menu_open");
+
+    fs::write(dir.join("show-idle"), "").unwrap();
+    wait_file(&mut app, "idle-ready");
+    while app.composer_blocked_at(0).is_some() {
+        assert!(Instant::now() < deadline, "idle composer was not observed");
+        app.poll_agents();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    app.poll_steer_inbox();
+    assert!(!helper_file.exists(), "helper steer is delivered once unblocked");
+    wait_file(&mut app, "injected");
+
+    app.agents.clear();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn remote_keys_and_interrupts_handle_claude_sdk_opencode_and_headless_wake() {
+    assert_eq!(remote_key_bytes("alt-up"), Some(&b"\x1b[1;3A"[..]));
+    assert_eq!(remote_key_bytes("ctrl-u"), Some(&b"\x15"[..]));
+    assert_eq!(remote_key_bytes("ctrl-k"), Some(&b"\x0b"[..]));
+
+    let mut env = env_guard();
+    let dir = unique_test_repo("interrupt-keys-and-race");
+    let home = dir.join("home");
+    env.set_home(&dir, &home);
+    std::env::set_var("RUDDER_HOME", home.join(".rudder"));
+
+    let sdk_out = dir.join("sdk-key");
+    let sdk_cmd = TerminalCommand::with_args(
+        "/bin/sh",
+        [
+            "-c",
+            &format!(
+                "stty raw -echo 2>/dev/null || true; printf 'Claude managed session.\\r\\n'; : > '{}'; dd bs=1 count=1 of='{}' 2>/dev/null; sleep 30",
+                dir.join("sdk-ready").display(),
+                sdk_out.display()
+            ),
+        ],
+    )
+    .with_env("RUDDER_EXECUTION_PROFILE", "claude-sdk");
+    let sdk_pane = TerminalPane::spawn_shell_or_command(
+        Some(sdk_cmd),
+        TerminalPaneOptions { cwd: Some(dir.clone()), ..Default::default() },
+    )
+    .unwrap();
+
+    let oc_out_1 = dir.join("oc-key-1");
+    let oc_out_2 = dir.join("oc-key-2");
+    let oc_cmd = TerminalCommand::with_args(
+        "/bin/sh",
+        [
+            "-c",
+            &format!(
+                "stty raw -echo 2>/dev/null || true; : > '{}'; dd bs=1 count=1 of='{}' 2>/dev/null; dd bs=1 count=1 of='{}' 2>/dev/null; sleep 30",
+                dir.join("oc-ready").display(),
+                oc_out_1.display(),
+                oc_out_2.display(),
+            ),
+        ],
+    );
+    let oc_pane = TerminalPane::spawn_shell_or_command(
+        Some(oc_cmd),
+        TerminalPaneOptions { cwd: Some(dir.clone()), ..Default::default() },
+    )
+    .unwrap();
+
+    let mut app = App::new();
+    app.cwd = dir.clone();
+    app.engine_headless = true;
+
+    let mut sdk_run = test_agent_run("sdk-run", "sdk work");
+    sdk_run.cwd = dir.clone();
+    sdk_run.backend = Backend::Claude;
+    sdk_run.status = AgentStatus::Running;
+    sdk_run.plain_process = true;
+    sdk_run.execution_profile = Some("claude-sdk".into());
+    sdk_run.terminal = Some(sdk_pane);
+
+    let mut oc_run = test_agent_run("oc-run", "opencode work");
+    oc_run.cwd = dir.clone();
+    oc_run.backend = Backend::Opencode;
+    oc_run.status = AgentStatus::Running;
+    oc_run.plain_process = true;
+    oc_run.terminal = Some(oc_pane);
+
+    app.agents = vec![sdk_run, oc_run];
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !dir.join("sdk-ready").exists() || !dir.join("oc-ready").exists() {
+        assert!(Instant::now() < deadline);
+        app.poll_agents();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert!(matches!(app.deliver_keys_request("sdk-run", "esc"), SteerDelivery::Delivered));
+    while fs::metadata(&sdk_out).map(|m| m.len()).unwrap_or(0) < 1 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(&sdk_out).unwrap(), b"\x03");
+
+    assert!(matches!(app.deliver_keys_request("oc-run", "esc"), SteerDelivery::Delivered));
+    assert_eq!(app.pending_interrupt_escs.len(), 1);
+    while !app.pending_interrupt_escs.is_empty() {
+        assert!(Instant::now() < deadline);
+        app.flush_pending_interrupt_escs();
+        app.poll_agents();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    while fs::metadata(&oc_out_2).map(|m| m.len()).unwrap_or(0) < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for 2nd esc: key1={:?}, key2={:?}, status={:?}",
+            fs::read(&oc_out_1).ok(),
+            fs::read(&oc_out_2).ok(),
+            app.agents[1].status
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(&oc_out_1).unwrap(), b"\x1b");
+    assert_eq!(fs::read(&oc_out_2).unwrap(), b"\x1b");
+
+    // Same-tick stale idle screen race: before 250ms, finish_interrupt_sends must wait,
+    // and headless loop_wait must wake at <= TICK_RATE instead of IDLE_TICK.
+    let stale_cmd = TerminalCommand::with_args(
+        "/bin/sh",
+        [
+            "-c",
+            &format!(
+                "stty raw -echo 2>/dev/null || true; printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\\r\\n'; : > '{}'; sleep 30",
+                dir.join("stale-ready").display()
+            ),
+        ],
+    );
+    let stale_pane = TerminalPane::spawn_shell_or_command(
+        Some(stale_cmd),
+        TerminalPaneOptions {
+            size: TerminalSize { rows: 12, cols: 80 },
+            cwd: Some(dir.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let instance_id = stale_pane.instance_id().to_string();
+    let mut stale_run = test_agent_run("stale-run", "stale screen");
+    stale_run.cwd = dir.clone();
+    stale_run.backend = Backend::Claude;
+    stale_run.status = AgentStatus::Running;
+    stale_run.plain_process = true;
+    stale_run.terminal = Some(stale_pane);
+    app.agents.push(stale_run);
+    while !dir.join("stale-ready").exists() {
+        assert!(Instant::now() < deadline);
+        app.poll_agents();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    app.poll_agents();
+    app.take_dirty();
+
+    let now = Instant::now();
+    app.pending_interrupt_sends.push(PendingInterruptSend {
+        run_id: "stale-run".into(),
+        instance_id,
+        request_id: "stale-int-0001".into(),
+        text: "follow up".into(),
+        opencode_prompt: false,
+        sent_at: now,
+        second_esc_sent: true,
+        deadline: now + Duration::from_secs(20),
+    });
+    assert!(app.loop_wait(Instant::now()) <= TICK_RATE);
+    app.finish_interrupt_sends();
+    assert_eq!(
+        app.pending_interrupt_sends.len(),
+        1,
+        "must not treat same-tick screen as post-interrupt idle before 250ms"
+    );
+    app.pending_interrupt_sends[0].sent_at = Instant::now() - Duration::from_millis(300);
+    app.poll_agents();
+    app.finish_interrupt_sends();
+    assert!(app.pending_interrupt_sends.is_empty());
+
+    app.agents.clear();
+    let _ = fs::remove_dir_all(&dir);
 }

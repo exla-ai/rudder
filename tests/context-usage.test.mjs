@@ -132,3 +132,31 @@ test("Codex: the newest token count, and the auto-compact limit Codex logged for
   assert.equal(result.autoCompactAt, 150_000);
   assert.equal(result.source, "Codex's auto-compact limit for this session, from its log");
 });
+
+test("Antigravity: newest PLANNER_RESPONSE or CHECKPOINT token count against 1,048,576 window", (t) => {
+  const home = tempHome(t);
+  const record = { backend: "antigravity", session: { nativeSessionId: "conv-1" } };
+  const file = write(path.join(home, "transcript_full.jsonl"), jsonl([
+    { step_index: 0, type: "USER_INPUT", created_at: "2026-11-18T06:00:00Z", content: "<USER_REQUEST>hello</USER_REQUEST>" },
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-11-18T06:00:05Z", input_tokens: 1_200, cache_read_tokens: 40_000, output_tokens: 350, content: "Hi!" },
+    { step_index: 2, type: "PLANNER_RESPONSE", status: "ERROR", created_at: "2026-11-18T06:00:09Z", input_tokens: 0, cache_read_tokens: 0, output_tokens: 0, error: "503" },
+  ]));
+  assert.deepEqual(contextUsage(record, file, home), {
+    used: 41_550,
+    window: 1_048_576,
+    autoCompactAt: null,
+    source: null,
+    at: Date.parse("2026-11-18T06:00:05Z"),
+  });
+
+  fs.appendFileSync(file, jsonl([
+    { step_index: 3, type: "CHECKPOINT", status: "DONE", created_at: "2026-11-18T06:02:00Z", input_tokens: 800, cache_read_tokens: 9_000, output_tokens: 450, content: "<summary>Done</summary>" },
+  ]));
+  assert.deepEqual(contextUsage(record, file, home), {
+    used: 10_250,
+    window: 1_048_576,
+    autoCompactAt: null,
+    source: null,
+    at: Date.parse("2026-11-18T06:02:00Z"),
+  });
+});

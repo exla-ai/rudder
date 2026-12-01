@@ -17,6 +17,8 @@
 //                                 opens with --session (its TUI ignores
 //                                 --prompt then), or without one into the
 //                                 first session created, a --fork
+//   RUDDER_OPENCODE_FORK_BEFORE   message id to fork RUDDER_OPENCODE_SESSION
+//                                 before sending RUDDER_OPENCODE_PROMPT
 //   RUDDER_OPENCODE_AGENT         the agent that message runs on
 //   RUDDER_OPENCODE_MODEL         the run's model, provider/model
 //   RUDDER_OPENCODE_VARIANT       the run's effort: every message on the run's
@@ -127,10 +129,12 @@ export const RudderAgent = async ({ client }) => {
   const parents = new Map(); // session -> whether it is a subagent's
   const busy = new Set(); // sessions mid-turn
   const waiting = new Map(); // OpenCode request id -> { file, answer, timer }
+  const forkedFrom = env.RUDDER_OPENCODE_FORK_BEFORE ? env.RUDDER_OPENCODE_SESSION : null;
   let session = null;
 
   async function isRoot(sessionID) {
     if (!sessionID) return true;
+    if (forkedFrom && sessionID === forkedFrom) return false;
     if (!parents.has(sessionID)) {
       let child = false;
       try {
@@ -164,12 +168,25 @@ export const RudderAgent = async ({ client }) => {
     const body = { parts: [{ type: "text", text }], agent: env.RUDDER_OPENCODE_AGENT || "build" };
     if (slash > 0) body.model = { providerID: model.slice(0, slash), modelID: model.slice(slash + 1) };
     if (env.RUDDER_OPENCODE_VARIANT) body.variant = env.RUDDER_OPENCODE_VARIANT;
-    const sessionUrl = `/session/${sessionID}`;
     try {
+      if (env.RUDDER_OPENCODE_FORK_BEFORE) {
+        const forked = await postCommand(`/session/${sessionID}/fork`, {
+          messageID: env.RUDDER_OPENCODE_FORK_BEFORE,
+        });
+        sessionID = (forked?.data ?? forked)?.id;
+        if (!sessionID) {
+          report("error", "could not fork the session before the edited message");
+          return;
+        }
+        parents.set(sessionID, false);
+        onSession(sessionID);
+        await post("/tui/select-session", { sessionID }).catch(() => {});
+      }
+      const sessionUrl = `/session/${sessionID}`;
       // A resumed TUI never sees the first message as keystrokes. Dispatch
       // session commands through the same APIs as its slash picker.
       const command = /^\/([^\s/]+)(?:\s+([\s\S]+))?$/.exec(text);
-      if (command && !command[2] && ["compact", "summarize"].includes(command[1])) {
+      if (command && ["compact", "summarize"].includes(command[1])) {
         const last = body.model ? null : (await get(`${sessionUrl}/message`, { limit: 1 })).at(-1)?.info;
         const { providerID, modelID } = body.model ?? last?.model ?? last ?? {};
         if (!providerID || !modelID) {
@@ -269,6 +286,7 @@ export const RudderAgent = async ({ client }) => {
       if (type === "session.created") {
         const parent = props.info?.parentID;
         parents.set(props.info?.id, Boolean(parent));
+        if (!parent && props.info?.id !== forkedFrom) onSession(props.info?.id);
         if (!parent && !env.RUDDER_OPENCODE_SESSION) await sendPrompt(props.info?.id);
       } else if (type === "session.status") {
         const state = props.status?.type;

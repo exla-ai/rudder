@@ -11,6 +11,17 @@
 - CLI package (macOS and Linux, Node 22+): `npm install -g @exla/rudder@latest`
 - Source repository: https://github.com/exla-ai/rudder
 
+## Systems Engineering Blog
+
+- [Engineering Blog Index](https://rudder.exla.ai/blog): Deep architecture articles on Rudder's VFS, VCS bridge, PTY engine, burst builders, and session lineage (RSS: https://rudder.exla.ai/blog/rss.xml).
+- [Zero-Copy Agent Isolation with Stacked OverlayFS, User Namespaces, and APFS Clones](https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces): Stacked `.warm/<key>` OverlayFS snapshots up to `MAX_LAYERS = 8`, rootless `unshare -rm` mount namespaces, per-fork `sccache` sockets, upper-only `jj` snapshots, and macOS `clonefile(2)`.
+- [Inside Rudder's Rust VFS and Content-Addressed Store](https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks): Typed SHA-256 CAS refs, 64 KiB byte-radix directory shards, 256-entry `readdir` SQLite quotas, descriptor-pinned baked image stores, and 32 MiB bounded read reservations.
+- [Running Parallel Coding Agents on Jujutsu (jj) Colocated with Git](https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge): Why Git `index.lock` and stateful rebases break under parallel agents, algebraic conflict trees in `jj 0.40.0`, and transactional publication fences in `rudder-vcs-bridge`.
+- [Four Harnesses, One Terminal Engine Over Live PTYs](https://rudder.exla.ai/blog/unifying-claude-codex-gemini-pty-signals): Backpressure-bounded PTY channels, off-thread OSC 10/11 color replies, `OSC 7501` hooks, structured ask/permission cards, and verified bracketed-paste delivery.
+- [Sub-Minute Rust and Monorepo Builds on Rudder's 16-CPU Burst Pool](https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux): Tunneling `rsync --server` over HTTP Upgrade (`rudder-rsync-v1`) so warm `target/` trees persist across agent workspaces, paired with `sccache` and `bazel-remote` on `127.0.0.2`.
+- [Why We Built Rudder: Systems Comparison vs. Conductor, T3 Code, Claude Squad & Superset](https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset): Side-by-side comparison of 4-harness real PTYs, warm OverlayFS/APFS forks, colocated jj, multi-account Claude/Codex rotation, 5-hour rolling quota priority auto-return, Settings > Usage & Spend, coalesced Mac/iPhone notifications, and 24/7 Cloud execution.
+- [Switching Models Mid-Flight Without Losing Context](https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking): Zero-LLM 60 KB cross-harness handoff assembly under Linux's 128 KiB `MAX_ARG_STRLEN` limit, quota fallback chains, JSONL/rollout rewind, and SQLite `VACUUM INTO` trajectory cloning.
+
 ## Interactive Tools and Technical Guides
 
 - [Claude Pro vs Max Calculator](https://rudder.exla.ai/claude-pro-vs-max-calculator): Compare Claude Pro ($20), Max 5x ($100), Max 20x ($200), API token pricing, and multi-harness fallback for parallel coding agents.

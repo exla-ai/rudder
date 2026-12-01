@@ -96,7 +96,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 // ---------- The right-hand slot (side-panel.js) ----------
 
 // Another panel taking the slot closes Files, unless it holds unsaved edits.
-const panel = { el, close: () => closePanel() };
+const panel = { el, close: () => closePanel(), find: () => view.find() };
 $(".side-grip").addEventListener("pointerdown", dragColumn);
 
 // ---------- Public surface ----------

@@ -282,6 +282,8 @@ COPY cloud/worker/opencode-commands.mjs ./opencode-commands.mjs
 COPY cloud/worker/tool-files.mjs ./tool-files.mjs
 COPY cloud/worker/suggestion.mjs ./suggestion.mjs
 COPY cloud/worker/slash-commands.mjs ./slash-commands.mjs
+COPY cloud/worker/btw.mjs ./btw.mjs
+COPY cloud/worker/spend-usage.mjs ./spend-usage.mjs
 COPY cloud/worker/vibeprint-host.mjs ./vibeprint-host.mjs
 COPY cloud/worker/vibeprint-track.mjs ./vibeprint-track.mjs
 COPY cloud/worker/hook-paths.mjs ./hook-paths.mjs

@@ -61,8 +61,17 @@ if (process.argv[2] === "--version") {
   assert.equal(version, OPENCODE_VERSION);
   const byName = new Map(commands.map((item) => [item.name, item]));
   assert.equal(byName.get("compact").opens, null);
+  assert.equal(byName.get("compact").hint, "[instructions]");
   assert.deepEqual(byName.get("compact").aliases, ["summarize"]);
   assert.equal(byName.get("compact").prompt, undefined);
+  assert.deepEqual(byName.get("btw"), {
+    name: "btw",
+    description: "Ask a quick side question in a side panel without interrupting the agent",
+    hint: "[question]",
+    args: null,
+    opens: "btw",
+    aliases: [],
+  });
   assert.equal(byName.get("models").opens, "model");
   assert.equal(byName.get("greet").hint, "<arg 1>");
   assert.equal(byName.get("greet").args, "required");

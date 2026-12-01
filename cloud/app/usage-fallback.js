@@ -17,11 +17,15 @@ const RELAY = `<svg class="uf-icon" viewBox="0 0 24 24" fill="none" stroke="curr
 const NOTICE_MS = 24 * 60 * 60 * 1000;
 const seenKey = (workspace, run) => `rudder.fallback.seen.${workspace}.${run}`;
 
-const keyOf = (m) => `${m.backend}/${m.model}`;
+const keyOf = (m) => {
+  const acct = m?.account && m.account !== "main" ? `@${m.account}` : "";
+  return `${m.backend}/${m.model}${acct}`;
+};
 
 /** The notice's sentence for the last switch. */
 export function lastSwitchText(last) {
   if (!last?.from) return "";
+  if (last.restored && last.to) return `Usage reset on your prioritized model. Switched back to ${last.to}.`;
   if (!last.to) return `Usage ran out on ${last.from}. No model was left to continue with${last.error ? ` (${last.error})` : ""}.`;
   if (last.error) return `Usage ran out on ${last.from}. Could not continue with ${last.to}: ${last.error}`;
   return `Usage ran out on ${last.from}. Continued with ${last.to}.`;
@@ -49,9 +53,14 @@ export function mountUsageFallback(container, { workspace, run, agent, picker })
         slot.innerHTML = harnessLogo(first.backend);
         slot.dataset.backend = first.backend;
       }
+      const firstLabel = (m) => {
+        const base = m.name || m.model;
+        const multi = (picker.accountsOf?.(m.backend)?.length ?? 0) > 1;
+        return multi ? `${base} (${picker.accountName(m.backend, m.account || "main")})` : base;
+      };
       setText(chip.querySelector(".uf-name"), first.name || first.model);
       setText(chip.querySelector(".uf-more"), models.length > 1 ? `+${models.length - 1}` : "");
-      const names = models.map((m) => m.name || m.model).join(", then ");
+      const names = models.map(firstLabel).join(", then ");
       chip.setAttribute("aria-label", `When usage runs out, this chat continues with ${names}. Change`);
       chip.title = `When usage runs out: ${names}`;
     } else {
@@ -126,8 +135,11 @@ function openFallbackSheet({ workspace, run, agent, picker, onSaved }) {
       setText(row.querySelector(".uf-n"), String(i + 1));
       row.querySelector(".uf-rlogo").innerHTML = harnessLogo(m.backend);
       setText(row.querySelector(".uf-rname"), m.name || m.model);
-      const refusal = picker.accountRefusal(m.backend, m.account, m.model);
-      setText(row.querySelector(".uf-rsub"), [harnessName(m.backend), effortName(m), refusal].filter(Boolean).join(" · "));
+      const acctId = m.account || "main";
+      const showAcct = (picker.accountsOf?.(m.backend)?.length ?? 0) > 1 || acctId !== "main";
+      const acctLabel = showAcct ? picker.accountName(m.backend, acctId) : "";
+      const refusal = picker.accountRefusal(m.backend, acctId, m.model);
+      setText(row.querySelector(".uf-rsub"), [harnessName(m.backend), acctLabel, effortName(m), refusal].filter(Boolean).join(" · "));
       row.classList.toggle("uf-refused", Boolean(refusal));
       const up = row.querySelector(".uf-up");
       const down = row.querySelector(".uf-down");
@@ -147,8 +159,8 @@ function openFallbackSheet({ workspace, run, agent, picker, onSaved }) {
     const a = agent() || start;
     const current = list.find((m) => keyOf(m) === keyOf(a));
     setText(note, current
-      ? `This chat runs on ${current.name || current.model} now, so it is skipped until the chat moves to another model.`
-      : list.length ? `Up to ${MAX} models, tried in order. Each one carries on with the same files and this conversation.` : "");
+      ? `This chat runs on ${current.name || current.model} now, so it is skipped until the chat moves to another model or account.`
+      : list.length ? `Tried in priority order (up to ${MAX}). When a 5-hour usage window resets on your prioritized model, Rudder switches back automatically.` : "");
   }
 
   saveBtn.addEventListener("click", async () => {
@@ -185,6 +197,20 @@ function openFallbackSheet({ workspace, run, agent, picker, onSaved }) {
   let pick = null;
   let effort = null;
   let revealed = false;
+  const picked = {};
+  const defaultAddAccount = (backend) => {
+    if (picked[backend]) return picked[backend];
+    const a = agent() || start;
+    const all = (picker.accountsOf?.(backend) ?? []).filter((x) => x.ok || x.signedIn);
+    if (backend === a?.backend && all.length > 1) {
+      const curAcct = a.account || "main";
+      const unused = all.find((x) => x.id !== curAcct && !list.some((m) => m.backend === backend && (m.account || "main") === x.id));
+      if (unused) return unused.id;
+      const other = all.find((x) => x.id !== curAcct);
+      if (other) return other.id;
+    }
+    return picker.availableDefault(backend);
+  };
   const search = picker.modelSearch(addView, modelsEl, () => paintAdd());
   const sections = () => picker.harnesses(data).map((harness) => ({ harness, models: harness.models }));
   const rowOf = (p) => p && sections().find((x) => x.harness.id === p.backend)?.models.find((o) => picker.matchesModel(o, p.model)) || null;
@@ -201,8 +227,17 @@ function openFallbackSheet({ workspace, run, agent, picker, onSaved }) {
     const section = all.find((x) => x.harness.id === tab) || all[0];
     tab = section.harness.id;
     picker.paintTabs(tabsEl, all.map((x) => x.harness), { tab, onTab: (id) => { tab = id; revealed = false; search.tab(id); paintAdd(); } });
-    const account = picker.availableDefault(tab);
-    setText(accountEl, `Runs on ${picker.accountName(tab, account)}`);
+    const account = defaultAddAccount(tab);
+    if (picker.paintAccounts) {
+      picker.paintAccounts(accountEl, section.harness, {
+        selected: account,
+        model: pick?.backend === tab ? pick.model : null,
+        allowAtLimit: true,
+        onPick: (id) => { picked[tab] = id; paintAdd(); },
+      });
+    } else {
+      setText(accountEl, `Runs on ${picker.accountName(tab, account)}`);
+    }
     search.paint(section.harness, section.models.length);
     const row = rowOf(pick);
     picker.paintModels(modelsEl, section, {
@@ -223,16 +258,19 @@ function openFallbackSheet({ workspace, run, agent, picker, onSaved }) {
       effortWrap.hidden = true;
       useBtn.disabled = true;
       setText(useBtn, "Add");
-      setText(addNote, "Pick the model to continue with.");
+      setText(addNote, "Pick the model and account to continue with.");
       return;
     }
+    const chosenAccount = defaultAddAccount(pick.backend);
     const request = picker.modelRequest(row, eff);
-    const name = [row.label, picker.effortWord(eff)].filter(Boolean).join(" · ");
-    const taken = list.some((m) => keyOf(m) === keyOf({ backend: pick.backend, model: request.model }));
-    const refusal = picker.accountRefusal(pick.backend, picker.availableDefault(pick.backend), request.model);
+    const multiAcct = (picker.accountsOf?.(pick.backend)?.length ?? 0) > 1;
+    const acctSuffix = multiAcct ? ` · ${picker.accountName(pick.backend, chosenAccount)}` : "";
+    const name = [row.label, picker.effortWord(eff)].filter(Boolean).join(" · ") + acctSuffix;
+    const taken = list.some((m) => keyOf(m) === keyOf({ backend: pick.backend, model: request.model, account: chosenAccount }));
+    const refusal = picker.accountRefusal(pick.backend, chosenAccount, request.model);
     useBtn.disabled = taken;
     setText(useBtn, taken ? "Already in the list" : `Add ${name}`);
-    setText(addNote, refusal ? `${refusal}. It is skipped while that lasts.` : "");
+    setText(addNote, refusal ? `${refusal}. It is skipped while that lasts, then prioritized once reset.` : "");
   }
 
   useBtn.addEventListener("click", () => {
@@ -245,7 +283,7 @@ function openFallbackSheet({ workspace, run, agent, picker, onSaved }) {
       backend: pick.backend,
       model: request.model,
       effort: effortId,
-      account: picker.availableDefault(pick.backend),
+      account: defaultAddAccount(pick.backend),
       name: request.name,
     });
     showList();

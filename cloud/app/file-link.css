@@ -13,7 +13,7 @@
 .fl-message[hidden], .fl-folder[hidden] { display: none; }
 .fl-message .hu { padding: 0 16px 16px; }
 
-.fl-dir { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.fl-dir { position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .fl-dir-list { padding: 6px 0 24px; }
 .fl-dir-list .fp-row { padding-left: 14px; padding-right: 14px; gap: 8px; min-height: 34px; }
 .fl-meta { margin-left: auto; flex: none; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }

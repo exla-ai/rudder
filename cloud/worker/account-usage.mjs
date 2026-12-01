@@ -144,3 +144,45 @@ export function applyAccountChecks(configured, latest, checks) {
 export function quotaDetail(limit) {
   return limit.window ? `Reached the ${limit.window} usage limit` : "Reached the usage limit";
 }
+
+const PROBE_PROMPT = "Reply with exactly: OK";
+
+export function claudeProbeArgs(prompt = PROBE_PROMPT) {
+  return [
+    "-p",
+    prompt,
+    "--model",
+    "haiku",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--tools",
+    "",
+    "--no-session-persistence",
+  ];
+}
+
+export function codexProbeArgs(prompt = PROBE_PROMPT) {
+  return [
+    "exec",
+    "--json",
+    "--ephemeral",
+    "--ignore-user-config",
+    "--skip-git-repo-check",
+    "-c",
+    'model_reasoning_effort="low"',
+    prompt,
+  ];
+}
+
+export function antigravityProbeArgs(prompt = PROBE_PROMPT) {
+  return ["--disable-slash-commands", "-p", prompt];
+}
+
+export function opencodeProbeArgs(prompt = PROBE_PROMPT) {
+  return ["run", "--pure", "--format", "json", prompt];
+}

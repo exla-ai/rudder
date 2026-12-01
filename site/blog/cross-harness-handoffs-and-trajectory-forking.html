@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Switching Models Mid-Flight Without Losing Context: Cross-Harness Handoffs, Compaction, and SQLite Trajectory Forking · Rudder Engineering</title>
+    <meta
+      name="description"
+      content="How Rudder moves live chats across Claude Code, Codex, Gemini Antigravity, and OpenCode when quota runs out or you branch/edit earlier messages: zero-LLM 60 KB handoff assembly under MAX_ARG_STRLEN, parentUuid pruning, history_base byte offsets, and SQLite VACUUM INTO trajectory cloning."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking" />
+    <link rel="alternate" type="application/rss+xml" title="Rudder Engineering Blog RSS" href="https://rudder.exla.ai/blog/rss.xml" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Switching Models Mid-Flight Without Losing Context: Cross-Harness Handoffs, Compaction, and SQLite Trajectory Forking" />
+    <meta
+      property="og:description"
+      content="Zero-LLM 60 KB cross-harness handoffs inside Linux's 128 KiB MAX_ARG_STRLEN limit, plus native conversation branching and message rewind across JSONL and SQLite harnesses."
+    />
+    <meta property="article:published_time" content="2026-12-01T00:00:00Z" />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Switching Models Mid-Flight & Trajectory Forking · Rudder Engineering" />
+    <meta
+      name="twitter:description"
+      content="Inside cloud/worker/handoff.mjs and native/src/chat_edit.rs: zero-LLM quota handoffs and SQLite trajectory cloning."
+    />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/blog/blog.css" />
+    <script defer src="/blog/blog.js"></script>
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "TechArticle",
+            "@id": "https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking#article",
+            "headline": "Switching Models Mid-Flight Without Losing Context: Cross-Harness Handoffs, Compaction, and SQLite Trajectory Forking",
+            "description": "How Rudder moves live chats across Claude Code, Codex, Gemini Antigravity, and OpenCode when quota runs out or you branch/edit earlier messages: zero-LLM 60 KB handoff assembly under MAX_ARG_STRLEN, parentUuid pruning, history_base byte offsets, and SQLite VACUUM INTO trajectory cloning.",
+            "url": "https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking",
+            "datePublished": "2026-12-01",
+            "dateModified": "2026-12-01",
+            "proficiencyLevel": "Expert",
+            "author": {
+              "@type": "Organization",
+              "name": "Exla Engineering",
+              "url": "https://rudder.exla.ai/"
+            },
+            "publisher": {
+              "@type": "Organization",
+              "name": "Exla",
+              "url": "https://rudder.exla.ai/",
+              "logo": {
+                "@type": "ImageObject",
+                "url": "https://rudder.exla.ai/favicon.svg"
+              }
+            },
+            "isPartOf": {
+              "@id": "https://rudder.exla.ai/blog#blog"
+            },
+            "about": [
+              "LLM context handoff",
+              "SQLite VACUUM INTO",
+              "Session branching",
+              "Claude Code JSONL",
+              "OpenAI Codex",
+              "Google Antigravity"
+            ]
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Rudder",
+                "item": "https://rudder.exla.ai/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Engineering Blog",
+                "item": "https://rudder.exla.ai/blog"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Switching Models Mid-Flight & Trajectory Forking",
+                "item": "https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking"
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/blog">Blog</a>
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a class="nav-install" href="/app">Get started</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs docs--blog">
+      <nav class="docs-nav" aria-label="Engineering Blog">
+        <h2>engineering blog</h2>
+        <ul>
+          <li><a href="/blog">All articles</a></li>
+          <li><a href="/blog/zero-copy-jj-overlay-workspaces">01 · Zero-copy overlay forks</a></li>
+          <li><a href="/blog/rust-vfs-content-addressed-warm-forks">02 · Rust VFS &amp; baked CAS</a></li>
+          <li><a href="/blog/colocating-jj-and-git-vcs-bridge">03 · Colocated jj VCS bridge</a></li>
+          <li><a href="/blog/unifying-claude-codex-gemini-pty-signals">04 · Four harnesses, one PTY</a></li>
+          <li><a href="/blog/remote-burst-builds-sccache-mux">05 · 16-CPU burst build pool</a></li>
+          <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking" aria-current="page">06 · Cross-harness handoffs</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">07 · Rudder vs Conductor &amp; T3</a></li>
+        </ul>
+        <h2>guides &amp; tools</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Four harnesses compared</a></li>
+        </ul>
+        <h2>product docs</h2>
+        <ul>
+          <li><a href="/docs">Overview</a></li>
+          <li><a href="/docs/workspaces">jj Workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <article>
+          <div class="blog-meta">
+            <span class="kicker">article 06 · session lineage & continuity</span>
+            <span>2026-12-01</span>
+            <span>·</span>
+            <span>11 min read</span>
+            <span>·</span>
+            <span>handoffs · sqlite wal · lineage</span>
+          </div>
+          <h1>Switching Models Mid-Flight Without Losing Context: Cross-Harness Handoffs, Compaction, and SQLite Trajectory Forking</h1>
+          <p class="docs-lede">
+            Subscription rate limits always hit at 90% completion, and exploratory architecture turns often need a clean rewind three prompts back. Because each CLI stores conversations in an incompatible format (tree-linked JSONL, append-only rollout logs, protobuf-in-SQLite trajectories, and WAL-mode relational tables), Rudder implements two complementary primitives: zero-LLM cross-harness handoffs and native trajectory forking.
+          </p>
+          <div class="blog-sources" aria-label="Source files covered">
+            <span class="field-label">source</span>
+            <span class="src-pill">cloud/worker/handoff.mjs</span>
+            <span class="src-pill">cloud/worker/usage-fallback.mjs</span>
+            <span class="src-pill">cloud/worker/session-lineage.mjs</span>
+            <span class="src-pill">native/src/chat_edit.rs</span>
+            <span class="src-pill">native/src/antigravity.rs</span>
+          </div>
+
+          <h2 id="zero-llm-handoff">Why a cross-harness handoff must not call an LLM first</h2>
+          <p>
+            When you switch an active agent's model picker from <strong>Claude Opus</strong> to <strong>Codex</strong> or <strong>Gemini</strong> (or trigger <code>/handoff</code>), the naive design asks the outgoing agent to summarize its work first. In practice, that fails in the exact scenario users care about most:
+          </p>
+          <ul>
+            <li><strong>Quota exhaustion:</strong> The #1 reason developers move a live session to another harness is that the current subscription just hit its 5-hour or weekly usage cap. The outgoing harness literally cannot generate another token.</li>
+            <li><strong>Latency tax:</strong> Waiting 20-45 seconds for a summarization turn before the new harness even spawns makes model switching feel sluggish.</li>
+          </ul>
+          <p>
+            <code>cloud/worker/handoff.mjs</code> and <code>native/src/handoff.rs</code> assemble the entire handoff deterministically in milliseconds from data Rudder already owns on disk: the initial goal, why and where the previous harness stopped (<code>interrupted</code>, <code>permission</code>, <code>usage_limit</code>, or mid-tool), live <code>jj</code> working-copy file diffs, the outgoing harness's own most recent compaction checkpoint summary, carried summaries from earlier handoffs in the same chain, compressed tool-call breadcrumbs, the outgoing assistant's final reply verbatim, and exact filesystem paths to prior transcripts in case the incoming agent wants to grep an old detail.
+          </p>
+
+          <h2 id="arg-strlen-budget">Budgeting 60,000 characters inside Linux's 128 KiB <code>MAX_ARG_STRLEN</code></h2>
+          <p>
+            The handoff packet launches the new harness as its initial CLI prompt argument, and the Linux kernel enforces a hard per-argument ceiling of <code>MAX_ARG_STRLEN = PAGE_SIZE * 32 = 131,072</code> bytes (<code>execve</code> fails with <code>E2BIG</code> if any single UTF-8 <code>argv[i]</code> exceeds <code>128 KiB - 1</code>). Rather than truncating from the bottom and losing the user's latest instruction, <code>handoffPrompt()</code> allocates explicit section caps inside <code>PROMPT_MAX = 60,000</code> characters:
+          </p>
+          <pre><code>const PROMPT_MAX = 60_000;
+const ARG_BYTES_MAX = 128 * 1024 - 1;
+const SUMMARY_MAX = 16_000;       // Latest compaction summary from outgoing harness
+const CONVERSATION_MAX = 14_000;  // Sliding tail of recent turns (~4k tokens)
+const CARRIED_MAX = 8_000;        // Lineage from prior harness moves
+const REPLY_MAX = 8_000;          // Outgoing agent's final reply in full
+const LIST_MAX = 3_000;           // Modified files + secondary checkouts + log paths</code></pre>
+          <p>
+            Embedded markdown headings inside quoted user/assistant messages are demoted with <code>quote()</code> (<code>/^#{1,2}(?= )/gm -&gt; "###"</code>) so untrusted transcript text can never spoof top-level handoff sections like <code>## Goal</code> or <code>## What to do now</code>. As its first action, the incoming harness writes a crisp &le;8-line orientation card in chat confirming goal, touched files, and next step before resuming execution in the exact same workspace.
+          </p>
+
+          <h2 id="usage-fallback">Multi-account rotation, 5-hour window priority auto-return, and spend tracking</h2>
+          <p>
+            Developers scaling parallel agents hit subscription caps in predictable waves: Claude Pro and Max enforce rolling <strong>5-hour session windows</strong> alongside 7-day caps, Codex enforces rolling window and weekly limits, and Antigravity enforces per-family model pools. Many heavy teams hold two Claude subscriptions (for example, a work Max plan and a personal Pro/Max account) plus ChatGPT Plus/Pro and Google AI Pro.
+          </p>
+          <p>
+            Rudder's <strong>When usage runs out</strong> control (<code>cloud/app/usage-fallback.js</code> and <code>cloud/worker/usage-fallback.mjs</code>) treats your fallback list as an ordered <strong>priority stack across both accounts and harnesses</strong>:
+          </p>
+          <ol>
+            <li><strong>Multi-account selection on the same harness:</strong> Each entry is keyed by <code>&lt;backend&gt;/&lt;model&gt;@&lt;account&gt;</code>. You can chain <code>Claude Opus · Account 1</code> to <code>Claude Opus · Account 2</code> to <code>Codex GPT-5.4</code>. Because extra accounts in <code>~/.rudder/accounts/&lt;backend&gt;/&lt;id&gt;</code> share conversation storage with the main directory while isolating credentials (<code>src/accounts.ts</code>), switching from Claude Account 1 to Claude Account 2 resumes the exact same Claude conversation natively with zero context loss.</li>
+            <li><strong>Automatic priority return when a 5-hour window resets:</strong> Other wrappers leave a chat stranded on a backup model forever after a temporary 5-hour limit. When Rudder falls back from your prioritized model, <code>nextStep()</code> records <code>preferred: { backend, model, effort, account }</code>. Every 4 seconds, the home checks live reset timestamps (<code>resetsAt</code>): as soon as the 5-hour window clears on your prioritized model (<code>refusal(preferred) === ""</code>), Rudder automatically switches a settled same-harness chat back to the prioritized model/account at idle (<code>kind: "restore"</code>), or moves a cross-harness chat back on your next message via <code>takeCrossHarnessRestore()</code>.</li>
+            <li><strong>Subscription ROI vs. API-equivalent spend in Settings:</strong> Because subscriptions are flat-rate while workloads vary wildly, <code>cloud/worker/spend-usage.mjs</code> scans local session logs across Claude (multi-account), Codex, Antigravity, and OpenCode, joining flat monthly plan costs ($20/$100/$200) against published per-million-token API rates and prompt-cache read savings in <strong>Settings &gt; Usage &amp; Spend</strong>.</li>
+          </ol>
+
+          <h2 id="four-rewind-engines">Editing and branching messages across four incompatible storage engines</h2>
+          <p>
+            When you click <strong>Edit</strong> on an earlier user message (or <strong>Branch from here</strong> to explore an alternative design in parallel), Rudder cannot merely hide UI bubbles; the underlying CLI's session state must rewind or fork cleanly so the model does not hallucinate tools from the discarded timeline. Each harness requires a distinct surgery in <code>native/src/chat_edit.rs</code> and <code>cloud/worker/session-lineage.mjs</code>:
+          </p>
+          <div class="blog-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Harness</th>
+                  <th>On-Disk Format</th>
+                  <th>Edit / Rewind &amp; Branch Mechanism</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Claude Code</strong></td>
+                  <td>DAG of JSONL entries linked by <code>uuid</code> &amp; <code>parentUuid</code></td>
+                  <td>Active leaf walk prunes abandoned edit branches when reading transcripts; branching clones the JSONL prefix up to the cut point under a new session UUID.</td>
+                </tr>
+                <tr>
+                  <td><strong>OpenAI Codex</strong></td>
+                  <td><code>rollout-&lt;ts&gt;-&lt;uuid&gt;.jsonl</code></td>
+                  <td>Records <code>history_base</code> byte-offset chains across forked rollout files so UI scrollback stitches seamlessly while the forked session starts from the exact cut turn.</td>
+                </tr>
+                <tr>
+                  <td><strong>OpenCode</strong></td>
+                  <td><code>opencode.db</code> (SQLite WAL: <code>session</code>, <code>message</code>, <code>part</code>)</td>
+                  <td>Passes <code>RUDDER_OPENCODE_FORK_BEFORE=&lt;msgId&gt;</code> to OpenCode's native session fork API via <code>opencode_plugin.mjs</code>, preserving relational part integrity under WAL concurrency.</td>
+                </tr>
+                <tr>
+                  <td><strong>Gemini Antigravity</strong></td>
+                  <td><code>conversations/&lt;cid&gt;.db</code> + <code>brain/&lt;cid&gt;</code></td>
+                  <td>Atomic SQLite <code>VACUUM INTO</code> clone, 36-byte UUID rewrite in metadata + protobuf blob, and <code>idx &gt;= cut_idx</code> step truncation (detailed below).</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p>
+            What if you catch a typo in a message <em>before</em> the busy agent has even finished its current tool call? Waiting for the turn to end just to rewind wastes minutes. Rudder's pending queue (<code>cloud/app/pending.js</code> + <code>/api/app/withdraw</code>) lets you click <strong>Edit</strong> on any queued, waiting, or sending message, atomically withdrawing it from the server queue (or recalling it out of the CLI's live input buffer via <code>up,ctrl-u,ctrl-k</code>) and restoring both your text and attached files straight back into the composer.
+          </p>
+
+          <h2 id="sqlite-trajectory-clone">Inside Antigravity SQLite trajectory cloning</h2>
+          <p>
+            Google's Antigravity CLI (<code>agy</code>) does not expose a <code>--fork-session</code> flag. Each conversation lives in <code>~/.gemini/antigravity-cli/conversations/&lt;cid&gt;.db</code> alongside <code>brain/&lt;cid&gt;/.system_generated/logs/transcript.jsonl</code>. Inspecting the SQLite schema reveals why simply copying the <code>.db</code> file to a new filename fails: internal foreign keys and serialized protobuf blobs embed both <code>cascade_id</code> (the conversation UUID) and <code>trajectory_id</code>.
+          </p>
+          <p>
+            <code>fork_antigravity_session</code> in <code>native/src/antigravity.rs</code> performs a crash-safe clone and optional step rewind without external native libraries:
+          </p>
+          <pre><code>-- 1. Consistent snapshot copy even if source DB was recently in WAL mode
+VACUUM INTO '/.../conversations/&lt;new_cid&gt;.db';
+
+-- 2. Truncate trajectory tables at cut_idx (when editing an earlier prompt)
+DELETE FROM steps             WHERE idx &gt;= :cut_idx;
+DELETE FROM gen_metadata      WHERE idx &gt;= :cut_idx;
+DELETE FROM executor_metadata WHERE idx &gt;= :cut_idx;
+DELETE FROM parent_references WHERE idx &gt;= :cut_idx;
+DELETE FROM battle_mode_infos WHERE idx &gt;= :cut_idx;
+
+-- 3. Rewrite 36-byte ASCII UUIDs in both relational row &amp; protobuf blob
+UPDATE trajectory_meta
+   SET trajectory_id = :new_tid, cascade_id = :new_cid;</code></pre>
+          <p>
+            Because UUIDv4 strings have a fixed 36-byte wire length in protobuf length-delimited fields, replacing the exact 36 ASCII bytes of <code>old_cid</code> and <code>old_tid</code> inside <code>trajectory_metadata_blob.data</code> preserves every surrounding varint length prefix without pulling in generated protobuf schemas. Pairing that cloned <code>.db</code> with a matching slice of <code>transcript.jsonl</code> in <code>brain/&lt;new_cid&gt;</code> lets <code>agy --conversation &lt;new_cid&gt;</code> resume or branch with 100% recall of prior turns.
+          </p>
+
+          <h2 id="btw-side-questions">Asking side questions without polluting context: <code>/btw</code></h2>
+          <p>
+            Sometimes you don't want to fork or steer the main agent at all: you just want to ask <em>"Wait, why did we use <code>O_NOFOLLOW</code> here?"</em> or <em>"What port does the test server bind?"</em> while the main agent keeps compiling. Sending that question into the main chat interrupts flow and permanently inflates prompt-cache tokens on every subsequent turn.
+          </p>
+          <p>
+            Rudder's <code>/btw</code> Side Question panel (<code>cloud/worker/btw.mjs</code> + <code>cloud/app/btw-panel.js</code>) runs an ephemeral, read-only query grounded in the workspace's recent transcript and repository root with <code>--no-session-persistence</code>, displaying the answer in a collapsible right-hand drawer. Your main agent's trajectory stays untouched, and if an insight from the side panel turns out to be actionable, one click on <strong>Send to chat</strong> promotes it into the composer.
+          </p>
+
+          <nav class="docs-pager" aria-label="Article navigation">
+            <a href="/blog/remote-burst-builds-sccache-mux">
+              <span class="field-label">previous · article 05</span>
+              Sub-Minute Builds on Rudder's 16-CPU Burst Pool
+            </a>
+            <a class="next" href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">
+              <span class="field-label">next · article 07</span>
+              Why We Built Rudder: Systems Comparison vs. Conductor, T3 Code &amp; Claude Squad
+            </a>
+          </nav>
+
+          <section class="cta-panel" id="download">
+            <h3>Never get stranded by a single provider's rate limit.</h3>
+            <p>
+              Start a feature in Claude Opus, hand off mid-turn to Codex or Gemini in the same workspace when quota runs out, and branch or edit any prompt from Mac or iPhone.
+            </p>
+            <div class="cta-install">
+              <code id="blog-install"><span class="prompt">$ </span>npm install -g @exla/rudder@latest</code>
+              <button type="button" data-copy="blog-install" data-copy-value="npm install -g @exla/rudder@latest">Copy</button>
+            </div>
+            <div class="cta-buttons">
+              <a class="cta-btn cta-btn--primary" href="/download/mac">Download for Mac (.dmg)</a>
+              <a class="cta-btn" href="https://apps.apple.com/app/id6839510068">Download on the App Store</a>
+              <a class="cta-btn" href="/app">Open in Browser</a>
+            </div>
+          </section>
+
+          <footer class="docs-foot">
+            <a href="/">Home</a>
+            <a href="/blog">Blog</a>
+            <a href="/blog/rss.xml">RSS</a>
+            <a href="/guides">Guides</a>
+            <a href="/docs">Docs</a>
+            <a href="/download/mac">Mac app</a>
+            <a href="https://apps.apple.com/app/id6839510068">iPhone app</a>
+            <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          </footer>
+        </article>
+      </main>
+
+      <aside class="docs-toc" aria-label="On this page">
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#zero-llm-handoff">Why handoffs cannot call an LLM</a></li>
+          <li><a href="#arg-strlen-budget">Fitting inside 128 KiB MAX_ARG_STRLEN</a></li>
+          <li><a href="#usage-fallback">Automatic quota fallback chains</a></li>
+          <li><a href="#four-rewind-engines">Rewinding & branching 4 stores</a></li>
+          <li><a href="#sqlite-trajectory-clone">Cloning Antigravity SQLite trajectories</a></li>
+          <li><a href="#btw-side-questions">Zero-pollution /btw side queries</a></li>
+        </ul>
+      </aside>
+    </div>
+  </body>
+</html>

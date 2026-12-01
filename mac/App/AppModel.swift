@@ -34,10 +34,27 @@ final class AppModel {
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var seen: Set<String>?
+    @ObservationIgnored private var seenActiveIds: Set<String> = []
+    @ObservationIgnored private var seenLiveKeys: Set<String>?
 
     static let pollInterval: Duration = .seconds(30)
     static let lastURLKey = "lastURL"
     static let deviceKey = "analyticsDevice"
+    static let notifyNeedsKey = "notifyNeeds"
+    static let notifyDoneKey = "notifyDone"
+
+    var notifyNeedsEnabled: Bool {
+        UserDefaults.standard.object(forKey: Self.notifyNeedsKey) as? Bool ?? true
+    }
+
+    var notifyDoneEnabled: Bool {
+        UserDefaults.standard.object(forKey: Self.notifyDoneKey) as? Bool ?? true
+    }
+
+    func setNotificationPrefs(needs: Bool?, done: Bool?) {
+        if let needs { UserDefaults.standard.set(needs, forKey: Self.notifyNeedsKey) }
+        if let done { UserDefaults.standard.set(done, forKey: Self.notifyDoneKey) }
+    }
 
     // MARK: First open
 
@@ -221,6 +238,9 @@ final class AppModel {
         session.signOut()
         needs = []
         seen = nil
+        seenActiveIds = []
+        seenLiveKeys = nil
+        Notifier.shared.clearAll()
         UserDefaults.standard.removeObject(forKey: Self.lastURLKey)
     }
 
@@ -261,30 +281,81 @@ final class AppModel {
                 if status == 401 {
                     needs = []
                     seen = nil
+                    seenActiveIds = []
+                    seenLiveKeys = nil
                     setBadge(0)
                 }
                 return
             }
             lastPollFailed = false
-            apply(items)
+            apply(items, statuses: NeedsYou.statuses(fromStateJSON: data) ?? [])
         } catch {
             lastPollFailed = true
         }
     }
 
-    private func apply(_ items: [NeedsYouItem]) {
+    private func apply(_ items: [NeedsYouItem], statuses: [AgentStatusItem]) {
         needs = items
         setBadge(items.count)
+        let activeIds = Set(items.map(\.notificationId))
+        let resolvedIds = seenActiveIds.subtracting(activeIds)
+        if !resolvedIds.isEmpty {
+            Notifier.shared.clear(ids: Array(resolvedIds))
+        }
+        seenActiveIds = activeIds
+
         let keys = Set(items.map { "\($0.workspaceId)|\($0.runId)|\($0.reason)" })
-        defer { seen = keys }
+        let liveKeys = Set(statuses.filter(\.isLive).map(\.key))
+        let previous = seen
+        let previousLive = seenLiveKeys
+        seen = keys
+        seenLiveKeys = liveKeys
+
         // The first poll is a baseline: nothing is news yet.
-        guard let previous = seen else { return }
-        let fresh = items.filter { !previous.contains("\($0.workspaceId)|\($0.runId)|\($0.reason)") }
-        guard let newest = fresh.first else { return }
-        if fresh.count == 1 {
-            Notifier.shared.post(title: "\(newest.title) \(newest.reason)", body: newest.project, path: newest.path)
-        } else {
-            Notifier.shared.post(title: "\(fresh.count) agents need you", body: fresh.map(\.title).prefix(3).joined(separator: ", "), path: "/app")
+        guard let previous else { return }
+        // While the live web view is loaded, `cloud/app/notifications.js` drives
+        // notifications so it can suppress chats currently open on screen and
+        // include rich markdown-stripped previews without firing duplicates.
+        if webView != nil, case .ready = webState { return }
+
+        if notifyNeedsEnabled {
+            let fresh = items.filter { !previous.contains("\($0.workspaceId)|\($0.runId)|\($0.reason)") }
+            if fresh.count == 1, let newest = fresh.first {
+                Notifier.shared.post(
+                    id: newest.notificationId,
+                    title: "\(newest.title) \(newest.reason)",
+                    subtitle: newest.project,
+                    body: newest.detail.isEmpty ? newest.project : newest.detail,
+                    path: newest.path,
+                    threadId: newest.threadId,
+                    urgent: true
+                )
+            } else if fresh.count > 1, let newest = fresh.first {
+                Notifier.shared.post(
+                    id: "rudder.needs.summary",
+                    title: "\(fresh.count) agents need you",
+                    subtitle: newest.project,
+                    body: fresh.map(\.title).prefix(3).joined(separator: ", "),
+                    path: "/app",
+                    threadId: "rudder.needs",
+                    urgent: true
+                )
+            }
+        }
+
+        if notifyDoneEnabled, let previousLive {
+            let finished = statuses.filter { previousLive.contains($0.key) && $0.isFinished }
+            for done in finished.prefix(2) {
+                Notifier.shared.post(
+                    id: "\(done.notificationId).done",
+                    title: "\(done.title) finished",
+                    subtitle: done.project,
+                    body: done.summary.isEmpty ? "Completed in \(done.project)" : done.summary,
+                    path: done.path,
+                    threadId: done.threadId,
+                    urgent: false
+                )
+            }
         }
     }
 }
@@ -295,17 +366,60 @@ enum WebLoadState: Equatable {
     case failed(String)
 }
 
-/// Local notifications: the page's `notify` and the menu bar's "needs you".
-/// A click opens the notification's page in the main window.
+/// Local notifications: the page's `notify` and the menu bar's background poller.
+/// Deterministic IDs coalesce updates per agent and clear stale banners once answered.
 @MainActor
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Notifier()
+    static let categoryNeeds = "rudder.agent.needs"
+    static let actionOpen = "rudder.action.open"
 
     func install() {
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let openAction = UNNotificationAction(identifier: Self.actionOpen, title: "Open Chat", options: [.foreground])
+        let category = UNNotificationCategory(identifier: Self.categoryNeeds, actions: [openAction], intentIdentifiers: [], options: [])
+        center.setNotificationCategories([category])
     }
 
-    func post(title: String, body: String, path: String?) {
+    func status(requestPrompt: Bool = false) async -> [String: Any] {
+        let center = UNUserNotificationCenter.current()
+        var settings = await center.notificationSettings()
+        if requestPrompt, settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+            settings = await center.notificationSettings()
+        }
+        let authorized = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+        let denied = settings.authorizationStatus == .denied
+        return [
+            "authorized": authorized,
+            "denied": denied,
+            "notDetermined": settings.authorizationStatus == .notDetermined,
+        ]
+    }
+
+    func clear(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+    }
+
+    func clearAll() {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllDeliveredNotifications()
+        center.removeAllPendingNotificationRequests()
+    }
+
+    func post(
+        id: String? = nil,
+        title: String,
+        subtitle: String? = nil,
+        body: String,
+        path: String?,
+        threadId: String? = nil,
+        urgent: Bool = false
+    ) {
         Task {
             let center = UNUserNotificationCenter.current()
             var settings = await center.notificationSettings()
@@ -316,10 +430,19 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
             let content = UNMutableNotificationContent()
             content.title = String(title.prefix(200))
+            if let subtitle, !subtitle.isEmpty {
+                content.subtitle = String(subtitle.prefix(120))
+            }
             content.body = String(body.prefix(500))
             content.sound = .default
+            content.categoryIdentifier = Self.categoryNeeds
+            if let threadId, !threadId.isEmpty {
+                content.threadIdentifier = threadId
+            }
+            content.interruptionLevel = urgent ? .timeSensitive : .active
             if let path { content.userInfo = ["path": path] }
-            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            let identifier = (id?.isEmpty == false) ? id! : UUID().uuidString
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
             try? await center.add(request)
         }
     }
@@ -328,7 +451,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        [.banner, .list, .sound]
     }
 
     nonisolated func userNotificationCenter(

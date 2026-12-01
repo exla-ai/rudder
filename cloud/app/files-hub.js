@@ -434,6 +434,7 @@ export function FilesHubScreen({ projects }) {
   paintProjects();
   return {
     el,
+    find: () => view.find(),
     update() { paintProjects(); },
     destroy() {
       view.destroy();

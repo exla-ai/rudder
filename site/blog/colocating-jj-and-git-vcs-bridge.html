@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Running Parallel Coding Agents on Jujutsu (jj) Colocated with Git: Why We Built rudder-vcs-bridge · Rudder Engineering</title>
+    <meta
+      name="description"
+      content="Why raw Git worktrees fail on index.lock contention and first-conflict rebase stops under parallel coding agents, how Jujutsu's lock-free operation log eliminates global index locks, and how rudder-vcs-bridge pins jj-lib 0.40.0 with transactional SQLite journal fences."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge" />
+    <link rel="alternate" type="application/rss+xml" title="Rudder Engineering Blog RSS" href="https://rudder.exla.ai/blog/rss.xml" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Running Parallel Coding Agents on Jujutsu (jj) Colocated with Git: Why We Built rudder-vcs-bridge" />
+    <meta
+      property="og:description"
+      content="Why Git index.lock breaks under 10 concurrent agents, how colocated Jujutsu (jj 0.40.0) represents conflicts as first-class tree values, and how rudder-vcs-bridge fences workspace publication."
+    />
+    <meta property="article:published_time" content="2026-12-01T00:00:00Z" />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Running Parallel Coding Agents on Jujutsu Colocated with Git · Rudder Engineering" />
+    <meta
+      name="twitter:description"
+      content="Inside rudder-vcs-bridge: colocated Jujutsu 0.40.0 + Git without index.lock contention or dirty rebase stops."
+    />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/blog/blog.css" />
+    <script defer src="/blog/blog.js"></script>
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "TechArticle",
+            "@id": "https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge#article",
+            "headline": "Running Parallel Coding Agents on Jujutsu (jj) Colocated with Git: Why We Built rudder-vcs-bridge",
+            "description": "Why raw Git worktrees fail on index.lock contention and first-conflict rebase stops under parallel coding agents, how Jujutsu's lock-free operation log eliminates global index locks, and how rudder-vcs-bridge pins jj-lib 0.40.0 with transactional SQLite journal fences.",
+            "url": "https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge",
+            "datePublished": "2026-12-01",
+            "dateModified": "2026-12-01",
+            "proficiencyLevel": "Expert",
+            "author": {
+              "@type": "Organization",
+              "name": "Exla Engineering",
+              "url": "https://rudder.exla.ai/"
+            },
+            "publisher": {
+              "@type": "Organization",
+              "name": "Exla",
+              "url": "https://rudder.exla.ai/",
+              "logo": {
+                "@type": "ImageObject",
+                "url": "https://rudder.exla.ai/favicon.svg"
+              }
+            },
+            "isPartOf": {
+              "@id": "https://rudder.exla.ai/blog#blog"
+            },
+            "about": [
+              "Jujutsu VCS",
+              "Git worktrees",
+              "Lock-free operation log",
+              "Parallel coding agents",
+              "Rust jj-lib"
+            ]
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Rudder",
+                "item": "https://rudder.exla.ai/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Engineering Blog",
+                "item": "https://rudder.exla.ai/blog"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Running Parallel Coding Agents on Jujutsu Colocated with Git",
+                "item": "https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge"
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/blog">Blog</a>
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a class="nav-install" href="/app">Get started</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs docs--blog">
+      <nav class="docs-nav" aria-label="Engineering Blog">
+        <h2>engineering blog</h2>
+        <ul>
+          <li><a href="/blog">All articles</a></li>
+          <li><a href="/blog/zero-copy-jj-overlay-workspaces">01 · Zero-copy overlay forks</a></li>
+          <li><a href="/blog/rust-vfs-content-addressed-warm-forks">02 · Rust VFS &amp; baked CAS</a></li>
+          <li><a href="/blog/colocating-jj-and-git-vcs-bridge" aria-current="page">03 · Colocated jj VCS bridge</a></li>
+          <li><a href="/blog/unifying-claude-codex-gemini-pty-signals">04 · Four harnesses, one PTY</a></li>
+          <li><a href="/blog/remote-burst-builds-sccache-mux">05 · 16-CPU burst build pool</a></li>
+          <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">06 · Cross-harness handoffs</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">07 · Rudder vs Conductor &amp; T3</a></li>
+        </ul>
+        <h2>guides &amp; tools</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Four harnesses compared</a></li>
+        </ul>
+        <h2>product docs</h2>
+        <ul>
+          <li><a href="/docs">Overview</a></li>
+          <li><a href="/docs/workspaces">jj Workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <article>
+          <div class="blog-meta">
+            <span class="kicker">article 03 · version control architecture</span>
+            <span>2026-12-01</span>
+            <span>·</span>
+            <span>10 min read</span>
+            <span>·</span>
+            <span>jujutsu 0.40.0 · git · vcs-bridge</span>
+          </div>
+          <h1>Running Parallel Coding Agents on Jujutsu (<code>jj</code>) Colocated with Git: Why We Built <code>rudder-vcs-bridge</code></h1>
+          <p class="docs-lede">
+            Git was designed for one human typing one command at a time against one staging area. Point ten autonomous coding agents at a shared Git repository and you immediately hit <code>.git/index.lock</code> races, aborted rebases, detached HEAD drift, and untracked file clobbering. Here is why Rudder treats Jujutsu (<code>jj</code>) colocated with Git as its version control authority, and how <code>rudder-vcs-bridge</code> fences every mutation.
+          </p>
+          <div class="blog-sources" aria-label="Source files covered">
+            <span class="field-label">source</span>
+            <span class="src-pill">vcs-bridge/src/lib.rs</span>
+            <span class="src-pill">vcs-bridge/src/working_copy.rs</span>
+            <span class="src-pill">vcs-bridge/src/publication.rs</span>
+            <span class="src-pill">vcs-bridge/src/journal_adapter.rs</span>
+          </div>
+
+          <h2 id="git-failure-modes">Why raw Git fails when ten agents commit concurrently</h2>
+          <p>
+            Every developer tool ecosystem speaks Git, so Rudder's external contract is non-negotiable: your checkout stays a normal Git repository, <code>git log</code> and IDE gutters continue to work, and GitHub sees ordinary commits and branches. Yet using raw <code>git</code> CLI invocations as the internal coordination substrate for parallel agents breaks down along four structural seams:
+          </p>
+          <ul>
+            <li><strong>Global lock contention:</strong> Even with separate <code>git worktree</code> checkouts, reference updates, packed-refs rewrites, and submodule metadata touch shared files inside the common <code>$GIT_COMMON_DIR</code>. Concurrent status/fetch/commit loops trip <code>Unable to create '.git/index.lock': File exists</code> or ref-lock retries at precisely the moment multiple subagents finish a wave.</li>
+            <li><strong>Stateful rebase stops:</strong> When trunk advances while three agents are editing related modules, <code>git rebase</code> halts mid-flight on the first conflict, writes <code>.git/rebase-merge/</code> state onto disk, and leaves the working tree half-applied until an interactive operator runs <code>git rebase --continue</code> or <code>--abort</code>.</li>
+            <li><strong>Staging area mismatch:</strong> Agents edit files directly via filesystem syscalls and shell tools. A forgotten <code>git add -N</code> leaves newly created modules out of diffs; an accidental <code>git add -A</code> sweeps multi-megabyte scratch outputs or temporary test fixtures into history.</li>
+            <li><strong>Destructive branch pointers:</strong> Git branches must point to one commit per worktree (refusing to check out the same branch twice). Parallel agents forced onto throwaway branch names pollute remote namespaces and lose clear parent-child lineage when retargeted.</li>
+          </ul>
+
+          <h2 id="colocated-jj-model">Colocated Jujutsu (<code>jj 0.40.0</code>) and the lock-free operation log</h2>
+          <p>
+            Jujutsu (<code>jj</code>) separates the <em>object store</em> from the <em>repository view</em>. In a colocated repository (both <code>.git/</code> and <code>.jj/</code> at the project root), Jujutsu stores blobs, trees, and commits directly inside <code>.git/objects</code>, so zero object bytes are duplicated. Above that Git object store, <code>.jj/repo/op_store/</code> maintains an append-only <strong>operation log</strong>.
+          </p>
+          <p>
+            Instead of taking a pessimistic lock on a mutable index file, every workspace snapshots its working copy into an immutable commit object identified by a stable <strong>change ID</strong> (such as <code>yypruory</code>) distinct from its cryptographic Git commit SHA. If two agents record operations concurrently against the same base operation, Jujutsu does not fail either writer: the next read deterministically merges the divergent operation heads in memory and writes a reconciled view operation.
+          </p>
+
+          <figure class="blog-diagram">
+            <svg viewBox="0 0 760 250" role="img" aria-label="Architecture diagram of rudder-vcs-bridge sitting between SQLite engine epochs, secondary jj workspaces, and the shared Git object store">
+              <rect x="14" y="20" width="210" height="210" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.28" />
+              <text x="30" y="46" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="currentColor">Engine Authority (SQLite)</text>
+              <rect x="30" y="64" width="178" height="42" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="42" y="83" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">owner_epoch · run_epoch</text>
+              <text x="42" y="98" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">idempotency receipts</text>
+              <rect x="30" y="118" width="178" height="42" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="42" y="137" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">journal_adapter.rs</text>
+              <text x="42" y="152" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">uncertain-effect fence</text>
+              <rect x="30" y="172" width="178" height="42" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="42" y="191" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">publication.rs</text>
+              <text x="42" y="206" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">CAS pin before ref export</text>
+
+              <rect x="272" y="20" width="216" height="210" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.28" />
+              <text x="288" y="46" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="currentColor">rudder-vcs-bridge (0.40.0)</text>
+              <rect x="288" y="64" width="184" height="48" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="300" y="84" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">working_copy.rs</text>
+              <text x="300" y="100" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">local · rudder-overlay · vfs</text>
+              <rect x="288" y="124" width="184" height="44" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="300" y="143" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">accepted_git_import.rs</text>
+              <text x="300" y="158" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">user Git commit intake</text>
+              <rect x="288" y="180" width="184" height="36" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="300" y="202" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">projection.rs (read-only)</text>
+
+              <rect x="536" y="20" width="210" height="210" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.28" />
+              <text x="552" y="46" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="currentColor">Colocated Repo Root</text>
+              <rect x="552" y="64" width="178" height="48" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="564" y="84" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">.jj/repo/op_store/</text>
+              <text x="564" y="100" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">DAG of repo views</text>
+              <rect x="552" y="124" width="178" height="48" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="564" y="144" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">.git/objects + refs</text>
+              <text x="564" y="160" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">shared backing store</text>
+              <rect x="552" y="184" width="178" height="32" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="564" y="204" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">.git/info/exclude</text>
+
+              <line x1="224" y1="125" x2="272" y2="125" stroke="currentColor" stroke-opacity="0.55" stroke-width="1.5" />
+              <line x1="488" y1="125" x2="536" y2="125" stroke="currentColor" stroke-opacity="0.55" stroke-width="1.5" />
+            </svg>
+            <figcaption><code>rudder-vcs-bridge</code> isolates <code>jj-lib =0.40.0</code> behind typed publication and journal boundaries so VCS state never acts as an uncoordinated second scheduler.</figcaption>
+          </figure>
+
+          <h2 id="first-class-conflicts">Algebraic conflict trees keep rebases total</h2>
+          <p>
+            The single biggest productivity win for multi-agent DAG execution is how Jujutsu models merge conflicts. In Git, a tree entry can only reference a single blob OID; a conflict cannot be stored in a commit object, which is why <code>git rebase</code> must stop on disk. In Jujutsu, a tree value is an algebraic sum of positive and negative terms (<code>Merge&lt;Option&lt;TreeValue&gt;&gt;</code>).
+          </p>
+          <p>
+            When Agent A lands a change on <code>main</code> while Agent B and Agent C are mid-edit, rebasing B and C onto the new <code>main</code> <strong>always succeeds in O(changed paths)</strong> without touching either agent's live terminal or stopping in an interactive state:
+          </p>
+          <ul>
+            <li>Non-overlapping hunks merge cleanly and update the workspace's parent commit automatically.</li>
+            <li>Overlapping hunks are recorded as structured multi-sided trees inside the commit metadata itself. If a subsequent commit resolves the conflict or edits another part of the file, Jujutsu simplifies the algebraic diff algebraically without corrupting history.</li>
+            <li>Only when Rudder's integration gate prepares to advance the user's <code>main</code> bookmark does <code>publication.rs</code> enforce a conflict-free tree check, routing any genuine semantic overlap to a dedicated resolver pass instead of leaving half-merged conflict markers in your main checkout.</li>
+          </ul>
+
+          <h2 id="vcs-bridge-boundary">Why we pinned <code>jj-lib =0.40.0</code> inside <code>rudder-vcs-bridge</code></h2>
+          <p>
+            Shelling out to whatever <code>jj</code> binary happens to sit on a machine's <code>$PATH</code> breaks rapidly in production: Jujutsu's internal proto schemas in <code>.jj/working_copy/</code> and colocated Git requirements evolve across minor releases, and newer colocated workspaces can demand a newer system Git than macOS or minimal Linux images ship.
+          </p>
+          <p>
+            Rudder solves this by compiling <code>jj-lib</code> and <code>jj-cli</code> at an exact workspace pin (<code>0.40.0</code>) into a dedicated crate, <code>vcs-bridge/</code>, governed by three strict architectural rules:
+          </p>
+          <pre><code>// vcs-bridge/src/lib.rs
+// Private jj metadata and typed filesystem/history publication boundaries.
+// This crate is not a scheduler or an authority journal. The engine owns
+// retention and the final owner/run/decision integration gate.</code></pre>
+          <ol>
+            <li><strong>One version, everywhere:</strong> Both Rudder's custom <code>rudder-overlay</code> working-copy backend (Article 01) and VFS provider (<code>vcs-bridge/src/vfs_provider.rs</code>) register directly with <code>jj-lib 0.40.0</code>'s <code>WorkingCopyFactory</code> table, guaranteeing identical protobuf serialization on macOS and Fly Cloud Linux.</li>
+            <li><strong>Projector, never scheduler:</strong> <code>projection.rs</code> and <code>rpc_view.rs</code> expose read-only commit graphs and per-file diffs without mutating workspaces; background snapshot passes run with <code>--ignore-working-copy</code> whenever reading shared metadata so observers never race an active worker's checkout.</li>
+            <li><strong>Explicit user Git intake:</strong> Because developers still run <code>git commit</code>, <code>git stash</code>, or IDE commits in their primary checkout, <code>accepted_git_import.rs</code> imports external Git HEAD movements into the Jujutsu op log under an explicit epoch check rather than letting implicit auto-imports clobber concurrent agent bookmarks.</li>
+          </ol>
+
+          <h2 id="git-info-exclude">Keeping Rudder surfaces invisible across secondary <code>jj</code> workspaces</h2>
+          <p>
+            Rudder writes local coordination files such as <code>RUDDER.md</code> and per-project metadata under <code>.rudder/</code>, and keeps those paths out of commits without dirtying the repository's tracked <code>.gitignore</code>. In the primary checkout, writing to <code>.git/info/exclude</code> is straightforward because <code>.git</code> exists at the workspace root.
+          </p>
+          <p>
+            Secondary <code>jj</code> workspaces (<code>.rudder-workspaces/&lt;repo&gt;/&lt;agent&gt;</code>) and <code>rudder-overlay</code> forks, however, have <strong>only a <code>.jj/</code> directory and no <code>.git</code> entry at all</strong>. Their backing Git directory lives in the shared repository store referenced by <code>.jj/repo</code> (a pointer file containing the relative path back to the primary <code>.jj/repo</code>). When Rudder ensures local ignore rules or resolves the shared Git store for warm snapshots, <code>src/surfaces.ts</code> and <code>native/src/gitio.rs</code> resolve:
+          </p>
+          <pre><code>// Secondary jj workspaces have no .git entry; ask jj for the backing Git store
+// without snapshotting the live agent's working copy.
+jj git root --ignore-working-copy -R &lt;workspace&gt;</code></pre>
+          <p>
+            Using <code>--ignore-working-copy</code> is essential here: it reads the static store pointer in under 2 milliseconds without taking a working-copy snapshot lock while an agent is compiling or writing files.
+          </p>
+
+          <h2 id="publication-fences">Transactional publication and crash-safe uncertain effects</h2>
+          <p>
+            A local VCS mutation is an external side effect relative to Rudder's SQLite engine database: if the process receives <code>SIGKILL</code> after <code>jj</code> writes a new operation head but before SQLite commits the command receipt, naive retry logic would either double-apply a commit or orphan workspace lineage.
+          </p>
+          <p>
+            <code>journal_adapter.rs</code> and <code>publication.rs</code> close this window using a two-phase intent record keyed by <code>(owner_epoch, run_epoch, idempotency_key)</code>:
+          </p>
+          <ul>
+            <li><strong>Pre-flight pin &amp; intent:</strong> Before calling into <code>jj-lib</code>, the engine pins every referenced CAS object and commits an <code>UncertainEffect</code> journal row recording the expected base operation ID and target change ID.</li>
+            <li><strong>Deterministic reconciliation on restart:</strong> On crash recovery, if an <code>UncertainEffect</code> row exists, <code>rudder-vcs-bridge</code> inspects the <code>op_store</code> heads for the recorded deterministic metadata tag. If the operation landed, the receipt completes idempotently; if not, the working copy rewinds cleanly to the recorded base operation.</li>
+            <li><strong>Separate facts:</strong> Completing a turn in an agent's terminal, passing verification checks, integrating into local <code>main</code>, and pushing to <code>origin</code> are stored as distinct state transitions. Nothing advances <code>refs/heads/main</code> until the owner epoch matches and the target tree has zero unresolved conflicts.</li>
+          </ul>
+
+          <nav class="docs-pager" aria-label="Article navigation">
+            <a href="/blog/rust-vfs-content-addressed-warm-forks">
+              <span class="field-label">previous · article 02</span>
+              Inside Rudder's Rust VFS and Content-Addressed Store
+            </a>
+            <a class="next" href="/blog/unifying-claude-codex-gemini-pty-signals">
+              <span class="field-label">next · article 04</span>
+              Four Harnesses, One Terminal Engine Over Live PTYs
+            </a>
+          </nav>
+
+          <section class="cta-panel" id="download">
+            <h3>Parallel branches without index.lock collisions.</h3>
+            <p>
+              Keep your existing GitHub remotes and PR workflow while every Claude Code, Codex, Gemini, and OpenCode agent works in its own isolated, auto-snapshotted Jujutsu workspace.
+            </p>
+            <div class="cta-install">
+              <code id="blog-install"><span class="prompt">$ </span>npm install -g @exla/rudder@latest</code>
+              <button type="button" data-copy="blog-install" data-copy-value="npm install -g @exla/rudder@latest">Copy</button>
+            </div>
+            <div class="cta-buttons">
+              <a class="cta-btn cta-btn--primary" href="/download/mac">Download for Mac (.dmg)</a>
+              <a class="cta-btn" href="https://apps.apple.com/app/id6839510068">Download on the App Store</a>
+              <a class="cta-btn" href="/app">Open in Browser</a>
+            </div>
+          </section>
+
+          <footer class="docs-foot">
+            <a href="/">Home</a>
+            <a href="/blog">Blog</a>
+            <a href="/blog/rss.xml">RSS</a>
+            <a href="/guides">Guides</a>
+            <a href="/docs">Docs</a>
+            <a href="/download/mac">Mac app</a>
+            <a href="https://apps.apple.com/app/id6839510068">iPhone app</a>
+            <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          </footer>
+        </article>
+      </main>
+
+      <aside class="docs-toc" aria-label="On this page">
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#git-failure-modes">Why raw Git fails under 10 agents</a></li>
+          <li><a href="#colocated-jj-model">Colocated jj 0.40.0 & op log</a></li>
+          <li><a href="#first-class-conflicts">First-class conflict trees</a></li>
+          <li><a href="#vcs-bridge-boundary">Inside rudder-vcs-bridge</a></li>
+          <li><a href="#git-info-exclude">Secondary workspace excludes</a></li>
+          <li><a href="#publication-fences">Transactional publication gates</a></li>
+        </ul>
+      </aside>
+    </div>
+  </body>
+</html>

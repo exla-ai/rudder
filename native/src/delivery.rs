@@ -165,6 +165,7 @@ pub(crate) struct ScanRequest {
     pub(crate) backend: Backend,
     pub(crate) cwd: PathBuf,
     pub(crate) session_id: Option<String>,
+    pub(crate) account: Option<String>,
     pub(crate) text: String,
     pub(crate) sent_ms: i64,
     pub(crate) launched: bool,
@@ -209,8 +210,21 @@ pub(crate) fn scan(requests: Vec<ScanRequest>) -> Vec<ScanResult> {
 fn locate(request: &ScanRequest, codex_sessions: Option<&Path>) -> Option<PathBuf> {
     let session = request.session_id.as_deref().filter(|id| !id.trim().is_empty())?;
     match request.backend {
-        Backend::Claude => crate::claude_transcript_path(&request.cwd, session),
-        Backend::Codex => crate::codex_rollout::rollout_file(codex_sessions?, session),
+        Backend::Claude => {
+            crate::claude_transcript_path_for(&request.cwd, session, request.account.as_deref())
+        }
+        Backend::Codex => {
+            let account_sessions = match request.account.as_deref() {
+                Some(_) => Some(
+                    crate::signals::account_env(Backend::Codex, request.account.as_deref())
+                        .ok()??
+                        .1
+                        .join("sessions"),
+                ),
+                None => None,
+            };
+            crate::codex_rollout::rollout_file(account_sessions.as_deref().or(codex_sessions)?, session)
+        }
         Backend::Opencode | Backend::Antigravity => None,
     }
 }
@@ -242,12 +256,52 @@ fn read_from(path: &Path, offset: Option<u64>) -> Option<(String, u64)> {
 /// glued onto an earlier stuck message was still taken). A launch prompt may
 /// be framed by Rudder's instructions, so it only has to be in the turn.
 pub(crate) fn lines_take(backend: Backend, lines: &str, text: &str, sent_ms: i64, launched: bool) -> bool {
-    let key = match_key(text);
+    let key = match backend {
+        Backend::Claude => match_key(&unwrap_pasted_content(text)),
+        _ => match_key(text),
+    };
     !key.is_empty()
         && lines.lines().filter_map(|line| user_text(backend, line)).any(|(at, recorded)| {
-            let recorded = match_key(&recorded);
+            let recorded = match backend {
+                Backend::Claude => match_key(&unwrap_pasted_content(&recorded)),
+                _ => match_key(&recorded),
+            };
             at + CLOCK_SLACK_MS >= sent_ms && (recorded.ends_with(&key) || (launched && recorded.contains(&key)))
         })
+}
+
+fn strip_pasted_content_tag(rest: &str, prefix: &str) -> Option<usize> {
+    let after = rest.strip_prefix(prefix)?;
+    let next = after.chars().next()?;
+    if next != '>' && !next.is_ascii_whitespace() {
+        return None;
+    }
+    let end = after.find('>')?;
+    if after[..end].contains(['<', '\n', '\r']) {
+        return None;
+    }
+    Some(prefix.len() + end + 1)
+}
+
+/// Strip Claude Code's `<pasted_content ...>` and `</pasted_content...>` tags
+/// around multiline and attached-file bracketed pastes.
+pub(crate) fn unwrap_pasted_content(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(skip) = strip_pasted_content_tag(rest, "<pasted_content")
+            .or_else(|| strip_pasted_content_tag(rest, "</pasted_content"))
+        {
+            rest = &rest[skip..];
+        } else {
+            out.push('<');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Text the way it is compared: whitespace and controls ignored, as the app
@@ -352,6 +406,37 @@ mod tests {
         let tool = serde_json::json!({"type": "user", "timestamp": at(SENT + 10), "message": {"content": [{"type": "tool_result", "content": "and the tests"}]}}).to_string();
         let side = serde_json::json!({"type": "user", "isSidechain": true, "timestamp": at(SENT + 10), "message": {"content": "and the tests"}}).to_string();
         assert!(!lines_take(Backend::Claude, &format!("{tool}\n{side}"), "and the tests", SENT, false));
+    }
+
+    #[test]
+    fn claude_pasted_content_wrappers_match_multiline_and_attached_file_steers() {
+        let multiline = "first line\nsecond line\nthird line";
+        let wrapped_id = claude_user(
+            SENT + 250,
+            "<pasted_content id=\"8f4a\">first line\nsecond line\nthird line</pasted_content id=\"8f4a\">",
+        );
+        assert!(lines_take(Backend::Claude, &wrapped_id, multiline, SENT, false));
+
+        let wrapped_plain_close = serde_json::json!({
+            "type": "queue-operation",
+            "operation": "enqueue",
+            "timestamp": at(SENT + 120),
+            "content": "<pasted_content id=\"0042\">\nfirst line\nsecond line\nthird line\n</pasted_content>",
+        })
+        .to_string();
+        assert!(lines_take(Backend::Claude, &wrapped_plain_close, multiline, SENT, false));
+
+        let attached = "check this layout\n\nAttached files:\n- /workspace/repo/.rudder/uploads/shot-1.png\n- /workspace/repo/.rudder/uploads/shot-2.png";
+        let wrapped_attached = claude_user(
+            SENT + 500,
+            "<pasted_content id=\"c91e\">\ncheck this layout\n\nAttached files:\n- /workspace/repo/.rudder/uploads/shot-1.png\n- /workspace/repo/.rudder/uploads/shot-2.png\n</pasted_content id=\"c91e\">",
+        );
+        assert!(lines_take(Backend::Claude, &wrapped_attached, attached, SENT, false));
+
+        assert_eq!(
+            unwrap_pasted_content("fix <div> and <pasted_content_other>x</pasted_content_other>"),
+            "fix <div> and <pasted_content_other>x</pasted_content_other>",
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ import { h, icon, setText } from "/app/render.js";
 import { api, coarse, track } from "/app/core.js";
 import { modelChip } from "/app/model-picker.js";
 import { UpdateNow } from "/app/home-update.js";
-import { sendAttempts } from "/app/pending.js";
+import { sendAttempts, withAttachments } from "/app/pending.js";
 
 export const ALL_PATH = "/app/all";
 export const allAgentPath = (ws, run) => `${ALL_PATH}/${encodeURIComponent(ws)}/${encodeURIComponent(run)}`;
@@ -140,8 +140,10 @@ export function AllAgentsScreen({ fresh, store, createComposer, navigate, goBack
     placeholder: "Message all your agents",
     draftKey: "msg:all-agents",
     hint: coarse ? "" : "Enter to send · Shift+Enter for a new line",
-    onSubmit: (text) => start(text),
+    attachments: true,
+    onSubmit: (text, files) => start(text, files),
   });
+  el._composerDrop = composer;
   el.appendChild(composer.el);
   const tools = h(`<div class="c-tools"></div>`);
   composer.el.querySelector("form").before(tools);
@@ -244,18 +246,25 @@ export function AllAgentsScreen({ fresh, store, createComposer, navigate, goBack
   // A first message that got no answer may have gone in: sent again, it is
   // the same request, so it cannot start a second chat.
   const starts = sendAttempts();
-  async function start(text) {
-    if (!text) return false;
+  async function start(text, files = []) {
+    if (!text && !files.length) return false;
+    if (!text) { say("Say what the agents should do with the files.", true, ""); return false; }
     let sent = false;
-    const requestId = starts.id(text);
+    const requestId = starts.id([text, ...files.map((f) => `${f.name || f.file?.name}:${f.file?.size || 0}`)].join("\n"));
     try {
       say("Starting the chat…");
       const ws = await within(ensure(), OPEN_MS, "The cloud machine did not open the All agents chat.");
       paintChip(ws);
       await until(projectReady, READY_MS, "The cloud machine did not finish setting up the All agents chat.");
+      const paths = [];
+      for (const [i, f] of files.entries()) {
+        say(files.length > 1 ? `Uploading ${i + 1} of ${files.length}…` : "Uploading file…");
+        const res = await api(`/api/app/upload?workspace=${encodeURIComponent(ws)}&name=${encodeURIComponent(f.file?.name || f.name || "file")}`, { method: "POST", raw: f.file });
+        if (res?.path) paths.push(res.path);
+      }
       waitingFor = new Set(coordinatorAgents(store.state).map((a) => a.id));
       // `/main`: one agent in the hidden project's own checkout, on its model.
-      await within(api("/api/app/task", { method: "POST", body: { workspace: ws, text: `/main ${text}`, requestId } }), OPEN_MS, "The cloud machine did not take the message.");
+      await within(api("/api/app/task", { method: "POST", body: { workspace: ws, text: `/main ${withAttachments(text, paths)}`, requestId } }), OPEN_MS, "The cloud machine did not take the message.");
       sent = true;
       track("all_agents_started", { examples: EXAMPLES.includes(text) });
       // update() opens the new chat (and marks the page gone) once the state shows it.

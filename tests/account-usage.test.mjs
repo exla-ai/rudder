@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  activeUsageLimit, accountReady, antigravityError, antigravityPoolOf, antigravityPools, antigravityUsageLimit, applyAccountChecks, checkedAccount,
-  claudeUsageLimit, claudeUsageLimitText, codexUsageLimit, jsonEvents, quotaDetail, routingQuotaCheckFresh,
+  activeUsageLimit, accountReady, antigravityError, antigravityPoolOf, antigravityPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, checkedAccount,
+  claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh,
 } from "../cloud/worker/account-usage.mjs";
 import { handoffRefusal } from "../cloud/worker/handoff.mjs";
 import { parseClaudeQuota, parseCodexQuota } from "../dist/usage.js";
@@ -154,4 +154,22 @@ test("a move onto an Antigravity model whose pool is used up is refused; the acc
   assert.equal(handoffRefusal(credentials, "antigravity", "main", "Antigravity"), null);
   credentials.antigravity[0].modelPools[0].resetsAt = Date.now() - 1;
   assert.equal(handoffRefusal(credentials, "antigravity", "main", "Antigravity", "gemini-4-neon-low"), null);
+});
+
+test("provider sign-in probes stay ephemeral and isolated from user settings, skills, tools and MCP servers", () => {
+  const claude = claudeProbeArgs();
+  assert.equal(claude[claude.indexOf("-p") + 1], "Reply with exactly: OK");
+  assert.equal(claude[claude.indexOf("--setting-sources") + 1], "");
+  assert.equal(claude[claude.indexOf("--tools") + 1], "");
+  for (const flag of ["--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]) {
+    assert.ok(claude.includes(flag), `claude probe includes ${flag}`);
+  }
+  assert.ok(claude.indexOf("-p") < claude.indexOf("--tools"), "prompt comes before variadic --tools");
+
+  const codex = codexProbeArgs();
+  assert.deepEqual(codex.slice(0, 5), ["exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check"]);
+  assert.equal(codex.at(-1), "Reply with exactly: OK");
+
+  assert.deepEqual(antigravityProbeArgs(), ["--disable-slash-commands", "-p", "Reply with exactly: OK"]);
+  assert.deepEqual(opencodeProbeArgs(), ["run", "--pure", "--format", "json", "Reply with exactly: OK"]);
 });

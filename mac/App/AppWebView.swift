@@ -146,10 +146,30 @@ struct AppWebView: NSViewRepresentable {
                     model.setBadge(count)
                 }
             case "notify":
+                let id = body["id"] as? String
                 let title = body["title"] as? String ?? "Rudder"
+                let subtitle = body["subtitle"] as? String
                 let text = body["body"] as? String ?? ""
+                let threadId = body["threadId"] as? String
+                let urgent = body["urgent"] as? Bool ?? false
                 let path = (body["path"] as? String).flatMap { RudderLinks.pageURL(model.session.server, path: $0) != nil ? $0 : nil }
-                Notifier.shared.post(title: title, body: text, path: path)
+                Notifier.shared.post(id: id, title: title, subtitle: subtitle, body: text, path: path, threadId: threadId, urgent: urgent)
+            case "clearNotifications":
+                if let ids = body["ids"] as? [String] {
+                    Notifier.shared.clear(ids: ids)
+                }
+            case "notificationPrefs":
+                model.setNotificationPrefs(needs: body["needs"] as? Bool, done: body["done"] as? Bool)
+            case "notificationStatus":
+                let requestPrompt = body["request"] as? Bool ?? false
+                Task { [weak self] in
+                    let status = await Notifier.shared.status(requestPrompt: requestPrompt)
+                    self?.reply("rudderNotificationStatus", status)
+                }
+            case "openNotificationSettings":
+                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                    NSWorkspace.shared.open(url)
+                }
             case "localStatus":
                 let id = body["id"] as? String
                 let refreshPATH = body["refreshPATH"] as? Bool == true

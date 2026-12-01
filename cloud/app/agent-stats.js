@@ -3,7 +3,7 @@
 // sidebar footer (GET /api/app/usage, src/usage.ts fetchQuota on the home).
 // Each shows a popover with the detail: on hover with a mouse, on tap.
 import { h, setText } from "/app/render.js";
-import { api, coarse, ls, rel, toMs } from "/app/core.js";
+import { api, app, coarse, ls, rel, toMs } from "/app/core.js";
 import { UpdateNow } from "/app/home-update.js";
 import { formatWorkspaceMode } from "/app/machine-panel.js";
 
@@ -436,12 +436,13 @@ function renderUsagePop({ report, problem, updater, signedIn, refresh, hide }) {
     }
     box.appendChild(sec);
   }
-  const foot = h(`<div class="st-foot pu-foot"><span class="pu-when"></span><button type="button" class="pu-hide" title="Show it again in Settings">Hide</button><button type="button" class="pu-refresh" aria-label="Refresh plan usage" title="Refresh">${REFRESH}</button></div>`);
+  const foot = h(`<div class="st-foot pu-foot"><span class="pu-when"></span><button type="button" class="pu-hide pu-spend" title="Open Usage & Spend in Settings">Spend</button><button type="button" class="pu-hide" title="Show it again in Settings">Hide</button><button type="button" class="pu-refresh" aria-label="Refresh plan usage" title="Refresh">${REFRESH}</button></div>`);
   // Last data with a failed refresh: the bars are from the last good check,
   // and the foot says why the refresh failed.
   const when = report?.fetchedAt ? `Checked with the providers ${ago(report.fetchedAt)}` : "";
   setText(foot.querySelector(".pu-when"), report && problem ? sentence(problem) : when);
-  foot.querySelector(".pu-hide").addEventListener("click", (e) => { e.stopPropagation(); hide(); });
+  foot.querySelector(".pu-spend").addEventListener("click", (e) => { e.stopPropagation(); openPop?.close(); app.navigate?.("/app/settings#spend"); });
+  foot.querySelectorAll(".pu-hide")[1].addEventListener("click", (e) => { e.stopPropagation(); hide(); });
   foot.querySelector(".pu-refresh").addEventListener("click", (e) => { e.stopPropagation(); refresh(); });
   box.appendChild(foot);
   return box;

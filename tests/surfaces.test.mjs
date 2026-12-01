@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -8,6 +8,7 @@ import test from "node:test";
 import { renderContract } from "../dist/brain.js";
 import { parseDecisions } from "../dist/board/daemon.js";
 import { summarizeTask } from "../dist/task-summary.js";
+import { jjProgram } from "../dist/util.js";
 import {
   DECISIONS_HEADER,
   PROPAGATION_RULES,
@@ -15,6 +16,7 @@ import {
   appendDecision,
   appendSharedContext,
   ensureDecisionsFile,
+  ensureRudderExcluded,
   extractSharedContextSnippet,
   parseCompletionNoteArg,
   redactSharedSecretValues,
@@ -157,6 +159,31 @@ test("appendSharedContext writes RUDDER_SHARED.md excluded from Git, leaving .gi
     await assert.rejects(readFile(path.join(dir, ".gitignore"), "utf8"), { code: "ENOENT" });
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("ensureRudderExcluded resolves parent .git/info/exclude for secondary jj workspaces without .git", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "rudder-jj-exclude-"));
+  const repo = path.join(root, "repo");
+  const secondaryWorkspace = path.join(root, "secondary");
+  try {
+    await mkdir(repo);
+    const jj = jjProgram();
+    execFileSync(jj, ["git", "init", "--colocate"], { cwd: repo, stdio: "ignore" });
+    execFileSync(jj, ["workspace", "add", secondaryWorkspace, "--name", "secondary"], {
+      cwd: repo,
+      stdio: "ignore",
+    });
+    assert.ok((await stat(path.join(secondaryWorkspace, ".jj"))).isDirectory());
+    await assert.rejects(stat(path.join(secondaryWorkspace, ".git")), { code: "ENOENT" });
+
+    await ensureRudderExcluded(secondaryWorkspace);
+
+    const exclude = await readFile(path.join(repo, ".git", "info", "exclude"), "utf8");
+    assert.match(exclude, /^RUDDER\.md$/m);
+    assert.match(exclude, new RegExp(`^${SHARED_CONTEXT_FILE}$`, "m"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 

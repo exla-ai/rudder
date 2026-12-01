@@ -70,7 +70,7 @@ import {
   writeJson,
 } from "./util.js";
 import { taskDisplayLabel } from "./task-summary.js";
-import { captureSharedContextFromInput, redactSharedSecretValues, SHARED_CONTEXT_FILE, syncSharedContextToWorkspaces } from "./surfaces.js";
+import { captureSharedContextFromInput, ensureRudderExcluded, redactSharedSecretValues, syncSharedContextToWorkspaces } from "./surfaces.js";
 
 // The pause before an automatic steering pass. Overridable via
 // RUDDER_AUTO_STEER_DELAY_MS so the end-to-end test can drain a DAG quickly
@@ -867,30 +867,6 @@ async function writeRudderContextFiles(repoRoot: string, runs: RunRecord[], cont
     }
   });
   await syncSharedContextToWorkspaces(repoRoot, workspaces);
-}
-
-async function ensureRudderExcluded(workspace: string): Promise<void> {
-  const result = await runCommand("git", ["rev-parse", "--git-path", "info/exclude"], {
-    cwd: workspace,
-    allowFailure: true,
-  });
-  const excludePath = result.stdout.trim();
-  if (!excludePath) {
-    return;
-  }
-  await ensureLine(path.resolve(workspace, excludePath), "RUDDER.md");
-  await ensureLine(path.resolve(workspace, excludePath), SHARED_CONTEXT_FILE);
-}
-
-async function ensureLine(filePath: string, line: string): Promise<void> {
-  const existing = await fsp.readFile(filePath, "utf8").catch(() => "");
-  const lines = existing.split(/\r?\n/).map((item) => item.trim());
-  if (lines.includes(line)) {
-    return;
-  }
-  const prefix = existing && !existing.endsWith("\n") ? "\n" : "";
-  await ensureDir(path.dirname(filePath));
-  await fsp.appendFile(filePath, `${prefix}${line}\n`, "utf8");
 }
 
 function delay(ms: number): Promise<void> {

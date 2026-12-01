@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { DEFAULT_SUCCESS, deriveGoal, deriveSuccess, extractSuccess, formatGoalPrompt } from "../dist/goal.js";
-import { CHAT_APP_RULE, HELPER_RULE, PARALLEL_WORK_RULE, renderContract, WAIT_AND_READ_RULE } from "../dist/brain.js";
+import { CHAT_APP_RULE, createSpec, HELPER_RULE, PARALLEL_WORK_RULE, renderContract, suggestTests, WAIT_AND_READ_RULE } from "../dist/brain.js";
 import { nativeAgentCommand } from "../dist/native-agents.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -212,6 +212,8 @@ test("renderContract asks the worker to parallelize, in parity with the native p
   assert.ok(contract.includes(`- ${PARALLEL_WORK_RULE}`));
   assert.ok(PARALLEL_WORK_RULE.includes("subagents"));
   assert.ok(WAIT_AND_READ_RULE.includes("Cap long output"));
+  assert.ok(WAIT_AND_READ_RULE.includes("rudder-burst"));
+  assert.ok(WAIT_AND_READ_RULE.includes("jj in workspaces"));
   // The Rust worker context block carries the same sentence.
   const tasksRs = fs.readFileSync(new URL("../native/src/tasks.rs", import.meta.url), "utf8");
   assert.ok(tasksRs.includes(`"- ${PARALLEL_WORK_RULE}"`), "native parallel_work_rule! drifted from TS");
@@ -219,10 +221,35 @@ test("renderContract asks the worker to parallelize, in parity with the native p
   assert.ok(tasksRs.includes(`"- ${WAIT_AND_READ_RULE}"`), "native wait_and_read_rule! drifted from TS");
   assert.ok(contract.includes(`- ${HELPER_RULE}`));
   assert.ok(tasksRs.includes(`"- ${HELPER_RULE}"`), "native helper_rule! drifted from TS");
+  const nativeExecutionPrompt = [
+    "x\n",
+    "Rudder: you work in your own jj workspace. Rudder integrates it at session end. When the user explicitly asks to ship, follow the project's release workflow.",
+    `- ${PARALLEL_WORK_RULE}`,
+    `- ${WAIT_AND_READ_RULE}`,
+    `- ${HELPER_RULE}`,
+    "- Never write secrets into files. End with a short summary of what changed and anything unfinished.",
+  ].join("\n");
+  assert.ok(Buffer.byteLength(nativeExecutionPrompt) < 800, `native execution_prompt stays < 800 bytes (${Buffer.byteLength(nativeExecutionPrompt)})`);
   // The main owner, who the user chats with in the app, is told where they read it.
   assert.ok(!contract.includes(CHAT_APP_RULE));
   const main = renderContract({ runId: "r2", runtimeRole: "main-owner", task: "add a toggle", goal: "", success: "", createdAt: "2026-01-01T00:00:00.000Z",
     repo: { root: "/tmp/repo", branch: "main", baseCommit: "abc", status: [] }, instructionsFiles: [], acceptanceCriteria: ["Do it."], suggestedTests: [] });
   assert.ok(main.includes(`- ${CHAT_APP_RULE}`));
   assert.ok(tasksRs.includes(`"- ${CHAT_APP_RULE}"`), "native chat_app_rule! drifted from TS");
+});
+
+test("suggestTests and createSpec detect Makefile in a workspace without .git", async (t) => {
+  const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "rudder-makefile-spec-"));
+  t.after(() => fs.promises.rm(directory, { recursive: true, force: true }));
+  await fs.promises.writeFile(path.join(directory, "Makefile"), "test:\n\t@true\n");
+  assert.equal(fs.existsSync(path.join(directory, ".git")), false);
+  assert.deepEqual(await suggestTests(directory), ["make test"]);
+  const spec = await createSpec({
+    id: "r-makefile",
+    repoRoot: directory,
+    task: "fix build",
+    baseCommit: "abc",
+    workspace: { enabled: true, path: directory },
+  });
+  assert.deepEqual(spec.suggestedTests, ["make test"]);
 });

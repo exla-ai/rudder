@@ -39,7 +39,10 @@ const USAGE_OUT = /quota|usage limit|limit reached|rate.?limit|resource.?exhaust
 // How much of a Codex rollout's end is read for its last turn.
 const ROLLOUT_TAIL = 256 * 1024;
 
-const modelKey = (m) => `${m.backend}/${m.model}`;
+const modelKey = (m) => {
+  const acct = m?.account && m.account !== "main" ? `@${m.account}` : "";
+  return `${m.backend}/${m.model}${acct}`;
+};
 
 /** The list as sent, checked; throws what is wrong with it. */
 export function checkModels(models) {
@@ -89,7 +92,7 @@ export function codexUsageStop(text) {
 export function usageFailure(record, codexStop = null) {
   const detail = typeof record?.attentionDetail === "string" ? record.attentionDetail : "";
   if (record?.attention === "error" && USAGE_OUT.test(detail)) {
-    return { key: `${record.backend}/${record.model}@${record.lastUserInputAt ?? record.updatedAt ?? ""}`, detail: detail.slice(0, 300) };
+    return { key: `${modelKey(record)}@${record.lastUserInputAt ?? record.updatedAt ?? ""}`, detail: detail.slice(0, 300) };
   }
   return record?.backend === "codex" ? codexStop : null;
 }
@@ -100,6 +103,7 @@ export function usageFailure(record, codexStop = null) {
  * not run that model now ("" when it can). Returns one of
  *   { kind: "none" }
  *   { kind: "save", entry }               a chain ended well: tried cleared
+ *   { kind: "restore", entry, to }        5h / pool usage reset on higher-priority same-harness model
  *   { kind: "exhausted", entry, skipped } no model left to carry on with
  *   { kind: "switch", entry, to, skipped }
  * where `entry` is the chat's entry as it should be stored after it, and
@@ -107,17 +111,48 @@ export function usageFailure(record, codexStop = null) {
  */
 export function nextStep(entry, record, failure, settled, refusal) {
   if (!entry?.models?.length) return { kind: "none" };
+  const currentModel = {
+    backend: record.backend,
+    model: record.model,
+    effort: record.effort || "auto",
+    account: record.account || "main",
+  };
+  const current = modelKey(currentModel);
   if (!failure) {
+    if (!settled) return { kind: "none" };
+    // Priority return: once a 5-hour window or model pool resets on the
+    // chat's preferred model (or a higher-ranked entry in `entry.models`) on
+    // the same harness, switch back while idle so the next turn uses it.
+    const priorityTargets = [
+      ...(entry.preferred ? [entry.preferred] : []),
+      ...entry.models,
+    ];
+    for (const target of priorityTargets) {
+      const targetKey = modelKey(target);
+      if (targetKey === current) break;
+      if (target.backend === record.backend && !refusal(target)) {
+        const clearedPreferred = entry.preferred && modelKey(entry.preferred) === targetKey ? null : entry.preferred ?? null;
+        return {
+          kind: "restore",
+          to: target,
+          entry: { ...entry, tried: [], ...(clearedPreferred ? { preferred: clearedPreferred } : { preferred: undefined }) },
+        };
+      }
+    }
     // `handled` stays: a row that still shows the old failure for a moment
     // must not set it off again.
-    if (settled && entry.tried?.length) return { kind: "save", entry: { ...entry, tried: [] } };
+    if (entry.tried?.length) return { kind: "save", entry: { ...entry, tried: [] } };
     return { kind: "none" };
   }
   if (failure.key === entry.handled) return { kind: "none" };
-  const current = modelKey({ backend: record.backend, model: record.model });
+  const preferred = entry.preferred ?? currentModel;
   const tried = new Set([...(entry.tried ?? []), current]);
   const skipped = [];
-  for (const candidate of entry.models) {
+  const candidates = [
+    ...(entry.preferred && modelKey(entry.preferred) !== current ? [entry.preferred] : []),
+    ...entry.models,
+  ];
+  for (const candidate of candidates) {
     const key = modelKey(candidate);
     if (tried.has(key)) continue;
     const why = refusal(candidate);
@@ -127,9 +162,20 @@ export function nextStep(entry, record, failure, settled, refusal) {
       continue;
     }
     tried.add(key);
-    return { kind: "switch", to: candidate, skipped, entry: { ...entry, handled: failure.key, tried: [...tried] } };
+    const backToPreferred = modelKey(preferred) === key;
+    return {
+      kind: "switch",
+      to: candidate,
+      skipped,
+      entry: {
+        ...entry,
+        handled: failure.key,
+        tried: [...tried],
+        ...(backToPreferred ? { preferred: undefined } : { preferred }),
+      },
+    };
   }
-  return { kind: "exhausted", skipped, entry: { ...entry, handled: failure.key, tried: [...tried] } };
+  return { kind: "exhausted", skipped, entry: { ...entry, handled: failure.key, tried: [...tried], preferred } };
 }
 
 /** The carry-on message the next model starts on. */
@@ -209,6 +255,7 @@ export function createUsageFallback(deps) {
     if (!entry?.models?.length && !entry?.last) return null;
     return {
       models: (entry.models ?? []).map((m) => ({ ...m, name: deps.name(m.backend, m.model) })),
+      preferred: entry.preferred ? { ...entry.preferred, name: deps.name(entry.preferred.backend, entry.preferred.model) } : null,
       last: entry.last ?? null,
     };
   }
@@ -220,8 +267,34 @@ export function createUsageFallback(deps) {
     const list = checkModels(models);
     const entry = readAll(repoDir)[runId];
     // A new list starts a new chain; the last switch stays for the notice.
-    update(repoDir, runId, list.length || entry?.last ? { models: list, handled: entry?.handled ?? null, tried: [], last: entry?.last ?? null } : null);
+    update(repoDir, runId, list.length || entry?.last ? { models: list, handled: entry?.handled ?? null, tried: [], ...(entry?.preferred ? { preferred: entry.preferred } : {}), last: entry?.last ?? null } : null);
     return summary(repoDir, runId);
+  }
+
+  /** Clear `preferred` when the user manually picks a new model or harness. */
+  function clearPreferred(repoDir, runId) {
+    const entry = readAll(repoDir)[runId];
+    if (entry?.preferred) {
+      const next = { ...entry };
+      delete next.preferred;
+      update(repoDir, runId, next);
+    }
+  }
+
+  /** If a cross-harness preferred model's 5-hour window has reset, return it for the next user turn. */
+  function takeCrossHarnessRestore(repoDir, runId) {
+    const entry = readAll(repoDir)[runId];
+    if (!entry?.preferred) return null;
+    const record = deps.readRun(repoDir, runId);
+    if (!record || record.backend === entry.preferred.backend) return null;
+    if (deps.refusal(entry.preferred)) return null;
+    const to = entry.preferred;
+    const from = deps.name(record.backend, record.model) || record.model || record.backend;
+    const toName = deps.name(to.backend, to.model) || to.model;
+    const next = { ...entry, tried: [], last: { from, to: toName, at: Date.now(), restored: true } };
+    delete next.preferred;
+    update(repoDir, runId, next);
+    return to;
   }
 
   function failureOf(record) {
@@ -233,18 +306,36 @@ export function createUsageFallback(deps) {
     return usageFailure(record, codexStop);
   }
 
+  function labelWithAccount(m, baseName) {
+    const label = baseName || m.model || m.backend;
+    return m.account && m.account !== "main" ? `${label} (${m.account})` : label;
+  }
+
   async function act(project, runId, record, step, failure) {
-    const from = deps.name(record.backend, record.model) || record.model || record.backend;
+    const fromBase = deps.name(record.backend, record.model) || record.model || record.backend;
+    const from = labelWithAccount(record, fromBase);
+    if (step.kind === "restore") {
+      const to = labelWithAccount(step.to, deps.name(step.to.backend, step.to.model));
+      update(project.dir, runId, { ...step.entry, last: { from, to, at: Date.now(), restored: true } });
+      try {
+        await deps.switchModel(project, runId, step.to, "");
+        deps.log(`usage fallback ${runId}: usage reset, restored prioritized model ${to}`);
+      } catch (error) {
+        const said = error instanceof Error ? error.message : String(error);
+        deps.log(`usage fallback ${runId}: could not restore ${to}: ${said}`);
+      }
+      return;
+    }
     for (const { model, why } of step.skipped) {
       deps.log(`usage fallback ${runId}: skipped ${modelKey(model)}: ${why}`);
     }
     if (step.kind === "exhausted") {
-      const refused = step.skipped.map(({ model, why }) => `${deps.name(model.backend, model.model) || model.model}: ${why}`).join(" ");
+      const refused = step.skipped.map(({ model, why }) => `${labelWithAccount(model, deps.name(model.backend, model.model))}: ${why}`).join(" ");
       update(project.dir, runId, { ...step.entry, last: { from, to: null, at: Date.now(), detail: failure.detail, ...(refused ? { error: refused.slice(0, 300) } : {}) } });
       deps.log(`usage fallback ${runId}: usage ran out on ${from}, no model left to continue with`);
       return;
     }
-    const to = deps.name(step.to.backend, step.to.model) || step.to.model;
+    const to = labelWithAccount(step.to, deps.name(step.to.backend, step.to.model));
     // Stored first: a switch that takes a while is not started twice.
     update(project.dir, runId, { ...step.entry, last: { from, to, at: Date.now(), detail: failure.detail } });
     const message = carryOnMessage(from);
@@ -305,5 +396,5 @@ export function createUsageFallback(deps) {
     }
   }
 
-  return { check, save, summary, userSent };
+  return { check, save, summary, userSent, clearPreferred, takeCrossHarnessRestore };
 }

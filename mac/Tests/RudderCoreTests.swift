@@ -120,13 +120,20 @@ final class RudderCoreTests: XCTestCase {
         let state = """
         {"projects":[{"workspaceId":"w1","name":"site","agents":[
           {"id":"r1","status":"review","needsYou":false,"reason":null,"pr":{"state":"open"},"updatedAt":3},
-          {"id":"r2","status":"waiting","needsYou":true,"reason":"interrupted","updatedAt":2},
-          {"id":"r3","status":"paused","stale":true,"needsYou":false,"updatedAt":1}
+          {"id":"r2","status":"waiting","needsYou":true,"reason":"interrupted","attentionDetail":"Claude Pro 5h limit reached","updatedAt":2},
+          {"id":"r3","status":"paused","stale":true,"needsYou":false,"updatedAt":1},
+          {"id":"r4","title":"Ship blog","status":"done","needsYou":false,"lastMessage":"Published 7 articles","updatedAt":4}
         ]}]}
         """
         let items = try XCTUnwrap(NeedsYou.items(fromStateJSON: Data(state.utf8)))
         XCTAssertEqual(items.map(\.runId), ["r2"])
         XCTAssertEqual(items.first?.reason, "was interrupted")
+        XCTAssertEqual(items.first?.detail, "Claude Pro 5h limit reached")
+        XCTAssertEqual(items.first?.notificationId, "rudder.agent.w1.r2")
+        let statuses = try XCTUnwrap(NeedsYou.statuses(fromStateJSON: Data(state.utf8)))
+        let done = try XCTUnwrap(statuses.first(where: { $0.runId == "r4" }))
+        XCTAssertTrue(done.isFinished)
+        XCTAssertEqual(done.summary, "Published 7 articles")
     }
 
     func testNeedsYouBadBodies() {

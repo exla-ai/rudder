@@ -277,6 +277,39 @@ test("Antigravity: a command carries its toolSummary, and a background task or t
   const restarted = antigravityReader();
   read(restarted, [response(0, [run("sleep 600", "Wait ten minutes")]), result(1, "RUNNING", launched("task-1")), system(2, "[Message] timestamp=x sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.")]);
   assert.equal(restarted.messages[0].tool.background.status, "stopped");
+
+  // Silent PLANNER_RESPONSE errors, CHECKPOINT compaction (manual + auto + postTokens backfill),
+  // and manage_task kill updating background task status.
+  const agy = antigravityReader();
+  read(agy, [
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at(0), content: "<USER_REQUEST>/compact keep auth notes</USER_REQUEST>" },
+    { step_index: 1, source: "SYSTEM", type: "CHECKPOINT", status: "DONE", created_at: at(1), input_tokens: 5000, cache_read_tokens: 45000, content: "Header\n<summary>\nAuth notes preserved.\n</summary>" },
+    { step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(2), input_tokens: 1200, cache_read_tokens: 8000, output_tokens: 100, content: "Continuing.", tool_calls: [run("sleep 60", "Background sleep")] },
+    result(3, "RUNNING", launched("task-9")),
+    { step_index: 4, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(4), content: "", tool_calls: [{ name: "manage_task", args: { Action: "kill", TaskId: "c1/task-9" } }] },
+    result(5, "DONE", 'Completed At: x\nTask "c1/task-9" cancelled.'),
+    { step_index: 6, source: "SYSTEM", type: "CHECKPOINT", status: "DONE", created_at: at(6), input_tokens: 3000, cache_read_tokens: 90000, content: "Plain checkpoint summary" },
+    { step_index: 7, source: "MODEL", type: "PLANNER_RESPONSE", status: "ERROR", created_at: at(7), content: "", error: "503 model overloaded" },
+  ]);
+  const compacts = agy.messages.filter((m) => m.kind === "compact");
+  assert.deepEqual(compacts.map((m) => m.compact), [
+    { trigger: "manual", preTokens: 50_000, postTokens: 9_200, durationMs: null, summary: "Auth notes preserved." },
+    { trigger: "auto", preTokens: 93_000, postTokens: null, durationMs: null, summary: "Plain checkpoint summary" },
+  ]);
+  const bgTool = agy.messages.find((m) => m.role === "tool" && m.tool.background);
+  assert.deepEqual(bgTool.tool.background, { id: "c1/task-9", status: "canceled" });
+  const errNotice = agy.messages.at(-1);
+  assert.deepEqual([errNotice.id, errNotice.kind, errNotice.level, errNotice.text], ["s7.err", "notice", "error", "503 model overloaded"]);
+
+  // Codex manual vs auto compaction trigger.
+  const codex = codexReader();
+  read(codex, [
+    { timestamp: at(0), type: "response_item", payload: { type: "message", role: "user", id: "u1", content: [{ type: "input_text", text: "/compact focus on API" }] } },
+    { timestamp: at(1), type: "compacted", payload: { message: "API summary" } },
+    { timestamp: at(2), type: "response_item", payload: { type: "message", role: "user", id: "u2", content: [{ type: "input_text", text: "add tests" }] } },
+    { timestamp: at(3), type: "compacted", payload: { message: "Auto summary" } },
+  ]);
+  assert.deepEqual(codex.messages.filter((m) => m.kind === "compact").map((m) => m.compact.trigger), ["manual", "auto"]);
 });
 
 test("Codex: a command that outlives its call stays open until the output that reads its exit, and polls are marked", () => {

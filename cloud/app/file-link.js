@@ -11,6 +11,7 @@ import { h, icon } from "/app/render.js";
 import { FileView, errorRow, nameOf, parentOf, pathCrumbs } from "/app/file-view.js";
 import { fileRef, fileRefOfLink } from "/app/file-refs.js";
 import { openSide, closeSide, sideOccupant, placeSide, dragColumn } from "/app/side-panel.js";
+import { paneFind } from "/app/chat-find.js";
 import { UpdateNow } from "/app/home-update.js";
 
 const el = h(`<section class="fp fl has-file show-file" aria-label="File">
@@ -40,7 +41,7 @@ el.querySelector(".fl-refresh").addEventListener("click", () => {
 
 // target: the chat the file was named in, { ws, run }. `opening` drops the
 // answer to a click another click replaced.
-const state = { target: null, opening: 0, updater: null, folderPath: null };
+const state = { target: null, opening: 0, updater: null, folderPath: null, folderFind: null };
 const view = FileView({
   onFolder: (dir) => { if (state.target) void openFileRef(state.target, fileRef(dir)); },
   onLink: (path) => { if (state.target) void openFileRef(state.target, fileRef(path)); },
@@ -48,7 +49,11 @@ const view = FileView({
 bodyEl.appendChild(view.el);
 
 // The panel in the slot. Unsaved edits keep it open until they are discarded.
-const panel = { el, close: async () => { if (!(await view.discardOk())) return false; stop(); return true; } };
+const panel = {
+  el,
+  close: async () => { if (!(await view.discardOk())) return false; stop(); return true; },
+  find: () => state.folderFind || view.find(),
+};
 const isOpen = () => sideOccupant() === panel;
 
 function setTitle(kind) {
@@ -128,14 +133,20 @@ function renderFolder(target, doc) {
     <div class="fp-file-head fl-dir-head">
       <span class="fp-path fp-crumbs"></span>
       <span class="fp-status"></span>
+      <button type="button" class="icon-btn fp-find fl-dir-find" hidden aria-label="Find in folder" title="Find in folder">${icon("search")}</button>
       <button type="button" class="icon-btn fp-download fl-dir-download" aria-label="Download folder as ZIP" title="Download folder as ZIP">${icon("download")}</button>
     </div>
     <nav class="fp-tree fl-dir-list" aria-label="Folder contents"></nav>
   </div>`);
   const pathEl = wrap.querySelector(".fp-path");
   const statusEl = wrap.querySelector(".fp-status");
+  const findBtn = wrap.querySelector(".fl-dir-find");
   const dlBtn = wrap.querySelector(".fl-dir-download");
   const listEl = wrap.querySelector(".fl-dir-list");
+  const dirFind = paneFind({ wrap, scroller: listEl, root: listEl, placeholder: "Find in folder", insertBefore: listEl });
+  state.folderFind = doc.entries.length ? dirFind : null;
+  findBtn.hidden = !state.folderFind;
+  findBtn.addEventListener("click", () => { dirFind?.open(); });
   const go = (p) => { void openFileRef(target, fileRef(p)); };
   dlBtn.hidden = !doc.entries.length;
   dlBtn.addEventListener("click", async () => {
@@ -269,6 +280,7 @@ function missingFileActions(target, folderPath) {
 }
 
 function showFolder(node) {
+  if (!node && state.folderFind) { state.folderFind.destroy(); state.folderFind = null; }
   folderEl.replaceChildren(...(node ? [node] : []));
   folderEl.hidden = !node;
 }

@@ -173,9 +173,7 @@ export function readTranscript(repoDir, runId, { limit = 300, home, before = nul
   }
   // The prompts the app may offer to edit (chat-edit.js), an earlier page's
   // too: the app adds them to the newest page's, whose last is the latest.
-  // agy cannot branch a conversation from an earlier turn, so an Antigravity
-  // chat offers none.
-  base.edits = backend === "antigravity" ? [] : editablePrompts(page.lines, backend);
+  base.edits = canEditPrompts(record) ? editablePrompts(page.lines, backend) : [];
   if (end) {
     return base;
   }
@@ -218,6 +216,13 @@ export function readTranscript(repoDir, runId, { limit = 300, home, before = nul
 // is the Claude entry the conversation continues from before it
 // (activeClaudeLines). The app passes it back as it got it.
 const CURSOR = /^([A-Za-z0-9_-]+):(\d+):([A-Za-z0-9-]*)$/;
+
+function canEditPrompts(record) {
+  if (!record) return false;
+  if (record.status === "merged" || record.mode === "rudder-plan" || Boolean(record.gam)) return false;
+  if (record.executionProfile && record.executionProfile !== "native") return false;
+  return true;
+}
 
 function readCursor(value) {
   const match = CURSOR.exec(String(value));
@@ -811,6 +816,7 @@ const STATS = { claude: claudeStats, codex: codexStats, antigravity: antigravity
 function antigravityReader({ stats = null } = {}) {
   // The newest response's calls still waiting for their result steps.
   let pending = [];
+  let compaction = null;
   const callArgsByMessage = new Map();
   const spawnByMessage = new Map();
   // Background task id -> the call (run_command, schedule) that started it, while it runs.
@@ -819,6 +825,7 @@ function antigravityReader({ stats = null } = {}) {
     messages: [],
     // invoke_subagent calls: [{ message, ts, stepIndex, kind, name, prompt, childId }]
     spawns: [],
+    background,
     // As claudeReader's: called as each result step lands on its call.
     onResult: null,
     addLine(line) {
@@ -835,10 +842,18 @@ function antigravityReader({ stats = null } = {}) {
       const id = `s${step.step_index}`;
       const ts = toMillis(step.created_at);
       const content = typeof step.content === "string" ? step.content.trim() : "";
+      if (compaction && compaction.compact.postTokens === null) {
+        const nextTokens = (Number(step.input_tokens) || 0) + (Number(step.cache_read_tokens) || 0);
+        if (nextTokens > 0) {
+          compaction.compact.postTokens = nextTokens;
+          compaction = null;
+        }
+      }
       if (step.type === "USER_INPUT") {
         // agy wraps what was typed in <USER_REQUEST> and adds notes for the
         // model after it (<ADDITIONAL_METADATA>: the time;
         // <USER_SETTINGS_CHANGE>: a model switch). The chat shows the request.
+        scanEmbeddedAgySystemMessages(content);
         const request = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(content);
         const cut = request ? null : AGY_CUT_REQUEST.exec(content);
         const text = request ? request[1].trim() : cut ? cut[1].trim() : content;
@@ -849,19 +864,17 @@ function antigravityReader({ stats = null } = {}) {
           const kb = (bytes) => `${Math.round(bytes / 1024)} KB`;
           reader.messages.push(noticeMessage(`${id}.cut`, ts, `Antigravity kept only the first ${kb(Buffer.byteLength(cut[1]))} of this message and cut the last ${kb(Number(cut[2]))}. The agent got it cut short too.`, "warning"));
         }
+      } else if (step.type === "CHECKPOINT") {
+        const summaryMatch = /<summary>([\s\S]*?)<\/summary>/.exec(content);
+        const summary = summaryMatch ? summaryMatch[1].trim() : content;
+        const preTokens = ((Number(step.input_tokens) || 0) + (Number(step.cache_read_tokens) || 0)) || null;
+        const sinceCompact = reader.messages.findLastIndex((m) => m.kind === "compact");
+        const prevUser = reader.messages.slice(sinceCompact + 1).findLast((m) => m.role === "user");
+        const trigger = prevUser && /^\/compact(?:\s|$)/i.test(prevUser.text.trim()) ? "manual" : "auto";
+        compaction = compactMessage(id, ts, { trigger, preTokens, summary });
+        reader.messages.push(compaction);
       } else if (step.type === "SYSTEM_MESSAGE") {
-        // agy tells the model when a background task ends in a message from
-        // the task itself: a command's 'Task id "<id>" finished with result:'
-        // or 'was canceled', a timer's prompt. A restart of its server stops
-        // every one.
-        for (const [, taskId, said] of content.matchAll(/\[Message\][^\n]*?\bsender=(\S+)[^\n]*?\bcontent=([^\n]*)/g)) {
-          endAgyTask(taskId, said.startsWith(`Task id "${taskId}" was canceled`) ? "canceled" : "finished");
-        }
-        if (content.includes("background tasks have been stopped due to server restart")) {
-          for (const taskId of [...background.keys()]) {
-            endAgyTask(taskId, "stopped");
-          }
-        }
+        scanAgySystemMessages(content);
       } else if (step.type === "ERROR_MESSAGE") {
         // An error agy hit (a model with no capacity, an API failure). A retry
         // that answers follows it; without one, it is all the chat has.
@@ -871,6 +884,8 @@ function antigravityReader({ stats = null } = {}) {
       } else if (step.type === "PLANNER_RESPONSE") {
         if (content) {
           reader.messages.push({ id, role: "assistant", ts, text: content });
+        } else if (!(step.tool_calls?.length) && (step.status === "ERROR" || (typeof step.error === "string" && step.error.trim()))) {
+          reader.messages.push(noticeMessage(`${id}.err`, ts, (typeof step.error === "string" && step.error.trim()) || "Model response failed", "error"));
         }
         pending = (step.tool_calls ?? []).map((call, index) => {
           const args = call.args ?? {};
@@ -905,6 +920,7 @@ function antigravityReader({ stats = null } = {}) {
           return message;
         });
       } else if (step.source === "MODEL") {
+        scanEmbeddedAgySystemMessages(content);
         const target = pending.shift() ?? null;
         reader.onResult?.(target);
         if (target) {
@@ -923,6 +939,9 @@ function antigravityReader({ stats = null } = {}) {
             target.tool.background = { id: task[1], status: null };
             background.set(task[1], target);
           }
+          if (target.tool.name === "manage_task" && !target.tool.isError) {
+            noteAgyManageTask(callArgs, output);
+          }
           const spawn = spawnByMessage.get(target);
           if (spawn && !spawn.childId) {
             const matched = /"conversationId"\s*:\s*"([A-Za-z0-9-]+)"/.exec(output);
@@ -934,6 +953,50 @@ function antigravityReader({ stats = null } = {}) {
       }
     },
   };
+  function scanAgySystemMessages(text) {
+    // agy tells the model when a background task ends in a message from
+    // the task itself: a command's 'Task id "<id>" finished with result:'
+    // or 'was canceled', a timer's prompt. A restart of its server stops
+    // every one.
+    for (const [, taskId, said] of text.matchAll(/\[Message\][^\n]*?\bsender=(\S+)[^\n]*?\bcontent=([^\n]*)/g)) {
+      endAgyTask(taskId, /^Task id "[^"]+" was cancel+ed\b/i.test(said) ? "canceled" : "finished");
+    }
+    if (text.includes("background tasks have been stopped due to server restart")) {
+      for (const taskId of [...background.keys()]) {
+        endAgyTask(taskId, "stopped");
+      }
+    }
+  }
+  function scanEmbeddedAgySystemMessages(text) {
+    if (!text.includes("<SYSTEM_MESSAGE>")) return;
+    for (const [, block] of text.matchAll(/<SYSTEM_MESSAGE>([\s\S]*?)<\/SYSTEM_MESSAGE>/g)) {
+      scanAgySystemMessages(block);
+    }
+  }
+  function noteAgyManageTask(callArgs, output) {
+    const action = agyArg(callArgs.Action);
+    const taskId = agyArg(callArgs.TaskId);
+    if (action === "kill" && taskId) {
+      endAgyTask(taskId, "canceled");
+      return;
+    }
+    const canceled = /^Task "([^"]+)" (?:cancel+ed|killed|stopped)\./m.exec(output);
+    if (canceled) {
+      endAgyTask(canceled[1], "canceled");
+      return;
+    }
+    const statusMatch = /^Task:\s*(\S+)\s*\nStatus:\s*(\S+)/m.exec(output);
+    if (statusMatch && statusMatch[2].toUpperCase() !== "RUNNING") {
+      const state = statusMatch[2].toUpperCase();
+      endAgyTask(statusMatch[1], /CANCEL/.test(state) ? "canceled" : /STOP|KILL/.test(state) ? "stopped" : "finished");
+      return;
+    }
+    if (action === "list" && /no (?:running|active) (?:background )?tasks/i.test(output)) {
+      for (const openId of [...background.keys()]) {
+        endAgyTask(openId, "finished");
+      }
+    }
+  }
   function endAgyTask(taskId, status) {
     const message = background.get(taskId);
     if (message) {
@@ -1042,13 +1105,19 @@ function antigravityChildReader() {
       if (typeof step.model === "string" && step.model) {
         reader.model = step.model;
       }
-      reader.failed = null;
       const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
-      reader.toolCalls += calls.length;
-      for (const call of calls.filter((entry) => entry?.name === "send_message")) {
-        reader.report = agyArg(call.args?.Message) ?? reader.report;
+      const content = typeof step.content === "string" ? step.content.trim() : "";
+      if (!content && !calls.length && (step.status === "ERROR" || (typeof step.error === "string" && step.error.trim()))) {
+        reader.failed = (typeof step.error === "string" && step.error.trim()) || "Model response failed";
+        reader.finished = true;
+      } else {
+        reader.failed = null;
+        reader.toolCalls += calls.length;
+        for (const call of calls.filter((entry) => entry?.name === "send_message")) {
+          reader.report = agyArg(call.args?.Message) ?? reader.report;
+        }
+        reader.finished = calls.length === 0;
       }
-      reader.finished = calls.length === 0;
     }
     addStep(line);
   };
@@ -1298,9 +1367,7 @@ function opencodeTranscript(record, { home, limit, before, after }) {
     }
   }
   base.earlier = page.start > 0 ? `${conversation}:${page.start}:` : null;
-  // An OpenCode chat is not edited from an earlier turn (the dashboard's
-  // chat edit forks Claude and Codex conversations only).
-  base.edits = [];
+  base.edits = canEditPrompts(record) ? page.edits : [];
   if (end) {
     return base;
   }
@@ -1321,8 +1388,8 @@ function opencodeSessionPage(record, home, { end, start, limit, stats }) {
   if (!rows) {
     return null;
   }
-  const { messages, lines, spawns } = opencodeChat(rows.messages);
-  const page = { messages, lines, spawns, start: rows.start, stats: null, context: null };
+  const { messages, lines, spawns, edits } = opencodeChat(rows.messages);
+  const page = { messages, lines, spawns, edits, start: rows.start, stats: null, context: null };
   if (stats) {
     // The numbers are extra: a model list that cannot be read says so and
     // the conversation still shows.
@@ -1336,6 +1403,14 @@ function opencodeSessionPage(record, home, { end, start, limit, stats }) {
   return page;
 }
 
+function opencodeRowTokens(tokens) {
+  if (!tokens || typeof tokens !== "object") {
+    return 0;
+  }
+  return [tokens.input, tokens.output, tokens.reasoning, tokens.cache?.read, tokens.cache?.write]
+    .reduce((sum, value) => sum + (Number(value) || 0), 0);
+}
+
 // OpenCode's rows as chat messages: a user's text, the agent's text and
 // tool calls (each with its result), a compaction's marker with its summary,
 // and a finished turn's duration.
@@ -1343,6 +1418,9 @@ export function opencodeChat(rows, outputLimit = TOOL_OUTPUT_LIMIT) {
   const messages = [];
   const lines = [];
   const spawns = [];
+  const edits = [];
+  let contextTokens = null;
+  let pendingCompact = null;
   let turn = null; // { at: the prompt's time, last: the turn's newest reply }
   const endTurn = () => {
     const done = turn?.last?.time?.completed;
@@ -1358,7 +1436,11 @@ export function opencodeChat(rows, outputLimit = TOOL_OUTPUT_LIMIT) {
       endTurn();
       const compaction = row.parts.find((part) => part.type === "compaction");
       if (compaction) {
-        messages.push(compactMessage(row.id, ts, { trigger: compaction.auto ? "auto" : "manual" }));
+        pendingCompact = compactMessage(row.id, ts, {
+          trigger: compaction.auto ? "auto" : "manual",
+          preTokens: contextTokens,
+        });
+        messages.push(pendingCompact);
         continue;
       }
       const text = row.parts
@@ -1369,8 +1451,12 @@ export function opencodeChat(rows, outputLimit = TOOL_OUTPUT_LIMIT) {
       const command = row.parts.find((part) => part.metadata?.rudderSlashCommand)?.metadata.rudderSlashCommand
         ?? row.parts.find((part) => part.type === "subtask")?.command;
       const slash = typeof command === "string" && /^[^\s/]+$/.test(command) ? `/${command}` : null;
-      if (text || slash) {
-        messages.push({ id: row.id, role: "user", ts, text: text || slash, ...(slash ? { command: slash } : {}) });
+      const promptText = text || slash;
+      if (promptText) {
+        messages.push({ id: row.id, role: "user", ts, text: promptText, ...(slash ? { command: slash } : {}) });
+        if (typeof row.id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(row.id)) {
+          edits.push({ messageId: row.id, entry: row.id, text: promptText });
+        }
       }
       turn = { id: row.id, at: ts };
       continue;
@@ -1380,11 +1466,37 @@ export function opencodeChat(rows, outputLimit = TOOL_OUTPUT_LIMIT) {
     }
     if (data.summary === true) {
       // The summary OpenCode carries on from belongs to its marker.
-      const marker = [...messages].reverse().find((message) => message.kind === "compact");
+      const marker = pendingCompact ?? [...messages].reverse().find((message) => message.kind === "compact");
       if (marker) {
         marker.compact.summary = row.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim();
+        const summaryInput = (Number(data.tokens?.input) || 0) + (Number(data.tokens?.cache?.read) || 0) + (Number(data.tokens?.cache?.write) || 0);
+        const summaryOutput = (Number(data.tokens?.output) || 0) + (Number(data.tokens?.reasoning) || 0);
+        if (summaryInput > 0 && marker.compact.preTokens === null) {
+          marker.compact.preTokens = summaryInput;
+        }
+        if (summaryOutput > 0) {
+          marker.compact.postTokens = summaryOutput;
+          contextTokens = summaryOutput;
+          pendingCompact = null;
+        }
+        const start = toMillis(data.time?.created) ?? marker.ts;
+        const end = toMillis(data.time?.completed);
+        if (start !== null && end !== null && end > start) {
+          marker.compact.durationMs = end - start;
+        }
       }
       continue;
+    }
+    const rowTokens = opencodeRowTokens(data.tokens);
+    if (rowTokens > 0) {
+      contextTokens = rowTokens;
+    }
+    if (pendingCompact && pendingCompact.compact.postTokens === null) {
+      const postInput = (Number(data.tokens?.input) || 0) + (Number(data.tokens?.cache?.read) || 0) + (Number(data.tokens?.cache?.write) || 0);
+      if (postInput > 0) {
+        pendingCompact.compact.postTokens = postInput;
+        pendingCompact = null;
+      }
     }
     if (turn) {
       turn.last = data;
@@ -1419,6 +1531,8 @@ export function opencodeChat(rows, outputLimit = TOOL_OUTPUT_LIMIT) {
         const thought = String(part.text || "").trim().split(/\n\s*\n/)[0];
         if (thought) {
           messages.push({ id, role: "system", ts: at, text: thought.length > 280 ? `${thought.slice(0, 279).trimEnd()}…` : thought });
+        } else if (data.error?.name === "MessageAbortedError") {
+          messages.push({ id, role: "system", ts: at, text: "Thought" });
         } else if (!part.time?.end && !data.time?.completed) {
           messages.push({ id, role: "system", ts: at, text: "Thinking" });
         }
@@ -1437,7 +1551,7 @@ export function opencodeChat(rows, outputLimit = TOOL_OUTPUT_LIMIT) {
   if (turn?.last) {
     endTurn();
   }
-  return { messages, lines, spawns };
+  return { messages, lines, spawns, edits };
 }
 
 function summarizeOpencodeInput(input) {
@@ -1525,35 +1639,49 @@ function attachOpencodeSubagents(spawns, { home, parentId, live, depth }) {
 }
 
 // The speed of the page's replies and how full the context is after the
-// newest: its input, cache and output tokens against the model's window.
+// newest: its input, cache and output tokens against the model's window, or
+// the summary row's tokens right after a compaction until the next response.
 function opencodeNumbers(rows, home) {
   const responses = [];
   let last = null;
+  let compacted = null;
+  let compactedAt = null;
   for (const row of rows) {
     const data = row.data ?? {};
-    if (data.role !== "assistant" || data.summary === true) {
+    if (data.role !== "assistant") {
       continue;
     }
     const start = toMillis(data.time?.created);
     const end = toMillis(data.time?.completed);
+    if (data.summary === true) {
+      compactedAt = end ?? start ?? compactedAt;
+      const summaryUsed = (Number(data.tokens?.output) || 0) + (Number(data.tokens?.reasoning) || 0);
+      if (summaryUsed > 0 && end !== null) {
+        compacted = { data, used: summaryUsed, at: end };
+      }
+      continue;
+    }
     const tokens = Number(data.tokens?.output) + Number(data.tokens?.reasoning || 0);
     if (start !== null && end !== null) {
       keepResponse(responses, { start, end, tokens: Number.isFinite(tokens) ? tokens : 0, done: true });
     }
     if (data.tokens && end !== null) {
       last = data;
+      compacted = null;
     }
   }
-  const model = last?.providerID && last?.modelID ? `${last.providerID}/${last.modelID}` : null;
-  if (!last) {
+  const active = compacted?.data ?? last;
+  const providerID = active?.providerID || last?.providerID || null;
+  const modelID = active?.modelID || last?.modelID || null;
+  const model = providerID && modelID ? `${providerID}/${modelID}` : null;
+  if (!last && !compacted) {
     return { stats: { model, speed: speedOf(responses), context: null }, context: null };
   }
-  const t = last.tokens;
-  const used = [t.input, t.output, t.reasoning, t.cache?.read, t.cache?.write].reduce((sum, value) => sum + (Number(value) || 0), 0);
-  const window = opencodeContextWindow(home, last.providerID, last.modelID);
-  const at = toMillis(last.time.completed);
+  const used = compacted ? compacted.used : opencodeRowTokens(last.tokens);
+  const window = providerID && modelID ? opencodeContextWindow(home, providerID, modelID) : null;
+  const at = compacted ? compacted.at : toMillis(last.time.completed);
   return {
-    stats: { model, speed: speedOf(responses), context: { used, window, at, modelWindow: window, autoCompactWindow: null, compactedAt: null } },
+    stats: { model, speed: speedOf(responses), context: { used, window, at, modelWindow: window, autoCompactWindow: null, compactedAt } },
     context: { used, window, autoCompactAt: null, source: null, at },
   };
 }
@@ -2346,6 +2474,7 @@ function codexReader({ stats = null, child = false } = {}) {
   // compaction's marker while its size after and its duration are still to come.
   let contextTokens = null;
   let compaction = null;
+  let lastUserText = "";
   function add(entry, offset) {
     if (child) {
       if (entry.type === "session_meta") {
@@ -2371,9 +2500,17 @@ function codexReader({ stats = null, child = false } = {}) {
     // ContextCompaction item with when it started and ended. The size before
     // is the `token_count` that came before it.
     if (entry.type === "compacted") {
-      compaction = compactMessage(id, ts, { preTokens: contextTokens, summary: String(entry.payload?.message || "").trim() });
+      const sinceCompact = messages.findLastIndex((m) => m.kind === "compact");
+      const prevUser = messages.slice(sinceCompact + 1).findLast((m) => m.role === "user");
+      const candidate = prevUser?.text ?? lastUserText;
+      const trigger = /^\/compact(?:\s|$)/i.test(String(candidate || "").trim()) ? "manual" : "auto";
+      lastUserText = "";
+      compaction = compactMessage(id, ts, { trigger, preTokens: contextTokens, summary: String(entry.payload?.message || "").trim() });
       messages.push(compaction);
       return;
+    }
+    if (entry.type === "event_msg" && entry.payload?.type === "user_message" && typeof entry.payload.message === "string") {
+      lastUserText = entry.payload.message;
     }
     if (entry.type === "event_msg" && entry.payload?.type === "token_count") {
       const used = Number(entry.payload.info?.last_token_usage?.total_tokens);
@@ -2459,6 +2596,7 @@ function codexReader({ stats = null, child = false } = {}) {
         } else if (internal?.[1] === "goal") {
           messages.push({ id: payload.id || id, role: "system", kind: "goal", ts, text: "Continuing toward the goal", goal: { detail: "" } });
         } else if (codexTypedText(text)) {
+          lastUserText = text;
           messages.push({ id: payload.id || id, role: "user", ts, text: codexQuestionReply(text), ...(images.length ? { images } : {}) });
         }
       } else if (payload.role === "assistant") {

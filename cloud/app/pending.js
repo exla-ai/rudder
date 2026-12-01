@@ -148,8 +148,13 @@ export const isCommand = (text) => commandOf(text) !== null;
  * ones that run as a prompt, which the app does not know apart, and
  * Antigravity none. A command with no record leaves once it is delivered.
  */
+const ANTIGRAVITY_RECORDED = new Set(["/compact", "/goal", "/plan", "/swarm", "/schedule", "/learn", "/boost", "/grill-me", "/teamwork", "/browser"]);
+
 export function leavesRecord(backend, text) {
-  const command = commandOf(text);
+  const command = commandOf(text)?.toLowerCase() ?? null;
   if (command === null || backend === "claude") return true;
-  return backend === "codex" && (command === "/goal" || command === "/compact");
+  if (backend === "codex") return command === "/goal" || command === "/compact";
+  if (backend === "opencode") return command === "/compact" || command === "/summarize";
+  if (backend === "antigravity") return ANTIGRAVITY_RECORDED.has(command);
+  return false;
 }

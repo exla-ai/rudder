@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Zero-Copy Agent Isolation: How rudder-overlay Forks Warm Snapshots with Stacked OverlayFS, Private User Namespaces, and APFS Clones · Rudder Engineering</title>
+    <meta
+      name="description"
+      content="How Rudder spawns isolated parallel coding agents in milliseconds with zero file copies: stacked .warm/<key> OverlayFS snapshots up to MAX_LAYERS = 8, rootless unshare -rm mount namespaces, per-fork sccache abstract sockets, upper-only jj snapshots, and macOS APFS clonefile()."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces" />
+    <link rel="alternate" type="application/rss+xml" title="Rudder Engineering Blog RSS" href="https://rudder.exla.ai/blog/rss.xml" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Zero-Copy Agent Isolation: How rudder-overlay Forks Warm Snapshots with Stacked OverlayFS, Private User Namespaces, and APFS Clones" />
+    <meta
+      property="og:description"
+      content="Building stacked .warm/<key> layers up to MAX_LAYERS = 8, entering forks via rootless unshare -rm with path aliasing, and snapshotting .jj/working_copy/upper without scanning node_modules or target/."
+    />
+    <meta property="article:published_time" content="2026-12-01T00:00:00Z" />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Zero-Copy Agent Isolation: Stacked OverlayFS, User Namespaces, and APFS Clones" />
+    <meta
+      name="twitter:description"
+      content="How Rudder forks warm build trees in milliseconds on Linux and macOS and snapshots agent changes by reading only .jj/working_copy/upper."
+    />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/blog/blog.css" />
+    <script defer src="/blog/blog.js"></script>
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "TechArticle",
+            "@id": "https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces#article",
+            "headline": "Zero-Copy Agent Isolation: How rudder-overlay Forks Warm Snapshots with Stacked OverlayFS, Private User Namespaces, and APFS Clones",
+            "description": "How Rudder builds stacked .warm/<key> OverlayFS layers up to MAX_LAYERS = 8 before compacting, enters each fork via rootless unshare -rm with path aliasing and per-namespace sccache abstract sockets, snapshots .jj/working_copy/upper without tree scans, and clones warm snapshots via APFS clonefile() on macOS.",
+            "url": "https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces",
+            "datePublished": "2026-12-01",
+            "dateModified": "2026-12-01",
+            "proficiencyLevel": "Expert",
+            "author": {
+              "@type": "Organization",
+              "name": "Exla Engineering",
+              "url": "https://rudder.exla.ai/"
+            },
+            "publisher": {
+              "@type": "Organization",
+              "name": "Exla",
+              "url": "https://rudder.exla.ai/",
+              "logo": {
+                "@type": "ImageObject",
+                "url": "https://rudder.exla.ai/favicon.svg"
+              }
+            },
+            "isPartOf": {
+              "@id": "https://rudder.exla.ai/blog#blog"
+            },
+            "about": [
+              "Linux OverlayFS",
+              "Linux user namespaces",
+              "APFS clonefile",
+              "Jujutsu version control",
+              "Parallel coding agents"
+            ]
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              { "@type": "ListItem", "position": 1, "name": "Rudder", "item": "https://rudder.exla.ai/" },
+              { "@type": "ListItem", "position": 2, "name": "Engineering Blog", "item": "https://rudder.exla.ai/blog" },
+              { "@type": "ListItem", "position": 3, "name": "Zero-Copy Agent Isolation", "item": "https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces" }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/blog">Blog</a>
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a class="nav-install" href="/app">Get started</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs docs--blog">
+      <nav class="docs-nav" aria-label="Engineering Blog">
+        <h2>engineering blog</h2>
+        <ul>
+          <li><a href="/blog">All articles</a></li>
+          <li><a href="/blog/zero-copy-jj-overlay-workspaces" aria-current="page">01 · Zero-copy overlay forks</a></li>
+          <li><a href="/blog/rust-vfs-content-addressed-warm-forks">02 · Rust VFS &amp; baked CAS</a></li>
+          <li><a href="/blog/colocating-jj-and-git-vcs-bridge">03 · Colocated jj VCS bridge</a></li>
+          <li><a href="/blog/unifying-claude-codex-gemini-pty-signals">04 · Four harnesses, one PTY</a></li>
+          <li><a href="/blog/remote-burst-builds-sccache-mux">05 · 16-CPU burst build pool</a></li>
+          <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">06 · Cross-harness handoffs</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">07 · Rudder vs Conductor &amp; T3</a></li>
+        </ul>
+        <h2>guides &amp; tools</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Four harnesses compared</a></li>
+        </ul>
+        <h2>product docs</h2>
+        <ul>
+          <li><a href="/docs">Overview</a></li>
+          <li><a href="/docs/workspaces">jj Workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <article>
+          <div class="blog-meta">
+            <span class="kicker">article 01 · filesystem isolation</span>
+            <span>2026-12-01</span>
+            <span>·</span>
+            <span>11 min read</span>
+            <span>·</span>
+            <span>linux overlayfs · userns · apfs</span>
+          </div>
+          <h1>Zero-Copy Agent Isolation: How <code>rudder-overlay</code> Forks Warm Snapshots with Stacked OverlayFS, Private User Namespaces, and APFS Clones</h1>
+          <p class="docs-lede">
+            Giving ten concurrent coding agents separate checkouts is easy until every launch copies 4 GB of <code>node_modules</code>, compiles 500 Rust crates from scratch, and walks 180,000 files on every VCS status check. Here is how Rudder turns workspace creation and snapshotting into metadata-only operations on both Linux and macOS.
+          </p>
+          <div class="blog-sources" aria-label="Source files covered">
+            <span class="field-label">source</span>
+            <span class="src-pill">src/warm-snapshot.ts</span>
+            <span class="src-pill">engine/src/jj_working_copy/mod.rs</span>
+            <span class="src-pill">vcs-bridge/src/main.rs</span>
+          </div>
+
+          <h2 id="cold-worktree-tax">Why plain worktrees break at 10 parallel agents</h2>
+          <p>
+            A single agent editing your main checkout inherits a warm compiler cache and installed packages, at the cost of locking you out of the tree while it works. Standard <code>git worktree add</code> or <code>jj workspace add</code> solves source collisions by materializing a fresh directory per agent, but each new directory starts completely cold:
+          </p>
+          <ul>
+            <li><strong>Cold dependencies and build artifacts:</strong> Untracked trees like <code>node_modules/</code>, <code>.venv/</code>, and Cargo's <code>target/</code> are absent. Every agent pays a 30-to-180 second bootstrap penalty plus gigabytes of duplicate blocks on disk.</li>
+            <li><strong>Hardcoded build paths:</strong> Even if you copy a warm <code>target/</code> directory into a new checkout, Cargo fingerprints, CMake caches, and DWARF paths embed the absolute path where the build originally ran, triggering cascading rebuilds anyway.</li>
+            <li><strong>O(tree) VCS status scans:</strong> Jujutsu snapshots the working copy automatically before almost every command. On a cold or copied local tree without a valid Watchman clock, scanning hundreds of thousands of inodes adds visible latency to every agent step.</li>
+          </ul>
+          <p>
+            Rudder solves all three problems together by splitting workspace management into two halves: a single background <strong>warm snapshot builder</strong> that tracks trunk, and a zero-copy <strong>fork working copy</strong> (<code>rudder-overlay</code> on Linux, <code>clonefile</code> on macOS) that mounts or clones the latest ready build without copying file bytes.
+          </p>
+
+          <h2 id="stacked-warm-snapshots">Trunk-following <code>.warm/&lt;key&gt;</code> snapshots and <code>MAX_LAYERS = 8</code> compaction</h2>
+          <p>
+            Inside <code>.rudder-workspaces/&lt;repo&gt;/.warm/</code>, one detached builder process per project holds <code>builder.pid</code> and polls <code>currentBaseCommit</code> every <code>FOLLOW_POLL_MS = 1_000</code> (exiting cleanly after 30 minutes of idle trunk via <code>FOLLOW_IDLE_MS</code>). Each commit is keyed by its 12-character hex prefix (<code>commit.slice(0, 12)</code>) and progresses through atomic marker files: <code>&lt;key&gt;.building</code> (opened with <code>wx</code> exclusive create) to <code>&lt;key&gt;.ready.tmp</code>, renamed atomically onto <code>&lt;key&gt;.ready</code> so concurrent launches never read a half-written JSON descriptor.
+          </p>
+          <p>
+            When trunk advances, Rudder does not rebuild from scratch. It computes the file distance from every existing ready snapshot using <code>git --git-dir &lt;gitDir&gt; diff-tree -r -z --no-renames --name-only</code> and picks the nearest base. On Linux with rootless namespaces available, the refresh builds a thin OverlayFS delta layer directly on top of the previous snapshot stack:
+          </p>
+          <ul>
+            <li><strong>Fixed build path:</strong> Regardless of which commit is building, the builder mounts the stack inside a private mount namespace at the canonical path <code>.warm/build</code>, applies only the changed source paths via a two-tree Git checkout, and runs install/build steps there (skipping package install altogether when lockfiles and manifests did not change).</li>
+            <li><strong>Thin incremental upper:</strong> Compiler and bundler writes land in <code>.warm/&lt;key&gt;/</code>, while <code>.warm/&lt;key&gt;.lowerdir</code> records the colon-separated stack list, top layer first, exactly as Linux OverlayFS expects its <code>lowerdir=</code> mount option.</li>
+            <li><strong>Compaction at <code>MAX_LAYERS = 8</code>:</strong> Deep OverlayFS stacks eventually degrade <code>lookup()</code> latency and approach kernel option-string limits. When a stack reaches <code>MAX_LAYERS = 8</code>, the next refresh mounts the read-only stack view and copies the merged projection into a fresh single-layer base directory, resetting stack depth to 1 without interrupting live agents still holding older layers.</li>
+          </ul>
+          <p>
+            If an agent launches when the nearest ready snapshot is within <code>NEAR_SNAPSHOT_FILES = 500</code> changed files of the target revision, Rudder forks immediately and patches only the delta; if trunk jumped further than 500 files (for example after a major rebase), launches wait up to <code>WAIT_FOR_BUILD_MS = 90_000</code> for the fresh base snapshot.
+          </p>
+
+          <figure class="arch-fig">
+            <div class="arch-chrome">
+              <span>fig 01 · linux overlayfs warm stack + private namespace fork</span>
+              <span>src/warm-snapshot.ts · engine/src/jj_working_copy/mod.rs</span>
+            </div>
+            <div class="arch-canvas">
+              <svg viewBox="0 0 780 350" role="img" aria-label="Architecture diagram showing stacked .warm/<key> lower layers mounted into private agent user+mount namespaces via .fork/enter, writing mutations only to .jj/working_copy/upper">
+                <defs>
+                  <marker id="arrow-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 8 5 L 0 9 z" fill="var(--ink-2)" />
+                  </marker>
+                  <marker id="arrow-work" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 8 5 L 0 9 z" fill="var(--work)" />
+                  </marker>
+                </defs>
+
+                <!-- Left column: Immutable Warm Stack -->
+                <rect x="16" y="18" width="248" height="312" fill="var(--stock-band)" stroke="var(--rule-strong)" stroke-width="1" />
+                <text x="28" y="38" font-size="11" font-weight="600" fill="var(--ink)">SHARED IMMUTABLE LOWER STACK</text>
+                <text x="28" y="54" font-size="10" fill="var(--ink-3)">.rudder-workspaces/&lt;repo&gt;/.warm/</text>
+
+                <rect x="28" y="68" width="224" height="46" fill="var(--stock)" stroke="var(--work)" stroke-width="1.2" />
+                <text x="38" y="86" font-size="10.5" font-weight="500" fill="var(--work)">.warm/a91f04c82e10/ (top layer)</text>
+                <text x="38" y="102" font-size="9.5" fill="var(--ink-2)">+ a91f04c82e10.lowerdir · .ready</text>
+
+                <rect x="28" y="122" width="224" height="40" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="38" y="139" font-size="10" fill="var(--ink)">.warm/7c3d91be04aa/ (layer n-1)</text>
+                <text x="38" y="153" font-size="9.5" fill="var(--ink-3)">incremental target/ + dist/ delta</text>
+
+                <rect x="28" y="170" width="224" height="40" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="38" y="187" font-size="10" fill="var(--ink)">.warm/30b81e449f21/ (base layer 1)</text>
+                <text x="38" y="201" font-size="9.5" fill="var(--ink-3)">full checkout + node_modules + target</text>
+
+                <rect x="28" y="224" width="224" height="44" fill="var(--stock)" stroke="var(--rule-strong)" stroke-dasharray="3 2" stroke-width="1" />
+                <text x="38" y="242" font-size="10" font-weight="500" fill="var(--ink)">MAX_LAYERS = 8 compaction</text>
+                <text x="38" y="257" font-size="9.5" fill="var(--ink-3)">9th refresh flattens merged view -> depth 1</text>
+
+                <rect x="28" y="278" width="224" height="38" fill="var(--stock)" stroke="var(--rule)" stroke-width="1" />
+                <text x="38" y="294" font-size="10" fill="var(--ink-2)">.warm/lower-links/&lt;tree-id&gt;</text>
+                <text x="38" y="308" font-size="9.5" fill="var(--ink-3)">content-keyed symlink to top layer</text>
+
+                <!-- Center: Host Disk Fork Metadata -->
+                <rect x="296" y="18" width="212" height="312" fill="var(--stock-band)" stroke="var(--rule-strong)" stroke-width="1" />
+                <text x="308" y="38" font-size="11" font-weight="600" fill="var(--ink)">HOST DISK (0 FILE BYTES)</text>
+                <text x="308" y="54" font-size="10" fill="var(--ink-3)">created by rudder-jj rudder-fork-add</text>
+
+                <rect x="308" y="68" width="188" height="114" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="318" y="86" font-size="10.5" font-weight="500" fill="var(--ink)">&lt;ws&gt;/.jj/working_copy/</text>
+                <text x="318" y="104" font-size="9.5" fill="var(--work)">upper/ (agent writes + 0/0 whiteouts)</text>
+                <text x="318" y="120" font-size="9.5" fill="var(--ink-2)">work/ (OverlayFS atomic rename dir)</text>
+                <text x="318" y="136" font-size="9.5" fill="var(--ink-2)">lower -> .warm/lower-links/&lt;tree&gt;</text>
+                <text x="318" y="152" font-size="9.5" fill="var(--ink-3)">overlay_state.json + overlay.lock</text>
+                <text x="318" y="168" font-size="9.5" fill="var(--ink-3)">type = "rudder-overlay"</text>
+
+                <rect x="308" y="196" width="188" height="120" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="318" y="214" font-size="10.5" font-weight="500" fill="var(--ink)">&lt;ws&gt;.fork/ (sibling state)</text>
+                <text x="318" y="232" font-size="9.5" fill="var(--ink-2)">enter (unshare -rm wrapper)</text>
+                <text x="318" y="248" font-size="9.5" fill="var(--ink-2)">alias -> .warm/build</text>
+                <text x="318" y="264" font-size="9.5" fill="var(--ink-2)">lower -> pinned snapshot dir</text>
+                <text x="318" y="280" font-size="9.5" fill="var(--ink-2)">bin/jj -> rudder-jj bind target</text>
+                <text x="318" y="298" font-size="9.5" fill="var(--ink-3)">jjmnt/ (bindback staging dir)</text>
+
+                <!-- Right: Private Agent Namespace -->
+                <rect x="540" y="18" width="224" height="312" fill="var(--stock-band)" stroke="var(--work)" stroke-width="1.4" />
+                <text x="552" y="38" font-size="11" font-weight="600" fill="var(--work)">AGENT PRIVATE NAMESPACE</text>
+                <text x="552" y="54" font-size="10" fill="var(--ink-3)">unshare -rm --propagation private</text>
+
+                <rect x="552" y="68" width="200" height="72" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="562" y="86" font-size="10.5" font-weight="500" fill="var(--ink)">Merged Overlay @ &lt;ws&gt;</text>
+                <text x="562" y="103" font-size="9.5" fill="var(--ink-2)">lowerdir=$L,upperdir=$W/upper</text>
+                <text x="562" y="118" font-size="9.5" fill="var(--ink-2)">userxattr · .jj bound back on top</text>
+                <text x="562" y="132" font-size="9.5" fill="var(--ink-3)">full warm tree visible immediately</text>
+
+                <rect x="552" y="150" width="200" height="52" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="562" y="168" font-size="10" font-weight="500" fill="var(--ink)">mount --rbind &lt;ws&gt; .warm/build</text>
+                <text x="562" y="184" font-size="9.5" fill="var(--ink-3)">Compiler paths from warm build</text>
+                <text x="562" y="196" font-size="9.5" fill="var(--ink-3)">resolve to this fork's own files</text>
+
+                <rect x="552" y="212" width="200" height="52" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="562" y="230" font-size="10" font-weight="500" fill="var(--ink)">Abstract sccache UDS</text>
+                <text x="562" y="246" font-size="9.5" fill="var(--ink-2)">\0rudder-sccache-&lt;cksum&gt;</text>
+                <text x="562" y="258" font-size="9.5" fill="var(--ink-3)">runs inside mountns, sees fork</text>
+
+                <rect x="552" y="274" width="200" height="42" fill="var(--stock)" stroke="var(--work)" stroke-width="1" />
+                <text x="562" y="292" font-size="10" font-weight="500" fill="var(--work)">Upper-only jj snapshot</text>
+                <text x="562" y="307" font-size="9.5" fill="var(--ink-2)">O(changed files), 0 lower scans</text>
+
+                <!-- Connectors -->
+                <line x1="252" y1="91" x2="550" y2="91" stroke="var(--work)" stroke-width="1.2" marker-end="url(#arrow-work)" />
+                <line x1="252" y1="296" x2="306" y2="134" stroke="var(--ink-2)" stroke-width="1" marker-end="url(#arrow-ink)" />
+                <line x1="496" y1="104" x2="550" y2="104" stroke="var(--work)" stroke-width="1.2" marker-end="url(#arrow-work)" />
+                <line x1="496" y1="234" x2="550" y2="176" stroke="var(--ink-2)" stroke-width="1" marker-end="url(#arrow-ink)" />
+              </svg>
+            </div>
+            <figcaption>
+              On disk outside the namespace, an agent workspace contains only <code>.jj/</code>. Inside <code>.fork/enter</code>, Linux merges the stacked warm snapshot lowers with the fork's private <code>upper/</code> directory, aliases <code>.warm/build</code> to the fork, and isolates <code>sccache</code> per mount namespace.
+            </figcaption>
+          </figure>
+
+          <h2 id="enter-namespace">Inside <code>.fork/enter</code>: rootless <code>unshare -rm</code>, path aliasing, and <code>sccache</code> sockets</h2>
+          <p>
+            When Rudder creates a Linux fork via <code>rudder-jj rudder-fork-add</code>, the host directory at <code>&lt;workspace&gt;</code> contains only <code>.jj/</code>. Zero source files exist in the parent mount namespace. Alongside it, Rudder writes a sibling control directory <code>&lt;workspace&gt;.fork/</code> containing <code>lower</code>, <code>alias</code>, <code>bin/jj</code>, and an executable <code>enter</code> wrapper. Whenever Rudder's native PTY host or task runner spawns a process whose working directory has a sibling <code>.fork/enter</code>, <code>inFork()</code> routes execution through this wrapper:
+          </p>
+          <pre><code>#!/bin/sh
+# Generated in src/warm-snapshot.ts (ENTER_SCRIPT)
+F="$(dirname "$(readlink -f "$0")")"; M="${F%.fork}"; U="$(id -u)"; G="$(id -g)"
+exec unshare -rm --propagation private sh -ec '
+F="$1"; M="$2"; U="$3"; G="$4"; shift 4
+mount --bind "$M/.jj" "$F/jjmnt"
+W="$F/jjmnt/working_copy"
+L="$(readlink -f "$(cat "$W/lower")")"
+if [ -f "$L.lowerdir" ]; then L="$(cat "$L.lowerdir")"; fi
+mount -t overlay overlay -o "lowerdir=$L,upperdir=$W/upper,workdir=$W/work,userxattr" "$M"
+[ -d "$M/.jj" ] || mkdir "$M/.jj"
+mount --bind "$F/jjmnt" "$M/.jj"
+A="$(cat "$F/alias" 2>/dev/null || true)"
+if [ -n "$A" ] &amp;&amp; [ -d "$A" ]; then mount --rbind "$M" "$A"; fi
+J="$(readlink -f "$F/bin/jj")"
+for d in $(printf %s "$PATH" | tr : " ") /usr/local/bin /usr/bin "$HOME/.local/bin"; do
+  [ -f "$d/jj" ] &amp;&amp; [ "$(readlink -f "$d/jj")" != "$J" ] &amp;&amp; mount --bind "$J" "$d/jj" 2>/dev/null || true
+done
+cd "$M"
+PATH="$F/bin:$PATH"; export PATH
+SCCACHE_SERVER_UDS="\x00rudder-sccache-$(printf %s "$F" | cksum | cut -d" " -f1)"; export SCCACHE_SERVER_UDS
+exec unshare -U --map-user="$U" --map-group="$G" -- "$@"' sh "$F" "$M" "$U" "$G" "$@"</code></pre>
+          <p>
+            Every line in <code>ENTER_SCRIPT</code> closes a real production failure mode we hit while running real compiler toolchains inside rootless namespaces:
+          </p>
+          <ol>
+            <li><strong>Two-stage <code>.jj</code> bind dance:</strong> Mounting OverlayFS onto <code>$M</code> hides the underlying <code>$M/.jj</code> directory that holds <code>upper</code> and <code>work</code>. Binding <code>$M/.jj</code> to <code>$F/jjmnt</code> first, mounting the overlay with <code>userxattr</code> (required for unprivileged OverlayFS in user namespaces), and then binding <code>$F/jjmnt</code> back onto <code>$M/.jj</code> keeps VCS metadata outside the overlay while exposing it where tools expect it.</li>
+            <li><strong>Builder path aliasing (<code>mount --rbind "$M" "$A"</code>):</strong> Because the warm builder compiled at <code>.warm/build</code>, generated files like Cargo dep-info, CMake Makefiles, or Next.js build manifests can point into <code>.warm/build/...</code>. Recursive-binding the fork onto <code>.warm/build</code> inside its private mount namespace makes hardcoded absolute paths resolve transparently to the agent's own copy-on-write files.</li>
+            <li><strong>Login-shell <code>jj</code> bind-over:</strong> Stock <code>jj</code> does not know how to load the <code>rudder-overlay</code> working copy type, and login shells spawned by coding harnesses frequently reset <code>PATH</code>. Bind-mounting <code>rudder-jj</code> over existing <code>jj</code> binaries on <code>PATH</code> inside the private mount namespace guarantees every subshell invokes the fork-aware binary.</li>
+            <li><strong>Per-namespace abstract <code>sccache</code> sockets:</strong> By default, <code>sccache</code> delegates compilation to a single machine-wide background daemon. That daemon runs in the host mount namespace, where <code>&lt;workspace&gt;</code> is an empty folder and <code>.warm/build</code> is unmounted, causing every Rust crate compile to fail with <code>couldn't find file</code>. Because network namespaces remain shared across forks, Rudder assigns each fork a deterministic Linux abstract Unix domain socket (<code>\x00rudder-sccache-&lt;cksum&gt;</code>) so an on-demand <code>sccache</code> server starts <em>inside</em> the fork's mount namespace while still sharing the underlying disk/remote object cache.</li>
+            <li><strong>Nested identity restoration:</strong> The outer <code>unshare -rm</code> maps UID 0 inside a user namespace so <code>mount(2)</code> succeeds without <code>CAP_SYS_ADMIN</code> on the host; the inner <code>unshare -U --map-user="$U" --map-group="$G"</code> restores the caller's real non-root UID and GID before running the agent harness, preventing tools like Claude Code, npm, or Cargo from thinking they are running as <code>root</code>.</li>
+          </ol>
+
+          <h2 id="upper-only-snapshot">Upper-only <code>jj</code> snapshots without tree scans</h2>
+          <p>
+            Fast workspace creation is only half the battle if <code>jj status</code> or <code>jj diff</code> still walks 200,000 lower-layer files. In <code>engine/src/jj_working_copy/mod.rs</code>, <code>OverlayWorkingCopy</code> implements Jujutsu's <code>WorkingCopy</code> trait directly against the private upper layer (<code>.jj/working_copy/upper</code>) and the recorded base <code>MergedTree</code>:
+          </p>
+          <ul>
+            <li><strong>Regular files and symlinks in <code>upper/</code></strong> are hashed and inserted into a <code>MergedTreeBuilder</code> initialized from <code>lower_tree</code>, evaluated against <code>.gitignore</code> and <code>.git/info/exclude</code> rules.</li>
+            <li><strong>Character devices with major/minor <code>0/0</code></strong> are kernel OverlayFS whiteout nodes; <code>OverlayWorkingCopy</code> records <code>MergedTreeValue::absent()</code> at that path without touching the lower layer.</li>
+            <li><strong>Directories carrying <code>user.overlay.opaque = "y"</code></strong> (written by the kernel when a lower directory is unlinked and recreated under <code>userxattr</code>) clear all inherited lower entries beneath that prefix before adding the new upper children.</li>
+          </ul>
+          <p>
+            Because untouched lower directories are never opened or <code>stat()</code>ed, snapshotting a workspace with 3.8 GB of <code>target/</code> and <code>node_modules/</code> after an agent edits four TypeScript files reads only four inodes. Checking out a new tree in <code>OverlayWorkingCopy::check_out</code> is equally cheap: it links or materializes the target tree in <code>lowers_root</code>, updates <code>overlay_state.json</code>, and resets <code>upper/</code> and <code>work/</code>.
+          </p>
+
+          <div class="note">
+            <span class="field-label">invariant · kernel release gate</span>
+            <p>
+              Rootless OverlayFS with <code>userxattr</code> depends on kernel support (Linux 5.11+, disabled on some restricted container hosts). Rudder probes an actual mount once per kernel release and caches <code>os.release()</code> in <code>.warm/overlay-proven</code>; if unavailable, workspace creation falls back cleanly to standard local checkouts rather than failing halfway through launch.
+            </p>
+          </div>
+
+          <h2 id="apfs-clones">macOS parity: <code>clonefile(2)</code> and Watchman clock resets</h2>
+          <p>
+            macOS lacks OverlayFS and Linux mount namespaces, so <code>rudder-jj rudder-clone-add</code> (in <code>vcs-bridge/src/main.rs</code>) uses Apple's filesystem-level copy-on-write primitive instead: <code>libc::clonefile(from, to, CLONE_NOFOLLOW)</code> from <code>&lt;sys/clonefile.h&gt;</code>.
+          </p>
+          <p>
+            A single <code>clonefile()</code> syscall clones the entire warm snapshot directory tree on APFS in tens of milliseconds while sharing every underlying physical extent until modified. Crucially, <code>clonefile()</code> preserves exact <code>mtime</code>, file size, and permission bits across the entire tree, including <code>.jj/working_copy/</code>. Rudder then performs three surgical adjustments before publishing the workspace transaction:
+          </p>
+          <ol>
+            <li>Rewrites <code>destination/.jj/repo</code> with the relative path back to the shared colocated <code>.jj/repo</code> store.</li>
+            <li>Loads <code>LocalWorkingCopy</code>, renames the workspace in its locked state, and calls <code>local.reset_watchman()</code>. Clearing the inherited Watchman clock forces <code>locked.finish()</code> to rewrite the working-copy state file with a fresh timestamp while keeping every cloned file's recorded <code>mtime</code>/size stat cache valid, so the next <code>jj status</code> trusts the stat cache instead of rehashing gigabytes of source.</li>
+            <li>Runs <code>locked.check_out(&amp;commit)</code> <em>before</em> committing the repo transaction, writing only the handful of files that changed between the warm snapshot's commit and the target revision. If checkout or workspace registration fails, Rudder rolls back the unpublished workspace commit so no orphan workspace name leaks.</li>
+          </ol>
+
+          <h2 id="comparison">Isolation primitives side by side</h2>
+          <div class="table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr>
+                  <th>operation</th>
+                  <th>plain jj / git worktree</th>
+                  <th>linux rudder-overlay</th>
+                  <th>macos rudder-clone-add</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Fork disk bytes</td>
+                  <td>Full source copy; 0 build artifacts</td>
+                  <td>0 file bytes (<code>.jj/</code> metadata only)</td>
+                  <td>0 data blocks (APFS CoW extents)</td>
+                </tr>
+                <tr>
+                  <td><code>target/</code> &amp; <code>node_modules/</code></td>
+                  <td>Cold (must reinstall &amp; recompile)</td>
+                  <td>Warm via stacked <code>.warm/&lt;key&gt;</code> lowers</td>
+                  <td>Warm via APFS snapshot clone</td>
+                </tr>
+                <tr>
+                  <td><code>jj status</code> / snapshot cost</td>
+                  <td>O(tracked + untracked tree scan)</td>
+                  <td>O(<code>.jj/working_copy/upper</code> entries)</td>
+                  <td>O(stat cache delta after Watchman reset)</td>
+                </tr>
+                <tr>
+                  <td>Compiler path stability</td>
+                  <td>Path changes per worktree</td>
+                  <td><code>mount --rbind</code> aliases <code>.warm/build</code></td>
+                  <td>Relocatable tool cache via <code>toolCacheEnv</code></td>
+                </tr>
+                <tr>
+                  <td>Snapshot GC safety</td>
+                  <td>Manual worktree pruning</td>
+                  <td>Reference-counted via <code>layersInUse()</code></td>
+                  <td>Independent CoW extents once cloned</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2 id="safe-pruning">Reference-counted layer pruning</h2>
+          <p>
+            Because stacked snapshots share lower layers and long-running agents can outlive newer trunk builds, deleting an old snapshot directory naively would rip lower inodes out from under live OverlayFS mounts. <code>pruneWarmSnapshots()</code> computes the live transitive closure in <code>layersInUse()</code> before touching any directory:
+          </p>
+          <ul>
+            <li>It retains the newest <code>KEEP_READY = 1</code> ready snapshot and expands every entry in its <code>.lowerdir</code> chain.</li>
+            <li>For every active <code>&lt;workspace&gt;.fork</code> directory, it retains <em>both</em> <code>.fork/lower</code> (the snapshot the agent's live mount namespace originally mounted) and <code>.jj/working_copy/lower</code> (in case <code>check_out</code> repointed the working copy).</li>
+            <li>It sweeps orphaned <code>&lt;key&gt;</code> and <code>&lt;key&gt;.work</code> directories left behind by interrupted builders (<code>pruneUnfinishedBuilds</code>, using <code>chmod -R u+rwX</code> first for read-only Go/Cargo module caches) and cleans unreferenced <code>.warm/lower-links/</code> entries after a 5-minute grace window (<code>UNUSED_LOWER_GRACE_MS</code>).</li>
+          </ul>
+          <p>
+            OverlayFS and APFS clones give local and single-host Cloud workspaces near-instant warm starts. When workspaces span remote cas-backed images and explicit quota budgets, Rudder pairs this layer with a Rust virtual filesystem and content-addressed object store, covered in <a href="/blog/rust-vfs-content-addressed-warm-forks">Article 02</a>.
+          </p>
+
+          <nav class="docs-pager" aria-label="Article navigation">
+            <a href="/blog">
+              <span class="field-label">index</span>
+              All engineering articles
+            </a>
+            <a class="next" href="/blog/rust-vfs-content-addressed-warm-forks">
+              <span class="field-label">next · article 02</span>
+              Inside Rudder's Rust VFS and Content-Addressed Store
+            </a>
+          </nav>
+
+          <section class="cta-panel" id="download">
+            <h3>Spawn ten warm agent workspaces in milliseconds.</h3>
+            <p>
+              Run Claude Code, Codex, Gemini Antigravity, and OpenCode in parallel without copying <code>node_modules</code> or rebuilding cold Rust targets. Control every agent from your Mac or iPhone.
+            </p>
+            <div class="cta-install">
+              <code id="blog-install"><span class="prompt">$ </span>npm install -g @exla/rudder@latest</code>
+              <button type="button" data-copy="blog-install" data-copy-value="npm install -g @exla/rudder@latest">Copy</button>
+            </div>
+            <div class="cta-buttons">
+              <a class="cta-btn cta-btn--primary" href="/download/mac">Download for Mac (.dmg)</a>
+              <a class="cta-btn" href="https://apps.apple.com/app/id6839510068">Download on the App Store</a>
+              <a class="cta-btn" href="/app">Open in Browser</a>
+            </div>
+          </section>
+
+          <footer class="docs-foot">
+            <a href="/">Home</a>
+            <a href="/blog">Blog</a>
+            <a href="/blog/rss.xml">RSS</a>
+            <a href="/guides">Guides</a>
+            <a href="/docs">Docs</a>
+            <a href="/download/mac">Mac app</a>
+            <a href="https://apps.apple.com/app/id6839510068">iPhone app</a>
+            <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          </footer>
+        </article>
+      </main>
+
+      <aside class="docs-toc" aria-label="On this page">
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#cold-worktree-tax">Why plain worktrees break</a></li>
+          <li><a href="#stacked-warm-snapshots">Stacked .warm snapshots</a></li>
+          <li><a href="#enter-namespace">Inside .fork/enter</a></li>
+          <li><a href="#upper-only-snapshot">Upper-only jj snapshots</a></li>
+          <li><a href="#apfs-clones">macOS APFS clonefile(2)</a></li>
+          <li><a href="#comparison">Primitives compared</a></li>
+          <li><a href="#safe-pruning">Reference-counted pruning</a></li>
+        </ul>
+      </aside>
+    </div>
+  </body>
+</html>

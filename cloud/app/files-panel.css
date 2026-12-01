@@ -57,7 +57,7 @@
 
 .fp-body { flex: 1 1 auto; min-height: 0; display: flex; }
 .fp-tree { flex: 1 1 auto; min-width: 0; overflow: auto; padding: 6px 0 24px; overscroll-behavior: contain; }
-.fp-file { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.fp-file { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .fp-file[hidden] { display: none; }
 /* Narrow panel: one pane at a time, the open file on top of the tree. */
 @container fp (max-width: 619.98px) {
@@ -100,7 +100,7 @@
 .fp-status:empty { display: none; }
 .fp-save { flex: none; min-height: 32px; height: 32px; padding: 0 14px; font-size: 13.5px; border-radius: 9px; }
 .fp-save[hidden] { display: none; }
-.fp-file-head .fp-download { flex: none; width: 34px; height: 34px; }
+.fp-file-head .fp-find, .fp-file-head .fp-copy, .fp-file-head .fp-download { flex: none; width: 34px; height: 34px; }
 .fp-empty .btn { display: inline-flex; margin-top: 12px; }
 
 .fp-banner { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px; font-size: 13.5px; background: var(--needs-soft); color: var(--ink); border-bottom: 1px solid var(--line); }

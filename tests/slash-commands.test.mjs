@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   CODEX_VERSION, CODEX_VERSIONS, buildClaudeCommands, buildCodexCommands, buildQueue, claudeInitialize, claudeListKey, claudeStamp, codexHasVoice,
-  codexPackageDir, buildAntigravityCommands, parseAntigravityMenu, parseClaudeMenu, readClaudeBinaryCommands, readClaudeMenu, readCodexState,
+  codexPackageDir, buildAntigravityCommands, ensureAntigravityTrust, parseAntigravityMenu, parseClaudeMenu, readClaudeBinaryCommands, readClaudeMenu, readCodexState, withRudderMcp,
 } from "../cloud/worker/slash-commands.mjs";
 import { rank } from "../cloud/app/slash-rank.js";
 
@@ -243,7 +243,7 @@ test("Antigravity's commands are read off the commands tab of its /help", () => 
   ].join("\n");
   const commands = buildAntigravityCommands(parseAntigravityMenu(screen));
   assert.deepEqual(commands.map((c) => [c.name, c.aliases, c.opens, c.args]), [
-    ["add-dir", [], null, null],
+    ["add-dir", [], null, "required"],
     ["codesearch", ["cs", "search"], null, "required"],
     ["config", ["settings"], "terminal", null],
     ["model", [], "model", null],
@@ -425,8 +425,83 @@ test("Claude and Codex '/' lists from the installed CLIs", async () => {
     for (const absent of ["usage", "apps", "debug-config", "app", "prompts:standup", "standup"]) {
       assert.equal(codexNames.includes(absent), false, `/${absent} is not in this popup`);
     }
-    assert.equal(codex.find((c) => c.name === "btw")?.alias, true);
+    assert.deepEqual(codex.find((c) => c.name === "btw"), {
+      name: "btw",
+      description: "Ask a quick side question in a side panel without interrupting the agent",
+      hint: "[question]",
+      args: null,
+      opens: "btw",
+      aliases: [],
+    });
+    assert.equal(codex.find((c) => c.name === "compact")?.hint, "[instructions]");
     assert.throws(() => buildCodexCommands({ ...state, version: "0.0.1", models, model: "test-model" }), /this machine has Codex 0\.0\.1\. Install /);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("/btw opens the btw side panel across all 4 harnesses, /compact gets [instructions] hint, and Antigravity trusts cwd", () => {
+  const expectedBtw = {
+    name: "btw",
+    description: "Ask a quick side question in a side panel without interrupting the agent",
+    hint: "[question]",
+    args: null,
+    opens: "btw",
+    aliases: [],
+  };
+
+  // Claude override + /compact default hint when missing.
+  const claude = buildClaudeCommands({
+    menu: [
+      { display: "btw", description: "Ask a quick side question" },
+      { display: "compact", description: "Compact context" },
+    ],
+    headless: [],
+    binary: new Map([["btw", [{ type: "local-jsx", argumentHint: "<question>", aliases: [] }]]]),
+  });
+  assert.deepEqual(claude[0], expectedBtw);
+  assert.equal(claude[1].hint, "[instructions]");
+
+  // Antigravity override + /compact default hint.
+  const agy = buildAntigravityCommands([
+    { name: "btw", aliases: [], description: "Side question" },
+    { name: "compact", aliases: [], description: "Summarize context" },
+  ]);
+  assert.deepEqual(agy[0], expectedBtw);
+  assert.equal(agy[1].hint, "[instructions]");
+
+  // withRudderMcp injects /btw when absent (e.g. OpenCode) and keeps sorted order for OpenCode.
+  const opencode = withRudderMcp({
+    backend: "opencode",
+    commands: [
+      { name: "agents", description: "Switch agent", aliases: [], opens: "terminal", hint: null, args: null },
+      { name: "compact", description: "Compact session", aliases: ["summarize"], opens: null, hint: null, args: null },
+    ],
+  });
+  assert.deepEqual(opencode.commands.map((c) => c.name), ["agents", "btw", "compact"]);
+  assert.deepEqual(opencode.commands[1], expectedBtw);
+  assert.equal(opencode.commands[2].hint, "[instructions]");
+
+  // ensureAntigravityTrust creates and merges ~/.gemini/antigravity-cli/settings.json atomically.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-agy-trust-"));
+  try {
+    const home = path.join(root, "home");
+    const ws1 = path.join(root, "ws1");
+    const ws2 = path.join(root, "ws2");
+    fs.mkdirSync(ws1, { recursive: true });
+    fs.mkdirSync(ws2, { recursive: true });
+    const settingsFile = path.join(home, ".gemini", "antigravity-cli", "settings.json");
+    assert.equal(ensureAntigravityTrust(ws1, { HOME: home }), true);
+    assert.equal(ensureAntigravityTrust(ws1, { HOME: home }), false, "already trusted");
+    const first = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+    assert.ok(first.trustedWorkspaces.includes(path.resolve(ws1)));
+
+    fs.writeFileSync(settingsFile, JSON.stringify({ theme: "dark", trustedWorkspaces: first.trustedWorkspaces }));
+    assert.equal(ensureAntigravityTrust(ws2, { HOME: home }), true);
+    const merged = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+    assert.equal(merged.theme, "dark");
+    assert.ok(merged.trustedWorkspaces.includes(path.resolve(ws1)));
+    assert.ok(merged.trustedWorkspaces.includes(path.resolve(ws2)));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

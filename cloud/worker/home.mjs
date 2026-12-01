@@ -28,7 +28,7 @@ import { lastAssistantText, userTask, transcriptFile, recentConversation, transc
 import { searchChats } from "./transcript-search.mjs";
 import { handoffPrompt, handoffRefusal, workChanges } from "./handoff.mjs";
 import { createUsageFallback } from "./usage-fallback.mjs";
-import { activeUsageLimit, antigravityError, antigravityPoolOf, antigravityPools, antigravityUsageLimit, applyAccountChecks, claudeUsageLimit, claudeUsageLimitText, codexUsageLimit, jsonEvents, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
+import { activeUsageLimit, antigravityError, antigravityPoolOf, antigravityPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
 import { listSubagents } from "./subagents.mjs";
 import { agentProcesses, watchOutsideAgents } from "./outside-agents.mjs";
 import { readAsks, askDecision, isAskId, codexAsks, codexAskSteps, codexTypedAnswer, antigravityAsks, antigravityAskSteps, createCodexAnswerQueue } from "./asks.mjs";
@@ -53,6 +53,7 @@ import { agentWorkspaceMode, createMachineStatsCollector, projectWarmBadge } fro
 import { ensureCodexTrust } from "./codex-trust.mjs";
 import { createMcpHub } from "./mcp-hub.mjs";
 import { artifactsRpc } from "./artifacts.mjs";
+import { askBtw } from "./btw.mjs";
 import { createSlashCommands } from "./slash-commands.mjs";
 import { createVibeprintHosts } from "./vibeprint-host.mjs";
 import { createHostUpdates, hostInfo, offeredHomeUpdate, readHostUpdateFailure, takeHomeUpdateRequest, writeHomeUpdateStatus } from "./home-host.mjs";
@@ -964,6 +965,21 @@ async function handleRpc(method, params) {
     const { fetchQuota } = await import(fromDist("usage.js"));
     return await fetchQuota({ force: params.refresh === true, env: baseChildEnv });
   }
+  if (method === "spend") {
+    const { fetchQuota } = await import(fromDist("usage.js"));
+    const { buildSpendReport } = await import("./spend-usage.mjs");
+    const quotaReport = await fetchQuota({ force: params.refresh === true, env: baseChildEnv }).catch(() => null);
+    const openProjects = [...projects.values()]
+      .filter((project) => project.status !== "cloning" && !project.coordinator)
+      .map((project) => ({ dir: project.dir, name: project.name }));
+    return await buildSpendReport({
+      range: String(params.range || "30d"),
+      homeDir: HOME,
+      projects: openProjects,
+      credentials,
+      quotaReport,
+    });
+  }
   if (method === "machineStats") {
     const list = [...projects.values()]
       .filter((project) => project.status !== "cloning" && !project.coordinator)
@@ -1089,6 +1105,33 @@ async function handleRpc(method, params) {
     const open = [...projects.values()].filter((p) => p.status !== "cloning").map((p) => ({ workspaceId: p.workspaceId, dir: p.dir }));
     return await searchChats(open, { home: HOME, query: String(params.query || "") });
   }
+  if (method === "btw") {
+    const targetProject = projects.get(String(params.workspaceId ?? params.workspace ?? ""));
+    if (!targetProject) {
+      throw new Error("that project is not open on the home machine");
+    }
+    const runId = String(params.runId ?? params.run ?? "").trim();
+    let record = null;
+    if (runId) {
+      if (!/^[A-Za-z0-9._-]+$/.test(runId) || runId.startsWith(".")) {
+        throw new Error("unknown agent");
+      }
+      record = readRunJson(path.join(targetProject.dir, ".rudder", "runs", runId, "run.json"));
+      if (!record) {
+        throw new Error("that agent is not on the home machine");
+      }
+    }
+    hostUpdates.beforeRequest();
+    return await askBtw({
+      record,
+      home: HOME,
+      repoDir: targetProject.dir,
+      question: params.question,
+      history: params.history,
+      env: baseChildEnv,
+      envFor: (backend, account) => loginEnv(backend, account),
+    });
+  }
   const project = projects.get(params.workspaceId);
   if (!project) {
     throw new Error("that project is not open on the home machine");
@@ -1158,7 +1201,8 @@ async function handleRpc(method, params) {
     const record = /^[A-Za-z0-9._-]+$/.test(runId) ? readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json")) : null;
     const interrupt = params.interrupt === true;
     const asks = record && (record.backend === "codex" || record.backend === "antigravity" || interrupt) ? agentAsks(record) : [];
-    if (interrupt && (record?.executionProfile !== "native" || asks.length)) {
+    const canInterrupt = record?.executionProfile === "native" || record?.executionProfile === "claude-sdk";
+    if (interrupt && (!canInterrupt || asks.length)) {
       throw new Error(asks.length ? "Answer the agent's open prompt before interrupting." : "Interrupt and send requires a live interactive terminal.");
     }
     const question = (record?.backend === "codex" || record?.backend === "antigravity") ? asks.find((ask) => ask.kind === "question") : null;
@@ -1173,6 +1217,26 @@ async function handleRpc(method, params) {
       if (commands.some((item) => item.name === command[1] && item.prompt)) kind = "opencode-prompt";
     }
     if (interrupt) kind = kind === "opencode-prompt" ? "interrupt-opencode-prompt" : "interrupt-send";
+    if (kind === "steer" && !command) {
+      const restoreTo = usageFallback.takeCrossHarnessRestore(project.dir, runId);
+      if (restoreTo) {
+        try {
+          const moved = await moveChatHarness(project, {
+            runId,
+            backend: restoreTo.backend,
+            model: restoreTo.model,
+            effort: restoreTo.effort || "auto",
+            account: restoreTo.account || "main",
+            instructions: `The user just sent this new message after your 5-hour usage window reset:\n\n${text}`,
+          });
+          lastStateJson = "";
+          void publishState().catch((error) => log(`state: ${error.message}`));
+          return moved;
+        } catch (error) {
+          log(`usage fallback cross-harness restore ${runId}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
     // A message the dashboard refused is an answer about the message, not a
     // failed call: the app keeps it on its bubble, with the receipt's `code`
     // (menu_open, permission_prompt, ...) saying what it waited on.
@@ -1193,10 +1257,14 @@ async function handleRpc(method, params) {
     return await steer(project, { kind: "keys", taskId: String(params.runId || ""), instruction: String(params.keys || "") });
   }
   if (method === "agentModel") {
-    return await switchChatModel(project, { runId: String(params.runId || ""), model: params.model, effort: params.effort, account: String(params.account || "") });
+    const targetRunId = String(params.runId || "");
+    usageFallback.clearPreferred(project.dir, targetRunId);
+    return await switchChatModel(project, { runId: targetRunId, model: params.model, effort: params.effort, account: String(params.account || "") });
   }
   if (method === "agentHarness") {
-    return await moveChatHarness(project, { ...params, runId: String(params.runId || ""), account: String(params.account || "") });
+    const targetRunId = String(params.runId || "");
+    usageFallback.clearPreferred(project.dir, targetRunId);
+    return await moveChatHarness(project, { ...params, runId: targetRunId, account: String(params.account || "") });
   }
   if (method === "agentFallback") {
     // The models one chat carries on with when its usage runs out (usage-fallback.mjs).
@@ -1835,7 +1903,10 @@ async function deliver(project, { kind, taskId, instruction, requestId: asked })
   hostUpdates.beforeRequest();
   // A message to an idle agent starts a turn, which its row shows only once
   // the agent takes it. A local slash command starts none.
-  const startsTurn = (kind === "steer" && !instruction.trim().startsWith("/")) || kind === "opencode-prompt";
+  const startsTurn = (kind === "steer" && !instruction.trim().startsWith("/"))
+    || kind === "opencode-prompt"
+    || kind === "interrupt-send"
+    || kind === "interrupt-opencode-prompt";
   const record = startsTurn && typeof taskId === "string" && /^[A-Za-z0-9._-]+$/.test(taskId) ? readRunJson(path.join(project.dir, ".rudder", "runs", taskId, "run.json")) : null;
   const idle = !!record && record.status !== "running";
   const requestId = queueSteer(project.dir, { kind, taskId, instruction, requestId: asked });
@@ -2053,7 +2124,7 @@ function agentSummary(record, options, repoDir) {
     // the CLI's own dir.
     account: record.account ?? "main",
     mode: record.mode ?? null,
-    canInterruptAndSend: record.executionProfile === "native" && Number.isInteger(record.process?.pid),
+    canInterruptAndSend: (record.executionProfile === "native" || record.executionProfile === "claude-sdk") && Number.isInteger(record.process?.pid),
     // Pinned in the app or the dashboard: kept by the day-old cleanup.
     ...(record.pinned === true ? { pinned: true } : {}),
     createdAt: toMillis(record.createdAt),
@@ -2540,7 +2611,7 @@ function opencodeStatus(env) {
 // or on the free models.
 async function checkOpencode(env) {
   const { account } = opencodeStatus(env);
-  const probe = await capture("opencode", ["run", "--format", "json", "Reply with exactly: OK"], { env, cwd: os.tmpdir(), timeoutMs: 120_000 });
+  const probe = await capture("opencode", opencodeProbeArgs(), { env, cwd: os.tmpdir(), timeoutMs: 120_000 });
   const events = probe.stdout.split("\n").flatMap((line) => {
     try {
       return [JSON.parse(line)];
@@ -2628,7 +2699,7 @@ async function checkClaude(env, id, previous) {
   }
   // Stream JSON carries the subscription cap and exact reset separately from
   // the turn result, warnings and generic API rate limits.
-  const probe = await capture("claude", ["-p", "Reply with exactly: OK", "--model", "haiku", "--output-format", "stream-json", "--verbose"], { env, cwd: os.tmpdir(), timeoutMs: 90_000 });
+  const probe = await capture("claude", claudeProbeArgs(), { env, cwd: os.tmpdir(), timeoutMs: 90_000 });
   const events = jsonEvents(probe.stdout);
   const result = events.findLast((event) => event?.type === "result");
   if (probe.code === 0 && result?.subtype === "success" && result.is_error === false) {
@@ -2655,7 +2726,7 @@ async function checkCodex(env, id, previous) {
   if (known?.resetsAt != null && identity.account === previous.account) {
     return { ...identity, ok: false, signedIn: true, usageLimit: known, detail: quotaDetail(known) };
   }
-  const probe = await capture("codex", ["exec", "--json", "--skip-git-repo-check", "-c", 'model_reasoning_effort="low"', "Reply with exactly: OK"], { env, cwd: os.tmpdir(), timeoutMs: 120_000 });
+  const probe = await capture("codex", codexProbeArgs(), { env, cwd: os.tmpdir(), timeoutMs: 120_000 });
   const events = jsonEvents(probe.stdout);
   if (probe.code === 0 && events.some((event) => event?.type === "turn.completed")) {
     return { ...identity, ok: true, detail: null };
@@ -2690,12 +2761,15 @@ async function checkAntigravity(env) {
   const modelPools = metered?.map((pool) => ({ ...pool, models: listed.filter((id) => antigravityPoolOf(id, metered) === pool) })) ?? null;
   const pools = modelPools ? { modelPools } : {};
   const roomLeft = modelPools?.some((pool) => !pool.spent) === true;
+  if (status.loggedIn === true && metered && roomLeft) {
+    return { ...identity, ...pools, ok: true, detail: null };
+  }
   // A spent quota stays spent until the reset agy gave: no probe before it.
   const known = activeUsageLimit(previous);
   if (known?.resetsAt != null && status.account === previous.account && !roomLeft) {
     return { ...identity, ok: false, signedIn: true, usageLimit: known, detail: quotaDetail(known) };
   }
-  const probe = await capture("agy", ["-p", "Reply with exactly: OK"], { env, cwd: os.tmpdir(), timeoutMs: 120_000 });
+  const probe = await capture("agy", antigravityProbeArgs(), { env, cwd: os.tmpdir(), timeoutMs: 120_000 });
   if (probe.code === 0 && /\bOK\b/.test(probe.stdout)) {
     return { ...identity, ...pools, ok: true, detail: null };
   }

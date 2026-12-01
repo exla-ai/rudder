@@ -3897,42 +3897,7 @@ fn has_plausible_secret_value(line: &str) -> bool {
 }
 
 fn exclude_shared_context_in_workspace(workspace: &Path) {
-    let Ok(output) = Command::new("git")
-        .args(["rev-parse", "--git-path", "info/exclude"])
-        .current_dir(workspace)
-        .output()
-    else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
-    let exclude = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if exclude.is_empty() {
-        return;
-    }
-    let path = workspace.join(exclude);
-    let _ = ensure_line_in_file(&path, RUDDER_SHARED_CONTEXT_FILE);
-}
-
-fn ensure_line_in_file(path: &Path, line: &str) -> Result<()> {
-    let existing = fs::read_to_string(path).unwrap_or_default();
-    if existing
-        .lines()
-        .any(|existing_line| existing_line.trim() == line)
-    {
-        return Ok(());
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let prefix = if existing.is_empty() || existing.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    fs::write(path, format!("{existing}{prefix}{line}\n"))?;
-    Ok(())
+    let _ = ensure_git_excludes(workspace, &[RUDDER_SHARED_CONTEXT_FILE]);
 }
 
 #[cfg(unix)]
@@ -4173,9 +4138,9 @@ pub(crate) fn ensure_git_excludes(repo_root: &Path, lines: &[&str]) -> Result<()
     Ok(())
 }
 
-/// `info/exclude` of the Git repository holding `dir`, resolved by Git itself
-/// (a linked worktree's lives in the common dir) once per folder. None when no
-/// ancestor has a `.git`, without starting a process.
+/// `info/exclude` of the Git repository holding `dir`, resolved once per folder.
+/// Falls back to `jj git root --ignore-working-copy` when `dir` is a `.jj`
+/// workspace without an ancestor `.git` or across an overlay mount boundary.
 fn git_exclude_file(dir: &Path) -> Result<Option<PathBuf>> {
     static RESOLVED: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, PathBuf>>> =
         std::sync::OnceLock::new();
@@ -4183,21 +4148,53 @@ fn git_exclude_file(dir: &Path) -> Result<Option<PathBuf>> {
     if let Some(path) = resolved.lock().expect("exclude paths").get(dir) {
         return Ok(Some(path.clone()));
     }
-    if !dir.ancestors().any(|ancestor| ancestor.join(".git").exists()) {
+    let has_git = dir.ancestors().any(|ancestor| ancestor.join(".git").exists());
+    let has_jj = dir.join(".jj").exists();
+    if !has_git && !has_jj {
         return Ok(None);
     }
-    let output = Command::new("git")
-        .args(["rev-parse", "--git-path", "info/exclude"])
-        .current_dir(dir)
-        .output()
-        .map_err(|error| anyhow::anyhow!("could not run git in {}: {error}", dir.display()))?;
-    anyhow::ensure!(
-        output.status.success(),
-        "git could not find the exclude file for {}: {}",
-        dir.display(),
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    let path = dir.join(String::from_utf8_lossy(&output.stdout).trim());
+    let mut git_error = None;
+    let mut resolved_path = None;
+    if has_git {
+        let output = Command::new("git")
+            .args(["rev-parse", "--git-path", "info/exclude"])
+            .current_dir(dir)
+            .output()
+            .map_err(|error| anyhow::anyhow!("could not run git in {}: {error}", dir.display()))?;
+        if output.status.success() {
+            let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !trimmed.is_empty() {
+                resolved_path = Some(dir.join(trimmed));
+            }
+        } else {
+            git_error = Some(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+    }
+    if resolved_path.is_none() && has_jj {
+        if let Ok(output) = Command::new(jj_program())
+            .args(["git", "root", "--ignore-working-copy"])
+            .current_dir(dir)
+            .output()
+        {
+            if output.status.success() {
+                let git_root = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !git_root.is_empty() {
+                    resolved_path = Some(dir.join(git_root).join("info").join("exclude"));
+                }
+            }
+        }
+    }
+    let Some(path) = resolved_path else {
+        if let Some(stderr) = git_error {
+            if !has_jj {
+                anyhow::bail!(
+                    "git could not find the exclude file for {}: {stderr}",
+                    dir.display()
+                );
+            }
+        }
+        return Ok(None);
+    };
     resolved
         .lock()
         .expect("exclude paths")
@@ -4422,5 +4419,48 @@ mod commit_subject_tests {
         );
         assert_eq!(commit_subject("\n  short   task \nrest", 72), "short task");
         assert_eq!(commit_subject(&"x".repeat(80), 10), format!("{}\u{2026}", "x".repeat(9)));
+    }
+}
+
+#[cfg(test)]
+mod git_exclude_tests {
+    use super::{
+        ensure_git_excludes, exclude_shared_context_in_workspace, jj_program, new_run_id,
+        RUDDER_SHARED_CONTEXT_FILE,
+    };
+    use std::fs;
+    use std::process::Command;
+
+    #[test]
+    fn secondary_jj_workspace_resolves_parent_git_exclude() {
+        let root = std::env::temp_dir().join(format!("rudder-jj-exclude-{}", new_run_id("test")));
+        let repo = root.join("repo");
+        let secondary = root.join("secondary");
+        fs::create_dir_all(&repo).unwrap();
+        let init = Command::new(jj_program())
+            .args(["git", "init", "--colocate"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+        let add = Command::new(jj_program())
+            .args(["workspace", "add", secondary.to_str().unwrap(), "--name", "secondary"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(add.status.success(), "{}", String::from_utf8_lossy(&add.stderr));
+        assert!(secondary.join(".jj").exists());
+        assert!(!secondary.join(".git").exists());
+
+        ensure_git_excludes(&secondary, &["RUDDER.md"]).unwrap();
+        exclude_shared_context_in_workspace(&secondary);
+
+        let exclude = fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
+        assert!(exclude.lines().any(|line| line == "RUDDER.md"), "{exclude}");
+        assert!(
+            exclude.lines().any(|line| line == RUDDER_SHARED_CONTEXT_FILE),
+            "{exclude}"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

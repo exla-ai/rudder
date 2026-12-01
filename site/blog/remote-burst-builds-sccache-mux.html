@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sub-Minute Rust and Monorepo Builds from Any Agent: Rudder's Multiplexed 16-CPU Burst Pool · Rudder Engineering</title>
+    <meta
+      name="description"
+      content="How rudder-burst offloads heavy Cargo, Go, C++, and monorepo builds from Cloud homes onto leased 16-CPU Fly builder machines: HTTP Upgrade rsync tunnels, warm persistent target/ trees, and supervised sccache + bazel-remote on 127.0.0.2."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux" />
+    <link rel="alternate" type="application/rss+xml" title="Rudder Engineering Blog RSS" href="https://rudder.exla.ai/blog/rss.xml" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Sub-Minute Rust and Monorepo Builds from Any Agent: Rudder's Multiplexed 16-CPU Burst Pool" />
+    <meta
+      property="og:description"
+      content="Keeping Cloud agent homes small and instant while compiling massive Rust and Buck2 workspaces on leased 16-CPU burst builders with persistent target/ caches."
+    />
+    <meta property="article:published_time" content="2026-12-01T00:00:00Z" />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Sub-Minute Builds on Rudder's 16-CPU Burst Pool · Rudder Engineering" />
+    <meta
+      name="twitter:description"
+      content="Inside cloud/worker/burst.mjs and builder.mjs: HTTP Upgrade rsync tunnels, persistent warm target/ trees, and shared sccache."
+    />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/blog/blog.css" />
+    <script defer src="/blog/blog.js"></script>
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "TechArticle",
+            "@id": "https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux#article",
+            "headline": "Sub-Minute Rust and Monorepo Builds from Any Agent: Rudder's Multiplexed 16-CPU Burst Pool",
+            "description": "How rudder-burst offloads heavy Cargo, Go, C++, and monorepo builds from Cloud homes onto leased 16-CPU Fly builder machines: HTTP Upgrade rsync tunnels, warm persistent target/ trees, and supervised sccache + bazel-remote on 127.0.0.2.",
+            "url": "https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux",
+            "datePublished": "2026-12-01",
+            "dateModified": "2026-12-01",
+            "proficiencyLevel": "Expert",
+            "author": {
+              "@type": "Organization",
+              "name": "Exla Engineering",
+              "url": "https://rudder.exla.ai/"
+            },
+            "publisher": {
+              "@type": "Organization",
+              "name": "Exla",
+              "url": "https://rudder.exla.ai/",
+              "logo": {
+                "@type": "ImageObject",
+                "url": "https://rudder.exla.ai/favicon.svg"
+              }
+            },
+            "isPartOf": {
+              "@id": "https://rudder.exla.ai/blog#blog"
+            },
+            "about": [
+              "Remote build execution",
+              "Rust Cargo compilation",
+              "sccache",
+              "rsync protocol",
+              "Buck2 remote cache"
+            ]
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Rudder",
+                "item": "https://rudder.exla.ai/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Engineering Blog",
+                "item": "https://rudder.exla.ai/blog"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Sub-Minute Builds on Rudder's 16-CPU Burst Pool",
+                "item": "https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux"
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/blog">Blog</a>
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a class="nav-install" href="/app">Get started</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs docs--blog">
+      <nav class="docs-nav" aria-label="Engineering Blog">
+        <h2>engineering blog</h2>
+        <ul>
+          <li><a href="/blog">All articles</a></li>
+          <li><a href="/blog/zero-copy-jj-overlay-workspaces">01 · Zero-copy overlay forks</a></li>
+          <li><a href="/blog/rust-vfs-content-addressed-warm-forks">02 · Rust VFS &amp; baked CAS</a></li>
+          <li><a href="/blog/colocating-jj-and-git-vcs-bridge">03 · Colocated jj VCS bridge</a></li>
+          <li><a href="/blog/unifying-claude-codex-gemini-pty-signals">04 · Four harnesses, one PTY</a></li>
+          <li><a href="/blog/remote-burst-builds-sccache-mux" aria-current="page">05 · 16-CPU burst build pool</a></li>
+          <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">06 · Cross-harness handoffs</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">07 · Rudder vs Conductor &amp; T3</a></li>
+        </ul>
+        <h2>guides &amp; tools</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Four harnesses compared</a></li>
+        </ul>
+        <h2>product docs</h2>
+        <ul>
+          <li><a href="/docs">Overview</a></li>
+          <li><a href="/docs/workspaces">jj Workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <article>
+          <div class="blog-meta">
+            <span class="kicker">article 05 · cloud build infrastructure</span>
+            <span>2026-12-01</span>
+            <span>·</span>
+            <span>10 min read</span>
+            <span>·</span>
+            <span>cloud builders · rsync · sccache · buck2</span>
+          </div>
+          <h1>Sub-Minute Rust and Monorepo Builds from Any Agent: Rudder's Multiplexed 16-CPU Burst Pool</h1>
+          <p class="docs-lede">
+            Interactive coding agents spend 95% of wall-clock time waiting on LLM token streams and reading small source files, and 5% pegging every CPU core on <code>cargo test --workspace</code> or <code>npm run build</code>. Provisioning 16 dedicated vCPUs per sleeping agent home wastes 10x on compute; running 4 concurrent Rust links on a shared 2-vCPU home starves PTY responsiveness and triggers OOM kills. Here is how <code>rudder-burst</code> decouples interactive homes from elastic 16-CPU builders.
+          </p>
+          <div class="blog-sources" aria-label="Source files covered">
+            <span class="field-label">source</span>
+            <span class="src-pill">cloud/worker/burst.mjs</span>
+            <span class="src-pill">cloud/worker/builder.mjs</span>
+            <span class="src-pill">cloud/worker/burst-protocol.mjs</span>
+            <span class="src-pill">cloud/worker/buck2-cache.mjs</span>
+            <span class="src-pill">cloud/src/builders.ts</span>
+          </div>
+
+          <h2 id="bimodal-cpu-problem">Why agent compute is violently bimodal</h2>
+          <p>
+            A persistent Rudder Cloud home hosts your repositories, warm OverlayFS snapshots, live PTYs, and Tailscale preview servers so your agents keep running when your MacBook lid closes. Most of the hour, four active agents consume less than 250 MB of RAM and 0.1 vCPU combined. Then two agents finish editing Rust crates simultaneously and invoke <code>cargo test --workspace</code>:<code>rustc</code> spawns 16 LLVM codegen units, <code>ld</code> maps gigabytes of debug symbols, and load average spikes 40x within three seconds.
+          </p>
+          <p>
+            Instead of oversizing every Cloud home 24/7, Rudder maintains a regional warm pool of dedicated <strong>16-CPU builder machines</strong> managed by <code>cloud/src/builders.ts</code> and exposes a transparent CLI wrapper, <code>rudder-burst</code>, right on every agent's <code>$PATH</code>.
+          </p>
+
+          <h2 id="lease-lifecycle">Lease renewal, isolation, and local fallback</h2>
+          <p>
+            When an agent runs <code>rudder-burst cargo test --workspace</code>, <code>cloud/worker/burst.mjs</code> talks to the home supervisor over a local Unix domain socket (<code>RUDDER_BURST_SOCKET</code>), never exposing builder pool credentials or Fly control-plane tokens inside the agent's environment:
+          </p>
+          <ol>
+            <li><strong>Fast lease acquisition:</strong> The supervisor requests an idle 16-CPU machine from the control plane with a default 10-minute lease (renewed automatically on a heartbeat timer while the build streams output).</li>
+            <li><strong>Single-tenant execution per lease:</strong> While leased to a home, the builder accepts signed session frames exclusively for that lease ID and wipes ephemeral credentials on release.</li>
+            <li><strong>Transparent local fallback:</strong> If a self-hosted home has no burst pool configured or every builder in the pool stays busy past <code>--wait</code>, <code>rudder-burst</code> executes the exact command locally with identical exit codes and environment variables so agent workflows never hard-fail on pool capacity.</li>
+          </ol>
+
+          <figure class="blog-diagram">
+            <svg viewBox="0 0 760 235" role="img" aria-label="Diagram of rudder-burst streaming rsync deltas over HTTP Upgrade and multiplexed stdout/stderr frames to a 16-CPU Fly builder running sccache and bazel-remote">
+              <rect x="14" y="24" width="214" height="186" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.28" />
+              <text x="30" y="50" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="currentColor">Cloud Home (Interactive)</text>
+              <rect x="30" y="68" width="182" height="44" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="42" y="88" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">Agent jj workspace</text>
+              <text x="42" y="103" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">small source delta</text>
+              <rect x="30" y="124" width="182" height="68" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="42" y="145" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">rudder-burst CLI</text>
+              <text x="42" y="162" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">RUDDER_BURST_SOCKET</text>
+              <text x="42" y="177" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">--pull target/release/bin</text>
+
+              <rect x="278" y="54" width="204" height="126" rx="8" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-opacity="0.28" />
+              <text x="294" y="80" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="currentColor">Multiplexed Transport</text>
+              <text x="294" y="104" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">1. HTTP Upgrade: rsync</text>
+              <text x="294" y="124" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">   (--filter=:- .gitignore)</text>
+              <text x="294" y="146" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">2. WS binary frames:</text>
+              <text x="294" y="164" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">   stdout · stderr · exit</text>
+
+              <rect x="532" y="24" width="214" height="186" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.28" />
+              <text x="548" y="50" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="currentColor">16-CPU Burst Builder</text>
+              <rect x="548" y="68" width="182" height="58" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="560" y="88" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">/builds/&lt;repo-key&gt;/</text>
+              <text x="560" y="104" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">warm target/ preserved!</text>
+              <text x="560" y="118" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">same relative subdir</text>
+              <rect x="548" y="138" width="182" height="54" rx="5" fill="currentColor" fill-opacity="0.06" />
+              <text x="560" y="158" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor">sccache + bazel-remote</text>
+              <text x="560" y="174" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" fill-opacity="0.7">127.0.0.2 loopback cache</text>
+
+              <line x1="228" y1="117" x2="278" y2="117" stroke="currentColor" stroke-opacity="0.55" stroke-width="1.5" />
+              <line x1="482" y1="117" x2="532" y2="117" stroke="currentColor" stroke-opacity="0.55" stroke-width="1.5" />
+            </svg>
+            <figcaption>Source trees sync in milliseconds by leaving <code>.git</code> and <code>.gitignore</code> outputs behind while keeping <code>target/</code> warm on the builder.</figcaption>
+          </figure>
+
+          <h2 id="http-upgrade-rsync">Tunneling native <code>rsync --server</code> over HTTP Upgrade without SSH</h2>
+          <p>
+            Archiving a 300 MB monorepo into a tarball on every test run would spend more time in gzip and network I/O than compiling. Running SSH daemons across ephemeral builder containers brings host-key management and port routing overhead. Instead, <code>burst-protocol.mjs</code> speaks raw HTTP <code>Connection: Upgrade</code> with custom protocol <code>RSYNC_UPGRADE = "rudder-rsync-v1"</code>:
+          </p>
+          <ul>
+            <li>On the home, <code>burst.mjs</code> spawns local <code>rsync</code> using a custom <code>--rsh</code> helper script that opens an HTTP Upgrade socket through the supervisor straight into <code>builder.mjs</code>'s raw duplex stream connected to <code>rsync --server</code>.</li>
+            <li>The upload passes <code>--delete</code> combined with <code>--filter=:- .gitignore</code> and excludes <code>.git/</code> and <code>.jj/</code> by default (unless <code>--git</code> is explicitly requested for build scripts that inspect git tags).</li>
+            <li>Because <code>--filter=:- .gitignore</code> tells <code>rsync</code> to neither transfer nor delete ignored paths on the receiver, <strong>the builder's multi-gigabyte <code>target/</code> and <code>node_modules/</code> directories survive intact across runs</strong> while modified <code>.rs</code> and <code>.ts</code> files transfer in ~80-200 milliseconds via rolling block checksums.</li>
+          </ul>
+
+          <h2 id="warm-builder-keys">Sharing warm build directories across secondary agent workspaces</h2>
+          <p>
+            By default, <code>rudder-burst</code> derives its builder directory key (<code>/builds/&lt;key&gt;</code>) from the repository identity rather than the ephemeral agent workspace path. When Agent 1 finishes compiling 480 workspace crates in <code>.rudder-workspaces/repo/agent-1</code> and Agent 2 starts testing a 12-line patch in <code>.rudder-workspaces/repo/agent-2</code>, Agent 2 syncs its tree onto the warm builder directory, recompiles only the 1 touched leaf crate, and streams test results back over binary-framed WebSocket channels (<code>FRAME.STDOUT</code>, <code>FRAME.STDERR</code>, <code>FRAME.EXIT</code>).
+          </p>
+          <p>
+            If a release script needs the resulting Linux or macOS binary back on the home filesystem (for example, running TUI integration tests against a freshly compiled <code>target/release/rudder-native</code>), repeatable <code>--pull &lt;relative-path&gt;</code> flags run a reverse HTTP-Upgrade <code>rsync</code> pass before releasing the lease.
+          </p>
+
+          <h2 id="sccache-buck2">Compiler-level caching: <code>sccache</code> and <code>bazel-remote</code> on <code>127.0.0.2</code></h2>
+          <p>
+            Even when two concurrent agents lease two separate 16-CPU machines simultaneously, they should never compile identical third-party crates twice. <code>builder.mjs</code> and <code>cloud/worker/buck2-cache.mjs</code> layer object-level caching underneath the directory cache:
+          </p>
+          <ul>
+            <li><strong><code>RUSTC_WRAPPER=sccache</code> with <code>CARGO_INCREMENTAL=0</code>:</strong> Builders run <code>sccache</code> backed by shared object storage. Disabling Cargo's local incremental split-object mode (<code>CARGO_INCREMENTAL=0</code>) allows <code>sccache</code> to hash pure crate inputs and achieve >94% cache hit rates across distinct machines.</li>
+            <li><strong>Loopback isolation on <code>127.0.0.2</code>:</strong> For repositories using Buck2 or Bazel, <code>buck2-cache.mjs</code> supervises <code>bazel-remote</code> bound to <code>127.0.0.2</code> (separate from ordinary <code>127.0.0.1</code> app dev servers) with automatic health probes and disk LRU eviction, giving Buck2 action caches gigabit local gRPC reads without external configuration.</li>
+          </ul>
+
+          <h2 id="agent-prompt-budget">Zero-ceremony agent adoption in 779 bytes</h2>
+          <p>
+            Build infrastructure only saves wall-clock time if coding models actually invoke it without wasting five turns discovering custom scripts. Our 7-day trace study across 2,548 sessions showed that sprawling multi-page system prompts dilute tool obedience, while naming <code>rudder-burst</code> concisely inside Rudder's compact 779-byte execution rule (<code>WAIT_AND_READ_RULE</code> in <code>src/brain.ts</code> and <code>native/src/tasks.rs</code>) alongside the bundled <code>rudder-burst</code> skill caused Claude, Codex, and Gemini agents to wrap full Cargo and monorepo builds automatically on the first try.
+          </p>
+
+          <nav class="docs-pager" aria-label="Article navigation">
+            <a href="/blog/unifying-claude-codex-gemini-pty-signals">
+              <span class="field-label">previous · article 04</span>
+              Four Harnesses, One Terminal Engine Over Live PTYs
+            </a>
+            <a class="next" href="/blog/cross-harness-handoffs-and-trajectory-forking">
+              <span class="field-label">next · article 06</span>
+              Switching Models Mid-Flight & Trajectory Forking
+            </a>
+          </nav>
+
+          <section class="cta-panel" id="download">
+            <h3>Cloud homes that stay snappy during full Cargo builds.</h3>
+            <p>
+              Run agents 24/7 with your laptop shut on Rudder Cloud while heavy Rust, Go, and TypeScript builds burst onto dedicated 16-CPU machines automatically.
+            </p>
+            <div class="cta-install">
+              <code id="blog-install"><span class="prompt">$ </span>npm install -g @exla/rudder@latest</code>
+              <button type="button" data-copy="blog-install" data-copy-value="npm install -g @exla/rudder@latest">Copy</button>
+            </div>
+            <div class="cta-buttons">
+              <a class="cta-btn cta-btn--primary" href="/download/mac">Download for Mac (.dmg)</a>
+              <a class="cta-btn" href="https://apps.apple.com/app/id6839510068">Download on the App Store</a>
+              <a class="cta-btn" href="/app">Open in Browser</a>
+            </div>
+          </section>
+
+          <footer class="docs-foot">
+            <a href="/">Home</a>
+            <a href="/blog">Blog</a>
+            <a href="/blog/rss.xml">RSS</a>
+            <a href="/guides">Guides</a>
+            <a href="/docs">Docs</a>
+            <a href="/download/mac">Mac app</a>
+            <a href="https://apps.apple.com/app/id6839510068">iPhone app</a>
+            <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          </footer>
+        </article>
+      </main>
+
+      <aside class="docs-toc" aria-label="On this page">
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#bimodal-cpu-problem">The bimodal CPU problem</a></li>
+          <li><a href="#lease-lifecycle">Supervisor leases & graceful fallback</a></li>
+          <li><a href="#http-upgrade-rsync">Tunneling rsync over HTTP Upgrade</a></li>
+          <li><a href="#warm-builder-keys">Persistent target/ across worktrees</a></li>
+          <li><a href="#sccache-buck2">sccache & Buck2 on 127.0.0.2</a></li>
+          <li><a href="#agent-prompt-budget">Zero-ceremony agent adoption</a></li>
+        </ul>
+      </aside>
+    </div>
+  </body>
+</html>

@@ -81,11 +81,12 @@ pub(crate) struct ChatEditOutcome {
 }
 
 pub(crate) struct Rewound {
-    /// The conversation the agent relaunches on: a cut copy (Claude) or fork
-    /// (Codex) of the old one, or a new one.
-    session: String,
-    /// The first message was edited: `session` is a new, empty conversation
-    /// the edited text starts.
+    /// The conversation the agent relaunches on: a cut copy (Claude), fork
+    /// (Codex / Antigravity), or None when a fresh launch mints its own id.
+    new_session_id: Option<String>,
+    /// OpenCode message id to fork before on startup when `over == false`.
+    opencode_fork_before: Option<String>,
+    /// The first message was edited: the conversation starts over.
     over: bool,
 }
 
@@ -329,10 +330,18 @@ fn rewind_claude(cwd: &Path, session: &str, entry: &str, latest: &str) -> Result
     match copy {
         Some(copy) => {
             write_private_new(&source.with_file_name(format!("{session}.jsonl")), &copy)?;
-            Ok(Rewound { session, over: false })
+            Ok(Rewound {
+                new_session_id: Some(session),
+                opencode_fork_before: None,
+                over: false,
+            })
         }
         // Claude writes the new session's file when it starts on it.
-        None => Ok(Rewound { session, over: true }),
+        None => Ok(Rewound {
+            new_session_id: Some(session),
+            opencode_fork_before: None,
+            over: true,
+        }),
     }
 }
 
@@ -771,13 +780,215 @@ fn rewind_codex(cwd: &Path, session: &str, entry: &str, latest: &str, model: &st
                 cwd,
                 serde_json::json!({ "threadId": session, "lastTurnId": last_turn, "excludeTurns": true }),
             )?;
-            Ok(Rewound { session: forked, over: false })
+            Ok(Rewound {
+                new_session_id: Some(forked),
+                opencode_fork_before: None,
+                over: false,
+            })
         }
         None => {
             let name = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(text);
             let thread = codex_new_thread(cwd, model, &truncate_chars(name, 60))?;
-            Ok(Rewound { session: thread, over: true })
+            Ok(Rewound {
+                new_session_id: Some(thread),
+                opencode_fork_before: None,
+                over: true,
+            })
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity: fork the SQLite trajectory and transcript before `step_index`.
+// ---------------------------------------------------------------------------
+
+fn antigravity_user_text(content: &str) -> &str {
+    let content = content.trim();
+    if let Some((_, after_open)) = content.split_once("<USER_REQUEST>") {
+        if let Some((inner, _)) = after_open.split_once("</USER_REQUEST>") {
+            return inner.trim();
+        }
+        if let Some((inner, tail)) = after_open.split_once("\n<truncated ") {
+            if let Some((_, after_note)) =
+                tail.split_once(" bytes>\n\nNOTE: The output was truncated because it was too long.")
+            {
+                if !after_note.contains('\n') {
+                    return inner.trim();
+                }
+            }
+        }
+    }
+    content
+}
+
+/// Find the `step_index` of `entry` (`s<step_index>`) in an Antigravity
+/// `transcript_full.jsonl`, checking that `latest` is still the newest
+/// `USER_INPUT`. `None`: `entry` is the conversation's first `USER_INPUT`.
+fn antigravity_edit_target(raw: &str, entry: &str, latest: &str) -> Result<Option<i64>, String> {
+    let mut prompts: Vec<(String, i64)> = Vec::new();
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(step) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if str_field(&step, "type") != Some("USER_INPUT") {
+            continue;
+        }
+        let Some(step_index) = step.get("step_index").and_then(serde_json::Value::as_i64) else {
+            continue;
+        };
+        if step_index < 0 {
+            continue;
+        }
+        let text = step
+            .get("content")
+            .and_then(serde_json::Value::as_str)
+            .map(antigravity_user_text)
+            .unwrap_or_default();
+        if text.is_empty() {
+            continue;
+        }
+        prompts.push((format!("s{step_index}"), step_index));
+    }
+    let Some((newest, _)) = prompts.last() else {
+        return Err("This chat has no message to edit".to_string());
+    };
+    if newest != latest {
+        return Err(STALE_REFUSAL.to_string());
+    }
+    let Some(position) = prompts.iter().position(|(id, _)| id == entry) else {
+        return Err(GONE_REFUSAL.to_string());
+    };
+    if position == 0 {
+        Ok(None)
+    } else {
+        Ok(Some(prompts[position].1))
+    }
+}
+
+fn rewind_antigravity(session: &str, entry: &str, latest: &str) -> Result<Rewound, String> {
+    let path = crate::antigravity::transcript_path(session)
+        .ok_or_else(|| "HOME is not set".to_string())?;
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    match antigravity_edit_target(&raw, entry, latest)? {
+        None => Ok(Rewound {
+            new_session_id: None,
+            opencode_fork_before: None,
+            over: true,
+        }),
+        Some(step_index) => {
+            let new_cid = crate::antigravity::fork_antigravity_session(session, Some(step_index))?;
+            Ok(Rewound {
+                new_session_id: Some(new_cid),
+                opencode_fork_before: None,
+                over: false,
+            })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode: inspect opencode.db and fork before `entry` on relaunch.
+// ---------------------------------------------------------------------------
+
+/// Verify `latest` is the newest non-compaction user message in `session` and
+/// locate `entry`. `None`: `entry` is the first user message (`over == true`).
+fn opencode_edit_target_in(
+    db: &rusqlite::Connection,
+    session: &str,
+    entry: &str,
+    latest: &str,
+) -> Result<Option<String>, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT m.id
+             FROM message m
+             WHERE m.session_id = ?1
+               AND json_extract(m.data, '$.role') = 'user'
+               AND NOT EXISTS (
+                 SELECT 1 FROM part p
+                 WHERE p.message_id = m.id
+                   AND json_extract(p.data, '$.type') = 'compaction'
+               )
+               AND (
+                 NOT EXISTS (SELECT 1 FROM part p WHERE p.message_id = m.id)
+                 OR EXISTS (
+                   SELECT 1 FROM part p
+                   WHERE p.message_id = m.id
+                     AND (
+                       (json_extract(p.data, '$.type') = 'text'
+                         AND json_extract(p.data, '$.synthetic') IS NOT 1
+                         AND trim(COALESCE(json_extract(p.data, '$.text'), '')) != '')
+                       OR json_extract(p.data, '$.metadata.rudderSlashCommand') IS NOT NULL
+                       OR (json_extract(p.data, '$.type') = 'subtask'
+                         AND json_extract(p.data, '$.command') IS NOT NULL)
+                     )
+                 )
+               )
+             ORDER BY m.time_created ASC, m.id ASC",
+        )
+        .map_err(|error| format!("could not query OpenCode messages: {error}"))?;
+    let rows = stmt
+        .query_map([session], |row| row.get::<_, String>(0))
+        .map_err(|error| format!("could not read OpenCode messages: {error}"))?;
+    let mut prompts = Vec::new();
+    for row in rows {
+        let id = row.map_err(|error| format!("could not decode OpenCode message id: {error}"))?;
+        if valid_entry_id(&id) {
+            prompts.push(id);
+        }
+    }
+    let Some(newest) = prompts.last() else {
+        return Err("This chat has no message to edit".to_string());
+    };
+    if newest != latest {
+        return Err(STALE_REFUSAL.to_string());
+    }
+    let Some(position) = prompts.iter().position(|id| id == entry) else {
+        return Err(GONE_REFUSAL.to_string());
+    };
+    if position == 0 {
+        Ok(None)
+    } else {
+        Ok(Some(entry.to_string()))
+    }
+}
+
+fn rewind_opencode(session: &str, entry: &str, latest: &str) -> Result<Rewound, String> {
+    let path = crate::opencode::database().ok_or_else(|| "HOME is not set".to_string())?;
+    if !path.is_file() {
+        return Err(format!("OpenCode database is missing: {}", path.display()));
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    db.busy_timeout(Duration::from_secs(5))
+        .map_err(|error| format!("could not set busy timeout on {}: {error}", path.display()))?;
+    match opencode_edit_target_in(&db, session, entry, latest)? {
+        None => Ok(Rewound {
+            new_session_id: None,
+            opencode_fork_before: None,
+            over: true,
+        }),
+        Some(fork_before) => Ok(Rewound {
+            new_session_id: Some(session.to_string()),
+            opencode_fork_before: Some(fork_before),
+            over: false,
+        }),
+    }
+}
+
+fn remove_session_report_file(path: Option<PathBuf>) -> Result<(), String> {
+    let path = path.ok_or_else(|| "HOME is not set".to_string())?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("could not remove {}: {error}", path.display())),
     }
 }
 
@@ -786,16 +997,9 @@ fn rewind_codex(cwd: &Path, session: &str, entry: &str, latest: &str, model: &st
 // ---------------------------------------------------------------------------
 
 /// Why a backend's chats can't be edited from outside, or None when they can.
-/// Antigravity keeps its conversations in its own store with no command to
-/// rewind one from outside; its pane has `/rewind`.
 pub(crate) fn edit_unsupported(backend: Backend) -> Option<&'static str> {
-    match backend {
-        Backend::Claude | Backend::Codex => None,
-        Backend::Opencode => Some("Editing a message works in Claude and Codex chats"),
-        Backend::Antigravity => {
-            Some("Antigravity can't rewind a chat from outside; type /rewind in the agent's pane")
-        }
-    }
+    let _ = backend;
+    None
 }
 
 fn edit_refusal(run: &AgentRun) -> Option<String> {
@@ -906,17 +1110,28 @@ impl App {
         if mid_turn(run) {
             // Esc, as the app's Interrupt button sends it (deliver_keys_request).
             let esc = remote_key_bytes("esc").ok_or_else(|| "no bytes for the Esc key".to_string())?;
-            let written = run
+            let instance_id = run
                 .terminal
                 .as_mut()
                 .ok_or_else(|| "it has no terminal to interrupt".to_string())
-                .and_then(|terminal| terminal.write_input(esc).map_err(|error| error.to_string()));
-            if let Err(error) = written {
-                return Err(format!("could not interrupt its turn: {error}"));
+                .and_then(|terminal| {
+                    let id = terminal.instance_id().to_string();
+                    terminal.write_input(esc).map(|()| id).map_err(|error| error.to_string())
+                })
+                .map_err(|error| format!("could not interrupt its turn: {error}"))?;
+            let now = Instant::now();
+            let is_opencode = run.backend == Backend::Opencode;
+            run.last_worker_input_at = Some(now);
+            if is_opencode {
+                self.pending_interrupt_escs.retain(|item| item.run_id != edit.run_id);
+                self.pending_interrupt_escs.push(PendingEnter {
+                    run_id: edit.run_id.clone(),
+                    instance_id: Some(instance_id),
+                    due: now + Duration::from_millis(80),
+                });
             }
-            run.last_worker_input_at = Some(Instant::now());
             self.chat_edits_in_flight.insert(edit.run_id.clone());
-            self.chat_edits_waiting.push(WaitingChatEdit { edit, until: Instant::now() + TURN_STOP_DEADLINE });
+            self.chat_edits_waiting.push(WaitingChatEdit { edit, until: now + TURN_STOP_DEADLINE });
             self.push_activity(format!("{label}: stopping its turn to go back to an earlier message"));
             self.dirty = true;
             return Ok(());
@@ -937,9 +1152,8 @@ impl App {
             let result = match backend {
                 Backend::Claude => rewind_claude(&cwd, &session, &entry, &latest),
                 Backend::Codex => rewind_codex(&cwd, &session, &entry, &latest, &model, &text),
-                Backend::Opencode | Backend::Antigravity => {
-                    Err(edit_unsupported(backend).unwrap_or_default().to_string())
-                }
+                Backend::Antigravity => rewind_antigravity(&session, &entry, &latest),
+                Backend::Opencode => rewind_opencode(&session, &entry, &latest),
             };
             let _ = tx.send(ChatEditOutcome { run_id, request_id, source_session: session, text, result });
         });
@@ -1017,14 +1231,6 @@ impl App {
         }
         let backend = run.backend;
         let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
-        let mut command = match (backend, rewound.over) {
-            (Backend::Claude, false) => claude_resume_command(run, &rewound.session),
-            (Backend::Claude, true) => claude_new_session_command(run, &rewound.session),
-            (Backend::Codex, _) => codex_resume_command(run, &rewound.session),
-            (Backend::Opencode | Backend::Antigravity, _) => {
-                return Err(edit_unsupported(backend).unwrap_or_default().to_string())
-            }
-        };
         // Started over: the agent's task is the edited text, framed as the
         // old one was (an "Objective:" block for a task from the task bar).
         // Orchestrators are refused, so the orchestrator flags are off.
@@ -1048,6 +1254,48 @@ impl App {
             None => outcome.text.clone(),
         };
         let turn_prompt = first_turn.unwrap_or_else(|| outcome.text.clone());
+        let mut command = match (backend, rewound.over) {
+            (Backend::Claude, false) => {
+                let sid = rewound
+                    .new_session_id
+                    .as_deref()
+                    .ok_or_else(|| "missing rewound Claude session id".to_string())?;
+                claude_resume_command(run, sid)
+            }
+            (Backend::Claude, true) => {
+                let sid = rewound
+                    .new_session_id
+                    .as_deref()
+                    .ok_or_else(|| "missing new Claude session id".to_string())?;
+                claude_new_session_command(run, sid)
+            }
+            (Backend::Codex, _) => {
+                let sid = rewound
+                    .new_session_id
+                    .as_deref()
+                    .ok_or_else(|| "missing rewound Codex session id".to_string())?;
+                codex_resume_command(run, sid)
+            }
+            (Backend::Antigravity, false) => {
+                let sid = rewound
+                    .new_session_id
+                    .as_deref()
+                    .ok_or_else(|| "missing forked Antigravity conversation id".to_string())?;
+                antigravity_continue_command(run, sid, &prompt)
+            }
+            (Backend::Antigravity, true) => antigravity_fresh_command(run, &prompt),
+            (Backend::Opencode, false) => {
+                let fork_before = rewound
+                    .opencode_fork_before
+                    .as_deref()
+                    .ok_or_else(|| "missing OpenCode message id to fork before".to_string())?;
+                opencode_continue_command(run, &outcome.source_session, &prompt)
+                    .with_env("RUDDER_OPENCODE_FORK_BEFORE", fork_before)
+            }
+            (Backend::Opencode, true) => {
+                opencode_command(&run.model, run.effort, Some(&prompt), run.mode)
+            }
+        };
         let wired = if run.is_main() && run.execution_profile.is_none() {
             signals::augment_worker_command(&mut command, backend, run.mode, &run.id, run.account.as_deref())
         } else {
@@ -1064,10 +1312,21 @@ impl App {
         if let Err(error) = wired {
             return Err(format!("could not relaunch {label}: {error}"));
         }
-        // The edited text is the first turn. After `--`, text that starts
-        // with "-" (a list) is the prompt, not a flag.
-        command.args.push("--".to_string());
-        command.args.push(prompt);
+        if backend == Backend::Opencode && !signals::worker_wants_signals(backend, run.mode) {
+            let _ = signals::install_opencode_plugin();
+            if let Some(session_file) = signals::opencode_session_path(&run.id) {
+                command.env.push((
+                    "RUDDER_OPENCODE_SESSION_FILE".to_string(),
+                    session_file.display().to_string(),
+                ));
+            }
+        }
+        if matches!(backend, Backend::Claude | Backend::Codex) {
+            // The edited text is the first turn. After `--`, text that starts
+            // with "-" (a list) is the prompt, not a flag.
+            command.args.push("--".to_string());
+            command.args.push(prompt);
+        }
         let options = TerminalPaneOptions {
             size: run.terminal_size.unwrap_or_default(),
             cwd: Some(run.cwd.clone()),
@@ -1075,6 +1334,16 @@ impl App {
         };
         // Dropping the pane ends the old process before the new one starts.
         run.terminal = None;
+        let mut unrecorded = Vec::new();
+        if backend == Backend::Antigravity {
+            if let Err(error) = remove_session_report_file(signals::antigravity_session_path(&outcome.run_id)) {
+                unrecorded.push(error);
+            }
+        } else if backend == Backend::Opencode {
+            if let Err(error) = remove_session_report_file(signals::opencode_session_path(&outcome.run_id)) {
+                unrecorded.push(error);
+            }
+        }
         let mut terminal = match TerminalPane::spawn_shell_or_command(Some(command), options) {
             Ok(terminal) => terminal,
             Err(error) => {
@@ -1091,7 +1360,7 @@ impl App {
         let run = &mut self.agents[index];
         run.execution_profile = terminal.execution_profile().map(str::to_string);
         run.terminal = Some(terminal);
-        run.session_id = Some(rewound.session.clone());
+        run.session_id = rewound.new_session_id.clone();
         run.status = AgentStatus::Running;
         run.completed_at = None;
         run.last_output_at = Instant::now();
@@ -1112,7 +1381,6 @@ impl App {
         run.last_worker_input_at = Some(Instant::now());
         // The agent runs on the edited message from here, so every record of
         // that is attempted and each one that failed is reported.
-        let mut unrecorded = Vec::new();
         if let Err(error) = save_native_run_record(&self.cwd, run) {
             unrecorded.push(format!("its record was not saved: {error}"));
         }
@@ -1123,16 +1391,18 @@ impl App {
         if backend == Backend::Claude {
             // Claude's hooks last reported the old session id, and the row
             // follows what they report (adopt_reported_sessions).
-            let written = signals::claude_session_path(&outcome.run_id)
-                .ok_or_else(|| "HOME is not set".to_string())
-                .and_then(|file| {
-                    let temp = file.with_extension(format!("claude-session.{}.tmp", std::process::id()));
-                    std::fs::write(&temp, &rewound.session)
-                        .and_then(|()| std::fs::rename(&temp, &file))
-                        .map_err(|error| error.to_string())
-                });
-            if let Err(error) = written {
-                unrecorded.push(format!("its new session id was not recorded: {error}"));
+            if let Some(sid) = rewound.new_session_id.as_deref() {
+                let written = signals::claude_session_path(&outcome.run_id)
+                    .ok_or_else(|| "HOME is not set".to_string())
+                    .and_then(|file| {
+                        let temp = file.with_extension(format!("claude-session.{}.tmp", std::process::id()));
+                        std::fs::write(&temp, sid)
+                            .and_then(|()| std::fs::rename(&temp, &file))
+                            .map_err(|error| error.to_string())
+                    });
+                if let Err(error) = written {
+                    unrecorded.push(format!("its new session id was not recorded: {error}"));
+                }
             }
         }
         if unrecorded.is_empty() {
@@ -1249,5 +1519,53 @@ mod tests {
         // Not in these events: older history (history_base), or gone.
         assert_eq!(point("m0", "m5"), Ok(CodexForkPoint::NotFound));
         assert_eq!(codex_fork_point(&[turn("t1")], "m1", "m1"), Ok(CodexForkPoint::NoPrompt));
+    }
+
+    #[test]
+    fn chat_edit_antigravity_finds_user_input_step_or_starts_over() {
+        let raw = concat!(
+            r#"{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\nfirst ask\n</USER_REQUEST>"}"#, "\n",
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","content":"ok"}"#, "\n",
+            r#"{"step_index":4,"type":"USER_INPUT","content":"second ask"}"#, "\n",
+            r#"{"step_index":5,"type":"PLANNER_RESPONSE","content":"done"}"#, "\n",
+        );
+        assert_eq!(antigravity_edit_target(raw, "s0", "s4"), Ok(None));
+        assert_eq!(antigravity_edit_target(raw, "s4", "s4"), Ok(Some(4)));
+        assert_eq!(antigravity_edit_target(raw, "s0", "s0"), Err(STALE_REFUSAL.to_string()));
+        assert_eq!(antigravity_edit_target(raw, "s9", "s4"), Err(GONE_REFUSAL.to_string()));
+    }
+
+    #[test]
+    fn chat_edit_opencode_skips_compaction_and_locates_user_messages() {
+        let db = rusqlite::Connection::open_in_memory().expect("open in-memory db");
+        db.execute_batch(
+            r#"
+            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+            CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, data TEXT);
+            INSERT INTO message VALUES ('msg_1', 'ses_1', 10, '{"role":"user"}');
+            INSERT INTO part VALUES ('prt_1', 'msg_1', 'ses_1', '{"type":"text","text":"first ask"}');
+            INSERT INTO message VALUES ('msg_2', 'ses_1', 20, '{"role":"assistant"}');
+            INSERT INTO part VALUES ('prt_2', 'msg_2', 'ses_1', '{"type":"text","text":"reply 1"}');
+            INSERT INTO message VALUES ('msg_3', 'ses_1', 30, '{"role":"user"}');
+            INSERT INTO part VALUES ('prt_3', 'msg_3', 'ses_1', '{"type":"compaction","auto":false}');
+            INSERT INTO message VALUES ('msg_4', 'ses_1', 40, '{"role":"user"}');
+            INSERT INTO part VALUES ('prt_4', 'msg_4', 'ses_1', '{"type":"text","text":"second ask"}');
+            "#,
+        )
+        .expect("populate opencode db");
+
+        assert_eq!(opencode_edit_target_in(&db, "ses_1", "msg_1", "msg_4"), Ok(None));
+        assert_eq!(
+            opencode_edit_target_in(&db, "ses_1", "msg_4", "msg_4"),
+            Ok(Some("msg_4".to_string()))
+        );
+        assert_eq!(
+            opencode_edit_target_in(&db, "ses_1", "msg_1", "msg_1"),
+            Err(STALE_REFUSAL.to_string())
+        );
+        assert_eq!(
+            opencode_edit_target_in(&db, "ses_1", "msg_3", "msg_4"),
+            Err(GONE_REFUSAL.to_string())
+        );
     }
 }

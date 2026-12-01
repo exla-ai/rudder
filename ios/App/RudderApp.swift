@@ -20,6 +20,8 @@ struct RudderApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         session.didBecomeActive()
+                    } else if phase == .background {
+                        session.didEnterBackground()
                     }
                 }
         }

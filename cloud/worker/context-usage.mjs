@@ -58,10 +58,49 @@ const MEMO_MAX = 200;
  */
 export function contextUsage(record, file, home) {
   if (record.backend === "antigravity") {
-    // agy names no context window and compacts on its own terms.
-    return null;
+    return antigravityUsage(record, file);
   }
   return record.backend === "codex" ? codexUsage(record, file, home) : claudeUsage(record, file, home);
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity
+
+const ANTIGRAVITY_WINDOW = 1_048_576;
+
+function antigravityUsage(_record, file) {
+  if (!file) {
+    return null;
+  }
+  return memoByFile(antigravityMemo, file, () => antigravityLast(file));
+}
+
+function antigravityLast(file) {
+  for (const line of linesFromEnd(file)) {
+    if (!line.includes('"PLANNER_RESPONSE"') && !line.includes('"CHECKPOINT"')) {
+      continue;
+    }
+    let step;
+    try {
+      step = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (step.type !== "PLANNER_RESPONSE" && step.type !== "CHECKPOINT") {
+      continue;
+    }
+    const used = count(step.input_tokens) + count(step.cache_read_tokens) + count(step.output_tokens);
+    if (used > 0) {
+      return {
+        used,
+        window: ANTIGRAVITY_WINDOW,
+        autoCompactAt: null,
+        source: null,
+        at: toMillis(step.created_at),
+      };
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -343,6 +382,7 @@ function* linesFromEnd(file) {
 
 const claudeMemo = new Map(); // file -> { mtimeMs, size, value }
 const codexMemo = new Map();
+const antigravityMemo = new Map();
 
 /** `read()` for `file`, again only once the file changes. */
 function memoByFile(memo, file, read) {

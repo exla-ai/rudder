@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Inside Rudder's Rust VFS and Content-Addressed Store: Paged Directories, Baked Images, and Bounded Read Reservations · Rudder Engineering</title>
+    <meta
+      name="description"
+      content="A deep dive into Rudder's Rust virtual filesystem (engine/src/vfs/) and content-addressed store: 64 KiB byte-radix directory pages, 256-entry SQLite readdir cursors, descriptor-pinned /var/lib/rudder-image-cas-v1 layers, and 32 MiB bounded read reservations."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks" />
+    <link rel="alternate" type="application/rss+xml" title="Rudder Engineering Blog RSS" href="https://rudder.exla.ai/blog/rss.xml" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Inside Rudder's Rust VFS and Content-Addressed Store: Paged Directories, Baked Images, and Bounded Read Reservations" />
+    <meta
+      property="og:description"
+      content="Designing engine/src/vfs/ and ComposedImageStore: 64 KiB byte-radix directory shards, 256-entry directory paging, O_NOFOLLOW | O_DIRECTORY custody stamps, and 32 MiB bounded read reservations."
+    />
+    <meta property="article:published_time" content="2026-12-01T00:00:00Z" />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Inside Rudder's Rust VFS and Content-Addressed Store" />
+    <meta
+      name="twitter:description"
+      content="Byte-radix directory shards, SQLite readdir quotas, descriptor-pinned baked CAS layers, and bounded read reservations in Rust."
+    />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/blog/blog.css" />
+    <script defer src="/blog/blog.js"></script>
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "TechArticle",
+            "@id": "https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks#article",
+            "headline": "Inside Rudder's Rust VFS and Content-Addressed Store: Paged Directories, Baked Images, and Bounded Read Reservations",
+            "description": "Architecture of Rudder's Rust VFS and content-addressed store: canonical 64 KiB byte-radix directory shards, 256-entry SQLite readdir cursors with DELETE rollback journals, descriptor-pinned /var/lib/rudder-image-cas-v1 read-only backing, and RAII bounded read reservations.",
+            "url": "https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks",
+            "datePublished": "2026-12-01",
+            "dateModified": "2026-12-01",
+            "proficiencyLevel": "Expert",
+            "author": {
+              "@type": "Organization",
+              "name": "Exla Engineering",
+              "url": "https://rudder.exla.ai/"
+            },
+            "publisher": {
+              "@type": "Organization",
+              "name": "Exla",
+              "url": "https://rudder.exla.ai/",
+              "logo": {
+                "@type": "ImageObject",
+                "url": "https://rudder.exla.ai/favicon.svg"
+              }
+            },
+            "isPartOf": {
+              "@id": "https://rudder.exla.ai/blog#blog"
+            },
+            "about": [
+              "Virtual filesystem",
+              "Content-addressed storage",
+              "Rust systems programming",
+              "FUSE Linux namespaces",
+              "SQLite storage engines"
+            ]
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              { "@type": "ListItem", "position": 1, "name": "Rudder", "item": "https://rudder.exla.ai/" },
+              { "@type": "ListItem", "position": 2, "name": "Engineering Blog", "item": "https://rudder.exla.ai/blog" },
+              { "@type": "ListItem", "position": 3, "name": "Rust VFS and Content-Addressed Store", "item": "https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks" }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/blog">Blog</a>
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a class="nav-install" href="/app">Get started</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs docs--blog">
+      <nav class="docs-nav" aria-label="Engineering Blog">
+        <h2>engineering blog</h2>
+        <ul>
+          <li><a href="/blog">All articles</a></li>
+          <li><a href="/blog/zero-copy-jj-overlay-workspaces">01 · Zero-copy overlay forks</a></li>
+          <li><a href="/blog/rust-vfs-content-addressed-warm-forks" aria-current="page">02 · Rust VFS &amp; baked CAS</a></li>
+          <li><a href="/blog/colocating-jj-and-git-vcs-bridge">03 · Colocated jj VCS bridge</a></li>
+          <li><a href="/blog/unifying-claude-codex-gemini-pty-signals">04 · Four harnesses, one PTY</a></li>
+          <li><a href="/blog/remote-burst-builds-sccache-mux">05 · 16-CPU burst build pool</a></li>
+          <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">06 · Cross-harness handoffs</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">07 · Rudder vs Conductor &amp; T3</a></li>
+        </ul>
+        <h2>guides &amp; tools</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Four harnesses compared</a></li>
+        </ul>
+        <h2>product docs</h2>
+        <ul>
+          <li><a href="/docs">Overview</a></li>
+          <li><a href="/docs/workspaces">jj Workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <article>
+          <div class="blog-meta">
+            <span class="kicker">article 02 · storage &amp; vfs engine</span>
+            <span>2026-12-01</span>
+            <span>·</span>
+            <span>12 min read</span>
+            <span>·</span>
+            <span>rust vfs · sha-256 cas · fuse</span>
+          </div>
+          <h1>Inside Rudder's Rust VFS and Content-Addressed Store: Paged Directories, Baked Images, and Bounded Read Reservations</h1>
+          <p class="docs-lede">
+            Local OverlayFS mounts excel when the entire warm tree already sits on one host disk. When workspaces span pre-baked VM images, lazy remote roots, and crash-recoverable checkpoints, Rudder's Rust engine serves logical workspaces directly over typed SHA-256 content-addressed objects with strict memory, file-descriptor, and SQLite cursor bounds.
+          </p>
+          <div class="blog-sources" aria-label="Source files covered">
+            <span class="field-label">source</span>
+            <span class="src-pill">engine/src/directory.rs</span>
+            <span class="src-pill">engine/src/vfs.rs</span>
+            <span class="src-pill">engine/src/vfs/readdir.rs</span>
+            <span class="src-pill">engine/src/store/baked_image.rs</span>
+            <span class="src-pill">engine/src/store/composed.rs</span>
+          </div>
+
+          <h2 id="why-typed-cas">Typed SHA-256 references and pin-before-publish</h2>
+          <p>
+            Most content-addressed stores key blobs by a bare 32-byte digest and trust callers to interpret the payload. In a multi-agent workspace engine where untrusted build outputs, directory shards, file descriptors, and VCS projection receipts share one store, bare digests invite type-confusion bugs and premature garbage collection.
+          </p>
+          <p>
+            Every immutable reference in <code>rudder-engine</code> is a typed four-tuple <code>ObjectRef</code> carrying <code>ObjectKind</code> (<code>Blob</code>, <code>File</code>, <code>Directory</code>, <code>DirectoryShard</code>, <code>ActionResult</code>, etc.), <code>HashAlgorithm::Sha256</code>, hex <code>digest</code>, and exact <code>size_bytes</code>. Three engine-wide storage rules govern every read and write:
+          </p>
+          <ul>
+            <li><strong>Pin before publication:</strong> Mutation callers hold a live staging retention lease across multi-page uploads until the outer root is durably pinned; readers hold either a retained root pin or an active staging lease so concurrent CAS eviction can never strip child pages mid-traversal.</li>
+            <li><strong>Schema + SHA verification on read:</strong> Verifying raw SHA-256 length and digest is necessary but insufficient for structured kinds. Both <code>LocalStore</code> and <code>BakedImageCas</code> parse typed child edges via <code>references_from_bytes(kind, &amp;bytes)</code> before marking a read verified.</li>
+            <li><strong>O(1) logical forks:</strong> Forking a <code>VfsView</code> in <code>engine/src/vfs.rs</code> writes a root <code>ObjectRef</code>, a monotonic <code>OwnerEpoch</code>, and an empty private SQLite namespace under <code>FULL</code> synchronous durability. It never visits inherited directory entries or hydrates untouched file bytes.</li>
+          </ul>
+
+          <h2 id="byte-radix-directories">History-independent 64 KiB byte-radix directory trees</h2>
+          <p>
+            Flat directory manifests break down at two extremes: a monorepo root with 40,000 generated files produces multi-megabyte JSON blobs that have to be rewritten on every single-file touch, while naive B-tree split/merge heuristics make a directory's hash depend on the historical order in which files were created and deleted.
+          </p>
+          <p>
+            In <code>engine/src/directory.rs</code>, <code>DirectoryRoot</code> (schema version 2) points to a canonical byte-radix tree of <code>DirectoryShard</code> objects (schema version 1) governed by deterministic structural rules:
+          </p>
+          <pre><code>// engine/src/directory.rs
+pub const DIRECTORY_FORMAT_VERSION: u32 = 2;
+pub const SHARD_FORMAT_VERSION: u32 = 1;
+pub const MAX_PAGE_BYTES: usize = 64 * 1024;
+pub const LEAF_ENTRIES_BYTES: u64 = 60 * 1024;
+pub const LEAF_MAX_ENTRIES: u64 = 1024;
+pub const MAX_OPERATION_PAGES: u64 = 8192;
+pub const MAX_PATH_DEPTH: usize = 256;</code></pre>
+          <ul>
+            <li><strong>Canonical radix invariants:</strong> Internal nodes compress maximal raw-byte common prefixes and branch on sorted terminator/byte edges. A subtree collapses into a leaf shard if and only if its canonical encoded entries total at most <code>LEAF_ENTRIES_BYTES = 60 KiB</code> and <code>LEAF_MAX_ENTRIES = 1024</code>, with every serialized shard capped at <code>MAX_PAGE_BYTES = 64 KiB</code>.</li>
+            <li><strong>History independence:</strong> Because split and collapse thresholds depend strictly on the current set of entries rather than prior insertion order, two agents arriving at the exact same directory contents through completely different edit sequences produce byte-identical shard graphs and identical root SHA-256 digests.</li>
+            <li><strong>Bounded radix updates:</strong> Inserting or deleting a path reads only the radix spine along that filename (bounded by <code>MAX_NAME_BYTES = 255</code> and <code>MAX_OPERATION_PAGES = 8192</code>). Deletions coalesce a sibling subtree only when child entry summaries prove the merged result fits inside a single 60 KiB / 1024-entry leaf, avoiding unbounded scans of large sibling directories.</li>
+          </ul>
+
+          <figure class="arch-fig">
+            <div class="arch-chrome">
+              <span>fig 02 · rust vfs + composed baked/local cas pipeline</span>
+              <span>engine/src/vfs/ · engine/src/store/{composed,baked_image}.rs</span>
+            </div>
+            <div class="arch-canvas">
+              <svg viewBox="0 0 780 360" role="img" aria-label="Architecture diagram of Rudder's Rust VFS, 256-entry readdir pager, ComposedImageStore, LocalStore, and descriptor-pinned BakedImageCas">
+                <defs>
+                  <marker id="vfs-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 8 5 L 0 9 z" fill="var(--ink-2)" />
+                  </marker>
+                  <marker id="vfs-work" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 8 5 L 0 9 z" fill="var(--work)" />
+                  </marker>
+                </defs>
+
+                <!-- Top Left: Linux FUSE Mount -->
+                <rect x="16" y="18" width="226" height="148" fill="var(--stock-band)" stroke="var(--work)" stroke-width="1.4" />
+                <text x="28" y="38" font-size="11" font-weight="600" fill="var(--work)">FUSE WIRE ADAPTER (LINUX)</text>
+                <text x="28" y="54" font-size="9.5" fill="var(--ink-3)">PrivateMountNamespace (CLONE_NEWUSER+NS)</text>
+
+                <rect x="28" y="66" width="202" height="40" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="38" y="83" font-size="10" font-weight="500" fill="var(--ink)">MountedVfs (fuser session)</text>
+                <text x="38" y="97" font-size="9.5" fill="var(--ink-2)">single-thread entry · flush_handle FD</text>
+
+                <rect x="28" y="114" width="202" height="40" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="38" y="131" font-size="10" font-weight="500" fill="var(--ink)">VfsView (OwnerEpoch + Admission)</text>
+                <text x="38" y="145" font-size="9.5" fill="var(--ink-3)">MAX_IO = 16 MiB · MAX_IMMUTABLE_FDS = 128</text>
+
+                <!-- Bottom Left: SQLite Namespace + Readdir Pager -->
+                <rect x="16" y="184" width="226" height="158" fill="var(--stock-band)" stroke="var(--rule-strong)" stroke-width="1" />
+                <text x="28" y="204" font-size="11" font-weight="600" fill="var(--ink)">NAMESPACE &amp; READDIR PAGER</text>
+                <text x="28" y="220" font-size="9.5" fill="var(--ink-3)">SQLite FULL sync + DELETE journal</text>
+
+                <rect x="28" y="232" width="202" height="46" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="38" y="249" font-size="10" font-weight="500" fill="var(--ink)">DIRECTORY_PAGE_ENTRIES = 256</text>
+                <text x="38" y="264" font-size="9.5" fill="var(--ink-2)">max 32 cursors · 128 MiB cursor DB cap</text>
+
+                <rect x="28" y="286" width="202" height="44" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="38" y="303" font-size="10" font-weight="500" fill="var(--ink)">IdentityBatch inode allocator</text>
+                <text x="38" y="318" font-size="9.5" fill="var(--ink-3)">1 sqlite_sequence commit per 256-page</text>
+
+                <!-- Center: ComposedImageStore & Byte-Radix Tree -->
+                <rect x="274" y="18" width="232" height="324" fill="var(--stock-band)" stroke="var(--rule-strong)" stroke-width="1" />
+                <text x="286" y="38" font-size="11" font-weight="600" fill="var(--ink)">COMPOSED READ SESSION</text>
+                <text x="286" y="54" font-size="9.5" fill="var(--ink-3)">ComposedImageStore · engine/src/store/</text>
+
+                <rect x="286" y="68" width="208" height="62" fill="var(--stock)" stroke="var(--work)" stroke-width="1.2" />
+                <text x="296" y="86" font-size="10" font-weight="500" fill="var(--work)">Bounded Read Reservations</text>
+                <text x="296" y="102" font-size="9.5" fill="var(--ink-2)">MAX_READS = 8 concurrent owners</text>
+                <text x="296" y="117" font-size="9.5" fill="var(--ink-2)">MAX_BYTES = 32 MiB active flight cap</text>
+
+                <rect x="286" y="140" width="208" height="58" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="296" y="158" font-size="10" font-weight="500" fill="var(--ink)">Verified BlobCache (LRU)</text>
+                <text x="296" y="174" font-size="9.5" fill="var(--ink-2)">32 entries · 64 MiB · re-checks Stamp</text>
+                <text x="296" y="188" font-size="9.5" fill="var(--ink-3)">against openat(O_NOFOLLOW) before hit</text>
+
+                <rect x="286" y="208" width="208" height="64" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="296" y="226" font-size="10" font-weight="500" fill="var(--ink)">Byte-Radix Directory v2</text>
+                <text x="296" y="242" font-size="9.5" fill="var(--ink-2)">64 KiB max shard · 60 KiB / 1024 leaf</text>
+                <text x="296" y="257" font-size="9.5" fill="var(--ink-3)">canonical prefix edges (order-agnostic)</text>
+
+                <rect x="286" y="282" width="208" height="48" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="296" y="299" font-size="10" font-weight="500" fill="var(--ink)">Retained Unwind Slot</text>
+                <text x="296" y="314" font-size="9.5" fill="var(--ink-3)">holds pending FD/quota on panic/cancel</text>
+
+                <!-- Right Column: LocalStore + BakedImageCas -->
+                <rect x="538" y="18" width="226" height="148" fill="var(--stock-band)" stroke="var(--rule-strong)" stroke-width="1" />
+                <text x="550" y="38" font-size="11" font-weight="600" fill="var(--ink)">1. WRITABLE LOCALSTORE</text>
+                <text x="550" y="54" font-size="9.5" fill="var(--ink-3)">private UID · 0444 immutable leaves</text>
+
+                <rect x="550" y="66" width="202" height="86" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="560" y="84" font-size="10" font-weight="500" fill="var(--ink)">Held root + objects + GC lock FD</text>
+                <text x="560" y="100" font-size="9.5" fill="var(--ink-2)">try_lock_shared bounded by caller fence</text>
+                <text x="560" y="116" font-size="9.5" fill="var(--ink-2)">64 KiB read_at + streaming SHA-256</text>
+                <text x="560" y="132" font-size="9.5" fill="var(--ink-3)">verifies inode Stamp pre &amp; post read</text>
+
+                <rect x="538" y="184" width="226" height="158" fill="var(--stock-band)" stroke="var(--work)" stroke-width="1.4" />
+                <text x="550" y="204" font-size="11" font-weight="600" fill="var(--work)">2. BAKED IMAGE CAS (FLOOR)</text>
+                <text x="550" y="220" font-size="9.5" fill="var(--ink-3)">/var/lib/rudder-image-cas-v1</text>
+
+                <rect x="550" y="232" width="202" height="98" fill="var(--stock)" stroke="var(--rule-mid)" stroke-width="1" />
+                <text x="560" y="250" font-size="10" font-weight="500" fill="var(--ink)">OwnedFd custody (no path API)</text>
+                <text x="560" y="266" font-size="9.5" fill="var(--ink-2)">0555 dirs · 0444 leaves · nlink == 1</text>
+                <text x="560" y="282" font-size="9.5" fill="var(--ink-2)">&lt;= 65,536 objects · &lt;= 2 GiB total</text>
+                <text x="560" y="298" font-size="9.5" fill="var(--ink-2)">4 MiB chunks · 32 MiB manifest cap</text>
+                <text x="560" y="314" font-size="9.5" fill="var(--ink-3)">latching physical_failed AtomicBool</text>
+
+                <!-- Connectors -->
+                <line x1="129" y1="166" x2="129" y2="182" stroke="var(--ink-2)" stroke-width="1.1" marker-end="url(#vfs-arrow)" />
+                <line x1="242" y1="134" x2="272" y2="134" stroke="var(--work)" stroke-width="1.2" marker-end="url(#vfs-work)" />
+                <line x1="242" y1="255" x2="284" y2="240" stroke="var(--ink-2)" stroke-width="1.1" marker-end="url(#vfs-arrow)" />
+                <line x1="506" y1="108" x2="536" y2="108" stroke="var(--ink-2)" stroke-width="1.1" marker-end="url(#vfs-arrow)" />
+                <line x1="506" y1="250" x2="536" y2="250" stroke="var(--work)" stroke-width="1.2" marker-end="url(#vfs-work)" />
+              </svg>
+            </div>
+            <figcaption>
+              <code>VfsView</code> serves POSIX operations via SQLite-backed private overlays and 256-entry directory cursors, delegating immutable object reads through <code>ComposedImageStore</code> across the writable <code>LocalStore</code> and descriptor-pinned <code>BakedImageCas</code>.
+            </figcaption>
+          </figure>
+
+          <h2 id="readdir-paging">256-entry <code>readdir</code> cursors and rollback-journal quotas</h2>
+          <p>
+            POSIX <code>opendir</code> / <code>readdir</code> / <code>seekdir</code> semantics are notoriously tricky in user-space filesystems: an agent running <code>rg</code> or <code>find</code> can hold dozens of open directory handles concurrently while mutating the directory it is scanning, or abandon cursors mid-stream. Storing full merged directory listings in Rust heap memory makes a single runaway glob an OOM vector; storing them in an unbounded SQLite WAL file leaks disk space instead.
+          </p>
+          <p>
+            <code>engine/src/vfs/readdir.rs</code> solves both problems with explicit, reconstructible cursor snapshots governed by <code>ReaddirLimits</code>:
+          </p>
+          <div class="table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr>
+                  <th>readdir quota parameter</th>
+                  <th>default cap</th>
+                  <th>role in engine/src/vfs/readdir.rs</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>DIRECTORY_PAGE_ENTRIES</code></td>
+                  <td><code>256</code></td>
+                  <td>Fixed entries returned and committed per <code>readdir</code> page</td>
+                </tr>
+                <tr>
+                  <td><code>max_live_cursors</code></td>
+                  <td><code>32</code></td>
+                  <td>Concurrent open directory handles holding materialized cursor state</td>
+                </tr>
+                <tr>
+                  <td><code>max_cookies_per_cursor</code></td>
+                  <td><code>131,072</code></td>
+                  <td>Per-handle <code>seekdir</code> cookie ceiling (<code>524,288</code> total across cursors)</td>
+                </tr>
+                <tr>
+                  <td><code>max_total_overlay_bytes</code></td>
+                  <td><code>64 MiB</code></td>
+                  <td>Cap on private overlay rows snapshotted across active directory scans</td>
+                </tr>
+                <tr>
+                  <td><code>max_cursor_db_bytes</code></td>
+                  <td><code>128 MiB</code></td>
+                  <td>Hard SQLite page cap using <code>DELETE</code> rollback journal (no unbounded WAL)</td>
+                </tr>
+                <tr>
+                  <td><code>max_reserved_inodes</code></td>
+                  <td><code>524,288</code></td>
+                  <td>Monotonic namespace inode identity reservations (<code>128 MiB</code> metadata cap)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>
+            Two subtleties keep <code>readdir</code> fast without violating POSIX inode stability:
+          </p>
+          <ol>
+            <li><strong>Listing hints reserve identity, never content:</strong> When a directory page exposes an inherited CAS entry for the first time, it allocates a permanent monotonic inode number in <code>readdir_identities</code> (never swept or reused for the life of the view), without reading the child's file attributes or blob bytes until <code>lookup</code> or <code>open</code> actually touches it.</li>
+            <li><strong>Batched sequence commits (<code>IdentityBatch</code>):</strong> Updating SQLite's <code>sqlite_sequence</code> and <code>readdir_identity_totals</code> row-by-row for 256 inherited filenames would turn every page read into 512 internal B-tree writes. <code>IdentityBatch</code> reads the sequence once under the namespace transaction lock, assigns contiguous inode IDs in memory across the 256-entry batch, and writes the updated sequence and byte totals back in a single statement at page commit.</li>
+          </ol>
+
+          <h2 id="baked-image-custody">Descriptor-pinned <code>BakedImageCas</code> and <code>O_NOFOLLOW</code> custody stamps</h2>
+          <p>
+            On Rudder Cloud workers, pre-warmed toolchain and repository layers ship pre-populated at <code>/var/lib/rudder-image-cas-v1</code> (up to <code>MAX_BAKED_OBJECTS = 65_536</code> and <code>MAX_BAKED_BYTES = 2 GiB</code>, chunked into <code>CHUNK = 4 MiB</code> blobs plus a single <code>&lt;= 32 MiB</code> root manifest). Copying 2 GiB of baked objects into each workspace's writable <code>LocalStore</code> on boot would defeat instant launch; trusting a raw filesystem path at runtime without checking descriptor custody would violate store isolation if anything ever mutated or symlink-swapped the backing directory.
+          </p>
+          <p>
+            <code>BakedImageCas</code> in <code>engine/src/store/baked_image.rs</code> eliminates path-based races altogether:
+          </p>
+          <ul>
+            <li><strong>No path constructor:</strong> <code>BakedImageCas::capture_retaining</code> accepts pre-opened read-only <code>OwnedFd</code> handles (verified via <code>fcntl(F_GETFL) == O_RDONLY</code> and <code>FD_CLOEXEC</code>) plus an expected inventory <code>ObjectRef</code> and an <code>ImageImportFence</code> deadline.</li>
+            <li><strong><code>openat</code> with <code>O_NOFOLLOW | O_DIRECTORY</code>:</strong> Every shard directory (<code>digest[..2]</code>, bounded to 256 open shard FDs) and leaf object (<code>digest[2..]</code>) is traversed strictly relative to held parent descriptors via <code>libc::openat</code> with <code>O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK</code>.</li>
+            <li><strong>Kernel <code>Stamp</code> verification before and after I/O:</strong> Directories must match mode <code>0555</code> and expected owner UID/GID; regular object leaves must match mode <code>0444</code> and hardlink count <code>nlink == 1</code>. Before streaming 64 KiB <code>read_at</code> chunks into SHA-256 and again after EOF, Rudder checks that <code>(dev, ino, len, mode, uid, gid, links, mtime, ctime)</code> on both the open leaf FD and a fresh <code>openat</code> lookup match the original captured catalog stamp.</li>
+            <li><strong>Absorbing physical failure latch:</strong> If any physical custody or checksum invariant ever trips, <code>physical_failed: AtomicBool</code> latches <code>true</code> immediately at the point of observation so a concurrent caller cancellation during error unwind can never disguise a backing store fault as a benign timeout.</li>
+          </ul>
+
+          <h2 id="bounded-reservations"><code>ComposedImageStore</code> and 32 MiB bounded read reservations</h2>
+          <p>
+            Above <code>BakedImageCas</code> and the writable <code>LocalStore</code> sits <code>ComposedImageStore</code> (<code>engine/src/store/composed.rs</code>). It resolves objects from the private writable store first (taking a non-blocking shared lock on the verified GC lock inode, sleeping in bounded 1 ms increments up to the caller's <code>ImageImportFence</code> rather than blocking indefinitely on GC) and falls through to the immutable baked floor on <code>NotFound</code>.
+          </p>
+          <p>
+            To guarantee that a burst of parallel FUSE reads or VCS tree projections cannot spike engine RSS, every in-flight object read must acquire an atomic RAII <code>Reservation</code> before allocating its payload buffer:
+          </p>
+          <pre><code>// engine/src/store/baked_image.rs (mirrored in composed.rs with MAX_BYTES = 32 MiB)
+struct Reservation {
+    source: Arc&lt;BakedImageCas&gt;,
+    active: bool,
+    bytes: usize,
+}
+impl Drop for Reservation {
+    fn drop(&amp;mut self) {
+        if self.active {
+            self.source.active.fetch_sub(1, Ordering::AcqRel);
+        }
+        if self.bytes &gt; 0 {
+            self.source.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
+        }
+    }
+}</code></pre>
+          <ul>
+            <li><strong>Dual concurrency gates:</strong> <code>ComposedImageStore</code> caps simultaneous active readers at <code>MAX_READS = 8</code> and simultaneous in-flight read buffers at <code>MAX_BYTES = 32 MiB</code> (<code>64 MiB</code> inside <code>BakedImageCas</code> to accommodate the one-time 32 MiB manifest verification).</li>
+            <li><strong>Custody-verified <code>BlobCache</code>:</strong> Hot ordinary blobs from the baked floor are cached in a 32-entry, 64 MiB LRU (<code>BlobCache</code>). Even on a cache hit, <code>VerifiedBakedBlob::current()</code> re-verifies the held leaf FD's kernel <code>Stamp</code> against the parent shard directory before returning bytes.</li>
+            <li><strong>Retained unwind slots (<code>ComposedReadSession</code>):</strong> Standard Rust traits like <code>DirectoryStore::read(&amp;self, ...) -&gt; Result&lt;Vec&lt;u8&gt;&gt;</code> return owned vectors and cannot pass back half-settled state on error. <code>ComposedReadSession</code> stages each read into an internal <code>Mutex&lt;SessionState&gt;</code> slot first; if an error or panic occurs mid-read, the session transitions to <code>ComposedSessionState::Retained</code> (or <code>Poisoned</code>) and preserves the exact file descriptors and byte reservation until explicit recovery transfers it via <code>take_retained_read()</code>.</li>
+          </ul>
+
+          <div class="note">
+            <span class="field-label">invariant · single-threaded namespace entry</span>
+            <p>
+              In <code>engine/src/vfs/linux.rs</code>, <code>PrivateMountNamespace::enter_for_current_user()</code> verifies <code>/proc/self/task</code> has exactly 1 thread before calling <code>unshare(CLONE_NEWUSER)</code>, writing <code>setgroups = "deny"</code> and 1-to-1 self UID/GID maps, and entering <code>CLONE_NEWNS</code>. Linux refuses <code>CLONE_NEWUSER</code> in multithreaded processes with <code>EINVAL</code>, so mounting happens in a dedicated single-thread bootstrap before spawning <code>fuser::BackgroundSession</code>.
+            </p>
+          </div>
+
+          <h2 id="fuse-teardown">Fence-safe FUSE teardown</h2>
+          <p>
+            When an agent finishes or its run epoch is fenced, unmounting and flushing a live FUSE view has a classic ordering trap: if cleanup tries to open a marker path through the mounted view <em>after</em> the view's <code>OwnerEpoch</code> has already been revoked by admission control, the flush itself fails with <code>EACCES</code>. <code>MountedVfs</code> acquires and holds a pre-authorized <code>flush_handle: Option&lt;File&gt;</code> while the view is initially admitted, ensuring clean FUSE session drain and unmount even after attempt authority has been fenced.
+          </p>
+          <p>
+            With fast copy-on-write workspaces on disk and content-addressed directory trees in Rust, the next bottleneck is version control itself: how ten parallel agents record commits, observe VFS trees without scanning files, and integrate back into a user's Git repository without fighting over <code>.git/index.lock</code>. That is the job of <code>rudder-vcs-bridge</code> in <a href="/blog/colocating-jj-and-git-vcs-bridge">Article 03</a>.
+          </p>
+
+          <nav class="docs-pager" aria-label="Article navigation">
+            <a href="/blog/zero-copy-jj-overlay-workspaces">
+              <span class="field-label">previous · article 01</span>
+              Zero-Copy Agent Isolation with Stacked OverlayFS &amp; APFS
+            </a>
+            <a class="next" href="/blog/colocating-jj-and-git-vcs-bridge">
+              <span class="field-label">next · article 03</span>
+              Running Parallel Agents on Jujutsu Colocated with Git
+            </a>
+          </nav>
+
+          <section class="cta-panel" id="download">
+            <h3>Fast workspaces backed by real systems engineering.</h3>
+            <p>
+              Rudder isolates parallel Claude Code, Codex, Gemini Antigravity, and OpenCode runs locally on macOS and on Linux Cloud homes, with native Mac and iPhone apps to review diffs and steer agents live.
+            </p>
+            <div class="cta-install">
+              <code id="blog-install"><span class="prompt">$ </span>npm install -g @exla/rudder@latest</code>
+              <button type="button" data-copy="blog-install" data-copy-value="npm install -g @exla/rudder@latest">Copy</button>
+            </div>
+            <div class="cta-buttons">
+              <a class="cta-btn cta-btn--primary" href="/download/mac">Download for Mac (.dmg)</a>
+              <a class="cta-btn" href="https://apps.apple.com/app/id6839510068">Download on the App Store</a>
+              <a class="cta-btn" href="/app">Open in Browser</a>
+            </div>
+          </section>
+
+          <footer class="docs-foot">
+            <a href="/">Home</a>
+            <a href="/blog">Blog</a>
+            <a href="/blog/rss.xml">RSS</a>
+            <a href="/guides">Guides</a>
+            <a href="/docs">Docs</a>
+            <a href="/download/mac">Mac app</a>
+            <a href="https://apps.apple.com/app/id6839510068">iPhone app</a>
+            <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          </footer>
+        </article>
+      </main>
+
+      <aside class="docs-toc" aria-label="On this page">
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#why-typed-cas">Typed SHA-256 &amp; pin rules</a></li>
+          <li><a href="#byte-radix-directories">64 KiB byte-radix shards</a></li>
+          <li><a href="#readdir-paging">256-entry readdir quotas</a></li>
+          <li><a href="#baked-image-custody">Descriptor-pinned baked CAS</a></li>
+          <li><a href="#bounded-reservations">Bounded read reservations</a></li>
+          <li><a href="#fuse-teardown">Fence-safe FUSE teardown</a></li>
+        </ul>
+      </aside>
+    </div>
+  </body>
+</html>

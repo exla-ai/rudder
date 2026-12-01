@@ -188,9 +188,29 @@ struct NeedsYouItem: Equatable {
     var title: String
     var project: String
     var reason: String
+    var detail: String = ""
     var updatedAt: Double
 
     var path: String { RudderLinks.agentPath(workspaceId: workspaceId, runId: runId) }
+    var notificationId: String { "rudder.agent.\(workspaceId).\(runId)" }
+    var threadId: String { "rudder.project.\(workspaceId)" }
+}
+
+/// One agent whose status is live or completed, for background finish notifications.
+struct AgentStatusItem: Equatable {
+    var workspaceId: String
+    var runId: String
+    var title: String
+    var project: String
+    var status: String
+    var summary: String
+
+    var key: String { "\(workspaceId)|\(runId)" }
+    var isLive: Bool { ["running", "working", "starting", "queued", "merging"].contains(status) }
+    var isFinished: Bool { status == "done" || status == "merged" }
+    var path: String { RudderLinks.agentPath(workspaceId: workspaceId, runId: runId) }
+    var notificationId: String { "rudder.agent.\(workspaceId).\(runId)" }
+    var threadId: String { "rudder.project.\(workspaceId)" }
 }
 
 /// "Needs you", counted exactly as the web app counts it (app.js `needsYou`):
@@ -242,6 +262,7 @@ enum NeedsYou {
                     title: title,
                     project: projectName,
                     reason: reason(agent),
+                    detail: detail(agent),
                     updatedAt: timestamp(agent["updatedAt"])
                 ))
             }
@@ -249,8 +270,65 @@ enum NeedsYou {
         return out.sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    /// All non-pending agents across projects, used to detect live -> done transitions while the window is closed.
+    static func statuses(fromStateJSON data: Data) -> [AgentStatusItem]? {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let projects = root["projects"] as? [[String: Any]] ?? []
+        var out: [AgentStatusItem] = []
+        for project in projects {
+            guard let workspaceId = project["workspaceId"] as? String else { continue }
+            let projectName = (project["name"] as? String) ?? (project["repo"] as? String) ?? "Project"
+            for agent in project["agents"] as? [[String: Any]] ?? [] {
+                guard let runId = agent["id"] as? String, agent["pending"] as? Bool != true else { continue }
+                let title = nonEmpty(agent["title"]) ?? nonEmpty(agent["task"]) ?? "Untitled agent"
+                let summary = clipLine(nonEmpty(agent["lastMessage"]) ?? nonEmpty(agent["summary"]) ?? "", max: 180)
+                out.append(AgentStatusItem(
+                    workspaceId: workspaceId,
+                    runId: runId,
+                    title: title,
+                    project: projectName,
+                    status: (agent["status"] as? String) ?? "",
+                    summary: summary
+                ))
+            }
+        }
+        return out
+    }
+
     static func count(fromStateJSON data: Data) -> Int? {
         items(fromStateJSON: data)?.count
+    }
+
+    static func detail(_ agent: [String: Any]) -> String {
+        if let asks = agent["asks"] as? [[String: Any]], let ask = asks.first,
+           let input = ask["input"] as? [String: Any] {
+            if let questions = input["questions"] as? [[String: Any]] {
+                let joined = questions.compactMap { nonEmpty($0["question"]) }.joined(separator: " ")
+                if !joined.isEmpty { return clipLine(joined, max: 180) }
+            }
+            if ask["kind"] as? String == "plan", let plan = nonEmpty(input["plan"]) {
+                return clipLine(plan, max: 180)
+            }
+            for key in ["command", "file_path", "path", "url"] {
+                if let target = nonEmpty(input[key]) {
+                    let tool = nonEmpty(ask["tool"]) ?? "Tool"
+                    return clipLine("\(tool): \(target)", max: 180)
+                }
+            }
+        }
+        if let attention = nonEmpty(agent["attentionDetail"]) {
+            return clipLine(attention, max: 180)
+        }
+        if let said = nonEmpty(agent["lastMessage"]) ?? nonEmpty(agent["summary"]) {
+            return clipLine(said, max: 180)
+        }
+        return ""
+    }
+
+    private static func clipLine(_ raw: String, max: Int) -> String {
+        let single = raw.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+        guard single.count > max else { return single }
+        return String(single.prefix(max - 1)) + "…"
     }
 
     static func reason(_ agent: [String: Any]) -> String {

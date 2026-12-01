@@ -11,6 +11,8 @@ import { dropdown } from "/app/select.js";
 import { planUsageShown, setPlanUsageShown } from "/app/agent-stats.js";
 import { TailscaleCard } from "/app/tailscale-step.js";
 import { UpdateNow } from "/app/home-update.js";
+import { NotificationsCard, refreshNotificationStatus } from "/app/notifications.js";
+import { SpendDashboardCard } from "/app/spend-panel.js";
 
 const ROLE_LABEL = { admin: "Admin", member: "Member" };
 const SCOPE_KEY = "rudder.org";
@@ -191,6 +193,17 @@ export function SettingsScreen() {
   usageRow.addEventListener("click", () => { setPlanUsageShown(!planUsageShown()); paintUsage(); });
   paintUsage();
   look.body.append(lookPick, usageRow);
+  // Notifications across Mac, iPhone, and browser.
+  const notifSec = section("Notifications");
+  const notifCard = NotificationsCard();
+  notifSec.body.appendChild(notifCard.el);
+
+  // Usage & Spend: subscriptions paying vs API-equivalent token value across models and accounts.
+  const spendSec = section("Usage & Spend");
+  spendSec.el.id = "spend";
+  const spendCard = SpendDashboardCard();
+  spendSec.body.appendChild(spendCard.el);
+
   // Claude Code and Codex on the cloud machine: sign in, or switch accounts.
   const agentsSec = section("Agents");
   const agentsCard = app.accountsCard?.();
@@ -207,7 +220,10 @@ export function SettingsScreen() {
   const orgSec = section("Organization");
   const intSec = section("Integrations");
   const more = h(`<div class="section set-foot"></div>`);
-  body.append(updateSec.el, account.el, look.el, agentsSec.el, tailscaleSec.el, scopeSec.el, orgSec.el, intSec.el, more);
+  body.append(updateSec.el, account.el, look.el, notifSec.el, spendSec.el, agentsSec.el, tailscaleSec.el, scopeSec.el, orgSec.el, intSec.el, more);
+  if (location.hash === "#spend") {
+    requestAnimationFrame(() => spendSec.el.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
 
   // Account: who, where the agents run, sign-in helpers.
   const kvs = h(`<div class="card set-kvs"></div>`);
@@ -612,11 +628,22 @@ export function SettingsScreen() {
   const onFocus = () => {
     if (document.visibilityState === "hidden" || Date.now() - lastFocus < 2000) return;
     lastFocus = Date.now();
+    refreshNotificationStatus(false);
     paintIntegrations(true, true);
   };
   window.addEventListener("focus", onFocus);
   document.addEventListener("visibilitychange", onFocus);
-  return { el, update, destroy() { updateNow?.destroy(); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); } };
+  return {
+    el,
+    update,
+    destroy() {
+      updateNow?.destroy();
+      notifCard.destroy();
+      spendCard.destroy();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    },
+  };
 }
 
 function openCreateOrg(onCreated) {

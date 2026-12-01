@@ -57,14 +57,13 @@ export function chatEdit({ workspace, run, agent, readOnly, onSent, onReply = nu
     if (sending && !wait) node.appendChild(h(`<div class="m-foot edit-wait" role="status">Sending the edited message</div>`));
     if (!sending) wait?.remove();
     node._editor?.note(busy());
+    node._msgText = message.text || "";
+    if (coarse) holdForMenu(node);
     let foot = node.querySelector(":scope > .edit-foot");
     if (!show) {
       foot?.remove();
       return;
     }
-    // A phone shows the same Edit button (there is no hover to find it) and
-    // a long press opens the message menu as well.
-    if (coarse) holdForMenu(node);
     if (!foot) {
       foot = h(`<div class="m-foot edit-foot"><button type="button" aria-label="Edit this message">Edit</button></div>`);
       foot.querySelector("button").addEventListener("click", () => startEdit(node));
@@ -80,8 +79,8 @@ export function chatEdit({ workspace, run, agent, readOnly, onSent, onReply = nu
     }
   };
 
-  // A phone's message menu: a long press on the message. Selecting its text is
-  // off there (styles.css), so the menu copies it too.
+  // A phone's message menu: a long press on the message. Copy and Reply work
+  // on every user message; Edit joins when the message is editable.
   function holdForMenu(node) {
     if (node._editHold) return;
     node._editHold = true;
@@ -90,12 +89,12 @@ export function chatEdit({ workspace, run, agent, readOnly, onSent, onReply = nu
     node.addEventListener("touchstart", (e) => {
       cancel();
       opened = false;
-      if (!node._edit || node._editor || e.touches.length !== 1 || e.target.closest("a, button")) return;
+      if (node._editor || e.touches.length !== 1 || e.target.closest("a, button")) return;
       x0 = e.touches[0].clientX;
       y0 = e.touches[0].clientY;
       timer = setTimeout(() => {
         timer = 0;
-        if (!node._edit || !node.isConnected) return;
+        if (!node.isConnected || node._editor) return;
         opened = true;
         messageMenu(node, x0, y0);
       }, LONG_PRESS_MS);
@@ -111,16 +110,16 @@ export function chatEdit({ workspace, run, agent, readOnly, onSent, onReply = nu
     });
     node.addEventListener("touchcancel", cancel);
     // Android also fires contextmenu on a long press: this menu is the one.
-    node.addEventListener("contextmenu", (e) => { if (node._edit && !node._editor) e.preventDefault(); });
+    node.addEventListener("contextmenu", (e) => { if (!node._editor) e.preventDefault(); });
   }
 
   function messageMenu(node, x, y) {
-    const text = node._edit.text;
+    const text = node._edit ? node._edit.text : (node._msgText || "");
     showAgentMenu({
       x, y,
       label: "Message",
       items: [
-        { label: "Edit", icon: "edit", run: () => startEdit(node) },
+        ...(node._edit ? [{ label: "Edit", icon: "edit", run: () => startEdit(node) }] : []),
         { label: "Copy", icon: "copy", run: () => copyMessage(text) },
         // The text as shown: without a quote it replied to or its files (quote-reply.js).
         ...(onReply ? [{ label: "Reply", icon: "reply", run: () => onReply(node.querySelector(":scope > .bubble").innerText) }] : []),

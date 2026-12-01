@@ -9,6 +9,7 @@
 import { api, ls, openExternal, rel, saveLink, toast } from "/app/core.js";
 import { copyText, h, icon, loadMarkdown, reconcile, renderMarkdown, setText } from "/app/render.js";
 import { harnessLogo } from "/app/harness-logos.js";
+import { paneFind } from "/app/chat-find.js";
 
 export const artifactPath = (ws, id) => `/app/p/${encodeURIComponent(ws)}/artifacts/${encodeURIComponent(id)}`;
 
@@ -197,6 +198,7 @@ export function ArtifactScreen({ ws, id, back, goBack, openChat }) {
       <a class="icon-btn back" aria-label="Back to the project">${icon("back")}</a>
       <div class="titles"><div class="title"></div><div class="subtitle art-src"><span class="art-logo"></span><button type="button" class="art-chat" hidden></button><span class="art-gone" hidden></span><span class="art-sep" aria-hidden="true">·</span><span class="art-when"></span></div></div>
       <button type="button" class="btn small art-open-chat" hidden>${icon("reply")}<span>Open chat</span></button>
+      <button type="button" class="icon-btn art-find" aria-label="Find in artifact" title="Find in artifact" hidden>${icon("search")}</button>
       <button type="button" class="icon-btn art-download" aria-label="Download" title="Download" hidden>${icon("download")}</button>
       <button type="button" class="icon-btn art-reload" aria-label="Reload" title="Reload">${icon("refresh")}</button>
       <button type="button" class="icon-btn art-copy" aria-label="Copy link" title="Copy link">${icon("copy")}</button>
@@ -206,11 +208,20 @@ export function ArtifactScreen({ ws, id, back, goBack, openChat }) {
   </section>`);
   const $ = (s) => el.querySelector(s);
   const body = $(".art-body");
+  const findBtn = $(".art-find");
   const backEl = $(".back");
   backEl.href = back;
   backEl.addEventListener("click", (e) => { e.preventDefault(); goBack(back); });
   let gone = false;
   let opened = null;
+  let docFind = null;
+
+  function clearFind() {
+    docFind?.destroy();
+    docFind = null;
+    findBtn.hidden = true;
+  }
+  findBtn.addEventListener("click", () => { docFind?.open(); });
 
   function paintHead(a) {
     setText($(".title"), a.title);
@@ -241,6 +252,7 @@ export function ArtifactScreen({ ws, id, back, goBack, openChat }) {
   }
 
   async function show() {
+    clearFind();
     let a;
     try {
       a = await api("/api/app/artifacts", { method: "POST", body: { workspace: ws, id } });
@@ -289,10 +301,13 @@ export function ArtifactScreen({ ws, id, back, goBack, openChat }) {
       for (const node of md.querySelectorAll("style, link, meta, base")) node.remove();
       for (const node of md.querySelectorAll("[style], [id]")) { node.removeAttribute("style"); node.removeAttribute("id"); }
       body.replaceChildren(doc);
+      docFind = paneFind({ wrap: body, scroller: doc, root: md, placeholder: "Find in artifact", insertBefore: doc });
+      findBtn.hidden = !docFind;
     }
   }
 
   $(".art-reload").addEventListener("click", () => {
+    clearFind();
     body.replaceChildren(h(`<div class="art-status">Loading</div>`));
     load(ws);
     show();
@@ -310,6 +325,7 @@ export function ArtifactScreen({ ws, id, back, goBack, openChat }) {
   show();
   return {
     el,
-    destroy() { gone = true; document.title = "Rudder"; },
+    find: () => docFind,
+    destroy() { gone = true; clearFind(); document.title = "Rudder"; },
   };
 }

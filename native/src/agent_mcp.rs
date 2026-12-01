@@ -421,6 +421,7 @@ struct Helpers {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartArgs {
+    #[serde(alias = "prompt")]
     task: String,
     harness: String,
     model: String,

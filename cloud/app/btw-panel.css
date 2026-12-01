@@ -1,0 +1,89 @@
+/* Side question (/btw) panel (btw-panel.js), in the right-hand slot (side-panel.css). */
+.btw {
+  position: relative; display: flex; flex-direction: column;
+  height: 100%; min-height: 0; background: var(--bg-elev); color: var(--ink);
+}
+.btw-head {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  min-height: 52px; padding: calc(var(--sat) + 4px) 10px 4px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.btw-title { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; font-weight: 600; font-size: 15px; }
+.btw-badge {
+  flex: none; font: 600 12px/1.3 var(--mono); padding: 2px 7px; border-radius: 6px;
+  background: var(--accent-soft); color: var(--accent);
+}
+.btw-agent { color: var(--muted); font-weight: 450; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btw-agent:empty { display: none; }
+.btw-head .icon-btn { width: 34px; height: 34px; }
+
+.btw-body {
+  position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+}
+.btw-body > .cf { top: 10px; }
+.btw-scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 14px 16px 18px; display: flex; flex-direction: column; gap: 14px;
+}
+
+.btw-intro {
+  margin: auto 0; padding: 12px 4px; display: flex; flex-direction: column; gap: 12px;
+}
+.btw-intro-lead { margin: 0; font-size: 14px; line-height: 1.5; color: var(--muted); }
+.btw-starters { display: flex; flex-direction: column; gap: 6px; }
+.btw-starter {
+  align-self: flex-start; text-align: left; border: 1px solid var(--line-strong);
+  background: var(--surface); color: var(--ink-2); border-radius: 11px;
+  padding: 8px 12px; font: inherit; font-size: 13.5px; line-height: 1.35; cursor: pointer;
+  transition: background 120ms, border-color 120ms;
+}
+.btw-starter:hover { background: var(--surface-2); border-color: var(--accent); color: var(--ink); }
+
+.btw-turn { display: flex; flex-direction: column; gap: 8px; }
+.btw-q {
+  align-self: flex-end; max-width: 88%; padding: 8px 13px;
+  border-radius: 16px 16px 5px 16px;
+  background: var(--bubble-user); color: var(--bubble-user-ink);
+  font-size: 14.5px; line-height: 1.42; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.btw-a {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+  padding: 11px 14px; font-size: 14.5px; line-height: 1.55; color: var(--ink);
+}
+.btw-a.err { border-color: var(--failed); background: var(--failed-soft); }
+.btw-a .md > :first-child { margin-top: 0; }
+.btw-a .md > :last-child { margin-bottom: 0; }
+.btw-thinking {
+  display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13.5px;
+}
+.btw-thinking .spin { width: 14px; height: 14px; }
+.btw-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--line);
+  font-size: 11.5px; color: var(--faint);
+}
+.btw-promote {
+  border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px;
+  font-weight: 600; padding: 2px 6px; border-radius: 6px; cursor: pointer;
+}
+.btw-promote:hover { background: var(--accent-soft); }
+
+.btw-form {
+  flex: none; display: flex; align-items: flex-end; gap: 8px;
+  padding: 10px 12px calc(10px + var(--sab));
+  border-top: 1px solid var(--line); background: var(--surface);
+}
+.btw-form textarea {
+  flex: 1 1 auto; min-width: 0; max-height: 140px; resize: none;
+  border: 1px solid var(--line-strong); border-radius: 12px;
+  background: var(--bg); color: var(--ink); font: inherit; font-size: 15px; line-height: 1.4;
+  padding: 8px 11px; outline: none;
+}
+@media (pointer: coarse) { .btw-form textarea { font-size: 16px; } }
+.btw-form textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.btw-send {
+  flex: none; width: 36px; height: 36px; border: 0; border-radius: 10px;
+  display: grid; place-items: center; background: var(--accent); color: #fff; cursor: pointer;
+}
+.btw-send:disabled { opacity: 0.4; cursor: default; }
+.btw-send svg { width: 16px; height: 16px; }

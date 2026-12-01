@@ -8263,6 +8263,21 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, await homeRpc(home.id, "usage", { refresh: url.searchParams.get("refresh") === "1" }, 40_000));
     return;
   }
+  // Detailed spend & token breakdown across models, accounts, and subscriptions (cloud/app/spend-panel.js).
+  if (req.method === "GET" && url.pathname === "/api/app/spend") {
+    if (!home) {
+      sendJson(res, 404, { error: "no home machine yet" });
+      return;
+    }
+    if (!isOpen(homeControls.get(home.id))) {
+      sendJson(res, 503, { error: "The cloud machine is asleep", asleep: true });
+      return;
+    }
+    const range = url.searchParams.get("range") || "30d";
+    const refresh = url.searchParams.get("refresh") === "1";
+    sendJson(res, 200, await homeRpc(home.id, "spend", { range, refresh }, 45_000));
+    return;
+  }
   // Machine, warm snapshots, VFS/overlay forks, local & remote cache status
   // (cloud/app/machine-panel.js). Polled while open, so it never wakes a
   // sleeping home; cloud-side remote cache / CAS / burst pool stats still return.
@@ -8417,6 +8432,49 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     // The chat's "/" menu: the commands of the agent's own CLI (cloud/worker/slash-commands.mjs).
     const { repo } = requireHomeRepo(account.accountId, url.searchParams.get("workspace") ?? "");
     sendJson(res, 200, await homeRpc(home.id, "slashCommands", { workspaceId: repo.id, runId: url.searchParams.get("run") ?? "" }));
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/app/btw") {
+    // Quick `/btw` side question in the chat's side panel (cloud/worker/btw.mjs).
+    const body = await readJsonBody(req);
+    const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
+    const run = (stringField(body, "run") ?? "").trim();
+    const question = (stringField(body, "question") ?? "").trim();
+    if (!question) {
+      throw badRequest("question is required");
+    }
+    if (question.length > 8_000) {
+      throw badRequest("question must be at most 8000 characters");
+    }
+    const rawHistory = body && typeof body === "object" && !Array.isArray(body) ? (body as JsonRecord).history : undefined;
+    if (rawHistory !== undefined && rawHistory !== null && !Array.isArray(rawHistory)) {
+      throw badRequest("history must be an array");
+    }
+    const history = Array.isArray(rawHistory)
+      ? rawHistory.slice(-8).flatMap((entry) => {
+          const item = entry && typeof entry === "object" && !Array.isArray(entry) ? (entry as JsonRecord) : null;
+          const role = item && (item.role === "user" || item.role === "assistant") ? item.role : null;
+          const text = item && typeof item.text === "string" ? item.text.trim() : "";
+          return role && text ? [{ role, text: text.slice(0, 4_000) }] : [];
+        })
+      : [];
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on("close", onClose);
+    try {
+      const result = await homeRpc(
+        home.id,
+        "btw",
+        { workspaceId: repo.id, workspace: repo.id, runId: run, run, question, history },
+        95_000,
+        controller.signal,
+      );
+      sendJson(res, 200, result);
+    } finally {
+      res.off("close", onClose);
+    }
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/app/subagents") {

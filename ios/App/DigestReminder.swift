@@ -1,24 +1,52 @@
 import Foundation
 import UserNotifications
 
-/// The morning digest's 9:01 notification.
-///
-/// The control plane writes the digest at 9:01 in the phone's time zone (the
-/// web app sends it on every state poll); this is the local, repeating
-/// reminder that says it is there. Tapping it opens `/app/digest`. A local
-/// notification needs no push certificate, so it works on every build that
-/// has this file. The web app turns it on with a `digestReminder` message and
-/// hears back through `window.rudderDigestReminder({enabled, denied})`.
+struct IOSNotificationStatus: Sendable {
+    let authorized: Bool
+    let denied: Bool
+    let notDetermined: Bool
+    let digestScheduled: Bool
+}
+
+/// Local notifications on iOS:
+/// - the 9:01 morning digest reminder (`rudder.digest`),
+/// - live agent alerts (`notify` from the web app and background grace polling),
+/// - deterministic per-agent identifiers (`rudder.agent.<ws>.<run>`) so updates
+///   coalesce in Notification Center and auto-clear once answered.
 @MainActor
 final class DigestReminder: NSObject, UNUserNotificationCenterDelegate {
     static let shared = DigestReminder()
     nonisolated static let identifier = "rudder.digest"
+    nonisolated static let categoryNeeds = "rudder.agent.needs"
+    nonisolated static let actionOpen = "rudder.action.open"
 
-    /// Set by the app at launch; a tap on the notification opens the digest there.
+    /// Set by the app at launch; a tap on a notification opens its target path.
     weak var session: Session?
 
     func install() {
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let openAction = UNNotificationAction(identifier: Self.actionOpen, title: "Open Chat", options: [.foreground])
+        let category = UNNotificationCategory(identifier: Self.categoryNeeds, actions: [openAction], intentIdentifiers: [], options: [])
+        center.setNotificationCategories([category])
+    }
+
+    func status(requestPrompt: Bool = false) async -> IOSNotificationStatus {
+        let center = UNUserNotificationCenter.current()
+        var settings = await center.notificationSettings()
+        if requestPrompt, settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+            settings = await center.notificationSettings()
+        }
+        let pending = await center.pendingNotificationRequests()
+        let scheduled = pending.contains { $0.identifier == Self.identifier }
+        let authorized = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+        return IOSNotificationStatus(
+            authorized: authorized,
+            denied: settings.authorizationStatus == .denied,
+            notDetermined: settings.authorizationStatus == .notDetermined,
+            digestScheduled: scheduled
+        )
     }
 
     /// Turns the daily reminder on or off. Returns whether it is now scheduled,
@@ -59,18 +87,72 @@ final class DigestReminder: NSObject, UNUserNotificationCenterDelegate {
         return pending.contains { $0.identifier == Self.identifier }
     }
 
+    func clear(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+        center.removePendingNotificationRequests(withIdentifiers: ids.filter { $0 != Self.identifier })
+    }
+
+    func clearDeliveredAgentNotifications() {
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+    }
+
+    func post(
+        id: String? = nil,
+        title: String,
+        subtitle: String? = nil,
+        body: String,
+        path: String?,
+        threadId: String? = nil,
+        urgent: Bool = false
+    ) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            var settings = await center.notificationSettings()
+            if settings.authorizationStatus == .notDetermined {
+                _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+                settings = await center.notificationSettings()
+            }
+            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+            let content = UNMutableNotificationContent()
+            content.title = String(title.prefix(200))
+            if let subtitle, !subtitle.isEmpty {
+                content.subtitle = String(subtitle.prefix(120))
+            }
+            content.body = String(body.prefix(500))
+            content.sound = .default
+            content.categoryIdentifier = Self.categoryNeeds
+            if let threadId, !threadId.isEmpty {
+                content.threadIdentifier = threadId
+            }
+            content.interruptionLevel = urgent ? .timeSensitive : .active
+            if let path, path.hasPrefix("/app") {
+                content.userInfo = ["path": path]
+            }
+            let identifier = (id?.isEmpty == false) ? id! : UUID().uuidString
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+            try? await center.add(request)
+        }
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        [.banner, .list, .sound]
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        guard response.notification.request.identifier == Self.identifier else { return }
-        await MainActor.run { self.session?.openDigest() }
+        let id = response.notification.request.identifier
+        let path = response.notification.request.content.userInfo["path"] as? String
+        if id == Self.identifier {
+            await MainActor.run { self.session?.openDigest() }
+        } else {
+            await MainActor.run { self.session?.open(path: path) }
+        }
     }
 }

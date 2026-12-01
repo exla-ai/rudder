@@ -96,11 +96,13 @@ test("OpenCode: the chat shows the user's words, the agent's text and tool calls
   assert.deepEqual(bash.tool, { name: "bash", input: "npm test", output: "exit 1", isError: true });
   assert.equal(page.messages[6].durationMs, 4200, "from the prompt to the reply that ended the turn");
   assert.equal(page.messages[7].compact.trigger, "auto");
+  assert.equal(page.messages[7].compact.preTokens, 2210);
+  assert.equal(page.messages[7].compact.durationMs, 400);
   assert.equal(page.messages[7].compact.summary, "## Goal\nFix the bug");
   assert.equal(page.stats.model, "opencode/big-pickle");
   assert.equal(page.stats.speed.tokensPerSecond, 27.5);
   assert.deepEqual(page.context, { used: 2210, window: 200_000, autoCompactAt: null, source: null, at: 5200 });
-  assert.deepEqual(page.edits, []);
+  assert.deepEqual(page.edits, [{ messageId: "msg_01", entry: "msg_01", text: "fix the bug" }]);
 
   // An earlier page is the messages before the cursor.
   const newest = readTranscript(repo, "run_o", { home, limit: 2 });
@@ -189,14 +191,47 @@ test("OpenCode: a reply that ended on an error says so, and a stopped one says S
     addMessage(SESSION, "msg_06", 7000, { role: "user" }, { type: "text", text: "try again" });
     addMessage(SESSION, "msg_07", 7100, { role: "assistant", time: { created: 7100, completed: 7400 }, error: { name: "APIError", data: { message: "Too Many Requests: Rate limit exceeded", statusCode: 429, isRetryable: true } } });
     addMessage(SESSION, "msg_08", 8000, { role: "user" }, { type: "text", text: "once more" });
-    addMessage(SESSION, "msg_09", 8100, { role: "assistant", time: { created: 8100, completed: 8300 }, error: { name: "MessageAbortedError", data: { message: "The operation was aborted." } } }, { type: "text", text: "Starting on" });
+    addMessage(SESSION, "msg_09", 8100, { role: "assistant", time: { created: 8100, completed: 8300 }, error: { name: "MessageAbortedError", data: { message: "The operation was aborted." } } }, { type: "reasoning", text: "" }, { type: "text", text: "Starting on" });
   });
-  const shown = readTranscript(repo, "run_o", { home, limit: 300 }).messages.slice(-5).map((m) => [m.role, m.kind ?? null, m.level ?? null, m.text]);
+  const shown = readTranscript(repo, "run_o", { home, limit: 300 }).messages.slice(-6).map((m) => [m.role, m.kind ?? null, m.level ?? null, m.text]);
   assert.deepEqual(shown, [
     ["user", null, null, "try again"],
     ["system", "notice", "error", "Too Many Requests: Rate limit exceeded"],
     ["user", null, null, "once more"],
+    ["system", null, null, "Thought"],
     ["assistant", null, null, "Starting on"],
     ["system", "notice", "info", "Stopped"],
   ]);
+});
+
+test("OpenCode: compaction populates postTokens and context.used from summary tokens until the next response, and edits gate on run state", (t) => {
+  const { home, repo } = setup(t, (_db, addMessage) => {
+    addMessage(SESSION, "msg_06", 7000, { role: "user" }, { type: "compaction", auto: false });
+    addMessage(SESSION, "msg_07", 7100, {
+      role: "assistant",
+      summary: true,
+      providerID: "opencode",
+      modelID: "big-pickle",
+      time: { created: 7100, completed: 7850 },
+      tokens: { input: 2400, output: 380, reasoning: 20, cache: { read: 0, write: 0 } },
+    }, { type: "text", text: "## Compact Summary\nAll clean." });
+  });
+  const compactedPage = readTranscript(repo, "run_o", { home, limit: 300 });
+  const marker = compactedPage.messages.findLast((m) => m.kind === "compact");
+  assert.deepEqual(marker.compact, {
+    trigger: "manual",
+    preTokens: 2210,
+    postTokens: 400,
+    durationMs: 750,
+    summary: "## Compact Summary\nAll clean.",
+  });
+  assert.deepEqual(compactedPage.context, { used: 400, window: 200_000, autoCompactAt: null, source: null, at: 7850 });
+
+  // Gate edits when merged, rudder-plan, gam, or non-native executionProfile.
+  const runFile = path.join(repo, ".rudder", "runs", "run_o", "run.json");
+  const baseRecord = JSON.parse(fs.readFileSync(runFile, "utf8"));
+  for (const patch of [{ status: "merged" }, { mode: "rudder-plan" }, { gam: { role: "adversarial" } }, { executionProfile: "claude-sdk" }]) {
+    fs.writeFileSync(runFile, JSON.stringify({ ...baseRecord, ...patch }));
+    assert.deepEqual(readTranscript(repo, "run_o", { home, limit: 300 }).edits, []);
+  }
 });

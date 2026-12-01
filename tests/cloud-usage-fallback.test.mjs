@@ -75,6 +75,34 @@ test("lists are checked: at most three, known harnesses, no repeats", () => {
   assert.throws(() => checkModels([opus, sol, neon, { ...sol, model: "gpt-5.5" }]), /at most 3/);
   assert.throws(() => checkModels([{ ...sol, backend: "cursor" }]), /unknown harness/);
   assert.throws(() => checkModels([{ ...sol, effort: "turbo" }]), /effort/);
+  // Multiple accounts on the same harness/model are distinct entries.
+  const opusAcct2 = { ...opus, account: "acct2" };
+  assert.deepEqual(checkModels([opus, opusAcct2]), [opus, opusAcct2]);
+});
+
+test("multi-account Claude fallback switches accounts and restores prioritized model after 5h reset", () => {
+  const opusAcct2 = { ...opus, account: "acct2" };
+  const entry = { models: [opusAcct2, sol], handled: null, tried: [] };
+  let mainBlocked = "5-hour limit reached · Resets in 4h";
+  const refusal = (m) => (m.backend === "claude" && (m.account || "main") === "main" ? mainBlocked : "");
+
+  // 1. Main Claude account hits 5-hour limit -> switches to Claude acct2 on the same model.
+  const first = nextStep(entry, { backend: "claude", model: "claude-opus-5-5", effort: "high", account: "main" }, { key: "claude/claude-opus-5-5@1", detail: "rate_limit" }, true, refusal);
+  assert.equal(first.kind, "switch");
+  assert.deepEqual(first.to, opusAcct2);
+  assert.deepEqual(first.entry.preferred, opus);
+
+  // 2. While main's 5-hour window is still blocked, settling on acct2 clears tried without restoring yet.
+  const settledBlocked = nextStep(first.entry, { backend: "claude", model: "claude-opus-5-5", effort: "high", account: "acct2" }, null, true, refusal);
+  assert.equal(settledBlocked.kind, "save");
+  assert.deepEqual(settledBlocked.entry.tried, []);
+
+  // 3. Once main's 5-hour window resets, Rudder automatically restores the prioritized model/account.
+  mainBlocked = "";
+  const restored = nextStep(settledBlocked.entry, { backend: "claude", model: "claude-opus-5-5", effort: "high", account: "acct2" }, null, true, refusal);
+  assert.equal(restored.kind, "restore");
+  assert.deepEqual(restored.to, opus);
+  assert.equal(restored.entry.preferred, undefined);
 });
 
 test("the machine switches a used-up chat and records it for the notice", async () => {

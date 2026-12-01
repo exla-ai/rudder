@@ -827,9 +827,33 @@ pub(crate) fn antigravity_continue_command(run: &AgentRun, session_id: &str, pro
     command
 }
 
-/// Antigravity forks a conversation only from inside it (`/fork` in its pane)
-/// and has no command to copy one into another process, so a handoff or a
-/// branch of an Antigravity chat is refused with this reason.
+/// Start a fresh Antigravity conversation with `run`'s launch-time permission
+/// footing and `prompt` as its first turn.
+pub(crate) fn antigravity_fresh_command(run: &AgentRun, prompt: &str) -> TerminalCommand {
+    let mut args = antigravity_mode_args(run.mode, run.interactive_orchestrator);
+    push_antigravity_model(&mut args, &run.model);
+    push_antigravity_prompt(&mut args, Some(prompt));
+    TerminalCommand::with_args(antigravity_program(), args)
+}
+
+/// Open an already-forked Antigravity conversation as a worker, with `prompt`
+/// as its next turn when given.
+pub(crate) fn antigravity_fork_command(
+    model: &str,
+    effort: Option<EffortLevel>,
+    forked_id: &str,
+    prompt: Option<&str>,
+) -> TerminalCommand {
+    let _ = effort;
+    let mut args = antigravity_mode_args(AgentMode::Execute, false);
+    push_antigravity_model(&mut args, model);
+    args.push("--conversation".to_string());
+    args.push(forked_id.to_string());
+    push_antigravity_prompt(&mut args, prompt);
+    TerminalCommand::with_args(antigravity_program(), args)
+}
+
+#[allow(dead_code)]
 pub(crate) const ANTIGRAVITY_NO_FORK: &str =
     "Antigravity can't copy a chat into a new agent; type /fork in the agent's pane";
 
@@ -846,7 +870,10 @@ pub(crate) fn fork_command(
         Backend::Claude => Ok(claude_fork_command(model, effort, session_id, prompt)),
         Backend::Codex => Ok(codex_fork_command(model, effort, session_id, prompt)),
         Backend::Opencode => Ok(opencode_fork_command(model, effort, session_id, prompt)),
-        Backend::Antigravity => Err(ANTIGRAVITY_NO_FORK.to_string()),
+        Backend::Antigravity => {
+            let forked_id = crate::antigravity::fork_antigravity_session(session_id, None)?;
+            Ok(antigravity_fork_command(model, effort, &forked_id, prompt))
+        }
     }
 }
 

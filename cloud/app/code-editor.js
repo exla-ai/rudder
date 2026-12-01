@@ -92,6 +92,14 @@ export async function createEditor({ parent, text, path, readOnly, onChange, onS
       view.dispatch({ selection, effects: cm.EditorView.scrollIntoView(selection.anchor, { y: "center" }) });
     },
     focus() { view.focus(); },
+    find(seed = "") {
+      if (seed) {
+        const prev = cm.getSearchQuery(view.state);
+        view.dispatch({ effects: cm.setSearchQuery.of(new cm.SearchQuery({ search: seed, caseSensitive: prev.caseSensitive })) });
+      }
+      view.focus();
+      cm.openSearchPanel(view);
+    },
     destroy() { appearance.disconnect(); view.destroy(); },
   };
 }

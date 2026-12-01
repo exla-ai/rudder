@@ -183,6 +183,8 @@ struct PendingInterruptSend {
     request_id: String,
     text: String,
     opencode_prompt: bool,
+    sent_at: Instant,
+    second_esc_sent: bool,
     deadline: Instant,
 }
 
@@ -1943,6 +1945,7 @@ struct App {
     /// sites write the text as a bracketed paste and queue the CR here; it is
     /// flushed as a separate write once ENTER_SUBMIT_DELAY has passed.
     pending_enters: Vec<PendingEnter>,
+    pending_interrupt_escs: Vec<PendingEnter>,
     pending_interrupt_sends: Vec<PendingInterruptSend>,
     /// Messages whose receipt waits for the agent to take them (delivery.rs),
     /// the read of their transcripts in flight, and when the last one began.
@@ -3754,6 +3757,7 @@ impl App {
             gods_view_tile_map: Vec::new(),
             pty_output_waker: None,
             pending_enters: Vec::new(),
+            pending_interrupt_escs: Vec::new(),
             pending_interrupt_sends: Vec::new(),
             pending_deliveries: Vec::new(),
             compact_follow_ups: Vec::new(),
@@ -4269,6 +4273,8 @@ impl App {
             let watched = index == self.selected_agent
                 || (run.mode == AgentMode::RudderPlan && run.status == AgentStatus::Running)
                 || (terminal.exit_observed() && !terminal.is_output_only())
+                || self.pending_interrupt_sends.iter().any(|send| send.run_id == run.id)
+                || (!self.chat_edits_waiting.is_empty() && self.chat_edits_in_flight.contains(&run.id))
                 || self.attach_clients.iter().any(|client| client.run_id.as_deref() == Some(run.id.as_str()));
             if watched {
                 return Duration::ZERO;
@@ -4281,7 +4287,11 @@ impl App {
         // Work that is still queued once due waits on something else (a pane
         // getting ready, a drain slot): re-check it at the fast tick, never spin.
         pending.extend(self.pending_enters.iter().map(|enter| enter.due));
+        pending.extend(self.pending_interrupt_escs.iter().map(|esc| esc.due));
         pending.extend(self.pending_interrupt_sends.iter().map(|send| send.deadline));
+        if !self.pending_interrupt_sends.is_empty() || !self.chat_edits_waiting.is_empty() {
+            pending.push(now + TICK_RATE);
+        }
         pending.extend(self.steer_inbox_due);
         if let Some(interval) = self.animation_interval(now) {
             // advance_spinner_if_due always moves this once it is due.
@@ -9130,6 +9140,38 @@ impl App {
         self.pending_enters = remaining;
     }
 
+    fn flush_pending_interrupt_escs(&mut self) {
+        if self.pending_interrupt_escs.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut remaining: Vec<PendingEnter> = Vec::new();
+        for pending in std::mem::take(&mut self.pending_interrupt_escs) {
+            if pending.due > now {
+                remaining.push(pending);
+                continue;
+            }
+            if let Some(index) = self.agents.iter().position(|run| run.id == pending.run_id) {
+                let run = &mut self.agents[index];
+                if run.status != AgentStatus::Running {
+                    continue;
+                }
+                if let Some(terminal) = run.terminal.as_mut() {
+                    if pending.instance_id.as_deref() != Some(terminal.instance_id())
+                        || !matches!(terminal.try_wait(), Ok(None))
+                    {
+                        continue;
+                    }
+                    if terminal.write_input(b"\x1b").is_ok() {
+                        run.last_worker_input_at = Some(Instant::now());
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+        self.pending_interrupt_escs = remaining;
+    }
+
     /// Type `/remote-control` into an Antigravity agent that started a new
     /// conversation without the flag (signals.rs says why), once its
     /// SessionStart hook has named that conversation. Once per pane.
@@ -13044,12 +13086,6 @@ Address the objection directly. If you disagree, say why inside \
             return;
         }
         let short_id: String = session_id.chars().take(8).collect();
-        if request.backend == Backend::Antigravity {
-            self.notice = Some(format!(
-                "{ANTIGRAVITY_NO_FORK} · /restore antigravity {session_id} reopens it in place"
-            ));
-            return;
-        }
         // A conversation that does not exist must never create a workspace: check
         // BOTH backends here, because queued requests name their own backend.
         let exists = match request.backend {
@@ -13157,9 +13193,20 @@ Address the objection directly. If you disagree, say why inside \
                 return;
             }
         };
+        let forked_agy_session = (backend == Backend::Antigravity)
+            .then(|| antigravity_command_conversation_id(&command))
+            .flatten();
         let mut run = create_oneoff_agent(&self.cwd, backend, &model, effort, task);
+        if let Some(cid) = &forked_agy_session {
+            run.session_id = Some(cid.clone());
+        }
         run.task_summary = truncate_chars(&format!("handoff: {title}"), 56);
         let wired = signals::augment_existing_worker_command(&mut command, backend, run.mode, &run.id, run.execution_profile.as_deref(), run.account.as_deref());
+        if wired.is_ok() {
+            if let Some(cid) = &forked_agy_session {
+                record_antigravity_session_file(&run.id, cid);
+            }
+        }
         let options = TerminalPaneOptions {
             size: run.terminal_size.unwrap_or_default(),
             cwd: Some(self.cwd.clone()),
@@ -16720,6 +16767,26 @@ Address the objection directly. If you disagree, say why inside \
                     self.steer_inbox_due = Some(self.steer_inbox_due.map_or(due, |next| next.min(due)));
                     continue;
                 }
+                if kind == "steer"
+                    && request_id.starts_with("helper-reply-")
+                    && self.agent_index_for_token(&task_id).is_some_and(|index| {
+                        let live = self.agents[index]
+                            .terminal
+                            .as_mut()
+                            .is_some_and(|terminal| terminal.is_alive());
+                        live && matches!(
+                            self.agents[index].status,
+                            AgentStatus::Running | AgentStatus::Done | AgentStatus::Paused
+                        ) && matches!(
+                            self.composer_blocked_at(index),
+                            Some(InputBlock::MenuOpen | InputBlock::ComposerNotEmpty)
+                        )
+                    })
+                {
+                    let due = Instant::now() + Duration::from_millis(250);
+                    self.steer_inbox_due = Some(self.steer_inbox_due.map_or(due, |next| next.min(due)));
+                    continue;
+                }
             }
             if valid_request_id {
                 match self.claim_steer_request(&request_id) {
@@ -16923,48 +16990,68 @@ Address the objection directly. If you disagree, say why inside \
         }
         let unsupported = || Some(SteerDelivery::Failed(FailCode::Refused, "Interrupt and send requires a live interactive terminal.".to_owned()));
         let Some(terminal) = run.terminal.as_mut() else { return unsupported() };
-        if terminal.execution_profile().is_some_and(|profile| profile != "native")
-            || terminal.is_output_only() || !terminal.is_alive()
+        let is_claude_sdk = terminal.execution_profile() == Some("claude-sdk");
+        if terminal
+            .execution_profile()
+            .is_some_and(|profile| !matches!(profile, "native" | "claude-sdk"))
+            || terminal.is_output_only()
+            || !terminal.is_alive()
         {
             return unsupported();
         }
         let lines = terminal.live_screen_lines();
-        if let Some(block) = terminal_composer_blocked(run.backend, &lines) {
-            return Some(SteerDelivery::Failed(
-                block.code(),
-                format!("Could not interrupt and send: {}", block.reason()),
-            ));
-        }
-        // The agent may have completed while the user's attachment uploaded.
-        if terminal_at_idle_prompt(run.backend, &lines) {
+        if !is_claude_sdk {
+            if let Some(block) = terminal_composer_blocked(run.backend, &lines) {
+                return Some(SteerDelivery::Failed(
+                    block.code(),
+                    format!("Could not interrupt and send: {}", block.reason()),
+                ));
+            }
+            // The agent may have completed while the user's attachment uploaded.
+            if terminal_at_idle_prompt(run.backend, &lines) {
+                return Some(self.deliver_steer_request(task_id, &text, opencode_prompt));
+            }
+        } else if run.status != AgentStatus::Running {
             return Some(self.deliver_steer_request(task_id, &text, opencode_prompt));
         }
-        let pending = PendingInterruptSend {
-            run_id: run.id.clone(),
-            instance_id: terminal.instance_id().to_owned(),
+        let now = Instant::now();
+        let interrupt_bytes: &[u8] = if is_claude_sdk { b"\x03" } else { b"\x1b" };
+        if terminal.write_input(interrupt_bytes).is_err() {
+            return Some(SteerDelivery::Failed(
+                FailCode::Refused,
+                format!("{task_id}: write failed"),
+            ));
+        }
+        let run_id = run.id.clone();
+        let instance_id = terminal.instance_id().to_owned();
+        let second_esc_sent = run.backend != Backend::Opencode;
+        run.last_worker_input_at = Some(now);
+        self.dirty = true;
+        self.pending_interrupt_escs.retain(|esc| esc.run_id != run_id);
+        self.pending_interrupt_sends.push(PendingInterruptSend {
+            run_id,
+            instance_id,
             request_id: request_id.to_owned(),
             text,
             opencode_prompt,
-            deadline: Instant::now() + Duration::from_secs(20),
-        };
-        match self.deliver_keys_request(task_id, "esc") {
-            SteerDelivery::Delivered => {
-                self.pending_interrupt_sends.push(pending);
-                None
-            }
-            failure => Some(failure),
-        }
+            sent_at: now,
+            second_esc_sent,
+            deadline: now + Duration::from_secs(20),
+        });
+        None
     }
 
     fn finish_interrupt_sends(&mut self) {
         let mut index = 0;
         while index < self.pending_interrupt_sends.len() {
-            let pending = &self.pending_interrupt_sends[index];
+            let now = Instant::now();
+            let target_run_id = self.pending_interrupt_sends[index].run_id.clone();
             let prompt_code = self
                 .agents
                 .iter()
-                .find(|run| run.id == pending.run_id)
+                .find(|run| run.id == target_run_id)
                 .and_then(|run| self.open_prompt_code(run));
+            let pending = &mut self.pending_interrupt_sends[index];
             let run = self.agents.iter_mut().find(|run| run.id == pending.run_id);
             let ready = match run.and_then(|run| {
                 let terminal = run.terminal.as_mut()?;
@@ -16979,21 +17066,66 @@ Address the objection directly. If you disagree, say why inside \
                     "The agent opened a prompt. Answer it before retrying the message.".to_owned(),
                 )),
                 Some(run) => {
-                    // Use the terminal already read by poll_agents. An Esc write,
-                    // a stale status flag or a fixed delay cannot prove readiness.
-                    let lines = run.terminal.as_mut().unwrap().live_lines_snapshot();
-                    if terminal_composer_blocked(run.backend, &lines).is_none()
-                        && terminal_at_idle_prompt(run.backend, &lines)
+                    if !pending.second_esc_sent
+                        && pending.sent_at.elapsed() >= Duration::from_millis(80)
                     {
-                        Ok(())
-                    } else if Instant::now() >= pending.deadline {
-                        Err((
-                            FailCode::TurnDidNotStop,
-                            "The agent did not return to its composer after interrupting.".to_owned(),
-                        ))
-                    } else {
+                        if run.terminal.as_mut().unwrap().write_input(b"\x1b").is_err() {
+                            Err((
+                                FailCode::Refused,
+                                format!("{}: write failed", pending.run_id),
+                            ))
+                        } else {
+                            pending.second_esc_sent = true;
+                            run.last_worker_input_at = Some(now);
+                            self.dirty = true;
+                            index += 1;
+                            continue;
+                        }
+                    } else if !pending.second_esc_sent {
                         index += 1;
                         continue;
+                    } else {
+                        let is_claude_sdk = run
+                            .terminal
+                            .as_ref()
+                            .and_then(TerminalPane::execution_profile)
+                            == Some("claude-sdk");
+                        // Use the terminal already read by poll_agents. An Esc write,
+                        // a stale status flag or a fixed delay cannot prove readiness,
+                        // and require 250ms since sending so a same-tick stale screen
+                        // from before the interrupt cannot pass as already idle.
+                        let lines = run.terminal.as_mut().unwrap().live_lines_snapshot();
+                        let at_idle = if is_claude_sdk {
+                            run.status != AgentStatus::Running
+                                || terminal_at_idle_prompt(run.backend, &lines)
+                                || lines
+                                    .iter()
+                                    .rev()
+                                    .map(|line| normalize_terminal_line(line))
+                                    .find(|line| !line.is_empty())
+                                    .is_some_and(|last| {
+                                        matches!(
+                                            last.as_str(),
+                                            "[rudder] Turn interrupted."
+                                                | "[rudder] Claude has no active turn"
+                                                | ">"
+                                        )
+                                    })
+                        } else {
+                            terminal_composer_blocked(run.backend, &lines).is_none()
+                                && terminal_at_idle_prompt(run.backend, &lines)
+                        };
+                        if pending.sent_at.elapsed() >= Duration::from_millis(250) && at_idle {
+                            Ok(())
+                        } else if now >= pending.deadline {
+                            Err((
+                                FailCode::TurnDidNotStop,
+                                "The agent did not return to its composer after interrupting.".to_owned(),
+                            ))
+                        } else {
+                            index += 1;
+                            continue;
+                        }
                     }
                 }
             };
@@ -17279,6 +17411,9 @@ Address the objection directly. If you disagree, say why inside \
             if !terminal.is_alive() || terminal.is_output_only() || terminal.age() >= delivery::STARTUP_WAIT {
                 return false;
             }
+            if terminal.execution_profile() == Some("claude-sdk") {
+                return terminal.live_screen_lines().iter().all(|line| line.trim().is_empty());
+            }
             // A dialog or menu in place of the composer means the CLI has
             // started; the refusal check answers for it at once.
             let lines = terminal.live_screen_lines();
@@ -17327,20 +17462,23 @@ Address the objection directly. If you disagree, say why inside \
         let requests: Vec<delivery::ScanRequest> = self
             .pending_deliveries
             .iter()
-            .map(|pending| delivery::ScanRequest {
-                id: pending.id,
-                backend: pending.backend,
-                cwd: pending.cwd.clone(),
-                session_id: self
+            .map(|pending| {
+                let run = self
                     .agents
                     .iter()
-                    .find(|run| run.id == pending.message.run_id)
-                    .and_then(|run| run.session_id.clone()),
-                text: pending.message.text.clone(),
-                sent_ms: pending.message.sent_ms,
-                launched: pending.message.launched,
-                path: pending.path.clone(),
-                offset: pending.offset,
+                    .find(|run| run.id == pending.message.run_id);
+                delivery::ScanRequest {
+                    id: pending.id,
+                    backend: pending.backend,
+                    cwd: pending.cwd.clone(),
+                    session_id: run.and_then(|run| run.session_id.clone()),
+                    account: run.and_then(|run| run.account.clone()),
+                    text: pending.message.text.clone(),
+                    sent_ms: pending.message.sent_ms,
+                    launched: pending.message.launched,
+                    path: pending.path.clone(),
+                    offset: pending.offset,
+                }
             })
             .collect();
         let (tx, rx) = mpsc::channel();
@@ -17645,16 +17783,41 @@ Address the objection directly. If you disagree, say why inside \
         if bytes.is_empty() {
             return SteerDelivery::Failed(FailCode::Refused, "no keys".to_string());
         }
+        let is_running = self.agents[index].status == AgentStatus::Running;
+        let backend = self.agents[index].backend;
+        let run_id = self.agents[index].id.clone();
+        let bare_esc = keys.trim().eq_ignore_ascii_case("esc");
         let Some(terminal) = self.agents[index].terminal.as_mut() else {
             return SteerDelivery::Failed(FailCode::Refused, format!("{task_id} has no live terminal"));
         };
         if !terminal.is_alive() {
             return SteerDelivery::Failed(FailCode::Refused, format!("{task_id} has no live terminal"));
         }
+        let mut queue_opencode_second_esc = false;
+        if bare_esc && is_running {
+            if terminal.execution_profile() == Some("claude-sdk") {
+                bytes.clear();
+                bytes.extend_from_slice(b"\x03");
+            } else if backend == Backend::Opencode
+                && terminal_composer_blocked(Backend::Opencode, &terminal.live_screen_lines()).is_none()
+            {
+                queue_opencode_second_esc = true;
+            }
+        }
+        let instance_id = terminal.instance_id().to_string();
         if terminal.write_input(&bytes).is_err() {
             return SteerDelivery::Failed(FailCode::Refused, format!("{task_id}: write failed"));
         }
-        self.agents[index].last_worker_input_at = Some(Instant::now());
+        let now = Instant::now();
+        self.agents[index].last_worker_input_at = Some(now);
+        if queue_opencode_second_esc {
+            self.pending_interrupt_escs.retain(|esc| esc.run_id != run_id);
+            self.pending_interrupt_escs.push(PendingEnter {
+                run_id,
+                instance_id: Some(instance_id),
+                due: now + Duration::from_millis(80),
+            });
+        }
         self.dirty = true;
         SteerDelivery::Delivered
     }
@@ -21052,8 +21215,11 @@ Address the objection directly. If you disagree, say why inside \
             return;
         }
         // No workspace for a fork that can't start.
-        if backend == Backend::Antigravity {
-            self.notice = Some(format!("{}: {ANTIGRAVITY_NO_FORK}", notices.failed));
+        if backend == Backend::Antigravity && !antigravity_session_exists(&session_id) {
+            self.notice = Some(format!(
+                "{}: no conversation found to fork",
+                notices.failed
+            ));
             return;
         }
         let run_id = new_run_id(&label);
@@ -21158,9 +21324,13 @@ Address the objection directly. If you disagree, say why inside \
         if let Err(error) = self.write_rudder_context_timed(None) {
             self.notice = Some(format!("context warning: {error}"));
         }
+        let mut forked_agy_session: Option<String> = None;
         let command = fork_command(backend, &model, effort, &session_id, seed.as_deref())
             .map_err(anyhow::Error::msg)
             .and_then(|mut command| {
+                if backend == Backend::Antigravity {
+                    forked_agy_session = antigravity_command_conversation_id(&command);
+                }
                 signals::augment_worker_command(
                     &mut command,
                     backend,
@@ -21170,6 +21340,12 @@ Address the objection directly. If you disagree, say why inside \
                 )
                 .map(|()| command)
             });
+        if let Some(cid) = &forked_agy_session {
+            self.agents[index].session_id = Some(cid.clone());
+            if command.is_ok() {
+                record_antigravity_session_file(&workspace.id, cid);
+            }
+        }
         let options = TerminalPaneOptions {
             size: TerminalSize::default(),
             cwd: Some(workspace.path.clone()),
@@ -22992,6 +23168,7 @@ What to do\n\
         self.continue_worker_drag_autoscroll();
         self.reopen_live_rows_after_home_boot();
         self.flush_pending_enters();
+        self.flush_pending_interrupt_escs();
         self.start_typed_remote_control();
         self.flush_pending_syncs();
         self.drive_claude_message_navs();
@@ -23088,9 +23265,18 @@ What to do\n\
             .iter()
             .filter_map(|client| client.run_id.clone())
             .collect();
+        let mut interrupting_ids: HashSet<String> = self
+            .pending_interrupt_sends
+            .iter()
+            .map(|send| send.run_id.clone())
+            .collect();
+        if !self.chat_edits_waiting.is_empty() {
+            interrupting_ids.extend(self.chat_edits_in_flight.iter().cloned());
+        }
         let mut background: Vec<_> = self.agents.iter().enumerate().filter_map(|(index, run)| {
             let terminal = run.terminal.as_ref()?;
             let priority = index == focused_index || attached_ids.contains(&run.id)
+                || interrupting_ids.contains(&run.id)
                 || (run.mode == AgentMode::RudderPlan && run.status == AgentStatus::Running)
                 || (terminal.exit_observed() && !terminal.is_output_only());
             (!priority && terminal.has_pending_output()
@@ -23135,6 +23321,7 @@ What to do\n\
                 || is_focused
                 || is_streaming_planner
                 || attached_ids.contains(&run.id)
+                || interrupting_ids.contains(&run.id)
                 || (run.last_drain_at.is_none_or(|stamp| now.duration_since(stamp) >= UNFOCUSED_DRAIN_INTERVAL)
                     && (!terminal.has_pending_output() || background.contains(&index)));
             if terminal.is_output_only() {
@@ -24821,12 +25008,41 @@ fn encode_claude_project_dir(cwd: &Path) -> String {
         .collect()
 }
 
-/// Path to a Claude session transcript (JSONL) for `session_id` run in `cwd`. Rudder mints
-/// the session id, so it always knows where Claude streams the JSONL. Falls back to a
-/// scan-by-id when the directory encoding does not match.
-fn claude_transcript_path(cwd: &Path, session_id: &str) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let projects = home.join(".claude").join("projects");
+pub(crate) fn antigravity_command_conversation_id(command: &TerminalCommand) -> Option<String> {
+    command
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "--conversation")
+        .map(|pair| pair[1].clone())
+        .filter(|id| !id.trim().is_empty())
+}
+
+pub(crate) fn record_antigravity_session_file(run_id: &str, session_id: &str) {
+    if let Some(path) = signals::antigravity_session_path(run_id) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension(format!("agy-session.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, session_id).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+/// Path to a Claude session transcript (JSONL) for `session_id` run in `cwd` on `account`.
+pub(crate) fn claude_transcript_path_for(
+    cwd: &Path,
+    session_id: &str,
+    account: Option<&str>,
+) -> Option<PathBuf> {
+    let root = match account {
+        Some(_) => crate::signals::account_env(Backend::Claude, account).ok()??.1,
+        None => std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))?,
+    };
+    let projects = root.join("projects");
     let direct = projects
         .join(encode_claude_project_dir(cwd))
         .join(format!("{session_id}.jsonl"));
@@ -24841,6 +25057,13 @@ fn claude_transcript_path(cwd: &Path, session_id: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Path to a Claude session transcript (JSONL) for `session_id` run in `cwd`. Rudder mints
+/// the session id, so it always knows where Claude streams the JSONL. Falls back to a
+/// scan-by-id when the directory encoding does not match.
+fn claude_transcript_path(cwd: &Path, session_id: &str) -> Option<PathBuf> {
+    claude_transcript_path_for(cwd, session_id, None)
 }
 
 /// The graph.json writer: runs `rudder __graph-mirror --repo <repo>` with each
@@ -24970,7 +25193,9 @@ fn run_last_message(run: &AgentRun) -> Option<String> {
         Backend::Claude => run
             .session_id
             .as_deref()
-            .and_then(|sid| claude_transcript_final_text(&run.cwd, sid)),
+            .and_then(|sid| claude_transcript_path_for(&run.cwd, sid, run.account.as_deref()))
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|raw| parse_transcript_final_text(&raw)),
         _ => None,
     }
 }
@@ -25800,6 +26025,7 @@ pub(crate) fn remote_key_bytes(key: &str) -> Option<&'static [u8]> {
         "down" => b"\x1b[B",
         "right" => b"\x1b[C",
         "left" => b"\x1b[D",
+        "alt-up" => b"\x1b[1;3A",
         // Codex's queued questions sit behind its main prompt (asks.mjs).
         "shift-right" => b"\x1b[1;2C",
         "shift-left" => b"\x1b[1;2D",
@@ -25807,6 +26033,8 @@ pub(crate) fn remote_key_bytes(key: &str) -> Option<&'static [u8]> {
         "space" => b" ",
         "ctrl-c" => b"\x03",
         "ctrl-d" => b"\x04",
+        "ctrl-k" => b"\x0b",
+        "ctrl-u" => b"\x15",
         "y" => b"y",
         "n" => b"n",
         "1" => b"1",

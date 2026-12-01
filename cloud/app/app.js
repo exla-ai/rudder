@@ -18,9 +18,11 @@ import { canvasButton, followCanvas } from "/app/canvas-panel.js";
 import { FilesHubScreen } from "/app/files-hub.js";
 import { ArtifactScreen, ArtifactsFolder, ArtifactsSection, onArtifactsChange } from "/app/artifacts.js";
 import { NOTES_ICON, followNotes, notesButton, openNotes } from "/app/notes.js";
+import { btwButton, followBtw, openBtw } from "/app/btw-panel.js";
 import { followTerminal, setTerminal, terminalOpen } from "/app/terminal-panel.js";
 import { followShell, setShell, shellOpen } from "/app/shell-panel.js";
 import { followFileLink, mountFileRefs } from "/app/file-link.js";
+import { sideHasFocus, sideOccupant } from "/app/side-panel.js";
 import { mountCommandPalette } from "/app/command-palette.js";
 import { chatFind, mountChatFindKey } from "/app/chat-find.js";
 import { mountGlobalSearch, openGlobalSearch } from "/app/global-search.js";
@@ -45,6 +47,7 @@ import { ALL_PATH, AllAgentsScreen, allAgentPath, allAgentsButton, coordinatorTo
 import { TailscaleRow, tailscaleState } from "/app/tailscale-step.js";
 import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
+import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications } from "/app/notifications.js";
 
 function dayLabel(ms) {
   const d = new Date(ms), now = new Date();
@@ -219,6 +222,8 @@ const mountedChats = new Set();
 const chatInView = (key) => !document.hidden
   && [...mountedChats].some((c) => c.key === key && c.el.isConnected && c.el.getClientRects().length > 0);
 function markRead(key) {
+  const sep = key.indexOf("|");
+  if (sep > 0) clearAgentNotification(key.slice(0, sep), key.slice(sep + 1));
   if (unreadAgents.delete(key)) queueMicrotask(updateScreen);
 }
 // What a row waits on, as its preview: the question or request, else the
@@ -243,6 +248,7 @@ function rowPreview(a) {
 // Called with each new state's Needs you rows (refreshState).
 function notifyNewNeeds(needs) {
   const needing = new Set(needs.map(({ p, a }) => agentKey(p.workspaceId, a.id)));
+  syncActiveNeedNotifications(new Set(needs.map(({ p, a }) => agentNotificationId(p.workspaceId, a.id))));
   const seen = new Map();
   const events = [];
   for (const p of store.state?.projects || []) {
@@ -262,26 +268,7 @@ function notifyNewNeeds(needs) {
   }
   seenAgents = seen;
   if (!events.length) return;
-  if (PLATFORM === "mac" && NATIVE?.notifications) {
-    for (const { kind, p, a } of events) {
-      if (kind !== "needs") continue;
-      const path = agentPath(p.workspaceId, a.id);
-      const preview = rowPreview(a);
-      markdownPreview(preview.text || "Waiting for you", 160).then((body) => {
-        if (chatInView(agentKey(p.workspaceId, a.id))) return;
-        postNative({ type: "notify", title: `${a.title || "An agent"} needs you · ${p.name || p.repo || ""}`.replace(/ · $/, ""), body: body || "Waiting for you", path });
-      });
-    }
-    return;
-  }
-  const first = events.find((e) => e.kind === "needs") || events[0];
-  const name = (a) => `"${(a.title || a.task || "An agent").replace(/\s+/g, " ").slice(0, 60)}"`;
-  const needCount = events.filter((e) => e.kind === "needs").length;
-  const text = events.length === 1
-    ? (first.kind === "needs" ? `${name(first.a)} needs you: ${agentStatus(first.a).label}` : `${name(first.a)} finished`)
-    : needCount ? `${needCount} ${needCount === 1 ? "agent needs" : "agents need"} you${events.length > needCount ? `, ${events.length - needCount} finished` : ""}`
-      : `${events.length} agents finished`;
-  toast(text, { action: { label: "Open", run: () => navigate(agentPath(first.p.workspaceId, first.a.id)) } });
+  dispatchAgentEvents(events, { markdownPreview, rowPreview, agentStatus, agentPath, chatInView, agentKey, navigate });
 }
 
 let stateInflight = null;
@@ -761,17 +748,80 @@ document.addEventListener("click", (e) => {
   if (external && NATIVE) { e.preventDefault(); openExternal(a.href); }
   else if (external && a.target !== "_blank") { a.target = "_blank"; a.rel = "noopener noreferrer"; }
 });
-// A file dropped anywhere but a composer, or a project dragged from the
-// sidebar dropped outside its list, must not open in place of the app.
+// Window-wide file drag-and-drop: dropping files anywhere on the window (the
+// conversation, empty space, or a split pane) attaches them to that pane's
+// composer, while non-file drags (such as sidebar project reordering) stay untouched.
 const PROJECT_DRAG = "application/x-rudder-project";
-for (const type of ["dragover", "drop"]) {
-  document.addEventListener(type, (e) => {
-    const types = [...e.dataTransfer.types];
-    if (e.defaultPrevented || !["Files", PROJECT_DRAG].some((t) => types.includes(t))) return;
+const dragCarriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+let activeDropScreen = null;
+let dropOverlayEl = null;
+
+function setActiveDropScreen(next) {
+  if (activeDropScreen === next) return;
+  if (dropOverlayEl) dropOverlayEl.remove();
+  activeDropScreen?.classList.remove("file-drop-active");
+  activeDropScreen = next;
+  if (!next) return;
+  next.classList.add("file-drop-active");
+  dropOverlayEl ??= h(`<div class="file-drop-overlay" aria-hidden="true"><div class="file-drop-badge">${icon("clip")}<span>Drop files to attach</span></div></div>`);
+  next.appendChild(dropOverlayEl);
+}
+
+function resolveDropScreen(target) {
+  if (store.signedOut || document.querySelector("dialog[open]")) return null;
+  const el = target instanceof Element ? target : null;
+  const direct = el?.closest(".screen:not(.tab-off)");
+  if (direct?._composerDrop?.canAcceptDrop()) return direct;
+  const pane = el?.closest(".dsk-pane:not([hidden])");
+  const paneScreen = pane?.querySelector(".screen:not(.tab-off)");
+  if (paneScreen?._composerDrop?.canAcceptDrop()) return paneScreen;
+  const focused = document.querySelector(".dsk-pane.focused:not([hidden]) .screen:not(.tab-off)");
+  if (focused?._composerDrop?.canAcceptDrop()) return focused;
+  const any = document.querySelector(".screen:not(.tab-off)");
+  return any?._composerDrop?.canAcceptDrop() ? any : null;
+}
+
+document.addEventListener("dragenter", (e) => {
+  if (e.defaultPrevented || !dragCarriesFiles(e)) return;
+  e.preventDefault();
+  setActiveDropScreen(resolveDropScreen(e.target));
+});
+document.addEventListener("dragover", (e) => {
+  if (e.defaultPrevented) return;
+  const types = [...(e.dataTransfer?.types || [])];
+  if (types.includes("Files")) {
+    e.preventDefault();
+    const targetScreen = resolveDropScreen(e.target);
+    setActiveDropScreen(targetScreen);
+    e.dataTransfer.dropEffect = targetScreen ? "copy" : "none";
+    return;
+  }
+  if (types.includes(PROJECT_DRAG)) {
     e.preventDefault();
     e.dataTransfer.dropEffect = "none";
-  });
-}
+  }
+});
+document.addEventListener("dragleave", (e) => {
+  if (!activeDropScreen) return;
+  if (!e.relatedTarget || !document.documentElement.contains(e.relatedTarget)) setActiveDropScreen(null);
+});
+document.addEventListener("drop", (e) => {
+  if (e.defaultPrevented) return;
+  const types = [...(e.dataTransfer?.types || [])];
+  if (types.includes("Files")) {
+    e.preventDefault();
+    const targetScreen = resolveDropScreen(e.target);
+    setActiveDropScreen(null);
+    if (targetScreen) targetScreen._composerDrop.acceptDrop(e.dataTransfer);
+    return;
+  }
+  if (types.includes(PROJECT_DRAG)) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "none";
+  }
+});
+window.addEventListener("dragend", () => setActiveDropScreen(null));
+window.addEventListener("blur", () => setActiveDropScreen(null));
 
 /* ------------------------------------------------------------------ */
 /* Screen mounting                                                     */
@@ -872,9 +922,11 @@ function mountScreen(dir = "forward", { revealSidebar = false } = {}) {
   followFiles(route, findAgent);
   followCanvas(route, findAgent);
   followNotes(route, findAgent);
+  followBtw(route, findAgent);
   followTerminal(route, findAgent);
   followShell();
   followFileLink(route);
+  setActiveDropScreen(null);
 }
 function updateScreen() {
   if (store.signedOut && !(screen?.isSignIn)) return mountScreen();
@@ -1050,6 +1102,7 @@ function DesktopShell() {
     followFiles(r, findAgent);
     followCanvas(r, findAgent);
     followNotes(r, findAgent);
+    followBtw(r, findAgent);
     followTerminal(r, findAgent);
     followShell();
     followFileLink(r);
@@ -1895,7 +1948,10 @@ function runningFor(since) {
   runTimer ??= setInterval(() => {
     const shown = document.querySelectorAll("[data-run-since]");
     if (!shown.length) { clearInterval(runTimer); runTimer = null; return; }
-    for (const line of shown) line.textContent = `Running for ${duration(Date.now() - Number(line.dataset.runSince))}`;
+    for (const line of shown) {
+      if (line.closest(".screen.is-interrupting")) continue;
+      line.textContent = `Running for ${duration(Date.now() - Number(line.dataset.runSince))}`;
+    }
   }, 1000);
   return el;
 }
@@ -2034,37 +2090,35 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
       e.preventDefault();
       addFiles(pasted);
     });
-    // So does a file dropped on the composer.
-    const carriesFiles = (e) => [...e.dataTransfer.types].includes("Files");
-    let dragDepth = 0;
-    el.addEventListener("dragenter", (e) => {
-      if (!carriesFiles(e)) return;
-      e.preventDefault();
-      dragDepth += 1;
-      el.classList.add("drop-over");
-    });
-    el.addEventListener("dragover", (e) => {
-      if (!carriesFiles(e)) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "copy";
-    });
-    el.addEventListener("dragleave", (e) => {
-      if (!carriesFiles(e)) return;
-      dragDepth -= 1;
-      if (dragDepth <= 0) { dragDepth = 0; el.classList.remove("drop-over"); }
-    });
-    el.addEventListener("drop", (e) => {
-      if (!carriesFiles(e)) return;
-      e.preventDefault();
-      dragDepth = 0;
-      el.classList.remove("drop-over");
-      const dropped = [...e.dataTransfer.items].filter((i) => i.kind === "file")
-        .map((i) => ({ file: i.getAsFile(), folder: !!i.webkitGetAsEntry()?.isDirectory }));
+    // Dropped files (from the composer itself or window-wide drop on the screen).
+    var acceptDrop = (dataTransfer) => {
+      if (!dataTransfer) return;
+      const dropped = [...(dataTransfer.items || [])].filter((i) => i.kind === "file")
+        .map((i) => ({ file: i.getAsFile(), folder: !!i.webkitGetAsEntry?.()?.isDirectory }))
+        .filter((d) => d.file || d.folder);
+      if (!dropped.length && dataTransfer.files?.length) {
+        addFiles([...dataTransfer.files]);
+        ta.focus();
+        return;
+      }
       if (dropped.some((d) => d.folder)) toast("Folders can't be attached. Drop the files inside instead.", { error: true });
-      addFiles(dropped.filter((d) => !d.folder).map((d) => d.file));
+      addFiles(dropped.filter((d) => !d.folder && d.file).map((d) => d.file));
       ta.focus();
-    });
+    };
   }
+  const restore = (text = "", restoredFiles = []) => {
+    ta.value = text || "";
+    for (const f of restoredFiles || []) {
+      const name = f.name || (f.path ? f.path.split("/").pop() : f.file?.name) || "file";
+      const url = f.url || (f.path ? attachPreviews.get(f.path) || null : null) || (f.file && /^image\//.test(f.file.type) ? URL.createObjectURL(f.file) : null);
+      files.push({ file: f.file || null, path: f.path || null, name, url });
+    }
+    paintTray();
+    saveDraft();
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  };
   const saveDraft = () => {
     if (ta.value) store.drafts[draftKey] = ta.value; else delete store.drafts[draftKey];
     ls.set("rudder.drafts", store.drafts);
@@ -2079,6 +2133,7 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
     busy = false;
     if (ok !== false) {
       ta.value = ""; saveDraft();
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
       if (files === picked) { files = []; paintTray(); }
     }
     grow();
@@ -2097,7 +2152,14 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
   });
   form.addEventListener("submit", (e) => { e.preventDefault(); submit(e.submitter?.classList.contains("interrupt-send")); });
   requestAnimationFrame(grow);
-  return { el, textarea: ta, fit };
+  return {
+    el,
+    textarea: ta,
+    fit,
+    restore,
+    canAcceptDrop: () => Boolean(attachments && !el.hidden && el.isConnected),
+    acceptDrop: (dt) => { if (attachments && typeof acceptDrop === "function") acceptDrop(dt); },
+  };
 }
 
 function agentRow({ showProject = false } = {}) {
@@ -3764,7 +3826,8 @@ function digestReminderCard() {
 }
 window.rudderDigestReminder = ({ enabled, denied } = {}) => {
   ls.set(REMINDER_KEY, enabled ? "on" : denied ? "denied" : null);
-  toast(enabled ? "You'll get your digest at 9:01 every morning" : denied ? "Notifications are off for Rudder in Settings" : "Couldn't schedule the reminder", { error: !enabled });
+  refreshNotificationStatus(false);
+  toast(enabled ? "You'll get your digest at 9:01 every morning" : denied ? "Notifications are off for Rudder in Settings" : "Turned off the 9:01 morning reminder", { error: Boolean(denied) });
   document.querySelector(".d-remind")?.remove();
   if (!enabled) { const card = digestReminderCard(); if (card) document.querySelector(".d-hero")?.after(card); }
 };
@@ -3945,10 +4008,11 @@ function ProjectScreen(ws) {
         return true;
       }
       if (!text) { toast("Say what the agent should do with the files"); return false; }
-      const requestId = starts.id([text, ...files.map((f) => `${f.file.name}:${f.file.size}`)].join("\n"));
+      const requestId = starts.id([text, ...files.map((f) => `${f.name || f.file?.name}:${f.file?.size || 0}`)].join("\n"));
       try {
         const paths = [];
         for (const [i, f] of files.entries()) {
+          if (f.path) { paths.push(f.path); continue; }
           if (files.length) toast(files.length > 1 ? `Uploading ${i + 1} of ${files.length}` : "Uploading");
           paths.push(await uploadAttachment(ws, f.file));
         }
@@ -3963,6 +4027,7 @@ function ProjectScreen(ws) {
       } catch (err) { starts.settle(err); if (err.status !== 401) toast(err.message, { error: true }); return false; }
     },
   });
+  el._composerDrop = composer;
   el.appendChild(composer.el);
   // Above the task box: the model new agents start on.
   const tools = h(`<div class="c-tools"></div>`);
@@ -4505,6 +4570,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     const alt = /Mac/.test(navigator.platform) ? "Option" : "Alt";
     composer.el.querySelector(".c-hint").append(h(`<span class="c-steps">· ${alt}+[ and ${alt}+] for other agents</span>`));
   }
+  if (!ro) el._composerDrop = composer;
   el.querySelector(".chat-wrap").after(composer.el);
   // The model and effort this chat runs on, and switching them (model-picker.js).
   const chatTools = h(`<div class="c-tools"></div>`);
@@ -4744,6 +4810,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
 
   // Interrupt: Esc into the agent's terminal, like pressing Esc at the
   // dashboard. The agent stays alive (unlike "Stop agent" in the menu).
+  let interruptedAt = 0;
+  let plainInterrupt = false;
   const interruptBtn = h(`<button type="button" class="interrupt" aria-label="Interrupt the agent" title="Interrupt" hidden>${icon("stop")}</button>`);
   const interruptSendBtn = h(`<button type="submit" class="interrupt-send" hidden>${icon("stop")}<span>Interrupt &amp; send</span></button>`);
   if (!coarse) {
@@ -4756,15 +4824,22 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   interruptBtn.addEventListener("click", async () => {
     if (interruptBtn.disabled) return;
     interruptBtn.disabled = true;
+    interruptedAt = Date.now();
+    plainInterrupt = true;
+    paint({ hold: true });
     postNative({ type: "haptic" });
     try {
       await api("/api/app/keys", { method: "POST", body: { workspace: ws, run, keys: "esc" } });
       toast("Interrupted");
       setTimeout(() => { loadTranscript({ replace: true }); refreshState(); }, 600);
     } catch (err) {
+      interruptedAt = 0;
+      plainInterrupt = false;
+      interruptBtn.disabled = false;
+      paint({ hold: true });
       if (err.status !== 401) toast(err.message, { error: true });
     } finally {
-      interruptBtn.disabled = false;
+      if (!interruptedAt) interruptBtn.disabled = false;
     }
   });
   const isRunning = (status) => status === "running" || !!statusOf(status).live;
@@ -4782,9 +4857,23 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   const chatEntry = { key, el };
   if (!ro) mountedChats.add(chatEntry);
 
-  // `/`: what the agent's own CLI offers there (slash-menu.js). The message is
-  // typed into the agent's terminal, so its commands work.
-  if (!ro) mountSlashMenu(composer, { workspace: ws, run, agent: agentNow, modelControl: chatModel, openTerminal: () => setTerm(true) });
+  const btwTarget = {
+    ws,
+    run,
+    findAgent,
+    onPromote: (text) => composer.restore(composer.textarea.value ? `${composer.textarea.value}\n\n${text}` : text),
+  };
+  if (!ro && !allAgents) bar.querySelector(".nt-toggle")?.before(btwButton(btwTarget));
+
+  // `/`: what the agent's own CLI offers there (slash-menu.js).
+  if (!ro) mountSlashMenu(composer, {
+    workspace: ws,
+    run,
+    agent: agentNow,
+    modelControl: chatModel,
+    openTerminal: () => setTerm(true),
+    openBtw: (question) => void openBtw(btwTarget, question),
+  });
 
   // The agent's terminal: the right-hand panel (terminal-panel.js), opened
   // from the Cmd+K palette, the More menu, `/` commands and Ctrl+`.
@@ -4886,8 +4975,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     atBottom = true;
     pill.classList.remove("show");
   }
-  // Keep the bottom pinned when the keyboard resizes the viewport.
-  const resizeObs = new ResizeObserver(() => { if (atBottom) toBottom(false); });
+  // Keep the bottom pinned when the keyboard resizes the viewport, except
+  // right after a plain Interrupt so hiding the running strip does not shift the view.
+  const resizeObs = new ResizeObserver(() => { if (atBottom && !plainInterrupt) toBottom(false); });
   resizeObs.observe(scroller);
 
   // Tool & compact-marker expansion (delegated; codeblock .copy-btn is wired in render.js enhance)
@@ -4937,7 +5027,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       paintTool(box, box._msg);
       return;
     }
-    // A message that did not get through: the ways on under it (problemOf).
+    // A message that has not gone through yet (Edit in its footer, or actions under problemOf).
+    const editPend = e.target.closest(".edit-pending");
+    if (editPend) { void editPending(editPend.closest(".msg").dataset.key); return; }
     const act = e.target.closest(".m-acts [data-act]");
     if (act) void onProblem(act.closest(".msg").dataset.key, act.dataset.act);
   });
@@ -4947,53 +5039,82 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   // `acts` are [action, label] with the one most likely wanted first.
   function problemOf(p) {
     if (p.state === "stuck") {
-      return { tone: "warn", head: "Not picked up", why: "The agent's dashboard has not taken this message after a minute. It may be busy or restarting.", acts: [["retry", "Retry"], ["drop", "Remove"]] };
+      return { tone: "warn", head: "Not picked up", why: "The agent's dashboard has not taken this message after a minute. It may be busy or restarting.", acts: [["retry", "Retry"], ["edit", "Edit"], ["drop", "Remove"]] };
     }
     if (p.state === "lost") {
       return isCommand(p.text)
-        ? { tone: "warn", head: "No sign of this command", why: "The agent's conversation shows nothing from it. Its terminal shows what happened.", acts: [["terminal", "View terminal"], ["retry", "Run again"], ["drop", "Remove"]] }
-        : { tone: "warn", head: "Not received", why: "The agent's conversation never showed this message, so the agent may not have it.", acts: [["retry", "Send again"], ["drop", "Remove"]] };
+        ? { tone: "warn", head: "No sign of this command", why: "The agent's conversation shows nothing from it. Its terminal shows what happened.", acts: [["terminal", "View terminal"], ["retry", "Run again"], ["edit", "Edit"], ["drop", "Remove"]] }
+        : { tone: "warn", head: "Not received", why: "The agent's conversation never showed this message, so the agent may not have it.", acts: [["retry", "Send again"], ["edit", "Edit"], ["drop", "Remove"]] };
     }
-    // What the dashboard's refusal waited on is its receipt's `code`.
     if (p.code === "menu_open") {
-      return { tone: "err", head: "Not sent", why: "A menu is open in the agent's terminal, so your message would have gone into the menu.", acts: [["close-send", "Close menu and send"], ["terminal", "View terminal"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Not sent", why: "A menu is open in the agent's terminal, so your message would have gone into the menu.", acts: [["close-send", "Close menu and send"], ["edit", "Edit"], ["terminal", "View terminal"], ["drop", "Remove"]] };
     }
-    // A prompt the app can answer (asks.mjs) may reach it a poll after the
-    // refusal, and leaves once answered: one it showed keeps the bubble
-    // pointing at it.
     const prompt = p.code === "permission_prompt" || p.code === "rate_limit_prompt";
     const asking = prompt && pendingAsks(agentNow()).length > 0;
     if (asking) p.sawAsk = true;
     if (asking) {
-      return { tone: "err", head: "Not sent", why: "The agent is waiting for your answer to the prompt below. Answer it, then send this again.", acts: [["ask", "Go to prompt"], ["retry", "Retry"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Not sent", why: "The agent is waiting for your answer to the prompt below. Answer it, then send this again.", acts: [["ask", "Go to prompt"], ["edit", "Edit"], ["retry", "Retry"], ["drop", "Remove"]] };
     }
     if (prompt && p.sawAsk) {
-      return { tone: "err", head: "Not sent", why: "The agent was waiting for your answer to a prompt. That prompt is answered now, so this can go.", acts: [["retry", "Send now"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Not sent", why: "The agent was waiting for your answer to a prompt. That prompt is answered now, so this can go.", acts: [["retry", "Send now"], ["edit", "Edit"], ["drop", "Remove"]] };
     }
     if (p.code === "permission_prompt") {
-      return { tone: "err", head: "Not sent", why: "The agent is waiting on a permission prompt in its terminal that the app can't show. Decline it to send your message instead, or look at it first.", acts: [["decline-send", "Decline it and send"], ["terminal", "View terminal"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Not sent", why: "The agent is waiting on a permission prompt in its terminal that the app can't show. Decline it to send your message instead, or look at it first.", acts: [["decline-send", "Decline it and send"], ["edit", "Edit"], ["terminal", "View terminal"], ["drop", "Remove"]] };
     }
     if (p.code === "rate_limit_prompt") {
-      return { tone: "err", head: "Not sent", why: "The agent hit a usage limit, and its terminal asks what to do next. Answer it there, then send this again.", acts: [["terminal", "View terminal"], ["retry", "Retry"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Not sent", why: "The agent hit a usage limit, and its terminal asks what to do next. Answer it there, then send this again.", acts: [["terminal", "View terminal"], ["edit", "Edit"], ["retry", "Retry"], ["drop", "Remove"]] };
     }
     if (p.code === "turn_did_not_stop") {
-      return { tone: "err", head: "Not sent", why: "The agent's turn did not stop, so your message did not interrupt it.", acts: [["retry", "Retry"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Not sent", why: "The agent's turn did not stop, so your message did not interrupt it.", acts: [["retry", "Retry"], ["edit", "Edit"], ["drop", "Remove"]] };
     }
     if (p.code === "not_submitted") {
-      return { tone: "err", head: "Not sent", why: "The agent's terminal did not take the message.", acts: [["terminal", "View terminal"], ["retry", "Retry"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Not sent", why: "The agent's terminal did not take the message.", acts: [["terminal", "View terminal"], ["edit", "Edit"], ["retry", "Retry"], ["drop", "Remove"]] };
     }
-    // Any other refusal: the dashboard's own words.
     const why = String(p.error || "The dashboard did not take it.").replace(/^not sent:\s*/i, "");
-    return { tone: "err", head: "Not sent", why: `${why.charAt(0).toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}`, acts: [["retry", "Retry"], ["drop", "Remove"]] };
+    return { tone: "err", head: "Not sent", why: `${why.charAt(0).toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}`, acts: [["retry", "Retry"], ["edit", "Edit"], ["drop", "Remove"]] };
   }
   const PROBLEMS = new Set(["failed", "stuck", "lost"]);
   const noteHtml = (n, acting) => `<div class="m-note"><div class="m-head">${icon("alert")}<span>${escapeHtml(n.head)}</span></div><p class="m-why">${escapeHtml(n.why)}</p><div class="m-acts">${n.acts.map(([action, label], i) => `<button type="button" class="btn small${i === 0 ? " accent" : ""}" data-act="${action}"${acting ? " disabled" : ""}>${escapeHtml(label)}</button>`).join("")}</div></div>`;
+
+  // Take back a message that has not gone through yet and put its text and
+  // attachments back into the composer for editing.
+  async function editPending(id) {
+    const item = (store.pending.get(key) || []).find((x) => x.id === id);
+    if (!item || item.acting) return;
+    item.acting = true;
+    item.canceled = true;
+    paint({ hold: true });
+    try {
+      if ((item.state === "queued" || item.state === "stuck" || item.state === "sending") && item.requestId) {
+        const tookBack = await withdraw(item);
+        if (!tookBack && item.state !== "waiting") return;
+      }
+      if (item.state === "waiting") {
+        // Pull the queued message back out of the CLI's turn queue and clear its prompt box.
+        const backend = agentNow()?.backend;
+        const recallKeys = backend === "codex" ? "alt-up,ctrl-u,ctrl-k" : "up,ctrl-u,ctrl-k";
+        try {
+          await api("/api/app/keys", { method: "POST", body: { workspace: ws, run, keys: recallKeys } });
+        } catch {}
+      }
+      const prevDraft = composer.textarea.value.trim();
+      const restoredText = prevDraft && prevDraft !== item.text ? `${item.text}\n${prevDraft}` : item.text;
+      unlist(item);
+      composer.restore(restoredText, item.files || []);
+    } catch (err) {
+      if (err.status !== 401) toast(err.message, { error: true });
+    } finally {
+      item.acting = false;
+      paint({ hold: true });
+    }
+  }
 
   async function onProblem(id, action) {
     const item = (store.pending.get(key) || []).find((x) => x.id === id);
     if (!item || item.acting) return;
     if (action === "terminal") return setTerm(true);
     if (action === "ask") return showAsk();
+    if (action === "edit") return editPending(id);
     item.acting = true;
     paint();
     try {
@@ -5091,6 +5212,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     const tucked = [
       [bar.querySelector(".fp-toggle"), "Files"],
       [bar.querySelector(".cv-toggle"), "Canvas"],
+      [bar.querySelector(".btw-toggle"), "Side question (/btw)"],
       [bar.querySelector(".nt-toggle"), "Notes"],
       [lockBtn, priv ? "Share with your team" : "Make private", icon(priv ? "unlock" : "lock")],
     ].filter(([b]) => b && !b.hidden && !b.getClientRects().length);
@@ -5130,7 +5252,11 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   let seq = 0;
   async function send(text, files = [], retryOf = null, interrupt = false) {
     suggestion?.sent();
+    plainInterrupt = false;
+    if (interrupt) interruptedAt = Date.now();
+    else interruptedAt = 0;
     const item = retryOf || { id: `pending-${Date.now()}-${seq++}`, text, ts: Date.now(), files: files.map((f) => ({ ...f })), interrupt };
+    item.canceled = false;
     item.state = item.files?.some((f) => !f.path) ? "uploading" : "sending";
     // A send that got no answer may have gone in: its retry is the same
     // request, which the cloud machine takes once (pending.js unanswered).
@@ -5145,12 +5271,21 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     try {
       // Files first, each once: a retry after a failed send reuses the paths.
       for (const f of item.files || []) {
+        if (item.canceled) return;
         if (!f.path) { f.path = await uploadAttachment(ws, f.file); paint(); }
       }
+      if (item.canceled) return;
       item.state = "sending";
       paint();
       const wasWorking = isRunning(agentNow()?.status || store.transcripts.get(key)?.status);
       const res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: withAttachments(item.text, (item.files || []).map((f) => f.path)), interrupt: !!item.interrupt, requestId } });
+      if (item.canceled) {
+        if (res.status === "queued" && (res.requestId || item.requestId)) {
+          item.requestId = res.requestId || item.requestId;
+          void withdraw(item);
+        }
+        return;
+      }
       if (res.status === "refused") Object.assign(item, { state: "failed", error: res.error, code: res.code });
       else if (res.status === "delivered" && ranCommand(item)) pollState();
       else {
@@ -5385,51 +5520,54 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     // Of two agents side by side, the focused one names the window.
     if (screen?.el === el) document.title = ro ? `${title} · ${memberName(teamAgent(member, ws, run)?.member)} · Rudder` : `${title} · Rudder`;
     const transcriptSettled = t?.status && !["working", "starting"].includes(t.status) && a?.status === "working";
-    const status = closedNow ? "closed" : transcriptSettled ? t.status : a?.status || t?.status;
+    const rawStatus = closedNow ? "closed" : transcriptSettled ? t.status : a?.status || t?.status;
+    if (interruptedAt && (!isRunning(rawStatus) || Date.now() - interruptedAt > 25_000)) {
+      interruptedAt = 0;
+      interruptBtn.disabled = false;
+      if (!isRunning(rawStatus)) setTimeout(() => { plainInterrupt = false; }, 400);
+    }
+    const status = rawStatus;
+    const freezing = interruptedAt > 0 && isRunning(status);
     const st = closedNow ? CLOSED_STATUS
+      : freezing ? { label: "Interrupted", cls: "s-needs", live: false }
       : t?.attention === "error" && a?.reason !== "error" ? failedTurn({ attentionDetail: t.attentionDetail })
       : transcriptSettled ? statusOf(t.status)
       : a ? agentStatus(a) : statusOf(status);
     const sub = el.querySelector(".subtitle");
     sub.className = `subtitle ${st.cls}`;
     sub.querySelector(".dot").classList.toggle("live", !!st.live);
-    const phase = a?.phase && (status === "working" || a.phase.toLowerCase() !== "working")
+    const phase = !freezing && a?.phase && (status === "working" || a.phase.toLowerCase() !== "working")
       && a.phase.toLowerCase() !== st.label.toLowerCase() && a.phase.toLowerCase() !== status ? a.phase : "";
     setText(sub.querySelector(".st"), phase ? `${st.label} · ${phase}` : st.label);
     sub.title = st.title || "";
     // The goal first: the speed's fit measures the line with it.
     goalChip.update(t?.goal);
     agentStats.update(t?.stats, a?.workspaceMode);
-    // Compact now: your own Claude or Codex agent, idle, not compacting already.
+    // Compact now: your own agent, idle, not compacting already.
     contextMeter.update(t?.context, {
       compacting: !!t?.compacting,
-      compactable: !ro && (t?.backend === "claude" || t?.backend === "codex") && !isRunning(status) && !pendingAsks(a).length,
+      compactable: !ro && ["claude", "codex", "antigravity", "opencode"].includes(t?.backend) && !isRunning(status) && !pendingAsks(a).length,
     });
     return status;
   }
 
   function paint({ hold = false } = {}) {
-    // Unless the chat follows its newest message, what is on screen stays
-    // where it is, measured before anything here changes. Messages go in and
-    // out above it: earlier pages, and the newest page's oldest ones as the
-    // agent writes more (the worker reads a bounded tail of the session).
-    // WebKit (the Mac app, iPhone) has no scroll anchoring, and Chrome's
-    // misses these. A message open for editing stays put too, and `hold`
-    // keeps the view even at the bottom.
-    const follow = !hold && (firstPaint || (atBottom && !editAction.editing()));
+    const follow = !hold && !plainInterrupt && (firstPaint || (atBottom && !editAction.editing()));
     const seen = follow ? [] : onScreen();
     paintClosedChat();
     if (!ro && chatInView(key)) markRead(key);
     const status = header();
+    const freezing = interruptedAt > 0 && isRunning(status);
+    el.classList.toggle("is-interrupting", freezing);
     paintAsk();
-    interruptBtn.hidden = ro || !isRunning(status);
+    interruptBtn.hidden = ro || freezing || !isRunning(status);
     const agent = agentNow();
     interruptSendBtn.hidden = interruptBtn.hidden || !["working", "running"].includes(status) || !agent?.canInterruptAndSend
       || agent.stale || needsYou(agent);
     composer.el.classList.toggle("can-interrupt-send", !interruptSendBtn.hidden);
     suggestion?.update({ suggestion: store.transcripts.get(key)?.suggestion, idle: !isRunning(status) && !pendingAsks(agentNow()).length });
     const t = store.transcripts.get(key);
-    runningStrip.update(t?.messages);
+    runningStrip.update(t?.messages, { interrupted: freezing });
     if (!t) {
       if (!msgsEl.firstElementChild) {
         msgsEl.innerHTML = `<div class="sk-wrap" data-key="sk">
@@ -5478,7 +5616,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     // you sent stands above its card). The card stands where its marker will
     // (compaction.js), from the size the context meter last read. The marker
     // that replaces it settles in from it.
-    for (const p of store.pending.get(key) || []) items.push({ kind: "pending", id: p.id, p });
+    const pendingList = store.pending.get(key) || [];
+    for (const p of pendingList) items.push({ kind: "pending", id: p.id, p });
     if (t.compacting) { items.push({ kind: "compacting", id: "compacting", since: t.compacting.since, before: t.context?.used }); compactEndedAt = 0; }
     else if (msgsEl.querySelector(".compact.live")) compactEndedAt = Date.now();
 
@@ -5496,7 +5635,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     const anchor = seen.find((s) => kept.has(s.node.dataset.key));
     paintEarlier(t, earlier);
     reconcile(msgsEl, items, (x) => x.id, createItem, updateItem);
-    typing.hidden = status !== "working" || !!t.compacting || !!agent?.background;
+    // Hide the bottom bouncing dots when an Interrupt & send pending message is
+    // already below the stopping turn so the dots never jump below your new message.
+    typing.hidden = status !== "working" || !!t.compacting || !!agent?.background || pendingList.some((p) => p.interrupt);
 
     const count = (t.messages || []).length;
     if (follow) { toBottom(false); requestAnimationFrame(() => toBottom(false)); }
@@ -5572,7 +5713,10 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       else if (p.state === "sent") label = "Sent";
       else if (p.state === "uploading" && uploading) label = `Uploading ${p.files.length - uploading + 1} of ${p.files.length}`;
       const foot = node.querySelector(".m-foot");
-      const html = problem ? noteHtml(problem, p.acting) : `<span>${label}</span>`;
+      const canEditPending = !p.acting && !p.editRequest && p.state !== "sent";
+      const html = problem
+        ? noteHtml(problem, p.acting)
+        : `<span>${escapeHtml(label)}</span>${canEditPending ? `<button type="button" class="edit-pending" aria-label="Edit pending message">Edit</button>` : ""}`;
       foot.setAttribute("role", problem ? "alert" : "status");
       if (foot.dataset.h !== html) { foot.innerHTML = html; foot.dataset.h = html; }
       return;
@@ -5585,14 +5729,31 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     if (m.kind === "compact" || m.kind === "handoff" || m.kind === "scheduled" || m.kind === "goal" || m.kind === "rudder") { node._msg = m; return paintCompact(node, m); }
     if (m.kind === "notice") return paintNotice(node, m);
     if (m.kind === "peer") { node._msg = m; return paintPeer(node, m); }
-    // How long the turn took and when it ended, on the clock of the device
-    // showing it (the home sends the instant, never a formatted time).
     if (m.kind === "turn") {
       node.title = Number.isFinite(m.ts) ? new Date(m.ts).toLocaleString() : "";
       return setText(node, turnLine(m.durationMs, m.ts));
     }
+    if (m.kind === "command") {
+      const md = node.querySelector(".md");
+      const out = m.text && m.text !== m.command ? ` ${m.text}` : "";
+      const sig = `cmd|${m.command || ""}|${out}`;
+      if (md.dataset.sig !== sig) {
+        md.replaceChildren();
+        if (m.command) {
+          const pill = document.createElement("span");
+          pill.className = "cmd-pill";
+          pill.textContent = m.command;
+          md.append(pill);
+        }
+        if (out) md.append(out);
+        md.dataset.sig = sig;
+      }
+      return;
+    }
     const md = node.querySelector(".md");
-    let text = m.text || "";
+    let text = m.role === "user" && m.command && !(m.text || "").trim().startsWith("/")
+      ? `${m.command}${m.text ? `\n${m.text}` : ""}`
+      : (m.text || "");
     if (m.role === "user") {
       text = paintQuote(node, text);
       md.hidden = !text;
@@ -5722,10 +5883,12 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     const row = node.querySelector(".steps-row");
     row.setAttribute("aria-expanded", String(open));
     const failed = x.tools.filter((m) => m.tool?.isError).length;
+    const bgRunning = x.tools.filter((m) => m.tool?.background && !m.tool.background.status).length;
     const last = toolShown(x.tools[x.tools.length - 1].tool || {});
     const running = x.tools.findLast((m) => m.tool?.running);
-    paintToolIcon(row.querySelector(".t-icon"), running ? "running" : failed ? "alert" : "check");
-    const rest = ` · ${x.tools.length} steps${failed ? ` · ${failed} failed` : ""}`;
+    paintToolIcon(row.querySelector(".t-icon"), running || bgRunning ? "running" : failed ? "alert" : "check");
+    const bgNote = bgRunning ? ` · ${bgRunning} background ${bgRunning === 1 ? "task" : "tasks"} running` : "";
+    const rest = ` · ${x.tools.length} steps${failed ? ` · ${failed} failed` : ""}${bgNote}`;
     if (running) row.querySelector(".t-name").replaceChildren(runningFor(running.ts), rest);
     else setText(row.querySelector(".t-name"), `Worked${rest}`);
     setText(row.querySelector(".t-input"), open ? "" : `${last.name} ${last.input}`);
@@ -5990,9 +6153,12 @@ function paletteCommands() {
     rows.push({ label: "New chat", detail: name(here), icon: icon("plus"), keywords: ["agent", "task"], run: startChat(here) });
   }
   const chat = route.name === "agent" ? findAgent(route.ws, route.run) : null;
-  if (chat && !chat.pending) rows.push({ label: "Notes", detail: chat.title || chat.task || "Untitled agent", icon: NOTES_ICON, run: () => openNotes({ ws: route.ws, run: route.run, findAgent }) });
-  const find = screen?.find;
-  if (find) rows.push({ label: "Find in chat", detail: /Mac/.test(navigator.platform) ? "Cmd+F" : "Ctrl+F", icon: icon("search"), keywords: ["search"], run: () => find.open() });
+  if (chat && !chat.pending) {
+    rows.push({ label: "Side question (/btw)", detail: chat.title || chat.task || "Untitled agent", icon: icon("inbox"), keywords: ["btw", "side", "question", "quick"], run: () => { void openBtw({ ws: route.ws, run: route.run, findAgent, onPromote: null }); } });
+    rows.push({ label: "Notes", detail: chat.title || chat.task || "Untitled agent", icon: NOTES_ICON, run: () => openNotes({ ws: route.ws, run: route.run, findAgent }) });
+  }
+  const find = activeFind();
+  if (find) rows.push({ label: sideHasFocus() && sideOccupant()?.find?.() ? "Find in file" : "Find in chat", detail: /Mac/.test(navigator.platform) ? "Cmd+F" : "Ctrl+F", icon: icon("search"), keywords: ["search"], run: () => find.open() });
   rows.push({ label: "Search everything", detail: "Agents, projects and messages", icon: icon("search"), keywords: ["find", "messages"], run: openGlobalSearch });
   rows.push(
     { label: "All agents", detail: "One chat with every agent", icon: icon("agents"), run: go(ALL_PATH) },
@@ -6019,15 +6185,22 @@ function paletteCommands() {
   }
   return rows;
 }
+function activeFind() {
+  if (store.signedOut) return null;
+  const side = sideHasFocus() ? sideOccupant()?.find?.() : null;
+  if (side) return side;
+  const main = typeof screen?.find === "function" ? screen.find() : screen?.find;
+  return main || sideOccupant()?.find?.() || null;
+}
 mountCommandPalette(paletteCommands);
-// Cmd+F finds in the chat on screen (chat-find.js); Cmd+Shift+F searches
-// every agent, project and chat (global-search.js). The Mac app's Edit menu
-// calls them too (window.rudderFindInChat, window.rudderSearchEverything).
-mountChatFindKey(() => (store.signedOut ? null : screen?.find || null));
+// Cmd+F finds in the focused chat, file preview, folder or artifact (chat-find.js);
+// Cmd+Shift+F searches every agent, project and chat (global-search.js). The Mac
+// app's Edit menu calls them too (window.rudderFindInChat, window.rudderSearchEverything).
+mountChatFindKey(activeFind);
 mountGlobalSearch({
   state: () => (store.signedOut ? null : store.state),
   navigate,
-  openChat: (path) => { navigate(path); return screen?.find || null; },
+  openChat: (path) => { navigate(path); return typeof screen?.find === "function" ? screen.find() : screen?.find || null; },
   agentPath, projectPath, agentStatus,
 });
 // Ctrl+` opens and closes the agent's terminal from anywhere, the terminal

@@ -242,6 +242,7 @@ test("the job runs a small model limited to the cleanup command, one run at a ti
   assert.equal(args[args.indexOf("--tools") + 1], "Bash");
   assert.match(args[args.indexOf("--allowedTools") + 1], /^Bash\(node \S+cleanup\.mjs \*\)$/);
   assert.equal(args[args.indexOf("--setting-sources") + 1], "", "none of the person's hooks or plugins");
+  assert.ok(args.includes("--no-session-persistence"), "cleanup does not persist transcript files");
   const prompt = args[args.indexOf("-p") + 1];
   assert.match(prompt, /started early because memory is short/);
   assert.match(prompt, /inventory/);

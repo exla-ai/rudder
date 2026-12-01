@@ -1,0 +1,303 @@
+@import url("/docs.css");
+
+/* Rudder Engineering Blog: same track-sheet stock, ink, and hairline rules as
+ * the landing page and docs, widened slightly in the reading column so inline
+ * SVG architecture diagrams, Rust/TS structs, and benchmark tables breathe. */
+
+.docs--blog {
+  grid-template-columns: 15.5rem minmax(0, 1fr) 13rem;
+}
+
+.blog-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-3);
+  margin-bottom: 12px;
+}
+
+.blog-meta .kicker {
+  color: var(--work);
+  font-weight: 500;
+}
+
+.blog-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: -14px 0 26px;
+  padding-bottom: 18px;
+  border-bottom: var(--hair) solid var(--rule);
+}
+
+.blog-sources .field-label {
+  margin-right: 4px;
+}
+
+.src-pill {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  background: var(--stock-band);
+  border: var(--hair) solid var(--rule-mid);
+  border-radius: var(--radius);
+  color: var(--ink-2);
+}
+
+.docs--blog .docs-main p,
+.docs--blog .docs-main li {
+  max-width: 68ch;
+  line-height: 1.64;
+}
+
+.docs--blog .docs-lede {
+  max-width: 66ch;
+  border-bottom: 0;
+  padding-bottom: 0;
+  margin-bottom: 20px;
+}
+
+/* Inline SVG architecture diagrams using theme tokens so light and dark modes
+ * stay crisp without raster blur. */
+.arch-fig {
+  margin: 26px 0 28px;
+  border: var(--hair) solid var(--rule-strong);
+  background: var(--stock);
+}
+
+.arch-chrome {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 7px 12px;
+  border-bottom: var(--hair) solid var(--rule);
+  background: var(--stock-band);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--ink-3);
+}
+
+.arch-canvas {
+  padding: 16px 14px;
+  overflow-x: auto;
+  background: var(--stock);
+}
+
+.arch-canvas svg {
+  width: 100%;
+  min-width: 560px;
+  height: auto;
+  font-family: var(--font-mono);
+}
+
+.arch-fig figcaption {
+  padding: 9px 12px 10px;
+  border-top: var(--hair) solid var(--rule);
+  background: var(--stock-band);
+  font-size: 0.82rem;
+  color: var(--ink-2);
+}
+
+/* Hub index list (/blog) */
+.blog-head-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px 20px;
+  padding-bottom: 14px;
+  margin-bottom: 4px;
+  border-bottom: var(--hair) solid var(--rule-strong);
+}
+
+.rss-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 4px 10px;
+  border: var(--hair) solid var(--rule-mid);
+  text-decoration: none;
+  color: var(--ink-2);
+  background: var(--stock-band);
+}
+
+.rss-link:hover {
+  border-color: var(--work);
+  color: var(--work);
+}
+
+.blog-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 36px;
+}
+
+.blog-row {
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 22px 0;
+  border-bottom: var(--hair) solid var(--rule);
+  display: grid;
+  grid-template-columns: 3.4rem minmax(0, 1fr);
+  gap: 8px 18px;
+  align-items: start;
+}
+
+.blog-no {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--work);
+  padding-top: 3px;
+}
+
+.blog-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--ink-3);
+  margin-bottom: 5px;
+}
+
+.blog-row-title {
+  display: inline-block;
+  font-size: 1.2rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.blog-row-title:hover {
+  color: var(--work);
+}
+
+.blog-row-desc {
+  margin: 8px 0 11px !important;
+  font-size: 0.94rem;
+  color: var(--ink-2);
+  max-width: 68ch !important;
+}
+
+.blog-row-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Conversion panel at article foot */
+.cta-panel {
+  margin: 38px 0 24px;
+  padding: 20px 22px;
+  background: var(--stock-band);
+  border-top: 2px solid var(--rule-strong);
+  border-bottom: var(--hair) solid var(--rule-strong);
+  border-left: var(--hair) solid var(--rule);
+  border-right: var(--hair) solid var(--rule);
+}
+
+.cta-panel h2,
+.cta-panel h3 {
+  margin: 0 0 6px !important;
+  font-size: 1.15rem !important;
+}
+
+.cta-panel p {
+  margin: 0 0 14px !important;
+  font-size: 0.93rem;
+  color: var(--ink-2);
+  max-width: 64ch;
+}
+
+.cta-install {
+  display: flex;
+  align-items: stretch;
+  max-width: 29rem;
+  margin-bottom: 14px;
+  border: var(--hair) solid var(--rule-strong);
+  background: var(--stock);
+}
+
+.cta-install code {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px !important;
+  border: 0 !important;
+  background: none !important;
+  font-family: var(--font-mono);
+  font-size: 0.8rem !important;
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
+.cta-install button {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 0 14px;
+  border: 0;
+  border-left: var(--hair) solid var(--rule-strong);
+  background: var(--ink);
+  color: var(--stock);
+  cursor: pointer;
+}
+
+.cta-install button:hover {
+  background: var(--work-deep);
+}
+
+.cta-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.cta-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 7px 14px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  text-decoration: none;
+  border: var(--hair) solid var(--rule-strong);
+  color: var(--ink);
+  background: var(--stock);
+}
+
+.cta-btn--primary {
+  background: var(--work);
+  border-color: var(--work);
+  color: #fff !important;
+}
+
+.cta-btn--primary:hover {
+  background: var(--work-deep);
+  border-color: var(--work-deep);
+  color: #fff !important;
+}
+
+@media (max-width: 1080px) {
+  .docs--blog {
+    grid-template-columns: 14rem minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .docs--blog {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .blog-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}

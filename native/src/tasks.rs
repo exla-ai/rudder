@@ -19,7 +19,7 @@ pub(crate) const PARALLEL_WORK_RULE: &str = parallel_work_rule!();
 /// than sleeping around polls, and keep the user informed during long waits.
 macro_rules! wait_and_read_rule {
     () => {
-        "- Run one targeted check; add tests only for bugs or tricky logic. Wait on commands directly (Codex: write_stdin up to 300000 ms); no sleeps or poll loops. Size builds to CPU/RAM limits; honor shared build locks. Cap long output (`| tail -50`); read targeted ranges. No CI babysitting or git archaeology."
+        "- Run one targeted check; add tests only for bugs or tricky logic. Wait on commands directly (Codex: write_stdin); no sleep/poll loops. Use rudder-burst for heavy builds/tests, and jj in workspaces. Cap long output (`| tail -50`); read targeted ranges. No CI babysitting or git archaeology."
     };
 }
 #[cfg(test)]

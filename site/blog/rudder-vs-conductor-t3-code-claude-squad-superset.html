@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Why We Built Rudder: Systems Comparison vs. Conductor, T3 Code, Claude Squad, Superset &amp; Remote Control · Rudder Engineering</title>
+    <meta
+      name="description"
+      content="How Rudder compares architecturally to Conductor (conductor.build), T3 Code, Claude Squad, Superset, Happy Engineering, and built-in claude remote-control across workspace isolation, warm compiler caches, 5-hour quota priority auto-return, multi-account rotation, Cloud execution, and Mac/iPhone steering."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset" />
+    <link rel="alternate" type="application/rss+xml" title="Rudder Engineering Blog RSS" href="https://rudder.exla.ai/blog/rss.xml" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Why We Built Rudder: Systems Comparison vs. Conductor, T3 Code, Claude Squad, and Superset" />
+    <meta
+      property="og:description"
+      content="Comparing parallel coding agent architectures: 4 harnesses in real PTYs, zero-copy OverlayFS/APFS warm forks, colocated Jujutsu (jj), 5-hour quota auto-return, multi-account rotation, 16-CPU burst builds, and native Mac + iPhone apps."
+    />
+    <meta property="article:published_time" content="2026-12-01T00:00:00Z" />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Rudder vs. Conductor, T3 Code, Claude Squad &amp; Superset · Rudder Engineering" />
+    <meta
+      name="twitter:description"
+      content="Why git worktree wrappers hit cold-build, quota, and laptop-sleep walls, and how Rudder's VFS, jj bridge, 5-hour priority fallback, and Cloud + iPhone stack solve them."
+    />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/blog/blog.css" />
+    <script defer src="/blog/blog.js"></script>
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "TechArticle",
+            "@id": "https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset#article",
+            "headline": "Why We Built Rudder: A Systems Comparison Against Conductor, T3 Code, Claude Squad, Superset, and Built-In Remote Control",
+            "description": "An engineering comparison of parallel coding agent workbenches: how Rudder's 4-harness PTY engine, stacked OverlayFS + APFS warm forks, colocated Jujutsu (jj) VCS bridge, 5-hour quota priority auto-return, multi-account rotation, 16-CPU burst builders, and native Mac + iPhone apps compare to Conductor, T3 Code, Claude Squad, Superset, and claude remote-control.",
+            "url": "https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset",
+            "datePublished": "2026-12-01",
+            "dateModified": "2026-12-01",
+            "proficiencyLevel": "Expert",
+            "author": {
+              "@type": "Organization",
+              "name": "Exla Engineering",
+              "url": "https://rudder.exla.ai/"
+            },
+            "publisher": {
+              "@type": "Organization",
+              "name": "Exla",
+              "url": "https://rudder.exla.ai/",
+              "logo": {
+                "@type": "ImageObject",
+                "url": "https://rudder.exla.ai/favicon.svg"
+              }
+            },
+            "isPartOf": {
+              "@id": "https://rudder.exla.ai/blog#blog"
+            },
+            "about": [
+              "Claude Code GUI",
+              "Codex Mac app",
+              "Parallel coding agents",
+              "Conductor build alternative",
+              "T3 Code comparison",
+              "Claude Squad alternative",
+              "Claude Code remote control"
+            ]
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Rudder",
+                "item": "https://rudder.exla.ai/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Engineering Blog",
+                "item": "https://rudder.exla.ai/blog"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Rudder vs Conductor, T3 Code & Claude Squad",
+                "item": "https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset"
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/blog">Blog</a>
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a class="nav-install" href="/app">Get started</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs docs--blog">
+      <nav class="docs-nav" aria-label="Engineering Blog">
+        <h2>engineering blog</h2>
+        <ul>
+          <li><a href="/blog">All articles</a></li>
+          <li><a href="/blog/zero-copy-jj-overlay-workspaces">01 · Zero-copy overlay forks</a></li>
+          <li><a href="/blog/rust-vfs-content-addressed-warm-forks">02 · Rust VFS &amp; baked CAS</a></li>
+          <li><a href="/blog/colocating-jj-and-git-vcs-bridge">03 · Colocated jj VCS bridge</a></li>
+          <li><a href="/blog/unifying-claude-codex-gemini-pty-signals">04 · Four harnesses, one PTY</a></li>
+          <li><a href="/blog/remote-burst-builds-sccache-mux">05 · 16-CPU burst build pool</a></li>
+          <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">06 · Cross-harness handoffs</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset" aria-current="page">07 · Rudder vs Conductor &amp; T3</a></li>
+        </ul>
+        <h2>guides &amp; tools</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Four harnesses compared</a></li>
+        </ul>
+        <h2>product docs</h2>
+        <ul>
+          <li><a href="/docs">Overview</a></li>
+          <li><a href="/docs/workspaces">jj Workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <article>
+          <div class="blog-meta">
+            <span class="kicker">article 07 · systems comparison</span>
+            <span>2026-12-01</span>
+            <span>·</span>
+            <span>12 min read</span>
+            <span>·</span>
+            <span>conductor · t3 code · claude squad · superset</span>
+          </div>
+          <h1>Why We Built Rudder: A Systems Comparison Against Conductor, T3 Code, Claude Squad, Superset, and Built-In Remote Control</h1>
+          <p class="docs-lede">
+            Once you run more than one coding agent at a time, every thin GUI wrapper around <code>git worktree add</code> hits the same five walls: cold compiler caches, <code>.git/index.lock</code> collisions, 5-hour subscription quota stops, session death when your laptop lid closes, and zero mobile visibility. Here is an honest architectural breakdown of how existing tools work and why we built a custom VFS, Jujutsu VCS bridge, multi-account quota router, and Cloud + Mac + iPhone runtime instead.
+          </p>
+          <div class="blog-sources" aria-label="Subsystems compared">
+            <span class="field-label">subsystems</span>
+            <span class="src-pill">src/warm-snapshot.ts</span>
+            <span class="src-pill">vcs-bridge/</span>
+            <span class="src-pill">cloud/worker/usage-fallback.mjs</span>
+            <span class="src-pill">cloud/worker/spend-usage.mjs</span>
+            <span class="src-pill">mac/ &amp; ios/</span>
+          </div>
+
+          <h2 id="landscape">The five walls every thin agent wrapper hits</h2>
+          <p>
+            Over the past year, several categories of coding-agent wrappers emerged: macOS worktree GUIs like <strong>Conductor</strong> (<code>conductor.build</code>) and <strong>Superset</strong> (<code>superset.sh</code>), desktop/web chat interfaces like <strong>T3 Code</strong>, terminal tmux multiplexers like <strong>Claude Squad</strong>, and single-session mobile relays like <strong>Happy Engineering</strong> or Anthropic's built-in <code>claude remote-control</code>.
+          </p>
+          <p>
+            Each solves one slice of the workflow, and each inherits hard systems bottlenecks from the primitives underneath it:
+          </p>
+          <ol>
+            <li><strong>Cold <code>git worktree</code> checkouts:</strong> Creating a plain Git worktree leaves <code>node_modules/</code>, <code>.venv/</code>, and Rust's <code>target/</code> completely empty. Spawning five agents means waiting minutes for five separate package installs and cold builds while burning tens of gigabytes of disk, followed by <code>.git/index.lock</code> contention and dirty-tree rebase halts when merging.</li>
+            <li><strong>Single-subscription 5-hour cliff:</strong> Running four Opus or Codex agents in parallel burns through a 5-hour rolling subscription window rapidly. Single-account wrappers stop dead until the timer resets, or force you to manually copy-paste context into another CLI and forget to switch back once your primary 5-hour window resets.</li>
+            <li><strong>Laptop-lid tether:</strong> Local-only desktop apps (Conductor, T3 Code, Claude Squad, Superset) and <code>claude remote-control</code> die the instant macOS sleeps on battery or loses Wi-Fi on a commute.</li>
+            <li><strong>Headless SDK vs. raw terminal trade-off:</strong> Web wrappers that speak only non-interactive print/SDK flags lose interactive TUI slash commands and raw terminal attach; tmux wrappers lose structured mobile permission cards, inline file-diff previews, and reliable delivery receipts.</li>
+            <li><strong>Polluted main-chat context:</strong> Asking a quick architectural side question forces an extra turn into the main agent's transcript, interrupting active tool calls and permanently inflating prompt-cache tokens.</li>
+          </ol>
+
+          <h2 id="matrix">Architectural matrix: Rudder vs. alternatives</h2>
+          <p>
+            The table below compares Rudder's shipped architecture against each major category on concrete mechanics rather than marketing labels:
+          </p>
+          <div class="blog-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Capability</th>
+                  <th>Rudder</th>
+                  <th>Conductor / Superset</th>
+                  <th>T3 Code</th>
+                  <th>Claude Squad</th>
+                  <th><code>claude remote-control</code> / Happy</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Harnesses supported</strong></td>
+                  <td><strong>4 native PTYs:</strong> Claude Code, Codex, Gemini Antigravity (<code>agy</code>), OpenCode</td>
+                  <td>Claude Code &amp; Codex (local worktrees)</td>
+                  <td>Web/desktop chat wrapper (Claude/Codex)</td>
+                  <td>Terminal tmux wrapper (Claude/Codex/Aider)</td>
+                  <td>Claude Code only (<code>remote-control</code>: 1 local session)</td>
+                </tr>
+                <tr>
+                  <td><strong>Workspace &amp; cache isolation</strong></td>
+                  <td><strong>Stacked OverlayFS + userns</strong> (Linux) &amp; <strong>APFS <code>clonefile(2)</code></strong> (macOS) warm forks; upper-only <code>jj</code> snapshots</td>
+                  <td>Plain <code>git worktree</code> (cold <code>target/</code> &amp; <code>node_modules/</code> unless scripted)</td>
+                  <td>Local checkout / worktree</td>
+                  <td>Plain <code>git worktree</code></td>
+                  <td>Single shared checkout (no parallel isolation)</td>
+                </tr>
+                <tr>
+                  <td><strong>Version control substrate</strong></td>
+                  <td><strong>Colocated Jujutsu (<code>jj 0.40.0</code>) + Git</strong> via <code>rudder-vcs-bridge</code>; lock-free op log &amp; algebraic conflict trees</td>
+                  <td>Raw Git CLI (<code>index.lock</code> &amp; stateful rebase stops)</td>
+                  <td>Raw Git CLI</td>
+                  <td>Raw Git CLI</td>
+                  <td>Manual Git</td>
+                </tr>
+                <tr>
+                  <td><strong>5-hour quota &amp; multi-account routing</strong></td>
+                  <td><strong>Multi-account Claude/Codex picker</strong> + zero-LLM cross-harness handoff + <strong>automatic return to prioritized model on 5h reset</strong></td>
+                  <td>Manual model/account switch</td>
+                  <td>Manual model switch</td>
+                  <td>None (stops at CLI prompt)</td>
+                  <td>None</td>
+                </tr>
+                <tr>
+                  <td><strong>Spend &amp; subscription analytics</strong></td>
+                  <td><strong>Settings &gt; Usage &amp; Spend:</strong> flat plan cost ($20/$100/$200) vs. API-equivalent value by model, account &amp; day</td>
+                  <td>Basic token or external CLI check</td>
+                  <td>Per-chat token counters</td>
+                  <td>None</td>
+                  <td>None</td>
+                </tr>
+                <tr>
+                  <td><strong>Runs with laptop closed + heavy builds</strong></td>
+                  <td><strong>Yes:</strong> persistent Cloud homes + <strong>16-CPU <code>rudder-burst</code> pool</strong> (<code>sccache</code> + Buck2 cache) + 1-click pull to Mac</td>
+                  <td>No (local Mac only)</td>
+                  <td>Local desktop/server</td>
+                  <td>Only if manually hosted over SSH + tmux</td>
+                  <td><code>remote-control</code> stops when Mac sleeps</td>
+                </tr>
+                <tr>
+                  <td><strong>Mobile, voice &amp; notifications</strong></td>
+                  <td><strong>Native Mac + iPhone App Store app</strong> + CarPlay + voice + coalesced, auto-clearing per-agent notifications &amp; 9:01 digest</td>
+                  <td>Mac desktop only</td>
+                  <td>No native iOS App Store app</td>
+                  <td>Terminal only</td>
+                  <td>Mobile web/app for 1 harness; no multi-agent DAG</td>
+                </tr>
+                <tr>
+                  <td><strong>Trajectory editing, branching &amp; <code>/btw</code></strong></td>
+                  <td><strong>Edit unsent &amp; sent prompts</strong> across all 4 stores, SQLite <code>VACUUM INTO</code> branching, floating <code>Cmd+F</code>, <code>/btw</code> side drawer</td>
+                  <td>Partial chat fork</td>
+                  <td>Chat branching on web store</td>
+                  <td>Raw terminal only</td>
+                  <td>Linear chat only</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2 id="quota-priority">How Rudder handles 5-hour rate limits, multiple Claude accounts, and priority auto-return</h2>
+          <p>
+            Search demand around <code>claude pro vs max</code>, <code>claude code usage limit</code>, and <code>codex vs claude code</code> reflects a daily engineering reality: flat-rate subscriptions are dramatically cheaper than raw API tokens (often 5x to 10x cheaper once prompt-cache reads are counted), <em>provided</em> a 5-hour rolling cap does not stall your sprint at 3 PM.
+          </p>
+          <p>
+            Rudder solves subscription limits at three layers simultaneously:
+          </p>
+          <ul>
+            <li><strong>Multiple Claude and Codex accounts on one machine:</strong> You can sign into two or three Claude accounts (and multiple Codex accounts) side by side in Settings. Each extra account gets an isolated credential directory (<code>~/.rudder/accounts/claude/&lt;id&gt;</code>) symlinked to shared conversation history (<code>src/accounts.ts</code>). In the <strong>When usage runs out</strong> sheet, you can pick the exact Claude or Codex account for each fallback slot, for example, chaining <code>Claude Opus (Work Max)</code> to <code>Claude Opus (Personal Pro)</code> before ever leaving Claude.</li>
+            <li><strong>Automatic priority return when a 5-hour window resets:</strong> Suppose your top-priority model is <code>Claude Opus 4.6</code> on Account 1, with <code>Account 2</code> and <code>Codex GPT-5.4</code> lined up behind it. When Account 1 hits its 5-hour session cap, Rudder immediately continues the work on Account 2 (or hands off to Codex via a deterministic 60 KB packet). Crucially, Rudder remembers <code>preferred: Claude Opus 4.6 (Account 1)</code>. As soon as Account 1's 5-hour window resets, Rudder automatically switches the settled chat <strong>back to your prioritized model</strong> so your best model always leads whenever its quota is available.</li>
+            <li><strong>Shadcn-style Usage &amp; Spend telemetry:</strong> In <strong>Settings &gt; Usage &amp; Spend</strong>, Rudder joins live provider quota windows (5h, 7d, and Gemini model pools) with mtime-cached token accounting across every session log, showing your monthly subscription outlay right next to the API-equivalent dollar value, cache-read savings, daily harness stacked bars, and per-account ROI. Try the interactive math yourself in our <a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a>.</li>
+          </ul>
+
+          <h2 id="warm-isolation">Warm zero-copy workspaces vs. cold <code>git worktree</code> wrappers</h2>
+          <p>
+            Tools like Conductor, Claude Squad, and Superset popularized giving each agent a <code>git worktree</code>. On small scripts that works fine; on a real TypeScript monorepo or Rust workspace (like Rudder's own 3-crate Cargo workspace), plain worktrees hurt immediately:
+          </p>
+          <ul>
+            <li>Every new worktree starts with no <code>target/</code> or <code>node_modules/</code>, and copying a warm <code>target/</code> to a new path invalidates compiler path fingerprints anyway. Rudder's <a href="/blog/zero-copy-jj-overlay-workspaces"><code>rudder-overlay</code></a> mounts stacked <code>.warm/&lt;key&gt;</code> snapshots inside a rootless user namespace with path aliasing (and APFS <code>clonefile(2)</code> on macOS), spawning isolated workspaces in milliseconds with warm caches intact.</li>
+            <li>When Cloud agents run heavy test suites, <a href="/blog/remote-burst-builds-sccache-mux"><code>rudder-burst</code></a> tunnels incremental <code>rsync</code> deltas over HTTP Upgrade onto leased 16-CPU builders with shared <code>sccache</code> and <code>bazel-remote</code>, keeping interactive PTYs lag-free.</li>
+            <li>Instead of contending on <code>.git/index.lock</code>, <a href="/blog/colocating-jj-and-git-vcs-bridge"><code>rudder-vcs-bridge</code></a> snapshots only the modified OverlayFS <code>upper/</code> directory into Jujutsu's lock-free operation log while keeping your normal Git checkout and GitHub PR workflow 100% compatible.</li>
+          </ul>
+
+          <h2 id="ux-details">Sweating the daily steering details: <code>/btw</code>, pending edits, floating <code>Cmd+F</code>, and notifications</h2>
+          <p>
+            Fast infrastructure only feels fast if the human steering interface never fights you. Four workflow details illustrate how Rudder differs from terminal-only or web-only wrappers:
+          </p>
+          <ul>
+            <li><strong><code>/btw</code> Side Question drawer:</strong> Type <code>/btw</code> (or click the header badge) to ask workspace-grounded questions in a dedicated right-hand panel using ephemeral <code>--no-session-persistence</code> runs. You get instant answers with clickable file links without interrupting a running turn or adding a single token to the main agent's context window, with one-click <em>Send to chat</em> when an answer turns into an instruction.</li>
+            <li><strong>Edit both unsent and already-sent messages:</strong> Catch a mistake while an agent is busy and your message is still <code>queued</code> or <code>waiting</code>? Click <strong>Edit</strong> to atomically withdraw it from the server queue (or recall it out of the TUI buffer) straight back into your composer with attachments preserved. Need to branch or edit three turns earlier? Rudder rewinds or forks natively across Claude JSONL, Codex rollouts, OpenCode WAL SQLite, and Antigravity SQLite trajectories.</li>
+            <li><strong>Window-wide file drop &amp; context-aware floating <code>Cmd+F</code>:</strong> Drag screenshots, logs, or archives anywhere onto the window to attach, and press <code>Cmd+F</code> inside any focused Markdown preview, folder tree, CodeMirror buffer, Artifact, <code>/btw</code> drawer, or chat transcript to open a compact floating search pill that never hides top navigation chrome.</li>
+            <li><strong>Coalesced Mac &amp; iPhone notifications:</strong> Deterministic per-agent notification IDs group alerts by project, surface exact ask questions or 5-hour limit details, deep-link straight to the chat on tap, and clear automatically from Notification Center the moment you view or answer the agent.</li>
+          </ul>
+
+          <nav class="docs-pager" aria-label="Article navigation">
+            <a href="/blog/cross-harness-handoffs-and-trajectory-forking">
+              <span class="field-label">previous · article 06</span>
+              Switching Models Mid-Flight &amp; SQLite Trajectory Forking
+            </a>
+            <a class="next" href="/claude-pro-vs-max-calculator">
+              <span class="field-label">interactive tool</span>
+              Claude Pro vs Max Parallel Agent Calculator
+            </a>
+          </nav>
+
+          <section class="cta-panel" id="download">
+            <h3>Run all four harnesses on the subscriptions you already pay for.</h3>
+            <p>
+              Try Rudder locally on macOS or Linux in 60 seconds, or pair the native Mac and iPhone apps with Rudder Cloud so your agents keep shipping with your laptop closed.
+            </p>
+            <div class="cta-install">
+              <code id="blog-install"><span class="prompt">$ </span>npm install -g @exla/rudder@latest</code>
+              <button type="button" data-copy="blog-install" data-copy-value="npm install -g @exla/rudder@latest">Copy</button>
+            </div>
+            <div class="cta-buttons">
+              <a class="cta-btn cta-btn--primary" href="/download/mac?from=blog-comparison">Download for Mac (.dmg)</a>
+              <a class="cta-btn" href="https://apps.apple.com/app/id6839510068">Download on the App Store</a>
+              <a class="cta-btn" href="/app">Open in Browser</a>
+            </div>
+          </section>
+
+          <footer class="docs-foot">
+            <a href="/">Home</a>
+            <a href="/blog">Blog</a>
+            <a href="/blog/rss.xml">RSS</a>
+            <a href="/guides">Guides</a>
+            <a href="/docs">Docs</a>
+            <a href="/download/mac">Mac app</a>
+            <a href="https://apps.apple.com/app/id6839510068">iPhone app</a>
+            <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          </footer>
+        </article>
+      </main>
+
+      <aside class="docs-toc" aria-label="On this page">
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#landscape">Five walls wrappers hit</a></li>
+          <li><a href="#matrix">Rudder vs. competitors</a></li>
+          <li><a href="#quota-priority">5-hour priority &amp; accounts</a></li>
+          <li><a href="#warm-isolation">Warm forks vs. worktrees</a></li>
+          <li><a href="#ux-details">/btw, edits &amp; notifications</a></li>
+        </ul>
+      </aside>
+    </div>
+  </body>
+</html>

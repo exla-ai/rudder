@@ -5,6 +5,38 @@
     <lastmod>2026-12-01</lastmod>
   </url>
   <url>
+    <loc>https://rudder.exla.ai/blog</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://rudder.exla.ai/blog/unifying-claude-codex-gemini-pty-signals</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
     <loc>https://rudder.exla.ai/guides</loc>
     <lastmod>2026-12-01</lastmod>
   </url>

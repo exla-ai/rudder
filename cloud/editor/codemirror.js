@@ -4,6 +4,7 @@
 export { EditorView, keymap } from "@codemirror/view";
 export { EditorState, Compartment } from "@codemirror/state";
 export { basicSetup } from "codemirror";
+export { SearchQuery, getSearchQuery, openSearchPanel, setSearchQuery } from "@codemirror/search";
 export { indentWithTab } from "@codemirror/commands";
 export { StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 export { classHighlighter } from "@lezer/highlight";

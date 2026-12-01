@@ -348,7 +348,30 @@ function readBytes(file, position, length) {
  * activeClaudeLines keeps.
  */
 export function editablePrompts(lines, backend) {
-  return backend === "codex" ? codexEditable(lines) : claudeEditable(lines);
+  if (backend === "codex") return codexEditable(lines);
+  if (backend === "antigravity") return antigravityEditable(lines);
+  return claudeEditable(lines);
+}
+
+const AGY_CUT_USER_REQUEST = /^<USER_REQUEST>([\s\S]*?)\n<truncated (\d+) bytes>\n\nNOTE: The output was truncated because it was too long\.[^\n]*$/;
+
+function antigravityEditable(lines) {
+  const prompts = [];
+  for (const step of parseLines(lines)) {
+    if (step?.type !== "USER_INPUT" || !Number.isInteger(step.step_index) || step.step_index < 0) {
+      continue;
+    }
+    const content = typeof step.content === "string" ? step.content.trim() : "";
+    const request = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(content);
+    const cut = request ? null : AGY_CUT_USER_REQUEST.exec(content);
+    const text = request ? request[1].trim() : cut ? cut[1].trim() : content;
+    if (!text) {
+      continue;
+    }
+    const id = `s${step.step_index}`;
+    prompts.push({ messageId: id, entry: id, text });
+  }
+  return prompts;
 }
 
 function claudeEditable(lines) {

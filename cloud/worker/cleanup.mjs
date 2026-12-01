@@ -843,6 +843,7 @@ export function createCleanupJob({
       "--setting-sources", "",
       "--strict-mcp-config",
       "--disable-slash-commands",
+      "--no-session-persistence",
       "--tools", "Bash",
       "--allowedTools", `Bash(node ${CLI_PATH} *)`,
       "--max-turns", "40",

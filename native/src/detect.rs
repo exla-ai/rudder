@@ -30,7 +30,7 @@ pub(crate) fn recent_lines_look_busy(backend: Backend, lines: &[String]) -> bool
         .rev()
         .filter(|line| !line.trim().is_empty())
         .take(14)
-        .any(|line| looks_busy(line.as_str()))
+        .any(|line| looks_busy_for(backend, line.as_str()))
 }
 
 /// `recent_lines_look_busy`, minus Claude's compaction spinner: the test for
@@ -49,7 +49,7 @@ pub(crate) fn recent_lines_show_turn_work(backend: Backend, lines: &[String]) ->
         .rev()
         .filter(|line| !line.trim().is_empty())
         .take(14)
-        .any(|line| looks_busy(line.as_str()) && !looks_like_claude_compaction(line))
+        .any(|line| looks_busy_for(backend, line.as_str()) && !looks_like_claude_compaction(line))
 }
 
 fn antigravity_turn_active(lines: &[String]) -> bool {
@@ -319,7 +319,7 @@ pub(crate) fn looks_like_idle_chrome(backend: Backend, line: &str) -> bool {
         "press up to edit",
         "esc to clear",
     ];
-    if common.iter().any(|c| lower.contains(c)) {
+    if backend != Backend::Antigravity && common.iter().any(|c| lower.contains(c)) {
         return true;
     }
     match backend {
@@ -345,10 +345,14 @@ pub(crate) fn looks_like_idle_chrome(backend: Backend, line: &str) -> bool {
                         .any(|label| mode.starts_with(label))
                     })
         }
-        Backend::Antigravity => {
-            line.chars().count() <= OPENCODE_FOOTER_MAX_WIDTH
-                && lower.trim_start().starts_with("? for shortcuts")
-        }
+        Backend::Antigravity => lower
+            .trim_start()
+            .strip_prefix("? for shortcuts")
+            .is_some_and(|rest| {
+                rest.is_empty()
+                    || rest.starts_with("  ")
+                    || line.chars().count() <= OPENCODE_FOOTER_MAX_WIDTH
+            }),
         // opencode's idle footer: the status/help hints it draws under the
         // composer. Every one of these used to be a bare substring test against
         // the whole line, so an agent WRITING about "ctrl+c" or "the tab bar" —
@@ -476,7 +480,7 @@ pub(crate) fn terminal_needs_user_input_from_lines(backend: Backend, lines: &[St
     }
 
     // Suppress when the agent is clearly mid-work.
-    if recent_rev.iter().any(|line| looks_busy(line)) {
+    if recent_rev.iter().any(|line| looks_busy_for(backend, line)) {
         return false;
     }
     // "What should Claude do instead?" is the interrupt receipt, which
@@ -641,6 +645,8 @@ pub(crate) fn looks_busy(line: &str) -> bool {
     // codex's "1 background terminal running · /ps to view"). The agents'
     // actual busy spinners always advertise an interrupt key.
     lower.contains("esc to interrupt")
+        || lower.contains("esc interrupt")
+        || lower.contains("esc again to interrupt")
         || lower.contains("ctrl-c to interrupt")
         || lower.contains("ctrl+c to interrupt")
         || lower.contains("thinking...")
@@ -654,6 +660,20 @@ pub(crate) fn looks_busy(line: &str) -> bool {
         || busy_timer_after(&lower, "working (")
         || busy_timer_after(&lower, "running (")
         || looks_like_claude_spinner(line)
+}
+
+pub(crate) fn looks_busy_for(backend: Backend, line: &str) -> bool {
+    if looks_busy(line) {
+        return true;
+    }
+    match backend {
+        Backend::Opencode => {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("esc interrupt") || lower.contains("esc again to interrupt")
+        }
+        Backend::Antigravity => line.to_ascii_lowercase().contains("esc to cancel"),
+        Backend::Claude | Backend::Codex => false,
+    }
 }
 
 /// Claude Code's spinner row since its interrupt hint left it (2.1.318):
@@ -973,17 +993,38 @@ pub(crate) fn terminal_composer_blocked(backend: Backend, lines: &[String]) -> O
         .map(|line| normalize_terminal_line(line).to_lowercase())
         .filter(|line| !line.is_empty())
         .collect();
-    let turn_status = backend == Backend::Antigravity && antigravity_turn_status_showing(&rows);
+    if backend == Backend::Antigravity {
+        let bottom: Vec<&str> = rows.iter().rev().take(12).map(String::as_str).collect();
+        let ask_action = bottom
+            .iter()
+            .any(|line| line.contains("chat about this") || line.contains("submit answers"));
+        let ask_nav = bottom
+            .iter()
+            .any(|line| line.contains("↑/↓ navigate") || line.contains("space toggle"));
+        if ask_action && ask_nav {
+            return Some(InputBlock::PermissionPrompt);
+        }
+    }
     let menu_open = rows
         .iter()
         .rev()
         .take(6)
-        .skip(usize::from(turn_status))
         .any(|line| {
-            MENU_HINTS.iter().any(|hint| line.contains(hint))
+            MENU_HINTS.iter().any(|&hint| {
+                if backend == Backend::Antigravity
+                    && matches!(hint, "esc to cancel" | "esc to clear")
+                {
+                    return false;
+                }
+                line.contains(hint)
+            })
                 // Every Antigravity picker and panel has this hint row:
                 // `↑/↓ Navigate · enter Select`, `enter Select  esc Go Back`.
-                || (backend == Backend::Antigravity && line.contains("↑/↓ navigate"))
+                || (backend == Backend::Antigravity
+                    && (line.contains("↑/↓ navigate")
+                        || line.contains("esc go back")
+                        || line.contains("enter select")
+                        || line.contains("select a model")))
         });
     menu_open.then_some(InputBlock::MenuOpen)
 }
@@ -1059,28 +1100,39 @@ pub(crate) fn claude_composer_text(lines: &[String]) -> Option<String> {
 /// Menus and panels replace the composer's bottom rule or hide the status
 /// bar. Takes normalized, lowercased, non-empty rows.
 fn antigravity_turn_status_showing(rows: &[String]) -> bool {
-    let [.., rule, status] = rows else {
-        return false;
-    };
-    let rule = rule.chars().count() >= 2 && rule.chars().all(|ch| ch == '\u{2500}');
-    let turn = status
-        .strip_prefix("esc to cancel")
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
-    rule && turn
+    let start = rows.len().saturating_sub(8);
+    rows[start..].windows(2).any(|pair| {
+        let [rule, status] = pair else {
+            return false;
+        };
+        let rule = rule.chars().count() >= 2 && rule.chars().all(|ch| ch == '\u{2500}');
+        let turn = status
+            .strip_prefix("esc to cancel")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
+        rule && turn
+    })
 }
 
 /// True when the pane shows the backend parked at its composer, with no
 /// spinner above it. The precondition for `WaitSignal::Idle` (main.rs), the
 /// backstop for a turn that ended with no signal at all. Claude and Codex are
-/// found by their composer (`idle_footer_showing`); opencode and Antigravity
-/// by a prompt line or idle footer in the bottom rows.
+/// found by their composer (`idle_footer_showing`); Antigravity requires its
+/// idle chrome (`? for shortcuts`), and opencode checks its prompt or idle
+/// footer in the bottom rows.
 pub(crate) fn terminal_at_idle_prompt(backend: Backend, lines: &[String]) -> bool {
     if recent_lines_look_busy(backend, lines) {
         return false;
     }
     match backend {
         Backend::Claude | Backend::Codex => idle_footer_showing(backend, lines),
-        Backend::Opencode | Backend::Antigravity => lines
+        Backend::Antigravity => lines
+            .iter()
+            .rev()
+            .filter(|line| !line.trim().is_empty())
+            .take(8)
+            .map(|line| normalize_terminal_line(line))
+            .any(|line| looks_like_idle_chrome(Backend::Antigravity, &line)),
+        Backend::Opencode => lines
             .iter()
             .rev()
             .take(8)
@@ -1099,4 +1151,70 @@ pub(crate) fn codex_empty_composer_at_idle(lines: &[String]) -> bool {
     codex_composer_row(&rows).is_some_and(|row| {
         matches!(rows[row].strip_prefix('›').map(str::trim), Some("" | "Ask Codex to do anything"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(rows: &[&str]) -> Vec<String> {
+        rows.iter().map(|row| (*row).to_string()).collect()
+    }
+
+    #[test]
+    fn antigravity_turn_with_cancel_hint_and_subagent_rows_is_not_blocked_as_menu() {
+        let lines = screen(&[
+            "> investigate the test failures",
+            "⣾  Delegating research (12s · esc to cancel)",
+            "──────────────────────────────────────────",
+            "> ",
+            "──────────────────────────────────────────",
+            "esc to cancel   auto · gemini-4-neon · high",
+            "  ● subagent-1  Codebase Researcher  (8s · esc to cancel)",
+            "  ● subagent-2  Log Inspector        (5s · esc to cancel)",
+        ]);
+        assert_eq!(terminal_composer_blocked(Backend::Antigravity, &lines), None);
+        assert!(recent_lines_look_busy(Backend::Antigravity, &lines));
+        assert!(!terminal_at_idle_prompt(Backend::Antigravity, &lines));
+
+        let bare_prompt = screen(&[
+            "──────────────────────────────────────────",
+            "> ",
+            "──────────────────────────────────────────",
+        ]);
+        assert!(!terminal_at_idle_prompt(Backend::Antigravity, &bare_prompt));
+
+        let ask_ui = screen(&[
+            "Which database driver should we use?",
+            "  [x] rusqlite",
+            "  [ ] sqlx",
+            "  Chat about this",
+            "  Submit answers",
+            "  ↑/↓ Navigate · space Toggle · enter Confirm",
+        ]);
+        assert_eq!(
+            terminal_composer_blocked(Backend::Antigravity, &ask_ui),
+            Some(InputBlock::PermissionPrompt)
+        );
+    }
+
+    #[test]
+    fn opencode_esc_interrupt_marks_pane_busy_and_not_idle() {
+        let busy = screen(&[
+            "> fix the parser",
+            "Working on src/parser.rs",
+            "esc interrupt                               openai/gpt-5.4 · opencode",
+            "> ",
+        ]);
+        assert!(recent_lines_look_busy(Backend::Opencode, &busy));
+        assert!(!terminal_at_idle_prompt(Backend::Opencode, &busy));
+
+        let busy_again = screen(&[
+            "> fix the parser",
+            "esc again to interrupt                      openai/gpt-5.4 · opencode",
+            "> ",
+        ]);
+        assert!(recent_lines_look_busy(Backend::Opencode, &busy_again));
+        assert!(!terminal_at_idle_prompt(Backend::Opencode, &busy_again));
+    }
 }

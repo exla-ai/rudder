@@ -2,7 +2,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import type { RunRecord, SpecContract, VerificationResult } from "./types.js";
 import { currentBranch, currentCommit, runHasChanges, workspaceStatus } from "./git.js";
-import { pathExists, readJson, runCommand, writeJson } from "./util.js";
+import { pathExists, readJson, writeJson } from "./util.js";
 import { agentContextPath, specPath, verifierPath } from "./state.js";
 import { PROPAGATION_RULES } from "./surfaces.js";
 import { deriveGoal, deriveSuccess, extractSuccess, formatGoalPrompt } from "./goal.js";
@@ -100,7 +100,7 @@ export const PARALLEL_WORK_RULE =
 // Waiting and reading guidance. Mirrors the Rust `wait_and_read_rule!` in
 // native/src/tasks.rs; keep the text in parity (PLAN.md section 20).
 export const WAIT_AND_READ_RULE =
-  "Run one targeted check; add tests only for bugs or tricky logic. Wait on commands directly (Codex: write_stdin up to 300000 ms); no sleeps or poll loops. Size builds to CPU/RAM limits; honor shared build locks. Cap long output (`| tail -50`); read targeted ranges. No CI babysitting or git archaeology.";
+  "Run one targeted check; add tests only for bugs or tricky logic. Wait on commands directly (Codex: write_stdin); no sleep/poll loops. Use rudder-burst for heavy builds/tests, and jj in workspaces. Cap long output (`| tail -50`); read targeted ranges. No CI babysitting or git archaeology.";
 
 // Second opinions go through a helper agent that reads files itself. Mirrors
 // the Rust `helper_rule!` in native/src/tasks.rs; keep the text in parity.
@@ -281,11 +281,8 @@ export async function suggestTests(workspace: string): Promise<string[]> {
   if (await pathExists(path.join(workspace, "pyproject.toml"))) {
     suggestions.push("pytest");
   }
-  if (suggestions.length === 0) {
-    const result = await runCommand("git", ["ls-files"], { cwd: workspace, allowFailure: true });
-    if (result.stdout.includes("Makefile")) {
-      suggestions.push("make test");
-    }
+  if (suggestions.length === 0 && (await pathExists(path.join(workspace, "Makefile")))) {
+    suggestions.push("make test");
   }
   return suggestions;
 }

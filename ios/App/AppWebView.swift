@@ -65,8 +65,13 @@ struct AppWebView: UIViewRepresentable {
         context.coordinator.webView = webView
         context.coordinator.lastTick = session.foregroundTick
         context.coordinator.lastDigestTick = session.openDigestTick
-        // Launched by tapping the digest notification: open on the digest.
+        context.coordinator.lastOpenPathTick = session.openPathTick
+        // Launched by tapping a notification: open directly on its target path or digest.
         var start = session.openDigestTick > 0 ? session.appURL.appendingPathComponent("digest") : session.appURL
+        if let pendingPath = session.consumePendingOpenPath(),
+           let url = URL(string: pendingPath, relativeTo: session.server) {
+            start = url
+        }
         #if DEBUG
         // `-startPath /app/p/<project>/a/<agent>` opens a screen directly (simulator tests).
         if let path = UserDefaults.standard.string(forKey: "startPath"), path.hasPrefix("/app"),
@@ -82,7 +87,12 @@ struct AppWebView: UIViewRepresentable {
         let coordinator = context.coordinator
         let becameActive = coordinator.lastTick != session.foregroundTick
         coordinator.lastTick = session.foregroundTick
-        if coordinator.lastDigestTick != session.openDigestTick {
+        if coordinator.lastOpenPathTick != session.openPathTick {
+            coordinator.lastOpenPathTick = session.openPathTick
+            if let path = session.consumePendingOpenPath() {
+                coordinator.openPath(path)
+            }
+        } else if coordinator.lastDigestTick != session.openDigestTick {
             coordinator.lastDigestTick = session.openDigestTick
             coordinator.openDigest()
         } else if becameActive {
@@ -110,6 +120,8 @@ struct AppWebView: UIViewRepresentable {
             "voice": "1",
             // The digest's 9:01 local notification.
             "digest": "1",
+            // Native local notifications for agent needs-you and finished events.
+            "notifications": "1",
         ]
         let json = (try? JSONSerialization.data(withJSONObject: payload))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -124,6 +136,7 @@ struct AppWebView: UIViewRepresentable {
         weak var webView: WKWebView?
         var lastTick = 0
         var lastDigestTick = 0
+        var lastOpenPathTick = 0
         private var requestedAppURL: URL
         private var activeNavigation: WKNavigation?
         private var appPageCommitted = false
@@ -165,6 +178,17 @@ struct AppWebView: UIViewRepresentable {
             }
         }
 
+        func openPath(_ path: String) {
+            guard path.hasPrefix("/app"), !path.contains(".."), !path.contains("\\"),
+                  let url = URL(string: path, relativeTo: session.server) else { return }
+            if !appPageCommitted {
+                loadApp(url)
+            } else if let data = try? JSONSerialization.data(withJSONObject: ["path": path]),
+                      let json = String(data: data, encoding: .utf8) {
+                webView?.evaluateJavaScript("window.rudderOpenPath ? window.rudderOpenPath(\(json)) : location.assign(\(json).path)")
+            }
+        }
+
         @objc func pullToRefresh(_ control: UIRefreshControl) {
             refresh(reloadIfMissing: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
@@ -195,6 +219,35 @@ struct AppWebView: UIViewRepresentable {
                         "window.rudderDigestReminder && window.rudderDigestReminder({enabled: \(result.enabled), denied: \(result.denied)})",
                         completionHandler: nil
                     )
+                }
+            case "notify":
+                let id = body["id"] as? String
+                let title = body["title"] as? String ?? "Rudder"
+                let subtitle = body["subtitle"] as? String
+                let text = body["body"] as? String ?? ""
+                let threadId = body["threadId"] as? String
+                let urgent = body["urgent"] as? Bool ?? false
+                let rawPath = body["path"] as? String
+                let path = (rawPath?.hasPrefix("/app") == true && rawPath?.contains("..") == false) ? rawPath : nil
+                DigestReminder.shared.post(id: id, title: title, subtitle: subtitle, body: text, path: path, threadId: threadId, urgent: urgent)
+            case "clearNotifications":
+                if let ids = body["ids"] as? [String] {
+                    DigestReminder.shared.clear(ids: ids)
+                }
+            case "notificationPrefs":
+                session.setNotificationPrefs(needs: body["needs"] as? Bool, done: body["done"] as? Bool)
+            case "notificationStatus":
+                let requestPrompt = body["request"] as? Bool ?? false
+                Task { @MainActor in
+                    let st = await DigestReminder.shared.status(requestPrompt: requestPrompt)
+                    self.webView?.evaluateJavaScript(
+                        "window.rudderNotificationStatus && window.rudderNotificationStatus({authorized: \(st.authorized), denied: \(st.denied), notDetermined: \(st.notDetermined), digestScheduled: \(st.digestScheduled)})",
+                        completionHandler: nil
+                    )
+                }
+            case "openNotificationSettings":
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
                 }
             case "haptic":
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()

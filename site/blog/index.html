@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Engineering Blog · Rudder</title>
+    <meta
+      name="description"
+      content="Systems engineering notes from building Rudder: zero-copy Linux OverlayFS and APFS warm forks, Rust content-addressed VFS, colocated Jujutsu (jj) + Git bridges, live PTY multiplexing, 16-CPU remote burst builds, and cross-harness trajectory handoffs."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/blog" />
+    <link rel="alternate" type="application/rss+xml" title="Rudder Engineering Blog RSS" href="https://rudder.exla.ai/blog/rss.xml" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://rudder.exla.ai/blog" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Rudder Engineering Blog · Systems Notes on Parallel Coding Agents" />
+    <meta
+      property="og:description"
+      content="Deep technical dives into stacked OverlayFS warm snapshots, Rust VFS inode paging, Jujutsu (jj) colocation, PTY signal scanners, 16-CPU burst builders, and cross-harness trajectory forking."
+    />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Rudder Engineering Blog" />
+    <meta
+      name="twitter:description"
+      content="How Rudder isolates parallel coding agents with OverlayFS, Rust VFS, Jujutsu (jj), PTY state scanners, and 16-CPU burst builds."
+    />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/blog/blog.css" />
+    <script defer src="/blog/blog.js"></script>
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Blog",
+            "@id": "https://rudder.exla.ai/blog#blog",
+            "name": "Rudder Engineering Blog",
+            "url": "https://rudder.exla.ai/blog",
+            "description": "Systems architecture and implementation deep dives from building Rudder: parallel coding agent isolation, Rust VFS, Jujutsu (jj) colocation, live PTY multiplexing, remote burst builds, and cross-harness handoffs.",
+            "publisher": {
+              "@type": "Organization",
+              "name": "Exla",
+              "url": "https://rudder.exla.ai/"
+            },
+            "blogPost": [
+              {
+                "@type": "BlogPosting",
+                "headline": "Zero-Copy Agent Isolation: How rudder-overlay Forks Warm Snapshots with Stacked OverlayFS, Private User Namespaces, and APFS Clones",
+                "url": "https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces",
+                "datePublished": "2026-12-01"
+              },
+              {
+                "@type": "BlogPosting",
+                "headline": "Inside Rudder's Rust VFS and Content-Addressed Store: Paged Directories, Baked Images, and Bounded Read Reservations",
+                "url": "https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks",
+                "datePublished": "2026-12-01"
+              },
+              {
+                "@type": "BlogPosting",
+                "headline": "Running Parallel Coding Agents on Jujutsu (jj) Colocated with Git: Why We Built rudder-vcs-bridge",
+                "url": "https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge",
+                "datePublished": "2026-12-01"
+              },
+              {
+                "@type": "BlogPosting",
+                "headline": "Four Harnesses, One Terminal Engine: Multiplexing Claude Code, Codex, Gemini Antigravity, and OpenCode Over Live PTYs",
+                "url": "https://rudder.exla.ai/blog/unifying-claude-codex-gemini-pty-signals",
+                "datePublished": "2026-12-01"
+              },
+              {
+                "@type": "BlogPosting",
+                "headline": "Sub-Minute Rust and Monorepo Builds from Any Agent: Rudder's Multiplexed 16-CPU Burst Pool",
+                "url": "https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux",
+                "datePublished": "2026-12-01"
+              },
+              {
+                "@type": "BlogPosting",
+                "headline": "Switching Models Mid-Flight Without Losing Context: Cross-Harness Handoffs, Compaction, and SQLite Trajectory Forking",
+                "url": "https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking",
+                "datePublished": "2026-12-01"
+              },
+              {
+                "@type": "BlogPosting",
+                "headline": "Why We Built Rudder: A Systems Comparison Against Conductor, T3 Code, Claude Squad, Superset, and Built-In Remote Control",
+                "url": "https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset",
+                "datePublished": "2026-12-01"
+              }
+            ]
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              { "@type": "ListItem", "position": 1, "name": "Rudder", "item": "https://rudder.exla.ai/" },
+              { "@type": "ListItem", "position": 2, "name": "Engineering Blog", "item": "https://rudder.exla.ai/blog" }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/blog" aria-current="page">Blog</a>
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a class="nav-install" href="/app">Get started</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs docs--blog">
+      <nav class="docs-nav" aria-label="Engineering Blog">
+        <h2>engineering blog</h2>
+        <ul>
+          <li><a href="/blog" aria-current="page">All articles</a></li>
+          <li><a href="/blog/zero-copy-jj-overlay-workspaces">01 · Zero-copy overlay forks</a></li>
+          <li><a href="/blog/rust-vfs-content-addressed-warm-forks">02 · Rust VFS &amp; baked CAS</a></li>
+          <li><a href="/blog/colocating-jj-and-git-vcs-bridge">03 · Colocated jj VCS bridge</a></li>
+          <li><a href="/blog/unifying-claude-codex-gemini-pty-signals">04 · Four harnesses, one PTY</a></li>
+          <li><a href="/blog/remote-burst-builds-sccache-mux">05 · 16-CPU burst build pool</a></li>
+          <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">06 · Cross-harness handoffs</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">07 · Rudder vs Conductor &amp; T3</a></li>
+        </ul>
+        <h2>guides &amp; tools</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Four harnesses compared</a></li>
+        </ul>
+        <h2>product docs</h2>
+        <ul>
+          <li><a href="/docs">Overview</a></li>
+          <li><a href="/docs/workspaces">jj Workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <div class="blog-head-bar">
+          <div>
+            <div class="blog-meta"><span class="kicker">systems engineering</span><span>7 technical articles</span><span>updated 2026-12-01</span></div>
+            <h1>Rudder Engineering</h1>
+          </div>
+          <a class="rss-link" href="/blog/rss.xml">RSS feed · /blog/rss.xml</a>
+        </div>
+        <p class="docs-lede" style="margin-top:14px">
+          Architecture notes, kernel primitives, SQLite schemas, and real tradeoffs from running 10+ concurrent coding agents across Claude Code, Codex, Gemini Antigravity, and OpenCode without filesystem collisions, cold compiler caches, or lost session history.
+        </p>
+
+        <section id="articles">
+          <ol class="blog-list">
+            <li class="blog-row">
+              <span class="blog-no">01</span>
+              <div>
+                <div class="blog-row-meta">
+                  <span>2026-12-01</span>
+                  <span>·</span>
+                  <span>11 min read</span>
+                  <span>·</span>
+                  <span>linux overlayfs · apfs · jj</span>
+                </div>
+                <a class="blog-row-title" href="/blog/zero-copy-jj-overlay-workspaces">Zero-Copy Agent Isolation: How <code>rudder-overlay</code> Forks Warm Snapshots with Stacked OverlayFS, Private User Namespaces, and APFS Clones</a>
+                <p class="blog-row-desc">
+                  How Rudder builds stacked <code>.warm/&lt;key&gt;</code> layers up to <code>MAX_LAYERS = 8</code> before compacting, enters each fork via rootless <code>unshare -rm</code> with path aliasing and per-namespace <code>sccache</code> abstract sockets, and snapshots <code>.jj/working_copy/upper</code> in milliseconds without scanning <code>node_modules</code> or <code>target/</code>.
+                </p>
+                <div class="blog-row-files">
+                  <span class="src-pill">src/warm-snapshot.ts</span>
+                  <span class="src-pill">engine/src/jj_working_copy/mod.rs</span>
+                </div>
+              </div>
+            </li>
+
+            <li class="blog-row">
+              <span class="blog-no">02</span>
+              <div>
+                <div class="blog-row-meta">
+                  <span>2026-12-01</span>
+                  <span>·</span>
+                  <span>12 min read</span>
+                  <span>·</span>
+                  <span>rust vfs · sha-256 cas · fuse</span>
+                </div>
+                <a class="blog-row-title" href="/blog/rust-vfs-content-addressed-warm-forks">Inside Rudder's Rust VFS and Content-Addressed Store: Paged Directories, Baked Images, and Bounded Read Reservations</a>
+                <p class="blog-row-desc">
+                  Designing <code>engine/src/vfs/</code> and <code>ComposedImageStore</code>: 256-entry directory paging with quota-bounded SQLite rollback journals, descriptor-pinned <code>/var/lib/rudder-image-cas-v1</code> read-only layers, <code>O_NOFOLLOW | O_DIRECTORY</code> custody stamps, and 32 MiB bounded read reservations.
+                </p>
+                <div class="blog-row-files">
+                  <span class="src-pill">engine/src/vfs/readdir.rs</span>
+                  <span class="src-pill">engine/src/store/baked_image.rs</span>
+                  <span class="src-pill">engine/src/store/composed.rs</span>
+                </div>
+              </div>
+            </li>
+
+            <li class="blog-row">
+              <span class="blog-no">03</span>
+              <div>
+                <div class="blog-row-meta">
+                  <span>2026-12-01</span>
+                  <span>·</span>
+                  <span>10 min read</span>
+                  <span>·</span>
+                  <span>jujutsu 0.40.0 · git · vcs-bridge</span>
+                </div>
+                <a class="blog-row-title" href="/blog/colocating-jj-and-git-vcs-bridge">Running Parallel Coding Agents on Jujutsu (<code>jj</code>) Colocated with Git: Why We Built <code>rudder-vcs-bridge</code></a>
+                <p class="blog-row-desc">
+                  Why raw Git worktrees fail on <code>index.lock</code> contention and first-conflict rebase stops under parallel agents, how Jujutsu's operation log eliminates global index locks, and how <code>rudder-vcs-bridge</code> pins <code>jj-lib =0.40.0</code> with transactional journal fences and crash-safe reconciliation.
+                </p>
+                <div class="blog-row-files">
+                  <span class="src-pill">vcs-bridge/src/lib.rs</span>
+                  <span class="src-pill">vcs-bridge/src/working_copy.rs</span>
+                  <span class="src-pill">vcs-bridge/src/publication.rs</span>
+                </div>
+              </div>
+            </li>
+
+            <li class="blog-row">
+              <span class="blog-no">04</span>
+              <div>
+                <div class="blog-row-meta">
+                  <span>2026-12-01</span>
+                  <span>·</span>
+                  <span>11 min read</span>
+                  <span>·</span>
+                  <span>rust pty · vt100 · osc 7501/777</span>
+                </div>
+                <a class="blog-row-title" href="/blog/unifying-claude-codex-gemini-pty-signals">Four Harnesses, One Terminal Engine: Multiplexing Claude Code, Codex, Gemini Antigravity, and OpenCode Over Live PTYs</a>
+                <p class="blog-row-desc">
+                  How <code>pty_terminal.rs</code> pairs a <code>vt100</code> screen buffer with a byte-at-a-time OSC 7501/777/9/8 scanner, answers terminal color queries off the UI thread, unifies Claude's <code>PermissionRequest</code> hooks with Codex rollout tailing and OpenCode's REST plugin, and injects mid-turn steers via bracketed paste.
+                </p>
+                <div class="blog-row-files">
+                  <span class="src-pill">native/src/pty_terminal.rs</span>
+                  <span class="src-pill">native/src/permission_hook.mjs</span>
+                  <span class="src-pill">cloud/worker/asks.mjs</span>
+                </div>
+              </div>
+            </li>
+
+            <li class="blog-row">
+              <span class="blog-no">05</span>
+              <div>
+                <div class="blog-row-meta">
+                  <span>2026-12-01</span>
+                  <span>·</span>
+                  <span>10 min read</span>
+                  <span>·</span>
+                  <span>cloud builders · rsync · sccache · buck2</span>
+                </div>
+                <a class="blog-row-title" href="/blog/remote-burst-builds-sccache-mux">Sub-Minute Rust and Monorepo Builds from Any Agent: Rudder's Multiplexed 16-CPU Burst Pool</a>
+                <p class="blog-row-desc">
+                  Offloading heavy Cargo, Go, and monorepo builds from shared Cloud homes onto leased 16-CPU Fly machines: tunneling <code>rsync --filter=:- .gitignore</code> over HTTP Upgrade so warm <code>target/</code> directories persist across worktrees, framing live stdout/stderr, and supervising <code>sccache</code> plus <code>bazel-remote</code> on <code>127.0.0.2</code>.
+                </p>
+                <div class="blog-row-files">
+                  <span class="src-pill">cloud/worker/burst.mjs</span>
+                  <span class="src-pill">cloud/worker/builder.mjs</span>
+                  <span class="src-pill">cloud/worker/buck2-cache.mjs</span>
+                </div>
+              </div>
+            </li>
+
+            <li class="blog-row">
+              <span class="blog-no">06</span>
+              <div>
+                <div class="blog-row-meta">
+                  <span>2026-12-01</span>
+                  <span>·</span>
+                  <span>11 min read</span>
+                  <span>·</span>
+                  <span>handoffs · sqlite wal · lineage</span>
+                </div>
+                <a class="blog-row-title" href="/blog/cross-harness-handoffs-and-trajectory-forking">Switching Models Mid-Flight Without Losing Context: Cross-Harness Handoffs, Compaction, and SQLite Trajectory Forking</a>
+                <p class="blog-row-desc">
+                  Zero-LLM 60 KB handoff assembly inside Linux's 128 KiB <code>MAX_ARG_STRLEN</code> limit, multi-account Claude/Codex fallback with automatic priority return when 5-hour windows reset, Settings spend &amp; ROI telemetry, and SQLite <code>VACUUM INTO</code> trajectory cloning.
+                </p>
+                <div class="blog-row-files">
+                  <span class="src-pill">cloud/worker/handoff.mjs</span>
+                  <span class="src-pill">cloud/worker/session-lineage.mjs</span>
+                  <span class="src-pill">native/src/chat_edit.rs</span>
+                  <span class="src-pill">native/src/branch.rs</span>
+                </div>
+              </div>
+            </li>
+
+            <li class="blog-row">
+              <span class="blog-no">07</span>
+              <div>
+                <div class="blog-row-meta">
+                  <span>2026-12-01</span>
+                  <span>·</span>
+                  <span>12 min read</span>
+                  <span>·</span>
+                  <span>conductor · t3 code · claude squad · superset</span>
+                </div>
+                <a class="blog-row-title" href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">Why We Built Rudder: A Systems Comparison Against Conductor, T3 Code, Claude Squad, Superset, and Built-In Remote Control</a>
+                <p class="blog-row-desc">
+                  Side-by-side systems breakdown of why thin <code>git worktree</code> wrappers hit cold-build, <code>index.lock</code>, 5-hour quota, and laptop-sleep walls, and how Rudder's 4-harness PTY engine, warm OverlayFS/APFS snapshots, 5-hour priority auto-return, 16-CPU burst pool, <code>/btw</code> drawer, and native Mac + iPhone apps compare.
+                </p>
+                <div class="blog-row-files">
+                  <span class="src-pill">cloud/worker/usage-fallback.mjs</span>
+                  <span class="src-pill">cloud/worker/spend-usage.mjs</span>
+                  <span class="src-pill">mac/ &amp; ios/</span>
+                </div>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <section class="cta-panel" id="download">
+          <h3>Put four agents in flight. Steer them from your Mac or iPhone.</h3>
+          <p>
+            Every subsystem covered in these posts ships in Rudder today. Run Claude Code, Codex, Gemini Antigravity, and OpenCode side by side on the subscriptions you already pay for.
+          </p>
+          <div class="cta-install">
+            <code id="blog-install"><span class="prompt">$ </span>npm install -g @exla/rudder@latest</code>
+            <button type="button" data-copy="blog-install" data-copy-value="npm install -g @exla/rudder@latest">Copy</button>
+          </div>
+          <div class="cta-buttons">
+            <a class="cta-btn cta-btn--primary" href="/download/mac">Download for Mac (.dmg)</a>
+            <a class="cta-btn" href="https://apps.apple.com/app/id6839510068">Download on the App Store</a>
+            <a class="cta-btn" href="/app">Open in Browser</a>
+          </div>
+        </section>
+
+        <footer class="docs-foot">
+          <a href="/">Home</a>
+          <a href="/blog/rss.xml">RSS</a>
+          <a href="/guides">Guides</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="https://apps.apple.com/app/id6839510068">iPhone app</a>
+          <a href="https://github.com/exla-ai/rudder">GitHub</a>
+        </footer>
+      </main>
+
+      <aside class="docs-toc" aria-label="Topics">
+        <h2>subsystems</h2>
+        <ul>
+          <li><a href="/blog/zero-copy-jj-overlay-workspaces">OverlayFS &amp; APFS forks</a></li>
+          <li><a href="/blog/rust-vfs-content-addressed-warm-forks">Rust VFS &amp; CAS</a></li>
+          <li><a href="/blog/colocating-jj-and-git-vcs-bridge">Jujutsu + Git bridge</a></li>
+          <li><a href="/blog/unifying-claude-codex-gemini-pty-signals">PTY &amp; OSC 7501</a></li>
+          <li><a href="/blog/remote-burst-builds-sccache-mux">16-CPU burst pool</a></li>
+          <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">Handoffs &amp; lineage</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">Rudder vs. competitors</a></li>
+        </ul>
+      </aside>
+    </div>
+  </body>
+</html>

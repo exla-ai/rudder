@@ -3,8 +3,10 @@
 //! under `~/.gemini/antigravity-cli/`; Rudder never writes there except the
 //! trusted-folder entry (agent_trust.rs) and its hook entry (signals.rs).
 
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// `~/.gemini/antigravity-cli`, the CLI's data folder.
 pub(crate) fn antigravity_cli_dir() -> Option<PathBuf> {
@@ -146,6 +148,201 @@ pub(crate) fn transcript_usage(raw: &str) -> TokenUsage {
     })
 }
 
+fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return haystack.to_vec();
+    }
+    let mut out = Vec::with_capacity(haystack.len());
+    let mut index = 0;
+    while index + needle.len() <= haystack.len() {
+        if &haystack[index..index + needle.len()] == needle {
+            out.extend_from_slice(replacement);
+            index += needle.len();
+        } else {
+            out.push(haystack[index]);
+            index += 1;
+        }
+    }
+    out.extend_from_slice(&haystack[index..]);
+    out
+}
+
+fn filter_transcript_before_step(raw: &str, cut_idx: i64) -> String {
+    let mut filtered = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let keep = serde_json::from_str::<serde_json::Value>(line)
+            .ok()
+            .and_then(|step| step.get("step_index").and_then(serde_json::Value::as_i64))
+            .is_some_and(|idx| idx < cut_idx);
+        if keep {
+            filtered.push_str(line);
+            filtered.push('\n');
+        }
+    }
+    filtered
+}
+
+/// Copy an Antigravity conversation (`conversations/<source_id>.db` and
+/// `brain/<source_id>` transcripts) into a new conversation id, optionally
+/// cutting steps with `idx >= cut_idx`. Leaves the source untouched.
+pub(crate) fn fork_antigravity_session(
+    source_id: &str,
+    cut_before_step: Option<i64>,
+) -> Result<String, String> {
+    if !valid_conversation_id(source_id) {
+        return Err(format!("invalid Antigravity conversation id: {source_id}"));
+    }
+    let cli_dir = antigravity_cli_dir().ok_or_else(|| "HOME is not set".to_string())?;
+    fork_antigravity_session_in(&cli_dir, source_id, cut_before_step)
+}
+
+pub(crate) fn fork_antigravity_session_in(
+    cli_dir: &Path,
+    source_id: &str,
+    cut_before_step: Option<i64>,
+) -> Result<String, String> {
+    if !valid_conversation_id(source_id) {
+        return Err(format!("invalid Antigravity conversation id: {source_id}"));
+    }
+    let src_db = cli_dir.join("conversations").join(format!("{source_id}.db"));
+    let src_brain = cli_dir.join("brain").join(source_id);
+    if !src_db.is_file() && !src_brain.is_dir() {
+        return Err(format!("Antigravity conversation {source_id} not found"));
+    }
+
+    let new_cid = uuid::Uuid::new_v4().to_string();
+    let new_tid = uuid::Uuid::new_v4().to_string();
+    let dst_db = cli_dir.join("conversations").join(format!("{new_cid}.db"));
+    let dst_brain = cli_dir.join("brain").join(&new_cid);
+
+    let copy_result = (|| -> Result<(), String> {
+        let dst_logs = dst_brain.join(".system_generated").join("logs");
+        fs::create_dir_all(&dst_logs)
+            .map_err(|error| format!("could not create {}: {error}", dst_logs.display()))?;
+        let src_logs = src_brain.join(".system_generated").join("logs");
+        for name in ["transcript.jsonl", "transcript_full.jsonl"] {
+            let src_file = src_logs.join(name);
+            if !src_file.is_file() {
+                continue;
+            }
+            let dst_file = dst_logs.join(name);
+            match cut_before_step {
+                None => {
+                    fs::copy(&src_file, &dst_file).map_err(|error| {
+                        format!("could not copy {} to {}: {error}", src_file.display(), dst_file.display())
+                    })?;
+                }
+                Some(cut_idx) => {
+                    let raw = fs::read_to_string(&src_file)
+                        .map_err(|error| format!("could not read {}: {error}", src_file.display()))?;
+                    let filtered = filter_transcript_before_step(&raw, cut_idx);
+                    fs::write(&dst_file, filtered.as_bytes())
+                        .map_err(|error| format!("could not write {}: {error}", dst_file.display()))?;
+                }
+            }
+        }
+
+        if src_db.is_file() {
+            if let Some(parent) = dst_db.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+            }
+            let ro = Connection::open_with_flags(&src_db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| format!("could not open {}: {error}", src_db.display()))?;
+            ro.busy_timeout(Duration::from_secs(5))
+                .map_err(|error| format!("could not set busy timeout on {}: {error}", src_db.display()))?;
+            let dst_db_str = dst_db
+                .to_str()
+                .ok_or_else(|| format!("non-UTF-8 path: {}", dst_db.display()))?;
+            ro.execute("VACUUM INTO ?1", [dst_db_str]).map_err(|error| {
+                format!("could not copy {} into {}: {error}", src_db.display(), dst_db.display())
+            })?;
+            drop(ro);
+
+            let rw = Connection::open(&dst_db)
+                .map_err(|error| format!("could not open {}: {error}", dst_db.display()))?;
+            rw.busy_timeout(Duration::from_secs(5))
+                .map_err(|error| format!("could not set busy timeout on {}: {error}", dst_db.display()))?;
+
+            let old_tid: Option<String> = rw
+                .query_row("SELECT trajectory_id FROM trajectory_meta LIMIT 1", [], |row| {
+                    row.get::<_, Option<String>>(0)
+                })
+                .optional()
+                .map_err(|error| format!("could not read trajectory_meta in {}: {error}", dst_db.display()))?
+                .flatten();
+            rw.execute(
+                "UPDATE trajectory_meta SET trajectory_id = ?1, cascade_id = ?2",
+                rusqlite::params![&new_tid, &new_cid],
+            )
+            .map_err(|error| format!("could not update trajectory_meta in {}: {error}", dst_db.display()))?;
+
+            if let Some(cut_idx) = cut_before_step {
+                for table in [
+                    "steps",
+                    "gen_metadata",
+                    "executor_metadata",
+                    "parent_references",
+                    "battle_mode_infos",
+                ] {
+                    let sql = format!("DELETE FROM {table} WHERE idx >= ?1");
+                    let _ = rw.execute(&sql, [cut_idx]);
+                }
+            }
+
+            let blobs: Vec<(String, Vec<u8>)> = {
+                let mut stmt = rw
+                    .prepare("SELECT id, data FROM trajectory_metadata_blob")
+                    .map_err(|error| {
+                        format!("could not prepare trajectory_metadata_blob in {}: {error}", dst_db.display())
+                    })?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+                    })
+                    .map_err(|error| {
+                        format!("could not query trajectory_metadata_blob in {}: {error}", dst_db.display())
+                    })?;
+                let mut items = Vec::new();
+                for row in rows {
+                    let (id, data) = row.map_err(|error| {
+                        format!("could not read trajectory_metadata_blob in {}: {error}", dst_db.display())
+                    })?;
+                    if let Some(data) = data {
+                        items.push((id, data));
+                    }
+                }
+                items
+            };
+
+            for (id, data) in blobs {
+                let mut updated = replace_bytes(&data, source_id.as_bytes(), new_cid.as_bytes());
+                if let Some(old_tid) = old_tid.as_deref().filter(|tid| tid.len() == 36) {
+                    updated = replace_bytes(&updated, old_tid.as_bytes(), new_tid.as_bytes());
+                }
+                rw.execute(
+                    "UPDATE trajectory_metadata_blob SET data = ?1 WHERE id = ?2",
+                    rusqlite::params![updated, id],
+                )
+                .map_err(|error| {
+                    format!("could not update trajectory_metadata_blob in {}: {error}", dst_db.display())
+                })?;
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = copy_result {
+        let _ = fs::remove_file(&dst_db);
+        let _ = fs::remove_dir_all(&dst_brain);
+        return Err(error);
+    }
+    Ok(new_cid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +395,118 @@ mod tests {
         assert!(valid_conversation_id("7f0c2a52-1b9e-4c55-9f43-2d0a8e6c1b10"));
         assert!(!valid_conversation_id("../../etc"));
         assert!(!valid_conversation_id(""));
+    }
+
+    #[test]
+    fn fork_antigravity_session_copies_or_cuts_sqlite_and_transcripts() {
+        let root = std::env::temp_dir().join(format!("rudder-agy-fork-test-{}", uuid::Uuid::new_v4()));
+        let cli_dir = root.join(".gemini").join("antigravity-cli");
+        let source_id = "7f0c2a52-1b9e-4c55-9f43-2d0a8e6c1b10";
+        let old_tid = "198af256-e941-41e3-875f-acefcd67d489";
+
+        let run_test = (|| {
+            let conv_dir = cli_dir.join("conversations");
+            let src_logs = cli_dir.join("brain").join(source_id).join(".system_generated").join("logs");
+            fs::create_dir_all(&conv_dir).expect("create conversations dir");
+            fs::create_dir_all(&src_logs).expect("create logs dir");
+
+            let transcript = concat!(
+                r#"{"step_index":0,"type":"USER_INPUT","content":"first"}"#, "\n",
+                r#"{"step_index":1,"type":"PLANNER_RESPONSE","content":"reply 1"}"#, "\n",
+                r#"{"step_index":2,"type":"USER_INPUT","content":"second"}"#, "\n",
+                r#"{"step_index":3,"type":"PLANNER_RESPONSE","content":"reply 2"}"#, "\n",
+            );
+            fs::write(src_logs.join("transcript.jsonl"), transcript).expect("write transcript");
+            fs::write(src_logs.join("transcript_full.jsonl"), transcript).expect("write full transcript");
+
+            let src_db = conv_dir.join(format!("{source_id}.db"));
+            let conn = Connection::open(&src_db).expect("open source db");
+            conn.execute_batch(
+                "CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER);
+                 CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER);
+                 CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+                 CREATE TABLE executor_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+                 CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+                 CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);",
+            )
+            .expect("create schema");
+            conn.execute(
+                "INSERT INTO trajectory_meta VALUES (?1, ?2, 4)",
+                rusqlite::params![old_tid, source_id],
+            )
+            .expect("insert trajectory_meta");
+            for idx in 0..4_i64 {
+                conn.execute("INSERT INTO steps VALUES (?1, 1)", [idx]).expect("insert step");
+                conn.execute("INSERT INTO gen_metadata VALUES (?1, X'01')", [idx]).expect("insert gen");
+                conn.execute("INSERT INTO executor_metadata VALUES (?1, X'02')", [idx]).expect("insert exec");
+                conn.execute("INSERT INTO parent_references VALUES (?1, X'03')", [idx]).expect("insert parent");
+            }
+            let blob = format!("prefix:{source_id}:mid:{old_tid}:suffix").into_bytes();
+            conn.execute(
+                "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+                rusqlite::params![blob],
+            )
+            .expect("insert blob");
+            drop(conn);
+
+            // Full fork (cut_before_step = None)
+            let full_cid = fork_antigravity_session_in(&cli_dir, source_id, None).expect("full fork");
+            assert_ne!(full_cid, source_id);
+            assert!(valid_conversation_id(&full_cid));
+            let full_db = Connection::open(conv_dir.join(format!("{full_cid}.db"))).expect("open full fork db");
+            let (full_tid, full_cascade): (String, String) = full_db
+                .query_row("SELECT trajectory_id, cascade_id FROM trajectory_meta", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .expect("read forked trajectory_meta");
+            assert_eq!(full_cascade, full_cid);
+            assert_ne!(full_tid, old_tid);
+            let step_count: i64 = full_db
+                .query_row("SELECT COUNT(*) FROM steps", [], |r| r.get(0))
+                .expect("count full steps");
+            assert_eq!(step_count, 4);
+            let full_blob: Vec<u8> = full_db
+                .query_row("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'", [], |r| r.get(0))
+                .expect("read full blob");
+            assert_eq!(
+                String::from_utf8(full_blob).expect("utf8 blob"),
+                format!("prefix:{full_cid}:mid:{full_tid}:suffix")
+            );
+            let full_transcript = fs::read_to_string(
+                cli_dir.join("brain").join(&full_cid).join(".system_generated/logs/transcript_full.jsonl"),
+            )
+            .expect("read full forked transcript");
+            assert_eq!(full_transcript.lines().count(), 4);
+
+            // Cut fork (cut_before_step = Some(2))
+            let cut_cid = fork_antigravity_session_in(&cli_dir, source_id, Some(2)).expect("cut fork");
+            let cut_db = Connection::open(conv_dir.join(format!("{cut_cid}.db"))).expect("open cut fork db");
+            for table in ["steps", "gen_metadata", "executor_metadata", "parent_references"] {
+                let idxs: Vec<i64> = cut_db
+                    .prepare(&format!("SELECT idx FROM {table} ORDER BY idx"))
+                    .expect("prepare")
+                    .query_map([], |r| r.get(0))
+                    .expect("query")
+                    .map(|r| r.expect("idx"))
+                    .collect();
+                assert_eq!(idxs, vec![0, 1], "unexpected idxs in {table}");
+            }
+            let cut_transcript = fs::read_to_string(
+                cli_dir.join("brain").join(&cut_cid).join(".system_generated/logs/transcript_full.jsonl"),
+            )
+            .expect("read cut forked transcript");
+            assert_eq!(cut_transcript.lines().count(), 2);
+            assert!(!cut_transcript.contains("\"second\""));
+
+            // Source DB stays untouched
+            let orig_db = Connection::open(&src_db).expect("reopen source db");
+            let orig_count: i64 = orig_db
+                .query_row("SELECT COUNT(*) FROM steps", [], |r| r.get(0))
+                .expect("count orig steps");
+            assert_eq!(orig_count, 4);
+        })();
+
+        let _ = fs::remove_dir_all(&root);
+        run_test
     }
 }

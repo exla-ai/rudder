@@ -28,6 +28,7 @@ export function mountRunningStrip() {
   const list = el.querySelector(".rs-list");
   let open = false;
   let paused = false;
+  let interrupted = false;
   let items = [];
   // Rows showing their whole command, by call id.
   const whole = new Set();
@@ -75,11 +76,13 @@ export function mountRunningStrip() {
       for (const id of whole) if (!items.some((x) => x.id === id)) whole.delete(id);
       reconcile(list, items, (x) => x.id, createRow, (node, x) => paintRow(node, x, now));
     } else list.replaceChildren();
-    startTimer();
+    if (interrupted) stopTimer();
+    else startTimer();
   }
 
   // One timer keeps every elapsed time current while the strip shows.
   function startTimer() {
+    if (interrupted) return;
     timer ??= setInterval(() => {
       const now = Date.now();
       for (const t of el.querySelectorAll("[data-since]")) setText(t, elapsed(Number(t.dataset.since), now));
@@ -93,7 +96,8 @@ export function mountRunningStrip() {
   return {
     el,
     // The newest transcript page's messages (null before the first read).
-    update(messages) {
+    update(messages, opts = {}) {
+      interrupted = !!opts.interrupted;
       items = runningItems(messages || []);
       paint();
     },
@@ -135,7 +139,7 @@ export function mountRunningStrip() {
 // (tool.ask) waits on you, and a subagent has its own tray.
 function runningItems(messages) {
   return messages
-    .filter((m) => m.role === "tool" && m.tool?.running && !m.tool.poll && !m.tool.ask && !m.subagent)
+    .filter((m) => m.role === "tool" && (m.tool?.running || (m.tool?.background && !m.tool.background.status)) && !m.tool.poll && !m.tool.ask && !m.subagent)
     .map((m) => {
       const tool = m.tool;
       const command = (tool.input || "").replace(/\s+/g, " ").trim();

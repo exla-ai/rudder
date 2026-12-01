@@ -11,12 +11,28 @@ import { ls } from "/app/core.js";
 
 const WIDTH_KEY = "rudder.filesWidth";
 let occupant = null;
+let sideFocused = false;
 
 const column = () => document.querySelector(".dsk-files");
+
+function trackZone(e) {
+  if (!occupant) { sideFocused = false; return; }
+  const t = e.target;
+  if (!(t instanceof Node)) return;
+  if (occupant.el.contains(t)) sideFocused = true;
+  else if (document.getElementById("main")?.contains(t)) sideFocused = false;
+}
+document.addEventListener("pointerdown", trackZone, { capture: true, passive: true });
+document.addEventListener("focusin", trackZone, { capture: true });
 
 /** The panel in the slot, or null. */
 export function sideOccupant() {
   return occupant;
+}
+
+/** Whether the user opened or last interacted with the side panel rather than #main. */
+export function sideHasFocus() {
+  return Boolean(occupant && sideFocused);
 }
 
 /** Put `panel` in the slot. Resolves false when the panel there kept it. */
@@ -27,6 +43,7 @@ export async function openSide(panel) {
     if (occupant === leaving) detach(leaving);
   }
   occupant = panel;
+  sideFocused = true;
   placeSide();
   return true;
 }
@@ -35,6 +52,7 @@ export async function openSide(panel) {
 export function closeSide(panel) {
   if (occupant !== panel) return;
   occupant = null;
+  sideFocused = false;
   detach(panel);
 }
 

@@ -43,6 +43,11 @@ function arch(hint) {
   return value === "arm" ? "arm64" : value === "x86" ? "x86_64" : "unknown";
 }
 
+function cleanPath(value) {
+  const text = String(value || "").trim().slice(0, 80);
+  return /^\/[a-z0-9/_-]*$/i.test(text) ? text : null;
+}
+
 export default async function handler(req, res) {
   if (req.method === "GET") {
     const url = new URL(req.url, "https://rudder.exla.ai");
@@ -50,6 +55,8 @@ export default async function handler(req, res) {
     const referrer = domain(req.headers.referer);
     const fromSite = referrer === "rudder.exla.ai";
     const initialRef = word(url.searchParams.get("ref"));
+    const initialLandingPage = cleanPath(url.searchParams.get("ilp"));
+    const blogSlug = word(url.searchParams.get("blog"));
     const properties = {
       $process_person_profile: false,
       // PostHog would locate Vercel's address, not the person's.
@@ -59,6 +66,8 @@ export default async function handler(req, res) {
       from: word(url.searchParams.get("from")) || (fromSite ? "site" : referrer ? "link" : "direct"),
       referrer_domain: referrer || "direct",
       initial_referrer_domain: fromSite ? (initialRef || "direct") : (referrer || "direct"),
+      initial_landing_page: initialLandingPage,
+      blog_slug: blogSlug,
       utm_source: word(url.searchParams.get("utm_source")),
       utm_medium: word(url.searchParams.get("utm_medium")),
       utm_campaign: word(url.searchParams.get("utm_campaign")),

@@ -13,6 +13,7 @@ import { confirmDialog, saveLink } from "/app/core.js";
 import { copyText, h, icon, loadMarkdown, renderMarkdown } from "/app/render.js";
 import { prepareHtml, imageData, pdfData, nearbyPath } from "/app/project-file-render.js";
 import { createEditor } from "/app/code-editor.js";
+import { paneFind, selectionIn } from "/app/chat-find.js";
 
 const FILE_POLL_MS = 2000;
 const EDIT_BYTES = 1024 * 1024;
@@ -173,6 +174,7 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
       <span class="fp-path"></span>
       <span class="fp-modes" role="group" aria-label="View"></span>
       <span class="fp-status" role="status"></span>
+      <button type="button" class="icon-btn fp-find" hidden aria-label="Find in file" title="Find in file">${icon("search")}</button>
       <button type="button" class="icon-btn fp-copy" hidden aria-label="Copy contents" title="Copy contents">${icon("copy")}</button>
       <button type="button" class="icon-btn fp-download" aria-label="Download" title="Download">${icon("download")}</button>
       <button type="button" class="btn primary fp-save" disabled>Save</button>
@@ -181,8 +183,9 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
     <div class="fp-content"></div>
   </div>`);
   const $ = (s) => el.querySelector(s);
-  const pathEl = $(".fp-path"), modesEl = $(".fp-modes"), statusEl = $(".fp-status"), copyBtn = $(".fp-copy"), saveBtn = $(".fp-save");
+  const pathEl = $(".fp-path"), modesEl = $(".fp-modes"), statusEl = $(".fp-status"), findBtn = $(".fp-find"), copyBtn = $(".fp-copy"), saveBtn = $(".fp-save");
   const bannerEl = $(".fp-banner"), contentEl = $(".fp-content"), backBtn = $(".fp-back"), upBtn = $(".fp-up");
+  const previewFind = paneFind({ wrap: el, scroller: contentEl, root: contentEl, placeholder: "Find in file", insertBefore: contentEl });
   backBtn.hidden = !onBack;
   if (onBack) backBtn.addEventListener("click", onBack);
   if (onFolder) {
@@ -191,6 +194,20 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
       if (parent && parent !== "/") onFolder(parent);
     });
   }
+  function activeFind() {
+    if (!file?.doc) return null;
+    if (file.mode === "edit" && file.editor) {
+      return {
+        open: () => {
+          previewFind?.close({ restore: false });
+          file.editor.find(selectionIn(contentEl));
+        },
+      };
+    }
+    if (file.mode === "view" && file.doc.kind === "markdown" && previewFind) return previewFind;
+    return null;
+  }
+  findBtn.addEventListener("click", () => { activeFind()?.open(); });
   copyBtn.addEventListener("click", async () => {
     if (!file?.doc || typeof file.doc.text !== "string") return;
     const text = file.editor ? file.editor.text() : file.doc.text;
@@ -219,9 +236,11 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
 
   function close() {
     clearTimeout(timer);
+    previewFind?.close({ restore: false });
     file?.editor?.destroy();
     file = null;
     el.hidden = true;
+    findBtn.hidden = true;
     contentEl.replaceChildren();
     bannerEl.hidden = true;
     onChange();
@@ -299,6 +318,7 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
     const hasText = typeof f.doc.text === "string";
     copyBtn.hidden = !hasText;
     const editing = f.mode === "edit" && !!f.editor;
+    findBtn.hidden = !activeFind();
     saveBtn.hidden = !editing || !f.editable;
     saveBtn.disabled = !dirty() || f.saving || f.closed;
     if (f.closed) statusEl.textContent = "Workspace closed";
@@ -312,6 +332,7 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
     const doc = f.doc;
     const top = contentEl.scrollTop;
     statusEl.textContent = "";
+    if (f.mode === "edit") previewFind?.close({ restore: false });
     paintControls();
     if (f.mode === "edit" && typeof doc.text === "string") {
       if (!f.editor) {
@@ -519,13 +540,14 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
 
   const view = {
     el, open, close, dirty, discardOk,
+    find: activeFind,
     /** The open file: { source, path } or null. */
     get file() { return file ? { source: file.source, path: file.path } : null; },
     /** Read the open file again now, as the refresh button does. */
     refresh: () => check(true),
     /** Its workspace went away: keep the text on screen, but never save it there. */
     markClosed() { if (file) { file.closed = true; paintControls(); } },
-    destroy() { close(); views.delete(view); },
+    destroy() { close(); previewFind?.destroy(); views.delete(view); },
   };
   views.add(view);
   return view;

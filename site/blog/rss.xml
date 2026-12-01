@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Rudder Engineering Blog</title>
+    <link>https://rudder.exla.ai/blog</link>
+    <description>Systems engineering notes from building Rudder: zero-copy Linux OverlayFS and APFS warm forks, Rust content-addressed VFS, colocated Jujutsu (jj) + Git bridges, live PTY multiplexing, 16-CPU remote burst builds, and cross-harness trajectory handoffs.</description>
+    <language>en-us</language>
+    <lastBuildDate>Tue, 01 Dec 2026 00:00:00 GMT</lastBuildDate>
+    <atom:link href="https://rudder.exla.ai/blog/rss.xml" rel="self" type="application/rss+xml" />
+
+    <item>
+      <title>Zero-Copy Agent Isolation: How rudder-overlay Forks Warm Snapshots with Stacked OverlayFS, Private User Namespaces, and APFS Clones</title>
+      <link>https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces</link>
+      <guid isPermaLink="true">https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces</guid>
+      <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+      <description>How Rudder builds stacked .warm/&lt;key&gt; OverlayFS layers up to MAX_LAYERS = 8, enters isolated forks with unshare -rm, binds per-namespace sccache abstract sockets, clones APFS blocks on macOS, and snapshots .jj/working_copy/upper without full-tree scans.</description>
+    </item>
+
+    <item>
+      <title>Inside Rudder's Rust VFS and Content-Addressed Store: Paged Directories, Baked Images, and Bounded Read Reservations</title>
+      <link>https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks</link>
+      <guid isPermaLink="true">https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks</guid>
+      <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+      <description>Designing engine/src/vfs/ and ComposedImageStore: 256-entry directory paging with quota-bounded SQLite rollback journals, descriptor-pinned /var/lib/rudder-image-cas-v1 layers, O_NOFOLLOW custody stamps, and 32 MiB bounded read reservations.</description>
+    </item>
+
+    <item>
+      <title>Running Parallel Coding Agents on Jujutsu (jj) Colocated with Git: Why We Built rudder-vcs-bridge</title>
+      <link>https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge</link>
+      <guid isPermaLink="true">https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge</guid>
+      <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+      <description>Why raw Git worktrees lock and collide under parallel coding agents, how Jujutsu's operation log enables lock-free concurrent snapshots, and how rudder-vcs-bridge pins jj-lib 0.40.0 with transactional SQLite journal fences.</description>
+    </item>
+
+    <item>
+      <title>Four Harnesses, One Terminal Engine: Multiplexing Claude Code, Codex, Gemini Antigravity, and OpenCode Over Live PTYs</title>
+      <link>https://rudder.exla.ai/blog/unifying-claude-codex-gemini-pty-signals</link>
+      <guid isPermaLink="true">https://rudder.exla.ai/blog/unifying-claude-codex-gemini-pty-signals</guid>
+      <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+      <description>Inside pty_terminal.rs: vt100 screen parsing alongside a byte-stream OSC 7501/777/9/8 scanner, off-loop color query replies, Claude PermissionRequest hooks, Codex rollout tailing, OpenCode plugin state, and bracketed-paste steer injection.</description>
+    </item>
+
+    <item>
+      <title>Sub-Minute Rust and Monorepo Builds from Any Agent: Rudder's Multiplexed 16-CPU Burst Pool</title>
+      <link>https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux</link>
+      <guid isPermaLink="true">https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux</guid>
+      <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+      <description>How burst.mjs and builder.mjs lease 16-CPU Fly machines, tunnel rsync --filter=:- .gitignore over HTTP Upgrade to keep warm target/ directories across agent workspaces, and supervise sccache and bazel-remote for Buck2.</description>
+    </item>
+
+    <item>
+      <title>Switching Models Mid-Flight Without Losing Context: Cross-Harness Handoffs, Compaction, and SQLite Trajectory Forking</title>
+      <link>https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking</link>
+      <guid isPermaLink="true">https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking</guid>
+      <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+      <description>How handoff.mjs deterministically packs 60 KB cross-harness prompts inside Linux's 128 KiB argv cap when quota runs out, queues mid-turn model changes, and forks Claude JSONL parentUuid chains, Codex history_base rollouts, and OpenCode WAL SQLite sessions.</description>
+    </item>
+
+    <item>
+      <title>Why We Built Rudder: A Systems Comparison Against Conductor, T3 Code, Claude Squad, Superset, and Built-In Remote Control</title>
+      <link>https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset</link>
+      <guid isPermaLink="true">https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset</guid>
+      <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+      <description>Side-by-side architectural comparison of Rudder against Conductor, T3 Code, Claude Squad, Superset, and claude remote-control across warm OverlayFS/APFS workspaces, colocated jj, 5-hour quota priority auto-return, multi-account rotation, 16-CPU burst builds, and native Mac + iPhone apps.</description>
+    </item>
+  </channel>
+</rss>

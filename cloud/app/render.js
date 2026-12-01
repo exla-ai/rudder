@@ -87,13 +87,9 @@ export function renderMarkdown(el, text, { fileRefs = false } = {}) {
 
 // A web address in typed text, without the punctuation that ends a sentence.
 const WEB_ADDRESS = /\bhttps?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]/g;
+const LEADING_SLASH_CMD = /^(\/[A-Za-z][A-Za-z0-9_.:-]*)(?=\s|$)/;
 
-/** Text as a person typed it (their own chat messages): its spaces, line
- * breaks and Markdown characters shown as they are, web addresses as links. */
-export function renderTyped(el, text) {
-  const src = String(text ?? "");
-  el.classList.add("typed");
-  el.replaceChildren();
+function appendLinkedText(el, src) {
   let at = 0;
   for (const m of src.matchAll(WEB_ADDRESS)) {
     const a = document.createElement("a");
@@ -103,6 +99,25 @@ export function renderTyped(el, text) {
     at = m.index + m[0].length;
   }
   el.append(src.slice(at));
+}
+
+/** Text as a person typed it (their own chat messages): its spaces, line
+ * breaks and Markdown characters shown as they are, web addresses as links,
+ * and a leading `/command` styled as a command token. */
+export function renderTyped(el, text) {
+  const src = String(text ?? "");
+  el.classList.add("typed");
+  el.replaceChildren();
+  const cmd = LEADING_SLASH_CMD.exec(src);
+  if (cmd) {
+    const badge = document.createElement("span");
+    badge.className = "slash-tok";
+    badge.textContent = cmd[1];
+    el.append(badge);
+    appendLinkedText(el, src.slice(cmd[1].length));
+    return;
+  }
+  appendLinkedText(el, src);
 }
 
 const PREVIEW_BLOCKS = "blockquote, div, h1, h2, h3, h4, h5, h6, li, ol, p, pre, table, tbody, td, th, thead, tr, ul";

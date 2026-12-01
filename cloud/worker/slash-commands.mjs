@@ -46,6 +46,40 @@ import { createRequire } from "node:module";
 import { buildOpencodeCommands, OPENCODE_VERSION, readOpencodeCommands } from "./opencode-commands.mjs";
 
 const MAX_DESCRIPTION = 400;
+const BTW_DESCRIPTION = "Ask a quick side question in a side panel without interrupting the agent";
+const COMPACT_HINT = "[instructions]";
+
+function btwCommand(aliases = []) {
+  return {
+    name: "btw",
+    description: BTW_DESCRIPTION,
+    hint: "[question]",
+    args: null,
+    opens: "btw",
+    aliases,
+  };
+}
+
+function applyRudderCommandOverrides(command) {
+  if (command.name === "btw") {
+    return btwCommand(command.aliases ?? []);
+  }
+  if (command.name === "compact" && !command.hint) {
+    return { ...command, hint: COMPACT_HINT };
+  }
+  return command;
+}
+
+function withInjectedBtw(commands, sorted = false) {
+  if (commands.some((command) => command.name === "btw")) {
+    return commands;
+  }
+  const next = [...commands, btwCommand()];
+  if (sorted) {
+    next.sort((a, b) => (a.label ?? a.name).localeCompare(b.label ?? b.name));
+  }
+  return next;
+}
 
 // ---------------------------------------------------------------------------
 // Claude Code
@@ -61,7 +95,7 @@ const CLAUDE_CHAT_COMMANDS = new Set(["goal"]);
 // other command that opens UI does so only bare: given its argument
 // (/rename name, /fast on, /add-dir path, /color red) it applies it and
 // prints one line, which the chat shows, so the terminal stays closed.
-const CLAUDE_TUI_WITH_ARGS = new Set(["auto-mode-setup", "btw", "bug", "cd", "context", "copy", "feedback", "help", "ide", "import", "mcp", "resume"]);
+const CLAUDE_TUI_WITH_ARGS = new Set(["auto-mode-setup", "bug", "cd", "context", "copy", "feedback", "help", "ide", "import", "mcp", "resume"]);
 
 /**
  * Command objects in a chunk of Claude Code's bundled JavaScript (read as
@@ -526,7 +560,7 @@ export function buildClaudeCommands({ menu, headless, binary }) {
     const opens = tui && CLAUDE_MODEL_COMMANDS.has(name) ? "model" : interactive && !CLAUDE_CHAT_COMMANDS.has(name) ? "terminal" : null;
     // A prompt that names its arguments says so last: "(arguments: who, when)".
     const argNames = /\(arguments: ([^)]*)\)$/.exec(description)?.[1].split(", ");
-    return {
+    return applyRudderCommandOverrides({
       name,
       // The row's own text where it differs from what is typed (MCP prompts).
       ...(display !== name ? { label: display } : {}),
@@ -538,7 +572,7 @@ export function buildClaudeCommands({ menu, headless, binary }) {
       opens,
       ...(opens === "terminal" && CLAUDE_TUI_WITH_ARGS.has(name) ? { when: "always" } : {}),
       aliases: [...new Set([...(twin?.aliases ?? []), ...(variants ?? []).flatMap((v) => v.aliases)])],
-    };
+    });
   });
 }
 
@@ -719,7 +753,7 @@ export function buildCodexCommands({ version, features, chatgpt, apiKey, voice, 
   const commands = [];
   for (const [name, description, spec] of CODEX_BUILTINS) {
     if (!codexGate(spec.gate, state)) continue;
-    commands.push({
+    commands.push(applyRudderCommandOverrides({
       name,
       description: name === "daybreak" ? daybreakDescription(state) : description,
       hint: null,
@@ -728,7 +762,7 @@ export function buildCodexCommands({ version, features, chatgpt, apiKey, voice, 
       ...(spec.opens === "terminal" ? { when: spec.when ?? "bare" } : {}),
       aliases: [],
       ...(spec.alias ? { alias: true } : {}),
-    });
+    }));
     if (name === "model") {
       const preset = models.find((m) => m.slug === model);
       for (const tier of preset?.service_tiers ?? []) {
@@ -738,7 +772,7 @@ export function buildCodexCommands({ version, features, chatgpt, apiKey, voice, 
       }
     }
   }
-  return commands;
+  return withInjectedBtw(commands);
 }
 
 /** `codex features list` output -> { name: enabled } (plain, so a saved list keeps it). */
@@ -776,7 +810,7 @@ const ANTIGRAVITY_TUI_COMMANDS = new Set(["agents", "artifact", "changelog", "co
   "hooks", "keybindings", "mcp", "open", "permissions", "plugin", "projects", "record", "resume", "rewind", "skills", "tasks", "usage", "voice"]);
 // Named with what they act on (`/swarm <task>`, `/codesearch <query>`): picked
 // bare, the menu fills the name in and waits for the rest.
-const ANTIGRAVITY_NEEDS_ARGS = new Set(["btw", "codesearch", "goal", "schedule", "swarm"]);
+const ANTIGRAVITY_NEEDS_ARGS = new Set(["add-dir", "codesearch", "goal", "schedule", "swarm"]);
 
 /** The rows of the commands tab of agy's /help: [{ name, aliases, description }], or null when it is not showing. */
 export function parseAntigravityMenu(screen) {
@@ -799,7 +833,7 @@ export function parseAntigravityMenu(screen) {
 
 /** The app's rows for agy's command list (`menu`, parseAntigravityMenu). */
 export function buildAntigravityCommands(menu) {
-  return menu.map(({ name, aliases, description }) => ({
+  return menu.map(({ name, aliases, description }) => applyRudderCommandOverrides({
     name,
     description: clip(description),
     hint: null,
@@ -810,12 +844,55 @@ export function buildAntigravityCommands(menu) {
 }
 
 /**
+ * Adds `cwd` to `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`
+ * atomically so interactive/print Antigravity invocations never block on trust.
+ */
+export function ensureAntigravityTrust(cwd, env = process.env) {
+  if (typeof cwd !== "string" || !cwd.trim()) return false;
+  const settingsFile = path.join(env.HOME || os.homedir(), ".gemini", "antigravity-cli", "settings.json");
+  const roots = [path.resolve(cwd)];
+  try {
+    const real = fs.realpathSync(cwd);
+    if (!roots.includes(real)) roots.push(real);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  let settings = {};
+  try {
+    const raw = fs.readFileSync(settingsFile, "utf8");
+    if (raw.trim()) {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      settings = parsed;
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") return false;
+  }
+  const list = Array.isArray(settings.trustedWorkspaces) ? [...settings.trustedWorkspaces] : [];
+  let changed = false;
+  for (const root of roots) {
+    if (!list.includes(root)) {
+      list.push(root);
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  settings.trustedWorkspaces = list;
+  fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+  const tmp = `${settingsFile}.${process.pid}.${menuSeq++}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`);
+  fs.renameSync(tmp, settingsFile);
+  return true;
+}
+
+/**
  * agy's command list in `cwd`: an interactive session started in a private
  * tmux server with the agent's environment, sent /help and moved to its
  * commands tab. Returns { version, menu }. The session is given no prompt, so
  * no model is called and no conversation is kept.
  */
 export async function readAntigravityMenu({ bin, cwd, env, timeoutMs = 45_000 }) {
+  ensureAntigravityTrust(cwd, env);
   const tmux = which("tmux", env);
   const socket = path.join(os.tmpdir(), `rudder-slash-${process.pid}-${menuSeq++}`);
   const t = (...args) => run(tmux, ["-S", socket, "-f", "/dev/null", ...args], { cwd, env });
@@ -1350,11 +1427,12 @@ export function saveLists(file, lists) {
 // pressed Esc in the terminal, and its sign-in ended at a localhost page.
 const MCP_COMMANDS = new Set(["mcp", "mcps"]);
 export function withRudderMcp(list) {
+  const mapped = list.commands.map((command) => MCP_COMMANDS.has(command.name)
+    ? { name: command.name, description: "MCP servers: add one, sign in and share it with every agent", opens: "mcp", ...(command.aliases ? { aliases: command.aliases } : {}) }
+    : applyRudderCommandOverrides(command));
   return {
     ...list,
-    commands: list.commands.map((command) => MCP_COMMANDS.has(command.name)
-      ? { name: command.name, description: "MCP servers: add one, sign in and share it with every agent", opens: "mcp", ...(command.aliases ? { aliases: command.aliases } : {}) }
-      : command),
+    commands: withInjectedBtw(mapped, list.backend === "opencode"),
   };
 }
 

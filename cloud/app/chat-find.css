@@ -1,15 +1,17 @@
-/* Find in a chat (chat-find.js): a bar at the top right, above the
-   conversation, so it covers none of it; the conversation keeps its place
-   on screen as it opens and closes. The words found are CSS highlights,
-   yellow with the current one orange, in dark ink on any bubble or theme, as
-   browsers paint their own find. */
+/* Find in a chat, file preview, folder or artifact (chat-find.js): a floating
+   pill in the top-right corner of the pane, taking no layout row so it never
+   carves out a blank top rectangle across the pane. Matches use CSS highlights,
+   yellow with the current one orange, in dark ink on any bubble or theme. */
 .cf {
-  position: relative; z-index: 6; flex: none; align-self: flex-end; margin: 8px 12px 6px;
+  position: absolute; top: 10px; right: 14px; z-index: 6;
   display: flex; align-items: center; gap: 2px;
-  width: min(380px, calc(100% - 24px)); height: 42px; padding: 0 6px;
-  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px;
+  width: min(380px, calc(100% - 28px)); height: 42px; padding: 0 6px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: saturate(1.5) blur(16px); -webkit-backdrop-filter: saturate(1.5) blur(16px);
+  border: 1px solid var(--line-strong); border-radius: 12px;
   box-shadow: var(--shadow-2);
 }
+.fp-file > .cf, .fl-dir > .cf { top: 54px; }
 .cf[hidden] { display: none; }
 .cf-in {
   flex: 1; min-width: 0; height: 30px; margin-right: 4px; padding: 0 8px;
@@ -24,6 +26,13 @@
 }
 .cf-in input::placeholder { color: var(--faint); }
 .cf-n { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cf-case {
+  flex: none; height: 22px; padding: 0 5px; border: 0; border-radius: 5px;
+  background: none; color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 650;
+  letter-spacing: -0.02em; cursor: pointer;
+}
+.cf-case:hover { background: var(--surface); color: var(--ink); }
+.cf-case[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 .cf-b {
   width: 30px; height: 30px; flex: none; display: grid; place-items: center;
   border: 0; border-radius: 8px; background: none; color: var(--ink-2); cursor: pointer;

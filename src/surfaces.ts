@@ -528,17 +528,36 @@ async function writeLiveRudderMd(repoRoot: string, graph: RudderGraph, content: 
   await syncSharedContextToWorkspaces(repoRoot, workspaces);
 }
 
-async function ensureRudderExcluded(workspace: string): Promise<void> {
+export async function ensureRudderExcluded(workspace: string): Promise<void> {
+  const excludeFile = await resolveGitExcludePath(workspace);
+  if (!excludeFile) {
+    return;
+  }
+  await ensureLine(excludeFile, "RUDDER.md");
+  await ensureLine(excludeFile, SHARED_CONTEXT_FILE);
+}
+
+async function resolveGitExcludePath(workspace: string): Promise<string | null> {
   const result = await runCommand("git", ["rev-parse", "--git-path", "info/exclude"], {
     cwd: workspace,
     allowFailure: true,
   }).catch(() => null);
-  const excludePath = result?.stdout.trim();
-  if (!excludePath) {
-    return;
+  const excludePath = result?.code === 0 ? result.stdout.trim() : "";
+  if (excludePath) {
+    return path.resolve(workspace, excludePath);
   }
-  await ensureLine(path.resolve(workspace, excludePath), "RUDDER.md");
-  await ensureLine(path.resolve(workspace, excludePath), SHARED_CONTEXT_FILE);
+  if (!(await pathExists(path.join(workspace, ".jj")))) {
+    return null;
+  }
+  const jjResult = await runCommand("jj", ["git", "root", "--ignore-working-copy"], {
+    cwd: workspace,
+    allowFailure: true,
+  }).catch(() => null);
+  const gitRoot = jjResult?.code === 0 ? jjResult.stdout.trim() : "";
+  if (!gitRoot) {
+    return null;
+  }
+  return path.resolve(workspace, gitRoot, "info", "exclude");
 }
 
 async function ensureLine(filePath: string, line: string): Promise<void> {

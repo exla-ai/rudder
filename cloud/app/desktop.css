@@ -25,7 +25,7 @@
 .model-chip .mc-caret { width: 13px; height: 13px; margin-left: -2px; transform: rotate(90deg); }
 /* A chat's effort beside its model (model-picker.js): a dial and the level.
    On a narrow row the model's name ellipsizes first; the effort stays whole. */
-.c-tools > .model-chip { flex-shrink: 1; min-width: 72px; }
+.c-tools > .model-chip:not(.effort-chip, .uf-chip) { flex-shrink: 1; min-width: 96px; }
 .c-tools > .effort-chip { flex-shrink: 0; }
 .effort-chip { padding: 0 7px 0 8px; }
 .effort-chip[aria-expanded="true"] { background: var(--surface-2); }

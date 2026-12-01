@@ -1,4 +1,4 @@
-- Editează și salvează fișiere direct din linkurile din mesajele de chat și previzualizează pagini, documente și imagini în dosarul Artifacts al fiecărui proiect.
-- Continuare automată pe alte modele și conturi când se epuizează limita abonamentului, cu indicatoare de consum extensibile per cont.
-- Mută o sarcină activă între Claude Code, Codex și Antigravity păstrând întregul context al promptului și punctul în care s-a oprit.
-- Configurează serverele MCP o singură dată pentru toți agenții de pe mașina ta cloud, plus carduri de eroare mai clare și output al instrumentelor adaptat pentru ecranul telefonului.
+- Continuare pe mai multe conturi la epuizarea limitei planului, revenire automată la modelul prioritar de 5 ore și comenzi de scriere mai curate pe iPhone.
+- Defalcare Utilizare și cheltuieli în Configurări pentru a compara abonamentele lunare, conturile, modelele și valoarea estimată a tokenurilor API.
+- Notificări grupate când agenții au nevoie de răspuns sau încheie o tură, cu deschiderea directă a conversației la atingere și opțiuni în Configurări.
+- Pune întrebări secundare cu /btw, caută cu bara flotantă, editează mesajele trimise sau în așteptare în Claude Code, Codex, OpenCode și Antigravity și descarcă dosare ca arhive .zip.

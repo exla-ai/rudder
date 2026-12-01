@@ -1,4 +1,4 @@
-- Sohbet mesajlarındaki bağlantılardan dosyaları doğrudan düzenleyip kaydet; ayrıca her projenin Artifacts klasöründeki sayfaları, belgeleri ve görselleri önizle.
-- Plan kullanım kotası dolduğunda genişletilebilir hesap bazlı kullanım göstergeleriyle otomatik model ve hesap geçişi.
-- Aktif bir görevi tüm istem bağlamı ve kaldığı nokta korunarak Claude Code, Codex ve Antigravity arasında taşı.
-- Bulut makinendeki tüm ajanlar için MCP sunucularını tek seferde yapılandır; ayrıca daha net hata kartları ve telefon ekranına uyumlu araç çıktıları.
+- Plan kullanımı dolduğunda çoklu hesapla devam etme, 5 saatlik öncelikli modele otomatik geri dönüş ve iPhone'da daha düzenli yazma denetimleri.
+- Ayarlar'da aylık planları, hesapları, modelleri ve tahmini API token değerini karşılaştıran Kullanım ve Harcama dökümü.
+- Ajanlar yanıt beklediğinde veya turu tamamladığında birleştirilmiş bildirimler, dokunarak doğrudan sohbeti açma ve Ayarlar'da bildirim denetimleri.
+- /btw ile yan sorular sorun, yüzen Bul ile arayın, Claude Code, Codex, OpenCode ve Antigravity'de gönderilen veya sıradaki mesajları düzenleyin ve proje klasörlerini .zip olarak indirin.

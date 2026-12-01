@@ -1,4 +1,4 @@
-- Edit and save files directly from links in chat messages, plus preview pages, docs, and images in each project's Artifacts folder.
-- Automatic model and account continuation when plan usage runs out, with expandable per-account usage meters.
-- Move an active task between Claude Code, Codex, and Antigravity with full prompt context and stopping point preserved.
-- Configure MCP servers once for every agent on your cloud machine, plus cleaner error cards and wrapped tool output on phone screens.
+- Multi-account continuation when plan usage runs out, automatic 5-hour priority model restoration, and cleaner composer controls on iPhone.
+- Usage & Spend breakdown in Settings comparing monthly plans, accounts, models, and estimated API token value.
+- Coalesced notifications when agents need input or finish a turn, with tap-to-open chat routing and notification controls in Settings.
+- Ask /btw side questions, search with floating Find, edit sent or queued messages across Claude Code, Codex, OpenCode, and Antigravity, and download project folders as .zip archives.

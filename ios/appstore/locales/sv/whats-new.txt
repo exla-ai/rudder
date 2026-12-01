@@ -1,4 +1,4 @@
-- Redigera och spara filer direkt från länkar i chattmeddelanden samt förhandsgranska sidor, dokument och bilder i mappen Artifacts i varje projekt.
-- Automatisk fortsättning mellan modeller och konton när abonnemangets kvot tar slut, med expanderbara användningsmätare per konto.
-- Flytta en aktiv uppgift mellan Claude Code, Codex och Antigravity med hela promptkontexten och stoppunkten bevarade.
-- Konfigurera MCP-servrar en gång för alla agenter på din molnmaskin, plus tydligare felkort och radbruten verktygsutdata på mobilskärmar.
+- Fortsättning över flera konton när planens pott tar slut, automatisk återgång till prioriterad 5-timmarsmodell och renare skrivkontroller på iPhone.
+- Översikt över användning och utgifter i Inställningar som jämför månadsplaner, konton, modeller och uppskattat API-tokenvärde.
+- Samlade notiser när agenter behöver svar eller avslutar en runda, med direktöppning av chatten vid tryck och notisval i Inställningar.
+- Ställ sidofrågor med /btw, sök med svävande Sök, redigera skickade eller köade meddelanden i Claude Code, Codex, OpenCode och Antigravity och hämta projektmappar som .zip.

@@ -79,7 +79,7 @@ if (chat) {
     await page.waitForTimeout(400);
   });
   await screen("08-model-picker", chat, async () => {
-    await page.locator(".composer .model-chip:not(.effort-chip)").first().click({ timeout: 4000 });
+    await page.locator(".composer .model-chip:not(.effort-chip, .uf-chip)").first().click({ timeout: 4000 });
     await page.waitForTimeout(2500);
   });
 }

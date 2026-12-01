@@ -1,4 +1,4 @@
-- Muokkaa ja tallenna tiedostoja suoraan keskusteluviestien linkeistä sekä esikatsele sivuja, dokumentteja ja kuvia jokaisen projektin Artifacts-kansiossa.
-- Automaattinen mallin ja tilin vaihto tilauksen käyttörajan täyttyessä sekä laajennettavat tilikohtaiset käyttömittarit.
-- Siirrä aktiivinen tehtävä Claude Code, Codex ja Antigravity -agenttien välillä säilyttäen koko keskustelukonteksti ja pysäytyskohta.
-- Määritä MCP-palvelimet kerralla kaikille pilvikoneesi agenteille, minkä lisäksi virhekortit ovat selkeämpiä ja työkalujen tulosteet rivittyvät siististi puhelimen näytölle.
+- Usean tilin jatkaminen käyttörajan täyttyessä, 5 tunnin ensisijaisen mallin automaattinen palautus ja selkeämmät viestikentän säätimet iPhonessa.
+- Käytön ja kulujen erittely Asetuksissa kuukausitilausten, tilien, mallien ja arvioidun API-tokenien arvon vertailuun.
+- Yhdistetyt ilmoitukset, kun agentit tarvitsevat vastausta tai saavat vuoron valmiiksi, suora keskustelun avaus napauttamalla sekä ilmoitusasetukset.
+- Esitä /btw-sivukysymyksiä, hae kelluvalla haulla, muokkaa lähetettyjä tai jonossa olevia viestejä Claude Codessa, Codexissa, OpenCodessa ja Antigravityssa ja lataa projektikansiot .zip-paketteina.

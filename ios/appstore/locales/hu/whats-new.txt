@@ -1,4 +1,4 @@
-- Fájlok közvetlen szerkesztése és mentése a chatüzenetek hivatkozásaiból, valamint oldalak, dokumentumok és képek előnézete minden projekt Artifacts mappájában.
-- Automatikus modell- és fiókfolytatás az előfizetési keret kimerülésekor, fiókonként lenyitható kihasználtságmérőkkel.
-- Aktív feladat átmozgatása a Claude Code, a Codex és az Antigravity között a teljes promptkontextus és a megállási pont megőrzésével.
-- Egyszeri MCP-szerverbeállítás a felhőgépen futó összes ágenshez, tisztább hibakártyák és tördelt eszközkimenet telefonkijelzőn.
+- Tomanók közti több-fiókos folytatás a keret kimerülésekor, az 5 órás elsődleges modell automatikus visszaállítása és letisztultabb beviteli vezérlők iPhone-on.
+- Használat és költés részletezése a Beállításokban a havi csomagok, fiókok, modellek és a becsült API-tokenérték összehasonlításához.
+- Összevont értesítések, amikor az ügynökök választ várnak vagy befejeznek egy kört, közvetlen csevegésmegnyitással és értesítési beállításokkal.
+- Mellékkérdések a /btw paranccsal, lebegő kereső, elküldött vagy sorban álló üzenetek szerkesztése Claude Code, Codex, OpenCode és Antigravity alatt, valamint projektmappák letöltése .zip fájlként.

@@ -1,4 +1,4 @@
-- Edytuj i zapisuj pliki bezpośrednio z linków w wiadomościach czatu oraz podglądaj strony, dokumenty i obrazy w folderze Artifacts każdego projektu.
-- Automatyczna kontynuacja między modelami i kontami po wyczerpaniu limitu planu, z rozwijanymi wskaźnikami zużycia dla każdego konta.
-- Przenoś aktywne zadanie między Claude Code, Codex i Antigravity z zachowaniem pełnego kontekstu promptu oraz miejsca zatrzymania.
-- Skonfiguruj serwery MCP raz dla wszystkich agentów na swojej maszynie w chmurze, a także korzystaj z czytelniejszych kart błędów i zawijania wyników narzędzi na ekranie telefonu.
+- Kontynuacja na wielu kontach po wyczerpaniu limitu planu, automatyczny powrót do priorytetowego modelu 5-godzinnego i czytelniejsze kontrolki pisania na iPhonie.
+- Podsumowanie użycia i wydatków w Ustawieniach do porównywania planów miesięcznych, kont, modeli oraz szacowanej wartości tokenów API.
+- Zgrupowane powiadomienia, gdy agenci potrzebują odpowiedzi lub kończą turę, z otwieraniem czatu jednym stuknięciem i ustawieniami powiadomień.
+- Zadawaj pytania poboczne przez /btw, korzystaj z pływającego wyszukiwania, edytuj wysłane lub oczekujące wiadomości w Claude Code, Codex, OpenCode i Antigravity oraz pobieraj foldery jako .zip.

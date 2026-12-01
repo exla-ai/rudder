@@ -24985,15 +24985,19 @@ fn merged_workspace_is_sweepable(
         .unwrap_or(false)
 }
 
-/// What the background scan reads for a live Claude agent (background.rs):
-/// None for any other row, whose turn end needs no scan.
+/// What the background scan reads for a live Claude or Antigravity agent
+/// (background.rs): None for any other row, whose turn end needs no scan.
 fn background_scan_request(run: &AgentRun) -> Option<background::ScanRequest> {
-    if run.backend != Backend::Claude || run.plain_process || run.is_orchestrator() {
+    if !matches!(run.backend, Backend::Claude | Backend::Antigravity)
+        || run.plain_process
+        || run.is_orchestrator()
+    {
         return None;
     }
     let terminal = run.terminal.as_ref()?;
     Some(background::ScanRequest {
         run_id: run.id.clone(),
+        backend: run.backend,
         cwd: run.cwd.clone(),
         session_id: run.session_id.clone().filter(|sid| !sid.trim().is_empty())?,
         since_ms: terminal.spawned_at_ms(),

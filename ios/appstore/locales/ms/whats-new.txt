@@ -1,4 +1,4 @@
-- Edit dan simpan fail terus daripada pautan dalam mesej sembang, serta pratonton halaman, dokumen dan imej dalam folder Artifacts setiap projek.
-- Sambungan model dan akaun secara automatik apabila had penggunaan pelan habis, dengan meter penggunaan setiap akaun yang boleh dikembangkan.
-- Alihkan tugasan aktif antara Claude Code, Codex dan Antigravity dengan konteks prompt penuh serta titik henti dikekalkan.
-- Konfigurasikan pelayan MCP sekali sahaja untuk setiap ejen pada mesin awan anda, berserta kad ralat yang lebih kemas dan output alat yang dibalut rapi pada skrin telefon.
+- Sambungan berbilang akaun apabila penggunaan pelan habis, pemulihan automatik model keutamaan 5 jam dan kawalan penggubah yang lebih kemas pada iPhone.
+- Pecahan Penggunaan & Perbelanjaan dalam Tetapan untuk membandingkan pelan bulanan, akaun, model dan anggaran nilai token API.
+- Pemberitahuan digabungkan apabila ejen memerlukan input atau menamatkan giliran, dengan ketik untuk terus membuka sembang dan kawalan pemberitahuan dalam Tetapan.
+- Tanya soalan sampingan /btw, cari dengan Carian terapung, edit mesej dihantar atau dalam giliran merentas Claude Code, Codex, OpenCode dan Antigravity, serta muat turun folder projek sebagai .zip.

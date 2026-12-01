@@ -1,4 +1,4 @@
-- Dateien direkt über Links in Chatnachrichten bearbeiten und speichern sowie Seiten, Dokumente und Bilder im Ordner Artifacts jedes Projekts in der Vorschau ansehen.
-- Automatische Modell- und Kontofortsetzung bei ausgeschöpftem Abo-Limit, mit aufklappbaren Verbrauchsanzeigen pro Konto.
-- Laufende Aufgaben samt vollständigem Prompt-Kontext und Haltepunkt nahtlos zwischen Claude Code, Codex und Antigravity verschieben.
-- MCP-Server einmalig für alle Agenten auf deiner Cloud-Maschine einrichten, ergänzt durch übersichtlichere Fehlerkarten und umgebrochene Tool-Ausgaben auf Handybildschirmen.
+- Mehrkonto-Fortsetzung bei ausgeschöpftem Tariflimit, automatische Wiederherstellung des 5-Stunden-Prioritätsmodells und aufgeräumtere Eingabesteuerung auf dem iPhone.
+- Aufschlüsselung für Verbrauch und Ausgaben in den Einstellungen zum Vergleich von Monatsabos, Konten, Modellen und geschätztem API-Token-Gegenwert.
+- Gebündelte Mitteilungen, wenn Agenten Rückmeldung brauchen oder einen Zug beenden, mit direktem Öffnen des Chats per Tippen und Mitteilungsoptionen in den Einstellungen.
+- Nebenfragen per /btw stellen, mit der schwebenden Suche finden, gesendete oder eingereihte Nachrichten in Claude Code, Codex, OpenCode und Antigravity bearbeiten und Projektordner als .zip laden.

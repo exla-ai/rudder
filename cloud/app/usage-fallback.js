@@ -143,6 +143,8 @@ function openFallbackSheet({ workspace, run, agent, picker, onSaved }) {
       row.classList.toggle("uf-refused", Boolean(refusal));
       const up = row.querySelector(".uf-up");
       const down = row.querySelector(".uf-down");
+      up.hidden = list.length < 2;
+      down.hidden = list.length < 2;
       up.disabled = i === 0;
       down.disabled = i === list.length - 1;
       up.addEventListener("click", () => { [list[i - 1], list[i]] = [list[i], list[i - 1]]; paintList(); listEl.children[i - 1]?.querySelector(".uf-up:not(:disabled), .uf-down")?.focus(); });

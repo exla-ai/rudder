@@ -1039,7 +1039,7 @@ dialog.sheet .dialog { border-radius: 22px 22px 0 0; padding-bottom: calc(var(--
 :root[data-theme="dark"] .hljs-deletion { color: #f08080; }
 
 /* Add project sheet */
-.add-sheet .dialog { max-height: 90vh; display: flex; flex-direction: column; }
+.add-sheet .dialog { max-height: min(90vh, calc(var(--vvh, 100dvh) - var(--sat) - 12px)); display: flex; flex-direction: column; }
 .add-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .add-head h3 { margin: 0; }
 .add-head .icon-btn { margin-right: -8px; }
@@ -1460,7 +1460,8 @@ input.rename::selection { background: color-mix(in srgb, var(--accent) 26%, tran
 @media (pointer: coarse) {
   .attach, .send { width: 40px; height: 40px; }
   .composer.can-interrupt-send[data-send-ready] .interrupt-send { min-height: 40px; }
-  .c-tools > :is(.model-chip, .effort-chip, .ps-chip, .cm) { height: 38px; }
+  .c-tools > :is(.model-chip, .effort-chip, .uf-chip, .ps-chip, .cm) { height: 38px; }
+  .c-tools > .uf-chip:not(.on) { width: 38px; }
   .mp-acct, .mp-effort { height: 40px; }
   .btn, .hu-go { min-height: 44px; }
   .btn.small { min-height: 40px; }

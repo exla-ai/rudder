@@ -90,13 +90,15 @@ impl BackgroundWork {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TaskKind {
     Shell,
+    Cron,
     Agent,
 }
 
-/// The background tasks a Claude transcript leaves open, built line by line.
+/// The background tasks a Claude or Antigravity transcript leaves open, built line by line.
 #[derive(Debug, Default)]
 pub(crate) struct TranscriptTasks {
     open: HashMap<String, TaskKind>,
+    known_subagents: std::collections::HashSet<String>,
 }
 
 /// Every needle a line that launches or closes a task contains. A line with
@@ -224,12 +226,175 @@ impl TranscriptTasks {
     pub(crate) fn work(&self) -> BackgroundWork {
         let count = |kind| self.open.values().filter(|open| **open == kind).count();
         BackgroundWork {
-            shells: count(TaskKind::Shell),
+            shells: count(TaskKind::Shell) + count(TaskKind::Cron),
             agents: count(TaskKind::Agent),
             teammates: 0,
             helpers: 0,
         }
     }
+
+    /// Apply one Antigravity `transcript_full.jsonl` step line.
+    pub(crate) fn ingest_antigravity(&mut self, line: &str, since_ms: u64) {
+        if !line.contains("background task")
+            && !line.contains("Created the following subagent:")
+            && !line.contains("[Message]")
+            && !line.contains("\"manage_task\"")
+            && !line.contains("\"manage_subagents\"")
+            && !line.contains("\"send_message\"")
+            && !line.contains("Task ")
+            && !line.contains("Task:")
+        {
+            return;
+        }
+        let Ok(step) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
+        };
+        let content = step.get("content").and_then(serde_json::Value::as_str).unwrap_or_default();
+        if content.contains("background tasks have been stopped due to server restart") {
+            self.open.clear();
+            return;
+        }
+        let written = str_at(&step, "created_at").and_then(crate::timeline::iso_millis);
+        if written.is_none_or(|at| at < since_ms) {
+            return;
+        }
+        self.scan_antigravity_messages(content);
+        let step_type = str_at(&step, "type").unwrap_or_default();
+        if step_type == "PLANNER_RESPONSE" {
+            if let Some(calls) = step.get("tool_calls").and_then(serde_json::Value::as_array) {
+                for call in calls {
+                    let name = str_at(call, "name").unwrap_or_default();
+                    let Some(args) = call.get("args") else { continue };
+                    match name {
+                        "manage_task" => {
+                            if agy_arg_str(args, "Action").as_deref() == Some("kill") {
+                                if let Some(id) = agy_arg_str(args, "TaskId") {
+                                    self.open.remove(&id);
+                                }
+                            }
+                        }
+                        "manage_subagents" => match agy_arg_str(args, "Action").as_deref() {
+                            Some("kill_all") => self.open.retain(|_, k| *k != TaskKind::Agent),
+                            Some("kill") => {
+                                for id in agy_arg_list(args, "ConversationIds") {
+                                    self.open.remove(&id);
+                                }
+                            }
+                            _ => {}
+                        },
+                        "send_message" => {
+                            if let Some(recipient) = agy_arg_str(args, "Recipient") {
+                                if self.known_subagents.contains(&recipient) {
+                                    self.open.insert(recipient, TaskKind::Agent);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+        if step_type == "GENERIC" {
+            if str_at(&step, "status") == Some("RUNNING") {
+                if let Some(rest) = content.split("Tool is running as a background task with task id: ").nth(1) {
+                    let id = rest.lines().next().unwrap_or_default().trim();
+                    if !id.is_empty() {
+                        let kind = if content.contains("\nTask Description: Cron:") {
+                            TaskKind::Cron
+                        } else {
+                            TaskKind::Shell
+                        };
+                        self.open.insert(id.to_string(), kind);
+                    }
+                }
+            }
+            if content.contains("Created the following subagent:") {
+                if let Some(rest) = content.split("\"conversationId\":").nth(1) {
+                    let trimmed = rest.trim_start();
+                    if let Some(inner) = trimmed.strip_prefix('"') {
+                        if let Some(end) = inner.find('"') {
+                            let cid = inner[..end].trim();
+                            if !cid.is_empty() {
+                                self.known_subagents.insert(cid.to_string());
+                                self.open.insert(cid.to_string(), TaskKind::Agent);
+                            }
+                        }
+                    }
+                }
+            }
+            for raw in content.lines() {
+                let trimmed = raw.trim();
+                if let Some(rest) = trimmed.strip_prefix("Task \"") {
+                    if let Some((id, tail)) = rest.split_once('"') {
+                        let t = tail.trim();
+                        if matches!(t, "cancelled." | "canceled." | "killed." | "stopped.") {
+                            self.open.remove(id);
+                        }
+                    }
+                }
+            }
+            if let Some(rest) = content.split("Task:").nth(1) {
+                let mut lines = rest.lines();
+                let task_id = lines.next().unwrap_or_default().trim();
+                if let Some(status_line) = lines.find(|l| l.trim_start().starts_with("Status:")) {
+                    let status = status_line.trim_start().trim_start_matches("Status:").trim();
+                    if !task_id.is_empty() && !status.eq_ignore_ascii_case("RUNNING") {
+                        self.open.remove(task_id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn scan_antigravity_messages(&mut self, text: &str) {
+        for line in text.lines() {
+            if !line.contains("[Message]") {
+                continue;
+            }
+            let Some(sender_part) = line.split("sender=").nth(1) else {
+                continue;
+            };
+            let sender = sender_part.split_whitespace().next().unwrap_or_default().trim();
+            if sender.is_empty() {
+                continue;
+            }
+            let said = line.split("content=").nth(1).unwrap_or_default().trim();
+            if said.starts_with("Background command is still running after ") {
+                continue;
+            }
+            if self.open.get(sender) == Some(&TaskKind::Cron) {
+                let lower = said.to_ascii_lowercase();
+                if !(lower.starts_with("task id \"")
+                    && (lower.contains(" finished") || lower.contains(" was cancel") || lower.contains(" stopped")))
+                {
+                    continue;
+                }
+            }
+            self.open.remove(sender);
+        }
+    }
+}
+
+fn agy_arg_str(args: &serde_json::Value, key: &str) -> Option<String> {
+    let raw = args.get(key)?.as_str()?.trim();
+    if let Ok(decoded) = serde_json::from_str::<String>(raw) {
+        return Some(decoded.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    Some(raw.to_string()).filter(|s| !s.is_empty())
+}
+
+fn agy_arg_list(args: &serde_json::Value, key: &str) -> Vec<String> {
+    let Some(val) = args.get(key) else { return Vec::new() };
+    if let Some(arr) = val.as_array() {
+        return arr.iter().filter_map(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect();
+    }
+    if let Some(raw) = val.as_str() {
+        if let Ok(arr) = serde_json::from_str::<Vec<String>>(raw) {
+            return arr.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        }
+    }
+    Vec::new()
 }
 
 /// Teammates working for the lead `session` running as process `pid`, from
@@ -266,14 +431,35 @@ pub(crate) fn signal_written_at(run_id: &str) -> Option<SystemTime> {
     std::fs::metadata(crate::signals::signal_path(run_id)?).ok()?.modified().ok()
 }
 
-/// One live Claude agent to scan.
+/// One live Claude or Antigravity agent to scan.
 pub(crate) struct ScanRequest {
     pub(crate) run_id: String,
+    pub(crate) backend: crate::Backend,
     pub(crate) cwd: PathBuf,
     pub(crate) session_id: String,
     /// When its process spawned (Unix ms).
     pub(crate) since_ms: u64,
     pub(crate) pid: Option<u32>,
+}
+
+fn antigravity_transcript_path(session_id: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let path = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("brain")
+        .join(session_id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript_full.jsonl");
+    path.is_file().then_some(path)
+}
+
+fn resolve_transcript_path(backend: crate::Backend, cwd: &Path, session_id: &str) -> Option<PathBuf> {
+    match backend {
+        crate::Backend::Antigravity => antigravity_transcript_path(session_id),
+        _ => crate::claude_transcript_path(cwd, session_id),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -287,6 +473,7 @@ pub(crate) struct ScanResult {
 
 /// Where one run's transcript has been read to.
 struct Tracker {
+    backend: crate::Backend,
     cwd: PathBuf,
     session_id: String,
     since_ms: u64,
@@ -299,10 +486,11 @@ struct Tracker {
 impl Tracker {
     fn new(request: &ScanRequest) -> Self {
         Tracker {
+            backend: request.backend,
             cwd: request.cwd.clone(),
             session_id: request.session_id.clone(),
             since_ms: request.since_ms,
-            path: crate::claude_transcript_path(&request.cwd, &request.session_id),
+            path: resolve_transcript_path(request.backend, &request.cwd, &request.session_id),
             looked_at: Instant::now(),
             offset: 0,
             tasks: TranscriptTasks::default(),
@@ -310,14 +498,17 @@ impl Tracker {
     }
 
     fn same_process(&self, request: &ScanRequest) -> bool {
-        self.cwd == request.cwd && self.session_id == request.session_id && self.since_ms == request.since_ms
+        self.backend == request.backend
+            && self.cwd == request.cwd
+            && self.session_id == request.session_id
+            && self.since_ms == request.since_ms
     }
 
     /// Read the lines appended since the last scan. A line still being
     /// written is left for the next one.
     fn read_new_lines(&mut self) {
         if self.path.is_none() && self.looked_at.elapsed() >= MISS_RECHECK {
-            self.path = crate::claude_transcript_path(&self.cwd, &self.session_id);
+            self.path = resolve_transcript_path(self.backend, &self.cwd, &self.session_id);
             self.looked_at = Instant::now();
         }
         let Some(path) = self.path.as_ref() else {
@@ -343,7 +534,11 @@ impl Tracker {
                 Ok(read) if read > 0 && line.ends_with(b"\n") => {
                     self.offset += read as u64;
                     if let Ok(text) = std::str::from_utf8(&line) {
-                        self.tasks.ingest(text, self.since_ms);
+                        if self.backend == crate::Backend::Antigravity {
+                            self.tasks.ingest_antigravity(text, self.since_ms);
+                        } else {
+                            self.tasks.ingest(text, self.since_ms);
+                        }
                     }
                 }
                 _ => break,
@@ -487,6 +682,7 @@ mod tests {
         let partial = &lines[stop1 + 1][..20];
         std::fs::write(&path, format!("{head}\n{partial}")).unwrap();
         let mut tracker = Tracker {
+            backend: crate::Backend::Claude,
             cwd: root.clone(),
             session_id: "session".into(),
             since_ms: ms("2026-11-23T01:00:00.000Z"),
@@ -514,5 +710,46 @@ mod tests {
         assert_eq!(work(2, 1, 0).label(), "waiting on 1 helper and 2 commands");
         assert_eq!(work(0, 0, 0).label(), "waiting on background work");
         assert_eq!(BackgroundWork { helpers: 1, ..work(0, 1, 0) }.label(), "waiting on 2 helpers");
+    }
+
+    #[test]
+    fn antigravity_crons_commands_and_subagents_stay_open_until_finished_or_cancelled() {
+        let since = ms("2026-12-01T07:00:00Z");
+        let mut tasks = TranscriptTasks::default();
+        // Launch a recurring cron, a background command, and a subagent.
+        tasks.ingest_antigravity(
+            r#"{"step_index":1,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-01T07:01:00Z","content":"Created At: 2026-12-01T07:01:00Z\nTool is running as a background task with task id: cid/task-826\nTask Description: Cron: */15 * * * *, Prompt: Creative challenger"}"#,
+            since,
+        );
+        tasks.ingest_antigravity(
+            r#"{"step_index":2,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-01T07:01:02Z","content":"Tool is running as a background task with task id: cid/task-900"}"#,
+            since,
+        );
+        tasks.ingest_antigravity(
+            r#"{"step_index":3,"type":"GENERIC","status":"DONE","created_at":"2026-12-01T07:01:05Z","content":"Created the following subagent:\n{\n  \"conversationId\": \"sub-uuid-1\"\n}"}"#,
+            since,
+        );
+        assert_eq!(tasks.work(), BackgroundWork { shells: 2, agents: 1, teammates: 0, helpers: 0 });
+
+        // Cron iteration tick and timeout notification DO NOT close the cron or command!
+        tasks.ingest_antigravity(
+            r#"{"step_index":4,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-01T07:15:00Z","content":"[Message] timestamp=2026-12-01T07:15:00Z sender=cid/task-826 priority=MESSAGE_PRIORITY_HIGH content=Creative challenger (iteration 1)\n[Message] timestamp=2026-12-01T07:15:01Z sender=cid/task-900 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 60s: pytest"}"#,
+            since,
+        );
+        assert_eq!(tasks.work(), BackgroundWork { shells: 2, agents: 1, teammates: 0, helpers: 0 });
+
+        // Command finishes and subagent replies; cron stays open!
+        tasks.ingest_antigravity(
+            r#"{"step_index":5,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-01T07:16:00Z","content":"[Message] timestamp=2026-12-01T07:16:00Z sender=cid/task-900 content=Task id \"cid/task-900\" finished with result:\nok\n[Message] timestamp=2026-12-01T07:16:02Z sender=sub-uuid-1 content=Done."}"#,
+            since,
+        );
+        assert_eq!(tasks.work(), BackgroundWork { shells: 1, agents: 0, teammates: 0, helpers: 0 });
+
+        // Cancelling the cron via manage_task closes it.
+        tasks.ingest_antigravity(
+            r#"{"step_index":6,"type":"GENERIC","status":"DONE","created_at":"2026-12-01T07:30:00Z","content":"Task \"cid/task-826\" cancelled."}"#,
+            since,
+        );
+        assert_eq!(tasks.work(), BackgroundWork::default());
     }
 }

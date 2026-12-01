@@ -1,4 +1,4 @@
-- Modifica e salva file direttamente dai link nei messaggi della chat, con anteprima di pagine, documenti e immagini nella cartella Artifacts di ogni progetto.
-- Continuazione automatica tra modelli e account all'esaurimento del piano, con indicatori di utilizzo espandibili per ciascun account.
-- Sposta un'attività attiva tra Claude Code, Codex e Antigravity mantenendo l'intero contesto del prompt e il punto di arresto.
-- Configura i server MCP una sola volta per tutti gli agenti sulla tua macchina cloud, con schede di errore più pulite e output dei tool adattato allo schermo del telefono.
+- Continuità multi-account all'esaurimento del piano, ripristino automatico del modello prioritario a 5 ore e controlli del compositore più puliti su iPhone.
+- Riepilogo Utilizzo e spesa nelle Impostazioni per confrontare abbonamenti mensili, account, modelli e valore stimato dei token API.
+- Notifiche raggruppate quando gli agenti richiedono input o completano un turno, con apertura diretta della chat al tocco e controlli nelle Impostazioni.
+- Fai domande rapide con /btw, cerca con Trova flottante, modifica messaggi inviati o in coda su Claude Code, Codex, OpenCode e Antigravity e scarica le cartelle progetto in .zip.

@@ -1,4 +1,4 @@
-- Chỉnh sửa và lưu tệp trực tiếp từ liên kết trong tin nhắn chat, đồng thời xem trước trang web, tài liệu và hình ảnh trong thư mục Artifacts của từng dự án.
-- Tự động chuyển tiếp mô hình và tài khoản khi hết hạn mức gói, kèm thanh đo mức dùng mở rộng được theo từng tài khoản.
-- Chuyển một tác vụ đang chạy giữa Claude Code, Codex và Antigravity với đầy đủ ngữ cảnh prompt và điểm dừng được giữ nguyên.
-- Cấu hình máy chủ MCP một lần cho mọi agent trên máy cloud, cùng thẻ báo lỗi gọn rõ hơn và kết quả công cụ tự xuống dòng vừa màn hình điện thoại.
+- Tự động tiếp tục qua nhiều tài khoản khi hết hạn mức gói, tự khôi phục mô hình ưu tiên chu kỳ 5 giờ và thanh công cụ soạn thảo gọn gàng hơn trên iPhone.
+- Bảng phân tích Mức dùng & Chi tiêu trong Cài đặt giúp so sánh gói tháng, tài khoản, mô hình và giá trị token API ước tính.
+- Thông báo gộp gọn khi tác tử cần phản hồi hoặc hoàn tất lượt chạy, chạm để mở thẳng cuộc trò chuyện cùng tùy chỉnh thông báo trong Cài đặt.
+- Đặt câu hỏi phụ với /btw, tìm kiếm bằng thanh Tìm nổi, sửa tin nhắn đã gửi hoặc đang chờ trên Claude Code, Codex, OpenCode, Antigravity và tải thư mục dự án dạng .zip.

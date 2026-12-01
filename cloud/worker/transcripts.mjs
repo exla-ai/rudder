@@ -936,7 +936,7 @@ function antigravityReader({ stats = null } = {}) {
           // id: <id>", in a step still RUNNING.
           const task = step.status === "RUNNING" ? /^Tool is running as a background task with task id: (\S+)/m.exec(output) : null;
           if (task) {
-            target.tool.background = { id: task[1], status: null };
+            target.tool.background = { id: task[1], status: null, cron: output.includes("\nTask Description: Cron:") };
             background.set(task[1], target);
           }
           if (target.tool.name === "manage_task" && !target.tool.isError) {
@@ -959,6 +959,13 @@ function antigravityReader({ stats = null } = {}) {
     // or 'was canceled', a timer's prompt. A restart of its server stops
     // every one.
     for (const [, taskId, said] of text.matchAll(/\[Message\][^\n]*?\bsender=(\S+)[^\n]*?\bcontent=([^\n]*)/g)) {
+      if (said.startsWith("Background command is still running after ")) {
+        continue;
+      }
+      const open = background.get(taskId);
+      if (open?.tool?.background?.cron && !/^Task id "[^"]+" (?:finished|was cancel+ed)\b/i.test(said)) {
+        continue;
+      }
       endAgyTask(taskId, /^Task id "[^"]+" was cancel+ed\b/i.test(said) ? "canceled" : "finished");
     }
     if (text.includes("background tasks have been stopped due to server restart")) {

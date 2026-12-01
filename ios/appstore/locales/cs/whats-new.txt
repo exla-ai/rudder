@@ -1,4 +1,4 @@
-- Upravujte a ukládejte soubory přímo z odkazů ve zprávách chatu a prohlížejte stránky, dokumenty i obrázky ve složce Artifacts každého projektu.
-- Automatické přepínání modelů a účtů při vyčerpání limitu tarifu s rozbalovacími ukazateli spotřeby pro jednotlivé účty.
-- Přesuňte rozpracovaný úkol mezi Claude Code, Codex a Antigravity se zachováním celého kontextu zadání i místa zastavení.
-- Nastavte MCP servery jednou pro všechny agenty na cloudovém stroji; navíc přehlednější chybové karty a zalamování výstupu nástrojů na displeji telefonu.
+- Pokračování přes více účtů po vyčerpání limitu tarifu, automatické obnovení prioritního modelu po 5hodinovém okně a přehlednější ovládání psaní na iPhonu.
+- Přehled využití a útraty v Nastavení pro porovnání měsíčních tarifů, účtů, modelů a odhadované hodnoty API tokenů.
+- Sloučená oznámení, když agenti potřebují vstup nebo dokončí krok, s přímým otevřením chatu klepnutím a správou oznámení v Nastavení.
+- Pokládejte vedlejší dotazy přes /btw, hledejte plovoucím vyhledáváním, upravujte odeslané i čekající zprávy v Claude Code, Codexu, OpenCode a Antigravity a stahujte složky projektů jako .zip.

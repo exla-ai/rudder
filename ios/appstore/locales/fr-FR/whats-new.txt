@@ -1,4 +1,4 @@
-- Éditez et enregistrez des fichiers directement depuis les liens dans les messages du chat, et prévisualisez pages, documents et images dans le dossier Artifacts de chaque projet.
-- Relais automatique entre modèles et comptes lorsque le quota du forfait est atteint, avec jauges de consommation dépliables par compte.
-- Basculez une tâche active entre Claude Code, Codex et Antigravity en conservant tout le contexte du prompt et le point d'arrêt exact.
-- Configurez vos serveurs MCP une seule fois pour tous les agents de votre machine cloud, avec des cartes d'erreur plus lisibles et un retour à la ligne adapté aux écrans mobiles pour les sorties d'outils.
+- Continuité multicompte lorsque le quota du forfait est atteint, retour automatique au modèle prioritaire de 5 heures et commandes de saisie plus nettes sur iPhone.
+- Vue Utilisation et dépenses dans les Réglages pour comparer abonnements mensuels, comptes, modèles et valeur estimée en jetons API.
+- Notifications regroupées lorsqu'un agent attend une réponse ou termine un tour, avec ouverture directe de la discussion au toucher et réglages dédiés.
+- Posez des questions annexes avec /btw, utilisez la recherche flottante, modifiez les messages envoyés ou en attente sur Claude Code, Codex, OpenCode et Antigravity, et téléchargez les dossiers en .zip.

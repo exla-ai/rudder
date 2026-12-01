@@ -1,4 +1,4 @@
-- Edita y guarda archivos directamente desde enlaces en los mensajes del chat, además de previsualizar páginas, documentos e imágenes en la carpeta Artifacts de cada proyecto.
-- Continuación automática de modelos y cuentas cuando se agota el uso del plan, con medidores de consumo desplegables por cuenta.
-- Mueve una tarea activa entre Claude Code, Codex y Antigravity conservando todo el contexto del prompt y el punto exacto donde se detuvo.
-- Configura servidores MCP una sola vez para todos los agentes en tu máquina en la nube, con tarjetas de error más limpias y salida de herramientas ajustada a la pantalla del celular.
+- Continuación multicuenta cuando se agota el uso del plan, restauración automática del modelo prioritario cada 5 horas y controles de escritura más limpios en iPhone.
+- Desglose de uso y gasto en Configuración para comparar planes mensuales, cuentas, modelos y el valor estimado en tokens de API.
+- Notificaciones agrupadas cuando los agentes necesitan tu respuesta o terminan un turno, con acceso directo al chat al tocar y controles de notificaciones en Configuración.
+- Haz preguntas paralelas con /btw, usa la búsqueda flotante, edita mensajes enviados o en fila en Claude Code, Codex, OpenCode y Antigravity, y descarga carpetas de proyecto en .zip.

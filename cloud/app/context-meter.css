@@ -15,24 +15,29 @@
    that, the meter gives way before the model's chip does: its bar narrows,
    then its text ellipsizes. While compacting, the narrowest row keeps only
    the shimmering bar (the chat's card says the rest). */
-.c-tools:has(> .cm:not([hidden])) { container-type: inline-size; }
-.c-tools > .cm { flex-shrink: 50; min-width: 0; }
-/* The model's chip never shrinks for the meter; a name longer than the room
-   left beside the effort chip and the percentage ellipsizes. */
-.c-tools:has(> .cm:not([hidden])) > .model-chip:not(.effort-chip) { flex-shrink: 0; max-width: min(260px, 100% - 168px); }
+.c-tools:has(> :is(.cm, .ps-chip):not([hidden])) { container-type: inline-size; }
+.c-tools > .cm { flex-shrink: 50; min-width: 52px; }
+/* The meter gives way before the model's chip does; once the meter is down to
+   its bar and percentage, a long model name ellipsizes rather than pushing the
+   effort, usage-fallback or meter controls off the row. */
+.c-tools:has(> .cm:not([hidden])) > .model-chip:not(.effort-chip, .uf-chip) { flex-shrink: 1; min-width: 96px; max-width: 260px; }
 .cm-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @container (max-width: 489px) { .cm .cm-at { display: none; } }
-@container (max-width: 369px) { .cm .cm-w { display: none; } }
-@container (max-width: 319px) { .cm .cm-l, .cm.cm-busy .cm-text { display: none; } }
+@container (max-width: 429px) { .cm .cm-w { display: none; } }
+@container (max-width: 389px) { .cm .cm-l, .cm.cm-busy .cm-text { display: none; } }
 /* A touch screen's Use suggestion chip (prompt-suggest.js) shares the row
-   while it shows: the meter shortens to its bar and "62% left", and on a row
-   too narrow for that it steps aside until the suggestion is used, leaving
-   the model's chip its usual room. */
+   while it shows: the meter shortens to its bar and "62% left", and on a phone
+   row it wraps onto a clean line under the model, effort and fallback chips so
+   neither the model name nor the fallback icon is squeezed. */
 .c-tools:has(> .ps-chip:not([hidden])) > .cm :is(.cm-w, .cm-at) { display: none; }
-@container (max-width: 449px) {
+@media (max-width: 520px) {
+  .c-tools:has(> .ps-chip:not([hidden])) { flex-wrap: wrap; }
+}
+@container (max-width: 469px) {
   .c-tools:has(> .ps-chip:not([hidden])) > .cm:not(.lv-warm, .lv-hot) { display: none; }
   .c-tools:has(> .ps-chip:not([hidden])) > .cm .cm-l { display: none; }
-  .c-tools:has(> .ps-chip:not([hidden])) > .model-chip:not(.effort-chip) { flex-shrink: 1; max-width: min(100%, 260px); }
+  .c-tools:has(> .ps-chip:not([hidden])) > .model-chip:not(.effort-chip, .uf-chip) { flex-shrink: 1; max-width: min(260px, 100% - 84px); }
+  .c-tools:has(> .ps-chip:not([hidden])):has(> .effort-chip:not([hidden])) > .model-chip:not(.effort-chip, .uf-chip) { max-width: min(260px, 100% - 188px); }
 }
 
 /* The window, filled to what is used, with a tick where compaction starts. */

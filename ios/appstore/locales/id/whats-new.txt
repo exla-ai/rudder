@@ -1,4 +1,4 @@
-- Edit dan simpan file langsung dari tautan di pesan chat, serta pratinjau halaman, dokumen, dan gambar di folder Artifacts tiap proyek.
-- Kelanjutan model dan akun otomatis saat kuota paket habis, lengkap dengan meteran pemakaian per akun yang dapat diperluas.
-- Pindahkan tugas aktif di antara Claude Code, Codex, dan Antigravity dengan konteks prompt penuh dan titik berhenti tetap terjaga.
-- Konfigurasikan server MCP cukup sekali untuk semua agen di mesin cloud Anda, ditambah kartu error yang lebih rapi dan output tool yang menyesuaikan layar ponsel.
+- Kelanjutan multi-akun saat kuota paket habis, pemulihan otomatis model prioritas 5 jam, dan kontrol penulisan yang lebih rapi di iPhone.
+- Rincian Penggunaan & Biaya di Pengaturan untuk membandingkan paket bulanan, akun, model, dan estimasi nilai token API.
+- Notifikasi tergabung saat agen butuh masukan atau menyelesaikan giliran, lengkap dengan ketuk untuk membuka chat dan kontrol notifikasi di Pengaturan.
+- Ajukan pertanyaan sampingan /btw, cari dengan Find mengambang, edit pesan terkirim atau antrean di Claude Code, Codex, OpenCode, dan Antigravity, serta unduh folder proyek sebagai .zip.

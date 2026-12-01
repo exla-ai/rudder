@@ -1,4 +1,4 @@
-- Rediger og lagre filer direkte fra lenker i chatmeldinger, og forhåndsvis sider, dokumenter og bilder i hvert prosjekts Artifacts-mappe.
-- Automatisk videreføring mellom modeller og kontoer når kvoten på abonnementet går tom, med utvidbare bruksmålere per konto.
-- Flytt en aktiv oppgave mellom Claude Code, Codex og Antigravity med full kontekst og stoppunkt bevart.
-- Konfigurer MCP-servere én gang for alle agenter på skymaskinen din, i tillegg til ryddigere feilkort og linjebrutt verktøyutdata på mobilskjermer.
+- Videreføring på tvers av flere kontoer når planforbruket går tomt, automatisk gjenoppretting av 5-timers prioritetsmodell og ryddigere skrivekontroller på iPhone.
+- Oversikt over bruk og forbruk i Innstillinger for å sammenligne månedsplaner, kontoer, modeller og estimert API-tokenverdi.
+- Samlede varsler når agenter trenger innspill eller fullfører en runde, med trykk for å åpne chatten direkte og varslingsvalg i Innstillinger.
+- Still /btw-sidespørsmål, søk med flytende Finn, rediger sendte eller køede meldinger i Claude Code, Codex, OpenCode og Antigravity, og last ned prosjektmapper som .zip.

@@ -1,4 +1,4 @@
-- Uređuj i spremaj datoteke izravno iz poveznica u porukama chata te pregledavaj stranice, dokumente i slike u mapi Artifacts svakog projekta.
-- Automatski nastavak rada na drugom modelu ili računu kada se potroši limit plana, uz proširive mjerače potrošnje po računu.
-- Premjesti aktivni zadatak između alata Claude Code, Codex i Antigravity uz očuvani kontekst upita i točku zaustavljanja.
-- Konfiguriraj MCP poslužitelje jednom za svakog agenta na svom cloud računalu, uz čišće kartice pogrešaka i prilagođen ispis alata na zaslonu mobitela.
+- Nastavak rada kroz više računa kad se potroši limit tarife, automatski povratak na prioritetni 5-satni model i preglednije kontrole unosa na iPhoneu.
+- Pregled potrošnje i troškova u Postavkama za usporedbu mjesečnih pretplata, računa, modela i procijenjene vrijednosti API tokena.
+- Grupirane obavijesti kad agenti trebaju odgovor ili završe korak, uz izravno otvaranje razgovora dodirom i postavke obavijesti.
+- Postavljajte usputna pitanja uz /btw, pretražujte plutajućom tražilicom, uređujte poslane ili čekajuće poruke u Claude Codeu, Codexu, OpenCodeu i Antigravityju te preuzimajte mape kao .zip arhive.

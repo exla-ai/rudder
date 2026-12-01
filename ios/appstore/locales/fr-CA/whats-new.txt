@@ -1,4 +1,4 @@
-- Modifiez et enregistrez des fichiers directement depuis les liens dans les messages de clavardage, et prévisualisez les pages, documents et images dans le dossier Artifacts de chaque projet.
-- Continuité automatique entre modèles et comptes lorsque la limite du forfait est atteinte, avec indicateurs de consommation extensibles par compte.
-- Déplacez une tâche active entre Claude Code, Codex et Antigravity en conservant tout le contexte de la requête et le point d'arrêt exact.
-- Configurez les serveurs MCP une seule fois pour tous les agents sur votre machine infonuagique, avec des cartes d'erreur plus claires et un affichage des sorties d'outils adapté aux écrans de téléphone.
+- Continuité multicompte lorsque l'utilisation du forfait est épuisée, rétablissement automatique du modèle prioritaire de 5 heures et commandes de rédaction épurées sur iPhone.
+- Répartition de l'utilisation et des dépenses dans Réglages pour comparer forfaits mensuels, comptes, modèles et valeur estimée des jetons API.
+- Notifications regroupées quand un agent attend votre réponse ou termine un tour, ouverture directe du clavardage au toucher et contrôles dans Réglages.
+- Posez des questions parallèles avec /btw, cherchez avec la recherche flottante, modifiez les messages envoyés ou en file dans Claude Code, Codex, OpenCode et Antigravity, et téléchargez des dossiers en .zip.

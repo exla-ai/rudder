@@ -821,6 +821,7 @@ function antigravityReader({ stats = null } = {}) {
   const spawnByMessage = new Map();
   // Background task id -> the call (run_command, schedule) that started it, while it runs.
   const background = new Map();
+  const cronTasks = new Set();
   const reader = {
     messages: [],
     // invoke_subagent calls: [{ message, ts, stepIndex, kind, name, prompt, childId }]
@@ -936,8 +937,11 @@ function antigravityReader({ stats = null } = {}) {
           // id: <id>", in a step still RUNNING.
           const task = step.status === "RUNNING" ? /^Tool is running as a background task with task id: (\S+)/m.exec(output) : null;
           if (task) {
-            target.tool.background = { id: task[1], status: null, cron: output.includes("\nTask Description: Cron:") };
+            target.tool.background = { id: task[1], status: null };
             background.set(task[1], target);
+            if (output.includes("\nTask Description: Cron:")) {
+              cronTasks.add(task[1]);
+            }
           }
           if (target.tool.name === "manage_task" && !target.tool.isError) {
             noteAgyManageTask(callArgs, output);
@@ -962,8 +966,7 @@ function antigravityReader({ stats = null } = {}) {
       if (said.startsWith("Background command is still running after ")) {
         continue;
       }
-      const open = background.get(taskId);
-      if (open?.tool?.background?.cron && !/^Task id "[^"]+" (?:finished|was cancel+ed)\b/i.test(said)) {
+      if (cronTasks.has(taskId) && !/^Task id "[^"]+" (?:finished|was cancel+ed)\b/i.test(said)) {
         continue;
       }
       endAgyTask(taskId, /^Task id "[^"]+" was cancel+ed\b/i.test(said) ? "canceled" : "finished");
@@ -1005,6 +1008,7 @@ function antigravityReader({ stats = null } = {}) {
     }
   }
   function endAgyTask(taskId, status) {
+    cronTasks.delete(taskId);
     const message = background.get(taskId);
     if (message) {
       message.tool.background.status = status;

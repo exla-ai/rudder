@@ -1888,7 +1888,7 @@ function openAttachMenu(anchor, pick) {
     // A Mac or desktop browser has no camera to point: the file dialog it opens is Photos again.
     if (src.kind === "camera" && !coarse) continue;
     const locked = ATTACH_DOCS_ONLY && src.kind !== "files";
-    const b = h(`<button type="button" role="menuitem">${icon(src.icon)}<span class="m-label"><span></span>${locked ? "<small>Update the app</small>" : ""}</span></button>`);
+    const b = h(`<button type="button" role="menuitem" data-kind="${src.kind}"><span class="att-m-ic">${icon(src.icon)}</span><span class="m-label"><span></span>${locked ? "<small>Update the app</small>" : ""}</span></button>`);
     b.querySelector(".m-label > span").textContent = src.label;
     b.disabled = locked;
     b.addEventListener("click", () => { close(); pick(src); });
@@ -4818,7 +4818,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     interruptSendBtn.title = /Mac/.test(navigator.platform) ? "Interrupt and send (⌘⇧Enter)" : "Interrupt and send (Ctrl+Shift+Enter)";
     interruptSendBtn.setAttribute("aria-keyshortcuts", /Mac/.test(navigator.platform) ? "Meta+Shift+Enter" : "Control+Shift+Enter");
   }
-  // Put the ordinary Send first in the form's implicit submit order.
+  // Keep Send first in the form's implicit submit order; CSS keeps `.send` at the right edge.
   composer.el.querySelector(".send").before(interruptBtn);
   composer.el.querySelector(".send").after(interruptSendBtn);
   interruptBtn.addEventListener("click", async () => {

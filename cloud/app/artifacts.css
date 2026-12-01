@@ -34,9 +34,20 @@
 .ds-arts-more { align-self: flex-start; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; padding: 2px 8px 6px 46px; cursor: pointer; }
 .ds-arts-more:hover { color: var(--ink); }
 .ds-arts-empty { padding: 4px 8px 6px 28px; font-size: 12px; color: var(--muted); line-height: 1.4; }
-@media (prefers-reduced-motion: reduce) { .ds-arts-h .ds-arts-chev { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .ds-arts-h .ds-arts-chev, .arts-head .arts-chev { transition: none; } }
 
 /* The project screen's section. */
+.arts-head {
+  width: 100%; min-height: 36px; margin: -4px 0 4px; padding: 6px 4px;
+  border: 0; border-radius: 10px; background: none; font: inherit;
+  align-items: center; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.arts-sec:has(> .arts-list[hidden]) .arts-head { margin-bottom: -4px; }
+.arts-head:hover, .arts-head:active { background: var(--surface-2); }
+.arts-head-l { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.arts-head .arts-chev { width: 13px; height: 13px; color: var(--faint); flex: none; transition: transform 140ms; }
+.arts-head[aria-expanded="true"] .arts-chev { transform: rotate(90deg); }
+.arts-toggle { font-size: 13px; font-weight: 600; color: var(--accent); }
 .arts-row { padding: 12px 14px; gap: 12px; }
 .arts-row .art-ic { width: 36px; height: 36px; border-radius: 10px; }
 .arts-row .art-ic svg { width: 18px; height: 18px; }

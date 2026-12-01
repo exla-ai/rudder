@@ -956,9 +956,42 @@ div.compact { margin: 18px 0; }
 .menu .m-swatches [aria-checked="true"] .m-sw { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--tg); width: 14px; height: 14px; }
 /* Above the paperclip, left-aligned with it (the menu sits in the composer's form). */
 .composer .attach-menu {
-  top: auto; right: auto; bottom: calc(100% + 6px); left: 0;
-  min-width: 200px; transform-origin: bottom left;
+  top: auto; right: auto; bottom: calc(100% + 10px); left: 0; z-index: 30;
+  min-width: 260px; padding: 0; border-radius: 20px; overflow: hidden;
+  background: rgba(255, 255, 255, 0.97); border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 20px 48px -12px rgba(15, 18, 28, 0.24), 0 4px 14px rgba(15, 18, 28, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.9);
+  transform-origin: bottom left; animation: attach-pop 200ms cubic-bezier(.22, 1, .36, 1);
 }
+:root[data-theme="dark"] .composer .attach-menu {
+  background: #272a31; border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 22px 54px -10px rgba(0, 0, 0, 0.72), 0 6px 18px rgba(0, 0, 0, 0.42), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+}
+@keyframes attach-pop { from { opacity: 0; transform: scale(0.88) translateY(6px); } to { opacity: 1; transform: none; } }
+.composer .attach-menu button {
+  position: relative; min-height: 58px; padding: 11px 18px; gap: 14px; border-radius: 0;
+  font-size: 17px; font-weight: 500; letter-spacing: -0.015em;
+  transition: background 100ms;
+}
+.composer .attach-menu button + button::before {
+  content: ""; position: absolute; top: 0; left: 68px; right: 0; height: 1px; background: var(--line);
+}
+:root[data-theme="dark"] .composer .attach-menu button + button::before { background: rgba(255, 255, 255, 0.09); }
+.composer .attach-menu button:active, .composer .attach-menu button:hover { background: rgba(0, 0, 0, 0.05); }
+:root[data-theme="dark"] .composer .attach-menu button:active,
+:root[data-theme="dark"] .composer .attach-menu button:hover { background: rgba(255, 255, 255, 0.08); }
+.composer .attach-menu button[disabled]:active, .composer .attach-menu button[disabled]:hover { background: none; }
+.composer .attach-menu .att-m-ic {
+  width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  background: var(--surface-2); color: var(--ink-2);
+}
+.composer .attach-menu .att-m-ic svg { width: 19px; height: 19px; stroke-width: 1.9; color: currentColor; }
+.composer .attach-menu button[data-kind="photos"] .att-m-ic { color: #007aff; background: rgba(0, 122, 255, 0.13); }
+.composer .attach-menu button[data-kind="camera"] .att-m-ic { color: #24a148; background: rgba(52, 199, 89, 0.15); }
+.composer .attach-menu button[data-kind="files"] .att-m-ic { color: #5856d6; background: rgba(88, 86, 214, 0.14); }
+:root[data-theme="dark"] .composer .attach-menu button[data-kind="photos"] .att-m-ic { color: #409cff; background: rgba(10, 132, 255, 0.22); }
+:root[data-theme="dark"] .composer .attach-menu button[data-kind="camera"] .att-m-ic { color: #32d74b; background: rgba(48, 209, 88, 0.20); }
+:root[data-theme="dark"] .composer .attach-menu button[data-kind="files"] .att-m-ic { color: #7d7aff; background: rgba(94, 92, 230, 0.24); }
+.composer .attach-menu button[disabled] .att-m-ic { color: var(--faint); background: var(--surface-2); }
 .scrim { position: fixed; inset: 0; z-index: 19; }
 
 dialog {
@@ -1292,22 +1325,25 @@ dialog.plan-sheet .dialog { height: 92vh; max-height: 92vh; }
 .interrupt[disabled] { opacity: 0.5; }
 .interrupt svg { width: 16px; height: 16px; fill: currentColor; }
 
-.interrupt-send { display: none; }
+.composer .send { order: 2; }
+.interrupt-send { display: none; order: 1; }
 .composer.can-interrupt-send[data-send-ready] .interrupt-send {
   flex: none; display: inline-flex; align-items: center; gap: 6px;
-  min-height: 36px; padding-inline: 10px; border: 1px solid var(--line-strong);
-  border-radius: 999px; background: var(--surface-2); color: var(--ink);
-  font-size: 12px; font-weight: 600; white-space: nowrap;
+  min-height: 36px; padding-inline: 12px; border: 1px solid color-mix(in srgb, var(--failed) 28%, transparent);
+  border-radius: 999px; background: var(--failed-soft); color: var(--failed);
+  font-size: 13px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap;
+  transition: transform 120ms, background 120ms;
 }
-.interrupt-send svg { width: 12px; height: 12px; fill: currentColor; color: var(--failed); }
+.interrupt-send svg { width: 11px; height: 11px; fill: currentColor; color: currentColor; }
 /* On a phone the text gets the full width and the buttons a row below it, so
    a long draft is not squeezed into a column between them. */
 @media (max-width: 560px) {
-  .composer form { flex-wrap: wrap; justify-content: flex-end; padding-left: 4px; }
+  .composer form { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; column-gap: 6px; padding-left: 4px; }
   .composer form > :is(textarea, .slash-input) { order: -1; flex: 1 1 100%; margin-inline: 10px; }
   .composer .attach { margin-right: auto; }
+  .composer .interrupt:not([hidden]) ~ .interrupt-send svg { display: none; }
 }
-.interrupt-send:active { transform: scale(0.98); }
+.interrupt-send:active { transform: scale(0.96); }
 
 /* Morning digest */
 .digest-slot { margin-top: 6px; }
@@ -1458,8 +1494,11 @@ input.rename::selection { background: color-mix(in srgb, var(--accent) 26%, tran
 /* Touch: controls drawn smaller than a fingertip get taller, or a larger
    touch area than they draw. */
 @media (pointer: coarse) {
-  .attach, .send { width: 40px; height: 40px; }
-  .composer.can-interrupt-send[data-send-ready] .interrupt-send { min-height: 40px; }
+  .composer form { border-radius: 24px; }
+  .composer .attach-menu { min-width: 276px; }
+  .composer .attach-menu button { min-height: 60px; font-size: 17.5px; }
+  .attach, .interrupt, .send { width: 40px; height: 40px; }
+  .composer.can-interrupt-send[data-send-ready] .interrupt-send { min-height: 40px; padding-inline: 13px; }
   .c-tools > :is(.model-chip, .effort-chip, .uf-chip, .ps-chip, .cm) { height: 38px; }
   .c-tools > .uf-chip:not(.on) { width: 38px; }
   .mp-acct, .mp-effort { height: 40px; }

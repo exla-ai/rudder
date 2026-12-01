@@ -165,14 +165,21 @@ export function ArtifactsFolder(ws) {
   };
 }
 
-/** The project screen's section: every artifact, hidden while there are none. */
+/** The project screen's section: every artifact, collapsible and remembered per project, hidden while there are none. */
 export function ArtifactsSection(ws) {
   const el = h(`<div class="section arts-sec" id="artifacts" hidden>
-    <div class="section-head"><h2>Artifacts</h2><span class="count"></span></div>
+    <button type="button" class="section-head arts-head" aria-expanded="true">
+      <span class="arts-head-l">${icon("chevron").replace("<svg", '<svg class="arts-chev"')}<h2>Artifacts</h2><span class="count"></span></span>
+      <span class="arts-toggle"></span>
+    </button>
     <div class="list grouped card arts-list"></div>
     <p class="hint arts-err" hidden></p>
   </div>`);
+  const head = el.querySelector(".arts-head");
   const listEl = el.querySelector(".arts-list");
+  const key = `rudder.projectArtifactsOpen.${ws}`;
+  let open = ls.get(key, true) !== false;
+  head.addEventListener("click", () => { open = !open; ls.set(key, open); paint(); });
   const paint = () => {
     const s = slot(ws);
     const list = s.list ?? [];
@@ -181,7 +188,12 @@ export function ArtifactsSection(ws) {
     if (s.error) setText(err, `Artifacts did not load: ${s.error.message}`);
     el.hidden = !list.length && err.hidden;
     setText(el.querySelector(".count"), list.length ? String(list.length) : "");
-    reconcile(listEl, list, (a) => a.id, () => rowEl("row tap arts-row"), (r, a) => paintRow(r, ws, a, false));
+    head.setAttribute("aria-expanded", String(open));
+    head.setAttribute("aria-label", `${open ? "Hide" : "Show"} artifacts`);
+    setText(el.querySelector(".arts-toggle"), list.length ? (open ? "Hide" : "Show") : "");
+    const showList = open && list.length > 0;
+    listEl.hidden = !showList;
+    reconcile(listEl, showList ? list : [], (a) => a.id, () => rowEl("row tap arts-row"), (r, a) => paintRow(r, ws, a, false));
   };
   const stop = watch(ws, paint);
   paint();

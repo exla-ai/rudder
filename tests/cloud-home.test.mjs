@@ -739,14 +739,14 @@ nodeTest("a compacted conversation shows one marker with its sizes, its duration
     repos.push(codexRepo);
     const codex = readTranscript(codexRepo, "run-5", { limit: 50, home });
     assert.deepEqual(codex.messages.map((m) => [m.role, m.kind ?? null]), [["user", null], ["system", "compact"], ["assistant", null]]);
-    assert.deepEqual(codex.messages[1].compact, { trigger: null, preTokens: 150_629, postTokens: 32_710, durationMs: 49_875, summary: "" });
+    assert.deepEqual(codex.messages[1].compact, { trigger: "auto", preTokens: 150_629, postTokens: 32_710, durationMs: 49_875, summary: "" });
     assert.equal(codex.compacting, null);
   } finally {
     for (const dir of [home, ...repos]) fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-nodeTest("an Antigravity transcript becomes chat messages, and its prompts cannot be edited", (t) => {
+nodeTest("an Antigravity transcript becomes chat messages, and its prompts can be edited", (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-home-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const conversation = "7f0c2a52-1b9e-4c55-9f43-2d0a8e6c1b10";
@@ -789,7 +789,18 @@ nodeTest("an Antigravity transcript becomes chat messages, and its prompts canno
   assert.equal(transcript.messages[2].tool.output, "Showing lines 1-20 of 20\n1: {");
   assert.deepEqual([transcript.messages[3].tool.input, transcript.messages[3].tool.isError], ["npm test", true]);
   assert.equal(transcript.messages[3].tool.output, "Command exited with code 1.\n\nCommand output:\n1 failing");
-  assert.deepEqual(transcript.edits, []);
+  assert.deepEqual(transcript.edits, [
+    {
+      messageId: "s0",
+      entry: "s0",
+      text: "Objective: run the tests\nDone when: they pass\n\nRudder-specific context injected by Rudder:\n- use jj\n\nrun the tests",
+    },
+    {
+      messageId: "s6",
+      entry: "s6",
+      text: "fix it",
+    },
+  ]);
   assert.equal(transcript.stats.model, "gemini-3.8-flash");
   assert.ok(lastAssistantText(record, { home }).text.startsWith("Fixed. Every test passes"));
   assert.doesNotMatch(lastAssistantText(record, { home }).text, /<truncated/);

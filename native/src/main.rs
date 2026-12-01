@@ -23557,11 +23557,13 @@ What to do\n\
                 // only recovery Codex has (its `notify` reports turn-end and
                 // nothing else), and the belt-and-braces one for the other two.
                 // A compaction is not that proof: compacting answers no question.
-                // Neither does leftover `esc to cancel` chrome lift an authoritative
-                // backend `Error`: a failed turn clears on the next turn's `Working`
-                // signal or user input, never on stale screen lines from the failure.
+                // Neither does Antigravity's leftover `esc to cancel` chrome lift an
+                // authoritative backend `Error`: a failed Antigravity turn clears on
+                // the next turn's `Working` signal or user input, never on stale screen
+                // lines from the failure.
                 if run.wait_signal.is_some()
-                    && !matches!(run.wait_signal, Some(WaitSignal::Error(_)))
+                    && !(run.backend == Backend::Antigravity
+                        && matches!(run.wait_signal, Some(WaitSignal::Error(_))))
                     && visible_lines
                         .as_ref()
                         .is_some_and(|lines| recent_lines_show_turn_work(run.backend, lines))

@@ -1006,13 +1006,13 @@ printf '{{}}'
 /// loaded its token and `idle` about 50 ms later, and the row showed "needs you"
 /// until its first spinner. A signed-out agy reports `blocked:auth` alone.
 /// This mapping is read only while the row runs, so `idle` never reopens a
-/// finished turn. Nor does it lift a failed turn: a failed model call reports
-/// `error` and then `idle` (agy 1.5.x, measured on a used-up quota), so `idle`
-/// mapped to working erased the `Stop` hook's "Individual quota reached" and
-/// the row spun as if the agent were still working. `done` is the end
-/// of a turn whose subagents or background tasks outlived its `Stop` hook:
-/// agy reports it once that work ends (daemon tasks such as dev servers do
-/// not count). An orchestrator reads no turn signals (its plan ends its
+/// finished turn. Nor does `idle` or `done` lift a failed turn: a failed model
+/// call reports `error` and then `idle` (agy 1.5.x, measured on a used-up
+/// quota), so `idle` mapped to working erased the `Stop` hook's "Individual
+/// quota reached" and the row spun as if the agent were still working. `done`
+/// is the end of a turn whose subagents or background tasks outlived its `Stop`
+/// hook: agy reports it once that work ends (daemon tasks such as dev servers
+/// do not count). An orchestrator reads no turn signals (its plan ends its
 /// turn), so its `done` means nothing here. `failed` is left to the `Stop`
 /// hook, which carries the error text.
 pub(crate) fn antigravity_status_signal(
@@ -1026,7 +1026,7 @@ pub(crate) fn antigravity_status_signal(
         ("failed" | "error", _) if !orchestrator => Some(SignalState::Failed),
         ("idle", _) if failed => None,
         ("working" | "idle", _) => Some(SignalState::Working),
-        ("done", _) if !orchestrator => Some(SignalState::Done),
+        ("done", _) if !orchestrator && !failed => Some(SignalState::Done),
         _ => None,
     }
 }

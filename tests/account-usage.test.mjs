@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  activeUsageLimit, accountReady, antigravityError, antigravityPoolOf, antigravityPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, checkedAccount,
+  activeUsageLimit, accountReady, antigravityAllPoolsLimit, antigravityError, antigravityModelPools, antigravityPoolOf, antigravityPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, checkedAccount,
   claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh,
 } from "../cloud/worker/account-usage.mjs";
 import { handoffRefusal } from "../cloud/worker/handoff.mjs";
@@ -103,6 +103,8 @@ test("a spent Antigravity quota becomes a usage limit with its reset, not the ra
   assert.deepEqual(limit, { window: null, resetsAt: now + (2 * 3600 + 29 * 60 + 59) * 1000 });
   assert.equal(quotaDetail(limit), "Reached the usage limit");
   assert.deepEqual(antigravityUsageLimit({ ...quota, message: "Individual quota reached. Resets in 45s." }, now), { window: null, resetsAt: now + 45_000 });
+  assert.deepEqual(antigravityUsageLimit({ ...quota, message: "Individual quota reached. Resets in 3d2h15m." }, now), { window: null, resetsAt: now + ((3 * 24 + 2) * 3600 + 15 * 60) * 1000 });
+  assert.deepEqual(antigravityUsageLimit({ ...quota, message: "Individual quota reached. Resets in 2h 30m 5s." }, now), { window: null, resetsAt: now + (2 * 3600 + 30 * 60 + 5) * 1000 });
   assert.deepEqual(antigravityUsageLimit({ ...quota, message: "Individual quota reached." }, now), { window: null, resetsAt: null });
 
   // Capacity errors and plain rate limits leave the account usable.
@@ -111,6 +113,27 @@ test("a spent Antigravity quota becomes a usage limit with its reset, not the ra
   assert.equal(antigravityUsageLimit(capacity, now), null);
   assert.equal(antigravityUsageLimit(antigravityError(agy({ short_error: "RESOURCE_EXHAUSTED (code 429): Too many requests.", status: "RESOURCE_EXHAUSTED", error_code: 429 })), now), null);
   assert.equal(antigravityError("Error: something else"), null);
+  assert.equal(antigravityError("AGY_ERROR: {truncated"), null);
+});
+
+test("antigravityModelPools pairs listed models and antigravityAllPoolsLimit triggers only when every pool is spent", () => {
+  const now = Date.parse("2026-11-24T00:00:00Z");
+  const listed = ["gemini-4-neon-high", "gemini-4-carbon-medium", "claude-opus-5-5-low"];
+  const partial = antigravityModelPools({ error: null, pools: [
+    { name: "Gemini", spent: true, resetsAt: "2026-11-24T05:00:00Z" },
+    { name: "Claude and GPT", spent: false, resetsAt: null },
+  ] }, listed, now);
+  assert.deepEqual(partial.map((p) => [p.name, p.models]), [
+    ["Gemini", ["gemini-4-neon-high", "gemini-4-carbon-medium"]],
+    ["Claude and GPT", ["claude-opus-5-5-low"]],
+  ]);
+  assert.equal(antigravityAllPoolsLimit(partial), null);
+
+  const allSpent = antigravityModelPools({ error: null, pools: [
+    { name: "Gemini", spent: true, resetsAt: "2026-11-24T05:00:00Z" },
+    { name: "Claude and GPT", spent: true, resetsAt: "2026-11-24T02:00:00Z" },
+  ] }, listed, now);
+  assert.deepEqual(antigravityAllPoolsLimit(allSpent), { window: null, resetsAt: Date.parse("2026-11-24T02:00:00Z") });
 });
 
 test("Antigravity's pools come from its quota report, and a pool is spent only until its reset", () => {

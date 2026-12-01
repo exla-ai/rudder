@@ -20,9 +20,10 @@ pub(crate) fn live_codex_model(model: &str) -> &str {
     }
 }
 
-/// Antigravity's flagship and its fast model, as `agy models` names them.
-pub(crate) const ANTIGRAVITY_DEFAULT_MODEL: &str = "gemini-4-argon";
-pub(crate) const ANTIGRAVITY_FAST_MODEL: &str = "gemini-3.8-flash";
+/// Antigravity's flagship and its fast model, as `agy models` names them
+/// (each slug carries its effort).
+pub(crate) const ANTIGRAVITY_DEFAULT_MODEL: &str = "gemini-4-neon-high";
+pub(crate) const ANTIGRAVITY_FAST_MODEL: &str = "gemini-4-hydrogen-low";
 
 pub(crate) fn default_model_for(backend: Backend) -> &'static str {
     match backend {
@@ -51,7 +52,7 @@ pub(crate) fn fast_model_for(backend: Backend) -> &'static str {
         Backend::Codex => CODEX_DEFAULT_MODEL,
         // No fast tier to select: opencode's speed is whatever model is configured.
         Backend::Opencode => "",
-        // Antigravity has no fast mode either; its Flash model is the fast one.
+        // Antigravity has no fast mode either; its low-effort Hydrogen model is the fast one.
         Backend::Antigravity => ANTIGRAVITY_FAST_MODEL,
     }
 }

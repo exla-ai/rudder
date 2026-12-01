@@ -13876,14 +13876,13 @@ Address the objection directly. If you disagree, say why inside \
                                 .to_string(),
                         );
                     }
-                    // Antigravity's speed lever is its Flash model; low effort on top.
+                    // Antigravity's speed lever is its low-effort fast model (effort is in the slug).
                     Backend::Antigravity => {
                         let model = fast_model_for(backend).to_string();
-                        let warning =
-                            self.set_model_defaults(backend, model, Some(EffortLevel::Low));
+                        let warning = self.set_model_defaults(backend, model, None);
                         self.notice = warning.or_else(|| {
                             Some(format!(
-                                "fast mode: {} {} (low effort) for NEW agents · antigravity has no fast mode, so this picks its Flash model · /model switches back",
+                                "fast mode: {} {} for NEW agents · antigravity has no fast mode, so this picks its fast low-effort model · /model switches back",
                                 self.backend.as_str(),
                                 self.model
                             ))

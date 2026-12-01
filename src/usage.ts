@@ -1024,7 +1024,7 @@ export function parseAntigravityQuota(summary: any, codeAssist: any): Omit<Accou
       // latest reset among those.
       const pool = pools.get(group.name ?? "Gemini") ?? { name: group.name ?? "Gemini", spent: false, resetsAt: null };
       if (fraction <= 0) {
-        const resetsAt = typeof bucket.resetTime === "string" ? bucket.resetTime : null;
+        const resetsAt = typeof bucket.resetTime === "string" && Number.isFinite(Date.parse(bucket.resetTime)) ? bucket.resetTime : null;
         pool.resetsAt = pool.spent && pool.resetsAt !== null && (resetsAt === null || Date.parse(pool.resetsAt) >= Date.parse(resetsAt)) ? pool.resetsAt : resetsAt;
         pool.spent = true;
       }

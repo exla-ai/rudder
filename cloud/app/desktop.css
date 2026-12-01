@@ -72,6 +72,7 @@
 .mp-mt { grid-area: t; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .mp-name { font-weight: 600; font-size: 15.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mp-badge { font-size: 11.5px; font-weight: 600; color: var(--done); background: var(--done-soft); border-radius: 999px; padding: 2px 8px; flex: none; }
+.mp-badge.mp-spent { color: var(--needs); background: var(--needs-soft); }
 .mp-detail { grid-area: d; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .mp-id { font-family: var(--mono); font-size: 12px; }
 .mp-desc:not(:empty)::before { content: " · "; }

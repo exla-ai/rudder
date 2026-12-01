@@ -284,7 +284,7 @@ function paintTabs(tabsEl, harnesses, { tab, onTab }) {
  * scroll while the tab stays; a new tab starts at the top. `reveal` scrolls
  * the checked row into view.
  */
-function paintModels(modelsEl, section, { selected, current, onPick, reveal, query = "" }) {
+function paintModels(modelsEl, section, { selected, current, account = null, onPick, reveal, query = "" }) {
   const { harness, models } = section;
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const shown = words.length ? models.filter((o) => words.every((w) => `${o.label} ${o.value} ${o.detail || ""}`.toLowerCase().includes(w))) : models;
@@ -300,13 +300,15 @@ function paintModels(modelsEl, section, { selected, current, onPick, reveal, que
       aliases = true;
       modelsEl.appendChild(h(`<div class="mp-group" role="presentation">Always the newest</div>`));
     }
-    const b = h(`<button type="button" role="radio" class="mp-model"><span class="mp-mt"><span class="mp-name"></span><span class="mp-badge" hidden>Current</span></span><span class="mp-detail"><span class="mp-id"></span><span class="mp-desc"></span></span><span class="mp-radio">${icon("check")}</span></button>`);
+    const spent = Boolean(account && poolRefusal(account, o.value));
+    const b = h(`<button type="button" role="radio" class="mp-model"><span class="mp-mt"><span class="mp-name"></span><span class="mp-badge" hidden>Current</span><span class="mp-badge mp-spent" hidden>Used up</span></span><span class="mp-detail"><span class="mp-id"></span><span class="mp-desc"></span></span><span class="mp-radio">${icon("check")}</span></button>`);
     setText(b.querySelector(".mp-name"), o.label);
     b.querySelector(".mp-badge").hidden = !(current?.backend === harness.id && current.model === o.value);
+    b.querySelector(".mp-spent").hidden = !spent;
     setText(b.querySelector(".mp-id"), o.family ?? o.value);
     setText(b.querySelector(".mp-desc"), o.detail || "");
     b.title = [o.family ?? o.value, o.detail].filter(Boolean).join(" · ");
-    b.setAttribute("aria-label", `${harness.label} ${o.label}`);
+    b.setAttribute("aria-label", `${harness.label} ${o.label}${spent ? ", used up" : ""}`);
     b.setAttribute("aria-checked", String(selected?.backend === harness.id && selected.model === o.value));
     b.addEventListener("click", () => onPick(harness.id, o.value));
     modelsEl.appendChild(b);
@@ -448,6 +450,7 @@ export function openModelPicker(ws, { onPicked } = {}) {
   const effortWrap = dlg.querySelector(".mp-effort-wrap");
   const effortsEl = dlg.querySelector(".mp-efforts");
   const useBtn = dlg.querySelector(".mp-use");
+  const note = dlg.querySelector(".create-note");
   let data = modelsCache;
   const start = currentChoice(ws);
   let pick = start && { backend: start.backend, model: start.model };
@@ -480,7 +483,7 @@ export function openModelPicker(ws, { onPicked } = {}) {
       const harness = harnessOf(data, tab);
       paintAccounts(accountEl, harness, { selected: accountFor(harness.id), model: pick?.backend === harness.id ? pick.model : null, onPick: (id) => { picked[harness.id] = id; render(); } });
       search.paint(harness, harness.models.length);
-      paintModels(modelsEl, { harness, models: harness.models }, { selected: pick && { ...pick, model: pickedRow()?.value }, current, onPick: (backend, model) => {
+      paintModels(modelsEl, { harness, models: harness.models }, { selected: pick && { ...pick, model: pickedRow()?.value }, current, account: accountOf(harness.id, accountFor(harness.id)), onPick: (backend, model) => {
         if (backend !== pick?.backend || model !== pickedRow()?.value) {
           const row = rowsOf(data, backend).find((entry) => entry.value === model);
           pick = { backend, model: row?.variants?.medium?.value ?? model };
@@ -492,7 +495,11 @@ export function openModelPicker(ws, { onPicked } = {}) {
     const row = pickedRow();
     const eff = effortFor(row, effort, pick?.model);
     const dial = paintEfforts(effortWrap, effortsEl, { row, effort: eff, onPick: (v) => { effort = v; render(); } });
-    useBtn.disabled = !pick || Boolean(accountRefusal(pick.backend, accountFor(pick.backend), pick.model));
+    const asked = row ? modelRequest(row, eff).model : pick?.model ?? null;
+    const blocked = pick ? accountRefusal(pick.backend, accountFor(pick.backend), asked) : "";
+    setText(note, blocked || "Applies to agents you start next. Running agents keep theirs.");
+    note.classList.toggle("mp-blocked", Boolean(blocked));
+    useBtn.disabled = !pick || Boolean(blocked);
     setText(useBtn, pick ? `Use ${modelText(pick.backend, row.label, dial ? eff : null)}` : "Use this model");
   }
 
@@ -801,6 +808,7 @@ function openChatModelPicker({ workspace, run, agent, onSwitched }) {
       search.paint(section.harness, section.models.length);
       paintModels(modelsEl, section, {
         selected: { ...pick, model: row?.value }, current: { backend, model: rowOf({ backend, model: a.model })?.value ?? a.model },
+        account: accountOf(section.harness.id, accountFor(tab)),
         onPick: (backendId, model) => {
           if (backendId !== pick.backend || model !== row?.value) {
             const destination = rowOf({ backend: backendId, model });

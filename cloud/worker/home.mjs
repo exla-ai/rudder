@@ -28,7 +28,7 @@ import { lastAssistantText, userTask, transcriptFile, recentConversation, transc
 import { searchChats } from "./transcript-search.mjs";
 import { handoffPrompt, handoffRefusal, workChanges } from "./handoff.mjs";
 import { createUsageFallback } from "./usage-fallback.mjs";
-import { activeUsageLimit, antigravityError, antigravityPoolOf, antigravityPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
+import { activeUsageLimit, antigravityAllPoolsLimit, antigravityError, antigravityModelPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
 import { listSubagents } from "./subagents.mjs";
 import { agentProcesses, watchOutsideAgents } from "./outside-agents.mjs";
 import { readAsks, askDecision, isAskId, codexAsks, codexAskSteps, codexTypedAnswer, antigravityAsks, antigravityAskSteps, createCodexAnswerQueue } from "./asks.mjs";
@@ -961,9 +961,12 @@ async function handleRpc(method, params) {
   }
   if (method === "usage") {
     // Plan usage for the app's sidebar: the providers' own meters for this
-    // machine's Claude and Codex sign-ins (src/usage.ts caches them).
+    // machine's Claude, Codex and Antigravity sign-ins (src/usage.ts caches them).
     const { fetchQuota } = await import(fromDist("usage.js"));
-    return await fetchQuota({ force: params.refresh === true, env: baseChildEnv });
+    const report = await fetchQuota({ force: params.refresh === true, env: baseChildEnv });
+    const agyQuota = report.accounts.find((account) => account.provider === "antigravity");
+    if (agyQuota && !agyQuota.error) syncAntigravityQuota(agyQuota);
+    return report;
   }
   if (method === "spend") {
     const { fetchQuota } = await import(fromDist("usage.js"));
@@ -2308,7 +2311,63 @@ async function usageStatus(backend, id, env, limit, previous) {
   return activeUsageLimit(quota) ?? limit;
 }
 
+function antigravityListedModels(fallback = []) {
+  const cached = (models?.value?.harnesses ?? []).find((harness) => harness.id === "antigravity")?.models.map((row) => row.value) ?? [];
+  if (cached.length) return cached;
+  if (fallback.length) return fallback;
+  return (credentials?.antigravity?.[0]?.modelPools ?? []).flatMap((pool) => pool.models ?? []);
+}
+
+// Keep credentials.antigravity[0] in sync with fresh quota reports (from the
+// sidebar's /usage poll or after an agent error) instead of waiting 30 minutes
+// for the next credential probe.
+function syncAntigravityQuota(quota) {
+  const row = credentials?.antigravity?.[0];
+  if (!row || (!row.ok && !row.signedIn) || !quota || quota.error) return;
+  const listed = antigravityListedModels();
+  const modelPools = antigravityModelPools(quota, listed);
+  if (!modelPools) return;
+  const allPoolsLimit = antigravityAllPoolsLimit(modelPools);
+  const plan = quota.plan ?? row.plan ?? null;
+  let next = { ...row, plan, modelPools };
+  if (allPoolsLimit) {
+    next = { ...next, ok: false, signedIn: true, usageLimit: allPoolsLimit, detail: quotaDetail(allPoolsLimit) };
+  } else if (row.usageLimit) {
+    // A pool has room again after a previous account-wide usage limit.
+    const { usageLimit: _, ...rest } = next;
+    next = { ...rest, ok: true, detail: null };
+  }
+  if (JSON.stringify(next) === JSON.stringify(row)) return;
+  credentials = { ...credentials, antigravity: [next] };
+  lastStateJson = "";
+  scheduleStateSoon();
+}
+
 async function refreshRoutingQuota(record) {
+  if (record?.backend === "antigravity") {
+    if (record.attention !== "error") return;
+    const row = credentials?.antigravity?.[0];
+    if (!row || (!row.ok && !row.signedIn)) return;
+    const key = `antigravity:${accounts.MAIN_ACCOUNT}`;
+    const last = lastQuotaChecks.get(key);
+    if (last?.account === row) {
+      if (routingQuotaCheckFresh(last.at, record)) return await last.pending;
+      if (last.inFlight) {
+        await last.pending;
+        return await refreshRoutingQuota(record);
+      }
+    }
+    const entry = { at: Date.now(), account: row, inFlight: true, pending: null };
+    entry.pending = (async () => {
+      const { fetchAntigravityQuota } = await import(fromDist("usage.js"));
+      const quota = await fetchAntigravityQuota(baseChildEnv, { force: true, timeoutMs: 5000 });
+      if (quota && !quota.error) syncAntigravityQuota(quota);
+    })().catch((error) => log(`account usage check failed for antigravity: ${error.code || error.name}`))
+      .finally(() => { entry.inFlight = false; });
+    lastQuotaChecks.set(key, entry);
+    await entry.pending;
+    return;
+  }
   if (!accounts.isAccountBackend(record?.backend)) return;
   const backend = record.backend;
   // Claude's StopFailure already indicates a failure. Codex does not save
@@ -2636,13 +2695,16 @@ async function antigravityStatus(env, timeoutMs = 20_000) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-agy-status-"));
   try {
     const logFile = path.join(dir, "cli.log");
-    const models = await capture("agy", ["--log-file", logFile, "models"], { env, timeoutMs });
-    const text = `${models.stdout}\n${models.stderr}`;
+    const result = await capture("agy", ["--log-file", logFile, "models"], { env, timeoutMs });
+    const text = `${result.stdout}\n${result.stderr}`;
     const signedOut = /please sign in to view available models/i.test(text);
-    const loggedIn = signedOut ? false : models.code === 0 ? true : null;
-    const detail = signedOut ? "not logged in" : loggedIn ? null : firstLine(text) || `exit ${models.code}`;
+    const loggedIn = signedOut ? false : result.code === 0 ? true : null;
+    const detail = signedOut ? "not logged in" : loggedIn ? null : firstLine(text) || `exit ${result.code}`;
     const account = loggedIn ? /applyAuthResult: email=([^,\s]+)/.exec(fs.readFileSync(logFile, "utf8"))?.[1] ?? null : null;
-    return { loggedIn, account, plan: null, detail };
+    const listed = loggedIn
+      ? result.stdout.split("\n").map((line) => line.split("\t")[0].trim()).filter((id) => /^[a-z0-9][a-z0-9._-]*$/i.test(id))
+      : [];
+    return { loggedIn, account, plan: null, detail, models: listed };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2751,25 +2813,36 @@ async function checkAntigravity(env) {
   if (!status.loggedIn) {
     return { ok: false, signedIn: false, account: null, plan: null, detail: status.detail };
   }
-  const identity = { account: status.account, plan: null };
   // Each model pool has its own allowance: one spent pool stops its models
   // only (the app's picker refuses those), not the account.
-  const quota = await import(fromDist("usage.js")).then(({ fetchAntigravityQuota }) => fetchAntigravityQuota(env, { timeoutMs: 2500 }));
+  const quota = await import(fromDist("usage.js")).then(({ fetchAntigravityQuota }) => fetchAntigravityQuota(env, { force: true, timeoutMs: 10_000 }));
+  const identity = { account: status.account, plan: quota?.plan ?? previous?.plan ?? null };
   // Each pool carries the ids of the models that draw on it, for the picker.
-  const listed = (models?.value?.harnesses ?? []).find((harness) => harness.id === "antigravity")?.models.map((row) => row.value) ?? [];
-  const metered = antigravityPools(quota);
-  const modelPools = metered?.map((pool) => ({ ...pool, models: listed.filter((id) => antigravityPoolOf(id, metered) === pool) })) ?? null;
+  // Fall back to status.models (from `agy models` above) when the global model
+  // cache has not loaded yet (at boot or right after sign-in).
+  const listed = antigravityListedModels(status.models);
+  const modelPools = antigravityModelPools(quota, listed);
   const pools = modelPools ? { modelPools } : {};
+  const allPoolsLimit = antigravityAllPoolsLimit(modelPools);
+  if (allPoolsLimit) {
+    return { ...identity, ...pools, ok: false, signedIn: true, usageLimit: allPoolsLimit, detail: quotaDetail(allPoolsLimit) };
+  }
   const roomLeft = modelPools?.some((pool) => !pool.spent) === true;
-  if (status.loggedIn === true && metered && roomLeft) {
+  if (status.loggedIn === true && modelPools && roomLeft) {
     return { ...identity, ...pools, ok: true, detail: null };
   }
   // A spent quota stays spent until the reset agy gave: no probe before it.
   const known = activeUsageLimit(previous);
   if (known?.resetsAt != null && status.account === previous.account && !roomLeft) {
-    return { ...identity, ok: false, signedIn: true, usageLimit: known, detail: quotaDetail(known) };
+    return { ...identity, ...pools, ok: false, signedIn: true, usageLimit: known, detail: quotaDetail(known) };
   }
-  const probe = await capture("agy", antigravityProbeArgs(), { env, cwd: os.tmpdir(), timeoutMs: 120_000 });
+  // Probe a model from a pool that still has room so a spent Gemini pool does
+  // not fail the probe when another pool (Claude/GPT) can still run.
+  const probeModel = modelPools?.find((pool) => pool.name === "Gemini" && !pool.spent)?.models[0]
+    ?? modelPools?.find((pool) => !pool.spent)?.models[0]
+    ?? null;
+  const probeArgs = probeModel ? ["--model", probeModel, ...antigravityProbeArgs()] : antigravityProbeArgs();
+  const probe = await capture("agy", probeArgs, { env, cwd: os.tmpdir(), timeoutMs: 120_000 });
   if (probe.code === 0 && /\bOK\b/.test(probe.stdout)) {
     return { ...identity, ...pools, ok: true, detail: null };
   }
@@ -2777,15 +2850,15 @@ async function checkAntigravity(env) {
   const error = antigravityError(text);
   const usageLimit = antigravityUsageLimit(error);
   if (usageLimit) {
-    // The probe ran on agy's default model. Its pool is spent; another has room.
+    // The probe ran on a spent pool; another pool still has room.
     if (roomLeft) {
       return { ...identity, ...pools, ok: true, detail: null };
     }
-    return { ...identity, ok: false, signedIn: true, usageLimit, detail: quotaDetail(usageLimit) };
+    return { ...identity, ...pools, ok: false, signedIn: true, usageLimit, detail: quotaDetail(usageLimit) };
   }
   const expired = /please sign in|unauthenticated|\b401\b|(?:token|login|session)(?: has)? expired/i.test(text);
   const detail = expired ? "login expired" : error?.message || firstLine(text) || `exit ${probe.code}`;
-  return { ...identity, ok: false, signedIn: !expired, detail };
+  return { ...identity, ...pools, ok: false, signedIn: !expired, detail };
 }
 
 // The email and ChatGPT plan ("plus", "pro") from Codex's id token; an API

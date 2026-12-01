@@ -2278,6 +2278,7 @@ fn antigravity_terminal_done_ends_a_workers_turn_only() {
     use signals::SignalState;
     assert_eq!(signals::antigravity_status_signal(&status("done"), false, false), Some(SignalState::Done));
     assert_eq!(signals::antigravity_status_signal(&status("done"), true, false), None, "an orchestrator's plan ends its turn");
+    assert_eq!(signals::antigravity_status_signal(&status("done"), false, true), None, "done after a failed turn never overwrites the error");
     // A sign-in that resolved at startup (`blocked:auth`, then `idle`) lifts
     // the wait it latched.
     assert_eq!(signals::antigravity_status_signal(&status("idle"), false, false), Some(SignalState::Working));

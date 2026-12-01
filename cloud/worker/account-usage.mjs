@@ -58,18 +58,25 @@ export function codexUsageLimit(events) {
 export function antigravityError(text) {
   const line = /^AGY_ERROR: (\{.*\})$/m.exec(text);
   if (!line) return null;
-  const error = JSON.parse(line[1]);
-  const short = String(error.short_error ?? "");
-  return { status: error.status ?? null, code: error.error_code ?? null, message: short.replace(/^[A-Z_]+ \(code \d+\): /, "") || short };
+  let error;
+  try {
+    error = JSON.parse(line[1]);
+  } catch {
+    return null;
+  }
+  const short = String(error?.short_error ?? "");
+  return { status: error?.status ?? null, code: error?.error_code ?? null, message: short.replace(/^[A-Z_]+ \(code \d+\): /, "") || short };
 }
 
 // A spent Antigravity quota ("Individual quota reached") with the reset agy
 // gives as a duration. A capacity error or a plain rate limit is not one.
 export function antigravityUsageLimit(error, now = Date.now()) {
   if (error?.status !== "RESOURCE_EXHAUSTED" || !/\bquota reached\b/i.test(error.message)) return null;
-  const reset = /\bresets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i.exec(error.message);
-  const [, h, m, s] = reset ?? [];
-  const ms = h || m || s ? ((Number(h ?? 0) * 60 + Number(m ?? 0)) * 60 + Number(s ?? 0)) * 1000 : null;
+  const reset = /\bresets in\s+(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?/i.exec(error.message);
+  const [, d, h, m, s] = reset ?? [];
+  const ms = d || h || m || s
+    ? (((Number(d ?? 0) * 24 + Number(h ?? 0)) * 60 + Number(m ?? 0)) * 60 + Number(s ?? 0)) * 1000
+    : null;
   return { window: null, resetsAt: ms === null ? null : now + ms };
 }
 
@@ -81,10 +88,26 @@ export function antigravityUsageLimit(error, now = Date.now()) {
 export function antigravityPools(quota, now = Date.now()) {
   if (!quota || quota.error || !quota.pools?.length) return null;
   return quota.pools.map((pool) => {
-    const resetsAt = pool.spent && pool.resetsAt !== null ? Date.parse(pool.resetsAt) : null;
+    const parsed = pool.spent && pool.resetsAt !== null ? Date.parse(pool.resetsAt) : null;
+    const resetsAt = Number.isFinite(parsed) ? parsed : null;
     const spent = pool.spent && (resetsAt === null || resetsAt > now);
     return { name: pool.name, spent, resetsAt: spent ? resetsAt : null };
   });
+}
+
+// Each pool from `quota` paired with the listed model ids that draw on it.
+export function antigravityModelPools(quota, listed, now = Date.now()) {
+  const metered = antigravityPools(quota, now);
+  if (!metered) return null;
+  return metered.map((pool) => ({ ...pool, models: listed.filter((id) => antigravityPoolOf(id, metered) === pool) }));
+}
+
+// When every pool is spent, the account works again at the earliest pool reset
+// (or null if any spent pool gave no reset time). Null when any pool has room.
+export function antigravityAllPoolsLimit(modelPools) {
+  if (!modelPools?.length || modelPools.some((pool) => !pool.spent)) return null;
+  const resets = modelPools.map((pool) => pool.resetsAt);
+  return { window: null, resetsAt: resets.every((at) => at !== null) ? Math.min(...resets) : null };
 }
 
 // The pools are named as agy names them: "Gemini" (Neon, Hydrogen, Flash), "Claude and GPT", and

@@ -48,6 +48,22 @@
   color: var(--ink-2);
 }
 
+.docs--blog .docs-main {
+  min-width: 0;
+}
+
+.docs--blog .docs-main table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.docs--blog .docs-main pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .docs--blog .docs-main p,
 .docs--blog .docs-main li {
   max-width: 68ch;

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { handoffPrompt, handoffRefusal, handoffShown, workChanges } from "../cloud/worker/handoff.mjs";
+import { rudderJjPath } from "../cloud/worker/jj-bin.mjs";
 import { recentConversation } from "../cloud/worker/transcripts.mjs";
 
 const cwd = "/work/repo";
@@ -288,4 +289,85 @@ test("the files changed are the workspace's work main lacks and the other checko
   const main = await workChanges({ projectDir: repo, record: { id: "run_m" }, messages: [], cwd: repo, home: root });
   assert.deepEqual(main.files, ["A theirs.txt"]);
   await assert.rejects(workChanges({ projectDir: repo, record: { id: "run_y", workspace: { path: workspace } }, messages: [], cwd: workspace, home: root }), /names its workspace .* but not its jj workspace name/);
+});
+
+test("workChanges snapshots a rudder-overlay fork with rudder-jj instead of stock jj on PATH", { skip: !rudderJjPath() ? "rudder-jj is not built" : false }, async (t) => {
+  const rudderJj = rudderJjPath();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-handoff-overlay-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@t",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@t",
+    JJ_USER: "t",
+    JJ_EMAIL: "t@t",
+    JJ_CONFIG: path.join(root, "no-config.toml"),
+  };
+  delete env.RUDDER_JJ_BIN;
+  delete env.RUDDER_JJ_CLIENT_CONFIG;
+  delete env.RUDDER_JJ_HOST_CONTEXT;
+
+  const sh = (dir, command, args) => execFileSync(command, args, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] }).toString();
+  const origin = path.join(root, "origin.git");
+  sh(root, "git", ["init", "-q", "--bare", "-b", "main", origin]);
+  const repo = path.join(root, "repo");
+  sh(root, "git", ["clone", "-q", origin, repo]);
+  fs.writeFileSync(path.join(repo, "a.txt"), "1\n");
+  sh(repo, "git", ["add", "."]);
+  sh(repo, "git", ["commit", "-qm", "base"]);
+  sh(repo, "git", ["push", "-q", "origin", "HEAD:main"]);
+  sh(repo, rudderJj, ["git", "init", "--colocate"]);
+
+  const fork = path.join(root, "fork");
+  sh(repo, rudderJj, [
+    "rudder-fork-add",
+    fork,
+    "--name",
+    "rudder-run_fork",
+    "-r",
+    "@-",
+    "--lower",
+    repo,
+    "--lowers-root",
+    path.join(root, "lowers"),
+  ]);
+  assert.equal(fs.readFileSync(path.join(fork, ".jj", "working_copy", "type"), "utf8"), "rudder-overlay");
+  const upper = path.join(fork, ".jj", "working_copy", "upper");
+  fs.mkdirSync(upper, { recursive: true });
+  fs.writeFileSync(path.join(upper, "a.txt"), "2\n");
+  fs.writeFileSync(path.join(upper, "forked.txt"), "new\n");
+
+  const fakeBin = path.join(root, "fake-bin");
+  fs.mkdirSync(fakeBin);
+  const stockStub = path.join(fakeBin, "jj");
+  fs.writeFileSync(stockStub, "#!/bin/sh\necho \"Internal error: This version of the jj binary doesn't support this type of repo\" >&2\nexit 1\n", { mode: 0o755 });
+  const pathWithStubFirst = `${fakeBin}${path.delimiter}${env.PATH || ""}`;
+
+  await assert.rejects(
+    workChanges({
+      projectDir: repo,
+      record: { id: "run_fork", workspace: { path: fork, workspaceName: "rudder-run_fork" } },
+      messages: [],
+      cwd: fork,
+      home: path.join(root, "home"),
+      env: { ...env, PATH: pathWithStubFirst, RUDDER_JJ_BIN: "" },
+    }),
+    /doesn't support this type of repo/,
+  );
+
+  const changes = await workChanges({
+    projectDir: repo,
+    record: { id: "run_fork", workspace: { path: fork, workspaceName: "rudder-run_fork" } },
+    messages: [],
+    cwd: fork,
+    home: path.join(root, "home"),
+    env: { ...env, PATH: pathWithStubFirst },
+  });
+  assert.deepEqual(changes, {
+    workspace: true,
+    files: ["M a.txt", "A forked.txt"],
+    checkouts: [],
+  });
 });

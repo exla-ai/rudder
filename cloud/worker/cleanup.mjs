@@ -34,6 +34,7 @@ import { readAsks, codexAsks } from "./asks.mjs";
 import { transcriptFile, userTask } from "./transcripts.mjs";
 import { opencodeUpdatedAt } from "./opencode.mjs";
 import { queueSteer, waitSteerReceipt } from "./steer-inbox.mjs";
+import { jjProgram } from "./jj-bin.mjs";
 
 export const CLI_PATH = fileURLToPath(import.meta.url);
 const MINUTE = 60_000;
@@ -559,7 +560,7 @@ function unlockAndMeasure(root) {
 }
 
 function runJj(cwd, args) {
-  return execFileSync("jj", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
+  return execFileSync(jjProgram(), args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
 }
 
 /** jj workspaces (`.jj/repo` is a file naming the repo) at `dir` or up to two levels under it. */

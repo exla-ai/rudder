@@ -23,6 +23,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { accountReady, activeUsageLimit, antigravityPoolOf, quotaDetail } from "./account-usage.mjs";
+import { jjProgram } from "./jj-bin.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -169,23 +170,23 @@ export function handoffRefusal(credentials, backend, account, label, model = nul
  * checkout's uncommitted changes (a jj-only one is named without them: it is
  * another agent's workspace, and only its owner snapshots it).
  */
-export async function workChanges({ projectDir, record, messages, cwd, home }) {
+export async function workChanges({ projectDir, record, messages, cwd, home, env }) {
   const workspace = record.workspace?.path ? record.workspace : null;
   let files;
   if (workspace) {
     if (!workspace.workspaceName) {
       throw new Error(`${record.id}'s record names its workspace ${workspace.path} but not its jj workspace name`);
     }
-    await vcs("jj", workspace.path, ["util", "snapshot"]);
+    await vcs("jj", workspace.path, ["util", "snapshot"], env);
     const name = `"${workspace.workspaceName.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"@`;
-    files = summaryLines(await vcs("jj", projectDir, ["--ignore-working-copy", "diff", "--summary", "-r", `::${name} ~ ::(trunk() | @)`]));
+    files = summaryLines(await vcs("jj", projectDir, ["--ignore-working-copy", "diff", "--summary", "-r", `::${name} ~ ::(trunk() | @)`], env));
   } else {
-    files = summaryLines(await vcs("jj", projectDir, ["diff", "--summary", "-r", "@"]));
+    files = summaryLines(await vcs("jj", projectDir, ["diff", "--summary", "-r", "@"], env));
   }
   const checkouts = [];
   for (const dir of checkoutRoots(messages, { cwd, projectDir, home })) {
     if (fs.existsSync(path.join(dir, ".git"))) {
-      const status = await vcs("git", dir, ["status", "--porcelain=v1"]);
+      const status = await vcs("git", dir, ["status", "--porcelain=v1"], env);
       checkouts.push({ dir, kind: "git", files: status.split("\n").filter(Boolean).map((line) => `${line.slice(0, 2).trim()} ${line.slice(3)}`) });
     } else {
       checkouts.push({ dir, kind: "jj", files: null });
@@ -194,9 +195,10 @@ export async function workChanges({ projectDir, record, messages, cwd, home }) {
   return { workspace: Boolean(workspace), files, checkouts };
 }
 
-async function vcs(program, cwd, args) {
+async function vcs(program, cwd, args, env = process.env) {
+  const bin = program === "jj" ? jjProgram(env) : program;
   try {
-    const { stdout } = await execFileAsync(program, args, { cwd, encoding: "utf8", timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout } = await execFileAsync(bin, args, { cwd, env, encoding: "utf8", timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
     return stdout;
   } catch (error) {
     const detail = String(error?.stderr || error?.message || error).trim().split("\n")[0];

@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocket, createWebSocketStream } from "ws";
 
 import { FRAME, RSYNC_UPGRADE, frameDecoder, safeKey, sha256Hex, shellJoin } from "./burst-protocol.mjs";
+import { jjProgram } from "./jj-bin.mjs";
 
 export const EXIT = { usage: 64, unavailable: 69, failed: 70, busy: 75 };
 
@@ -100,8 +101,9 @@ export function commandLine(words) {
 }
 
 function quiet(command, args, cwd) {
+  const bin = command === "jj" ? jjProgram() : command;
   try {
-    return execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 }).trim();
+    return execFileSync(bin, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 }).trim();
   } catch {
     return "";
   }

@@ -17,6 +17,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { pidAlive } from "./agent-status.mjs";
+import { jjProgram } from "./jj-bin.mjs";
 import { readHostStats } from "./telemetry.mjs";
 
 const MAX_LAYERS = 8;
@@ -591,6 +592,7 @@ function findListeningSccacheSockets(procRoot) {
 // ---------------------------------------------------------------------------
 
 function defaultRunCommand(command, args, { cwd, env, timeoutMs = 2_000 } = {}) {
+  const bin = command === "jj" ? jjProgram(env) : command;
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -602,7 +604,7 @@ function defaultRunCommand(command, args, { cwd, env, timeoutMs = 2_000 } = {}) 
       resolve(result);
     };
     try {
-      child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(bin, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       finish({ code: -1, stdout: "", stderr: error?.message || String(error) });
       return;

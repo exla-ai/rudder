@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { phoneStatus } from "./agent-status.mjs";
+import { jjProgram } from "./jj-bin.mjs";
 
 export const TRACK_GAP_MS = 10 * 60_000;
 const DIFF_MAX_BYTES = 2 * 1024 * 1024;
@@ -57,7 +58,7 @@ function turnEnded(before, record) {
 
 function jj(cwd, args, env) {
   return new Promise((resolve) => {
-    execFile("jj", args, { cwd, env, timeout: 30_000, maxBuffer: DIFF_MAX_BYTES * 2 }, (error, stdout, stderr) => {
+    execFile(jjProgram(env), args, { cwd, env, timeout: 30_000, maxBuffer: DIFF_MAX_BYTES * 2 }, (error, stdout, stderr) => {
       resolve({ ok: !error, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") || error?.message || "" });
     });
   });

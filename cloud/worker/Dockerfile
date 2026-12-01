@@ -267,6 +267,7 @@ COPY cloud/worker/codex-trust.mjs ./codex-trust.mjs
 COPY cloud/worker/home-host.mjs ./home-host.mjs
 COPY cloud/worker/transcripts.mjs ./transcripts.mjs
 COPY cloud/worker/transcript-search.mjs ./transcript-search.mjs
+COPY cloud/worker/jj-bin.mjs ./jj-bin.mjs
 COPY cloud/worker/handoff.mjs ./handoff.mjs
 COPY cloud/worker/usage-fallback.mjs ./usage-fallback.mjs
 COPY cloud/worker/mcp-hub.mjs ./mcp-hub.mjs

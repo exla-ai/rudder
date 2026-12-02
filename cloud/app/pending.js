@@ -57,6 +57,18 @@ export function sentAfter(messages) {
 }
 
 /**
+ * The ids already in the transcript when a message is sent. Backends whose
+ * timestamps have 1-second resolution (Antigravity `created_at`) can record a
+ * follow-up in the same UTC second as the previous step; tracking existing ids
+ * lets a new entry at `m.ts === p.after` settle without matching an old one.
+ */
+export function seenIdsOf(messages) {
+  const ids = new Set();
+  for (const m of messages || []) if (m?.id != null) ids.add(m.id);
+  return ids;
+}
+
+/**
  * The slash command a message runs ("/goal" for "/goal ship it"), or null.
  * A path ("/tmp/x is gone") is words the agent gets as a message.
  */
@@ -88,7 +100,8 @@ export function settlePending(list, messages, now, busy) {
     const key = matchKey(p.text, (p.files || []).map((f) => f.path));
     const command = commandOf(p.text);
     const hit = shown.find((m) => {
-      if (m.ts <= p.after || p.usedIds?.has(m.id)) return false;
+      const tooEarly = p.seenIds ? (p.seenIds.has(m.id) || m.ts < p.after) : m.ts <= p.after;
+      if (tooEarly || p.usedIds?.has(m.id)) return false;
       const matches = (m.role === "user" && matchKey(m.text, m.attachments || []) === key)
         || (command !== null && recorded(m) === command);
       if (!matches) return false;

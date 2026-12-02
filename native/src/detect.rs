@@ -41,8 +41,8 @@ pub(crate) fn recent_lines_look_busy(backend: Backend, lines: &[String]) -> bool
 /// row said "working" with the agent idle at its prompt. An automatic
 /// compaction runs inside a turn its prompt already opened.
 pub(crate) fn recent_lines_show_turn_work(backend: Backend, lines: &[String]) -> bool {
-    if backend == Backend::Antigravity && antigravity_turn_active(lines) {
-        return true;
+    if backend == Backend::Antigravity {
+        return antigravity_turn_active(lines) && !antigravity_compacting_from_lines(lines);
     }
     rows_above_composer(backend, lines)
         .iter()
@@ -855,9 +855,10 @@ pub(crate) fn rows_above_composer(backend: Backend, lines: &[String]) -> &[Strin
     composer.map_or(&[], |row| &lines[..row])
 }
 
-/// Whether Claude Code's or Codex's composer is on screen: the CLI has drawn
-/// its input box and text typed now goes into it. A CLI that is still starting
-/// has not, and keeps what it is sent but drops the Enter (2.1.330 and 0.170).
+/// Whether Claude Code's, Codex's or Antigravity's composer is on screen: the
+/// CLI has drawn its input box and text typed now goes into it. A CLI that is
+/// still starting has not, and keeps what it is sent, drops the Enter, or
+/// rejects built-in slash commands before its session connects.
 pub(crate) fn terminal_composer_shown(backend: Backend, lines: &[String]) -> bool {
     let rows = lines.iter().map(|line| normalize_terminal_line(line)).collect::<Vec<_>>();
     match backend {
@@ -868,7 +869,8 @@ pub(crate) fn terminal_composer_shown(backend: Backend, lines: &[String]) -> boo
         Backend::Codex => {
             codex_composer_row(&rows).is_some() && !rows.iter().any(|row| row.starts_with("Resuming session"))
         }
-        Backend::Opencode | Backend::Antigravity => true,
+        Backend::Antigravity => antigravity_composer_ready(&rows),
+        Backend::Opencode => true,
     }
 }
 
@@ -1073,7 +1075,36 @@ pub(crate) fn composer_has_draft(backend: Backend, rows: &[Vec<StyledTerminalCel
             after(&rows[input], "\u{276f}") || rows[input + 1..bottom].iter().any(|cells| typed(cells))
         }
         Backend::Codex => codex_composer_row(&plain).is_some_and(|row| after(&rows[row], "\u{203a}")),
-        Backend::Opencode | Backend::Antigravity => false,
+        Backend::Antigravity => {
+            let Some((top, bottom)) = antigravity_composer_bounds(&plain) else {
+                return false;
+            };
+            // Idle `? for shortcuts` only shows while the input box is empty;
+            // placeholders (`Auto mode: …`, `Nothing to compact yet.`) use
+            // explicit muted RGB whereas typed text uses default foreground.
+            if plain[bottom + 1..]
+                .iter()
+                .any(|row| row.to_ascii_lowercase().starts_with("? for shortcuts"))
+            {
+                return false;
+            }
+            let Some(input) = (top + 1..bottom).find(|&row| plain[row].starts_with('>')) else {
+                return false;
+            };
+            let agy_typed = |cells: &[StyledTerminalCell]| {
+                cells.iter().any(|cell| {
+                    !cell.dim
+                        && cell.fg == vt100::Color::Default
+                        && !cell.contents.as_str().trim().is_empty()
+                })
+            };
+            let after_prompt = rows[input]
+                .iter()
+                .position(|cell| cell.contents.as_str() == ">")
+                .is_some_and(|at| agy_typed(&rows[input][at + 1..]));
+            after_prompt || rows[input + 1..bottom].iter().any(|cells| agy_typed(cells))
+        }
+        Backend::Opencode => false,
     }
 }
 
@@ -1092,6 +1123,74 @@ pub(crate) fn claude_composer_text(lines: &[String]) -> Option<String> {
     Some(text)
 }
 
+fn is_antigravity_rule(row: &str) -> bool {
+    row.chars().count() >= 2 && row.chars().all(|ch| ch == '\u{2500}')
+}
+
+fn antigravity_composer_bounds(rows: &[String]) -> Option<(usize, usize)> {
+    let bottom = rows.iter().rposition(|row| is_antigravity_rule(row))?;
+    let top = rows[..bottom].iter().rposition(|row| is_antigravity_rule(row))?;
+    let is_input = rows[top + 1..bottom].iter().any(|row| {
+        row.strip_prefix('>')
+            .is_some_and(|text| !is_numbered_option(text))
+    });
+    is_input.then_some((top, bottom))
+}
+
+/// Antigravity draws its composer rules (`───`, `>`, `───`, `? for shortcuts`)
+/// ~170 ms into launch before its daemon session connects (`Unknown command:
+/// /compact`, or a pasted Enter dropped while `--conversation` loads). Once the
+/// session is ready, the status bar names the mode/model (`auto · …`) or an
+/// active turn (`esc to cancel`), or the input row fills in its mode
+/// placeholder (`> Auto mode: …` / `> Plan mode: …`) or text.
+fn antigravity_composer_ready(rows: &[String]) -> bool {
+    let Some((top, bottom)) = antigravity_composer_bounds(rows) else {
+        return false;
+    };
+    let footer_ready = rows[bottom + 1..].iter().any(|row| {
+        let lower = row.to_ascii_lowercase();
+        row.contains(" \u{b7} ")
+            || lower
+                .strip_prefix("esc to cancel")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    });
+    if footer_ready {
+        return true;
+    }
+    let has_input_text = rows[top + 1..bottom].iter().any(|row| {
+        row.strip_prefix('>')
+            .is_some_and(|rest| !rest.trim().is_empty())
+    });
+    if has_input_text {
+        return true;
+    }
+    // Without the startup logo above `top`, the banner already scrolled away
+    // (or this is a minimal test screen); require a non-empty footer or prior row.
+    let has_banner = rows[..top]
+        .iter()
+        .any(|row| row.contains("Antigravity CLI ") || row.contains('\u{2580}') || row.contains('\u{2584}'));
+    !has_banner
+        && (rows[..top].iter().any(|row| !row.is_empty())
+            || rows[bottom + 1..].iter().any(|row| !row.is_empty()))
+}
+
+/// Antigravity is compacting the conversation right now: `/compact` runs with
+/// `Compacting conversation…` above the composer and `esc to cancel` in its
+/// status bar, firing neither `PreInvocation` nor `Stop`.
+pub(crate) fn antigravity_compacting_from_lines(lines: &[String]) -> bool {
+    if !antigravity_turn_active(lines) {
+        return false;
+    }
+    let rows: Vec<String> = lines.iter().map(|line| normalize_terminal_line(line)).collect();
+    let end = antigravity_composer_bounds(&rows).map_or(rows.len(), |(top, _)| top);
+    rows[..end]
+        .iter()
+        .rev()
+        .filter(|row| !row.is_empty() && !row.starts_with('>'))
+        .take(12)
+        .any(|row| row.to_ascii_lowercase().contains("compacting conversation"))
+}
+
 /// Antigravity's status bar during a turn: `esc to cancel` on the row right
 /// under its composer box, where `? for shortcuts` sits when idle. Its
 /// `auto · <model> · <effort>` block shares the row only when the pane is
@@ -1105,7 +1204,7 @@ fn antigravity_turn_status_showing(rows: &[String]) -> bool {
         let [rule, status] = pair else {
             return false;
         };
-        let rule = rule.chars().count() >= 2 && rule.chars().all(|ch| ch == '\u{2500}');
+        let rule = is_antigravity_rule(rule);
         let turn = status
             .strip_prefix("esc to cancel")
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));

@@ -23413,17 +23413,36 @@ What to do\n\
             if had_output && !headless_planner {
                 any_dirty = true;
             }
-            // Claude's compaction spinner came or went: run.json `compactingSince`
-            // for the phone. The spinner redraws while it runs and the pane
-            // changes when it ends, so only a pane with new output is read.
-            if had_output && !headless_planner && run.backend == Backend::Claude {
-                let compacting = claude_compacting_from_lines(&terminal.live_lines_snapshot());
+            // Claude's or Antigravity's compaction spinner came or went:
+            // run.json `compactingSince` for the phone. The spinner redraws
+            // while it runs and the pane changes when it ends, so only a pane
+            // with new output is read.
+            if had_output
+                && !headless_planner
+                && matches!(run.backend, Backend::Claude | Backend::Antigravity)
+            {
+                let lines = terminal.live_lines_snapshot();
+                let compacting = match run.backend {
+                    Backend::Claude => claude_compacting_from_lines(&lines),
+                    Backend::Antigravity => antigravity_compacting_from_lines(&lines),
+                    _ => false,
+                };
                 if compacting != run.compacting_since.is_some() {
                     run.compacting_since = compacting.then(|| {
                         SystemTime::now()
                             .duration_since(UNIX_EPOCH)
                             .map_or(0, |elapsed| elapsed.as_millis() as u64)
                     });
+                    if !compacting
+                        && run.backend == Backend::Antigravity
+                        && run.status == AgentStatus::Running
+                        && run.wait_signal.is_none()
+                    {
+                        run.status = AgentStatus::Done;
+                        run.completed_at = Some(Instant::now());
+                        run.needs_permission = false;
+                        run.needs_user_input = false;
+                    }
                     changed = true;
                 }
             }
@@ -23466,9 +23485,34 @@ What to do\n\
                     }
                 }
             }
+            let hooks_say_new_turn = matches!(
+                run.backend,
+                Backend::Claude | Backend::Codex | Backend::Opencode | Backend::Antigravity
+            )
+                && !is_orchestrator
+                && !run.plain_process;
+            // A Done or Paused row with a live terminal (reopened on demand or
+            // sitting at its prompt after a turn) wakes as soon as its turn-start
+            // hook writes `working`, even on ticks where the PTY had no new bytes
+            // (for example, while Gemini Carbon thinks after its echo drained).
+            if matches!(run.status, AgentStatus::Done | AgentStatus::Paused) && hooks_say_new_turn {
+                let signal = signals::read_signal(&run.id);
+                if matches!(
+                    signal,
+                    Some(signals::SignalState::Working | signals::SignalState::Compacted)
+                ) {
+                    signals::clear_signal(&run.id);
+                }
+                if signal == Some(signals::SignalState::Working) {
+                    hook_signal_seen = true;
+                    run.status = AgentStatus::Running;
+                    run.completed_at = None;
+                    changed = true;
+                }
+            }
             if had_output {
                 run.last_output_at = Instant::now();
-                if run.status == AgentStatus::Done {
+                if matches!(run.status, AgentStatus::Done | AgentStatus::Paused) {
                     // Only treat post-completion output as a NEW turn if the user
                     // actually sent input since the agent finished. Otherwise this is
                     // just a repaint (e.g. the resize that fires when you HIGHLIGHT a
@@ -23478,38 +23522,7 @@ What to do\n\
                         run.last_worker_input_at,
                         run.completed_at,
                     );
-                    // A Claude, Codex, OpenCode or Antigravity worker has a turn-start
-                    // hook wired (Codex's with the trust bypass, OpenCode's
-                    // session.status busy, Antigravity's first PreInvocation;
-                    // signals.rs), and THAT is what a new turn is. "Typed something and the pane repainted" is not: a
-                    // draft being typed, `/model`, `/help`, Esc, F2, any local command
-                    // repaints without starting a turn (measured: `/model` fires no
-                    // hook at all), and no Stop ever ends a turn that never began, so
-                    // the row spun "working" until someone noticed. A Codex turn no
-                    // prompt starts (a goal continuing, an approved plan) reopens the
-                    // row from its rollout instead (`poll_codex_rollouts`).
-                    // Orchestrators and plain panes keep the typed-input reading.
-                    let hooks_say_new_turn = matches!(
-                        run.backend,
-                        Backend::Claude | Backend::Codex | Backend::Opencode | Backend::Antigravity
-                    )
-                        && !is_orchestrator
-                        && !run.plain_process;
-                    let user_started_new_turn = if hooks_say_new_turn {
-                        let signal = signals::read_signal(&run.id);
-                        // A `/compact` that ended while the row was already done
-                        // tells it nothing; dropped here so it cannot end the
-                        // next turn the moment that turn starts.
-                        if matches!(
-                            signal,
-                            Some(signals::SignalState::Working | signals::SignalState::Compacted)
-                        ) {
-                            signals::clear_signal(&run.id);
-                        }
-                        signal == Some(signals::SignalState::Working)
-                    } else {
-                        typed_since_done
-                    };
+                    let user_started_new_turn = !hooks_say_new_turn && typed_since_done;
                     // Backstop against a false completion: a reappearing busy spinner
                     // ("esc to interrupt") is unambiguous proof the agent is actively
                     // working, so reopen it even without user input — we mis-detected
@@ -23520,8 +23533,8 @@ What to do\n\
                     // fires `Stop` while its "Working · esc to interrupt" line is
                     // still on screen, and reading that leftover as new work
                     // reopened the row and rang "ready for review" twice per turn.
-                    // Claude's compaction spinner does not count: `/compact` is
-                    // not a turn and no `Stop` would ever close it.
+                    // Claude's and Antigravity's compaction spinners do not count:
+                    // `/compact` is not a turn and no `Stop` would ever close it.
                     let settled = run
                         .completed_at
                         .is_none_or(|at| at.elapsed() >= BUSY_REOPEN_GRACE);
@@ -23900,7 +23913,7 @@ What to do\n\
                 // "done" row with a live-looking pane, and the next keystroke
                 // went to a corpse and surfaced as a bare "agent process
                 // exited" failure minutes or hours later.
-                if run.status == AgentStatus::Done {
+                if matches!(run.status, AgentStatus::Done | AgentStatus::Paused) {
                     if let Ok(Some(status)) = terminal.try_wait_after_output() {
                         worker_gone_exit = Some(status.exit_code());
                     }
@@ -23912,7 +23925,9 @@ What to do\n\
                         terminal.retain_output_after_exit();
                     }
                 } else {
-                    mark_worker_gone_after_done(run, code);
+                    if run.status == AgentStatus::Done {
+                        mark_worker_gone_after_done(run, code);
+                    }
                     run.terminal = None;
                 }
                 changed = true;

@@ -31632,6 +31632,85 @@ fn a_draft_in_the_composer_blocks_a_typed_message_and_placeholders_do_not() {
     assert!(!composer_has_draft(Backend::Codex, &codex("\x1b[1m\u{203a}\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m")));
     assert!(composer_has_draft(Backend::Codex, &codex("\x1b[1m\u{203a}\x1b[0m a real draft")));
     assert_eq!(InputBlock::ComposerNotEmpty.code().as_str(), "composer_not_empty");
+
+    let agy = |input: &str, footer: &str| {
+        styled_screen(&format!(
+            "      \u{2584}\u{2580}\u{2580}\u{2584}        Antigravity CLI 1.5.22\r\n{rule}\r\n{input}\r\n{rule}\r\n{footer}\r\n"
+        ))
+    };
+    let agy_lines = |rows: &[Vec<StyledTerminalCell>]| -> Vec<String> {
+        rows.iter()
+            .map(|cells| cells.iter().map(|c| c.contents.as_str()).collect::<String>())
+            .collect()
+    };
+    // Pre-session startup (~170 ms): bare `>` and bare `? for shortcuts`, no mode/model yet.
+    let unready = agy("\x1b[38;2;66;133;244m>\x1b[39m", "\x1b[38;2;95;99;104m? for shortcuts\x1b[39m");
+    assert!(!terminal_composer_shown(Backend::Antigravity, &agy_lines(&unready)));
+    // Connected session at idle: mode placeholder in muted RGB and `auto ·` in the status bar.
+    let ready_idle = agy(
+        "\x1b[38;2;66;133;244m>\x1b[39m \x1b[38;2;95;99;104mAuto mode: edits & safe commands auto-approved\x1b[39m",
+        "\x1b[38;2;95;99;104m? for shortcuts\x1b[39m   \x1b[38;2;227;116;0mauto\x1b[38;2;95;99;104m \u{b7} Gemini 4 Carbon \u{b7} medium\x1b[39m",
+    );
+    assert!(terminal_composer_shown(Backend::Antigravity, &agy_lines(&ready_idle)));
+    assert!(!composer_has_draft(Backend::Antigravity, &ready_idle));
+    // Typed draft in default foreground (`? for shortcuts` hidden): blocks glued sends.
+    let agy_draft = agy(
+        "\x1b[38;2;66;133;244m>\x1b[39m /compact",
+        "                  \x1b[38;2;227;116;0mauto\x1b[38;2;95;99;104m \u{b7} Gemini 4 Carbon \u{b7} medium\x1b[39m",
+    );
+    assert!(terminal_composer_shown(Backend::Antigravity, &agy_lines(&agy_draft)));
+    assert!(composer_has_draft(Backend::Antigravity, &agy_draft));
+
+    // Antigravity `/compact` spinner sets compacting and does not look like a new turn.
+    let agy_compacting: Vec<String> = vec![
+        "\u{28fe}  Compacting conversation... (3s \u{b7} esc to cancel)".into(),
+        rule.clone(),
+        "> ".into(),
+        rule.clone(),
+        "esc to cancel   auto \u{b7} Gemini 4 Carbon \u{b7} medium".into(),
+    ];
+    assert!(antigravity_compacting_from_lines(&agy_compacting));
+    assert!(recent_lines_look_busy(Backend::Antigravity, &agy_compacting));
+    assert!(!recent_lines_show_turn_work(Backend::Antigravity, &agy_compacting));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn paused_antigravity_worker_with_live_pane_flips_to_running_on_working_signal_without_new_pty_bytes() {
+    let mut env = env_guard();
+    let dir = unique_test_repo("paused-agy-wake");
+    env.set_home(&dir, &dir.join("home"));
+    std::env::set_var("RUDDER_HOME", dir.join("home/.rudder"));
+    let signals_dir = dir.join("home/.rudder/signals");
+    fs::create_dir_all(&signals_dir).unwrap();
+    signals::prepare_worker_signals("paused-carbon", Backend::Antigravity).unwrap();
+
+    let mut app = App::new();
+    app.cwd = dir.clone();
+    let mut run = test_agent_run("paused-carbon", "draft notes");
+    run.backend = Backend::Antigravity;
+    run.model = "gemini-4-carbon-medium".to_string();
+    run.cwd = dir.clone();
+    run.status = AgentStatus::Paused;
+    let pane = TerminalPane::spawn_shell_or_command(
+        Some(TerminalCommand::with_args("/bin/sh", ["-c", "sleep 30"])),
+        TerminalPaneOptions::default(),
+    )
+    .unwrap();
+    run.terminal = Some(pane);
+    app.agents.push(run);
+
+    // Drain once with no signal: row stays Paused.
+    app.poll_agents();
+    assert_eq!(app.agents[0].status, AgentStatus::Paused);
+
+    // PreInvocation writes `working` while Gemini Carbon thinks silently (0 new PTY bytes).
+    fs::write(signals_dir.join("paused-carbon.json"), r#"{"state":"working"}"#).unwrap();
+    app.poll_agents();
+    assert_eq!(app.agents[0].status, AgentStatus::Running);
+
+    app.agents[0].terminal = None;
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The send check reads the live screen. A dashboard pane scrolled back shows

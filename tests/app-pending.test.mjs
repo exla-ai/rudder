@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { QUEUE_LIMIT_MS, SHOW_LIMIT_MS, leavesRecord, sentAfter, settlePending } from "../cloud/app/pending.js";
+import { QUEUE_LIMIT_MS, SHOW_LIMIT_MS, leavesRecord, seenIdsOf, sentAfter, settlePending } from "../cloud/app/pending.js";
 
 // What the composer sent, and what Claude Code recorded after the dashboard
 // typed it in (sanitize_steer_instruction trims each line and collapses runs
@@ -95,4 +95,16 @@ test("a slash command waits for the transcript only where the CLI records it", (
   assert.equal(leavesRecord("opencode", "/review"), false);
   assert.equal(leavesRecord("codex", "/tmp/x is gone"), true, "a path is words, not a command");
   assert.equal(leavesRecord("antigravity", "hello"), true);
+});
+
+test("same-second Antigravity transcript entries settle cleanly when seenIds are tracked", () => {
+  const sec = Date.UTC(2026, 11, 2, 21, 46, 23);
+  const before = [
+    { id: "s497", role: "user", ts: sec, text: "hello" },
+    { id: "s498", role: "assistant", ts: sec, text: "hi" },
+  ];
+  const sentSameText = { id: "p8", text: "hello", ts: sec + 650, state: "sent", after: sentAfter(before), seenIds: seenIdsOf(before) };
+  assert.deepEqual(settlePending([sentSameText], before, sec + 900, true), [sentSameText], "earlier s497 in seenIds does not settle the repeat");
+  const afterArrival = [...before, { id: "s499", role: "user", ts: sec, text: "hello" }];
+  assert.deepEqual(settlePending([sentSameText], afterArrival, sec + 1100, true), [], "new s499 in the same UTC second settles it");
 });

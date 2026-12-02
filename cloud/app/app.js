@@ -39,7 +39,7 @@ import { COMPACTING_HTML, compactHasDetail, compactHtml, paintCompacting, paintC
 import { mountSubagentTray } from "/app/subagent-tray.js";
 import { mountRunningStrip } from "/app/running-strip.js";
 import { applyAgentEdits, branchAgent, closeAgent, editInPlace, isMenuKey, isRenaming, pinAgent, renameAgent, rowMenu, showAgentMenu } from "/app/agent-menu.js";
-import { isCommand, leavesRecord, sendAttempts, sentAfter, settlePending, unanswered, withAttachments } from "/app/pending.js";
+import { isCommand, leavesRecord, seenIdsOf, sendAttempts, sentAfter, settlePending, unanswered, withAttachments } from "/app/pending.js";
 import { SettingsScreen, JoinScreen, SlackLinkScreen, rememberPendingLink, takePendingLink } from "/app/org.js";
 import { openTour, tourDue } from "/app/tutorial.js";
 import { canOpenOnMac, openCopyOnMac, MAC_ICON } from "/app/mac-local.js";
@@ -4864,9 +4864,11 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   // answer, and for a while after a message goes, until the agent is seen
   // working (pollSoon, noteState).
   let boostUntil = 0;
+  let lastSentAt = 0;
   const fastPoll = () => {
     const a = agentNow();
-    return (!!a && (isRunning(a.status) || pendingAsks(a).length > 0)) || Date.now() < boostUntil;
+    const tStatus = store.transcripts.get(key)?.status;
+    return (!!a && (isRunning(a.status) || pendingAsks(a).length > 0)) || isRunning(tStatus) || Date.now() < boostUntil;
   };
   if (!ro) fastPolls.add(fastPoll);
   if (!ro) pollState();
@@ -5205,8 +5207,11 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   // is not left without it. An edit the dashboard refuses leaves the
   // message as it was (reconcilePending).
   function showEdit(text, paths, requestId) {
+    const curMsgs = store.transcripts.get(key)?.messages;
     const item = { id: `pending-${Date.now()}-${seq++}`, text, files: paths.map((path) => ({ path })), ts: Date.now(), state: requestId ? "waiting" : "sent", editRequest: requestId };
-    item.after = sentAfter(store.transcripts.get(key)?.messages);
+    item.after = sentAfter(curMsgs);
+    item.seenIds = seenIdsOf(curMsgs);
+    lastSentAt = Date.now();
     store.pending.set(key, [...(store.pending.get(key) || []), item]);
     paint();
   }
@@ -5292,7 +5297,11 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     const requestId = item.unanswered ? item.requestId : crypto.randomUUID();
     Object.assign(item, { ts: Date.now(), error: null, code: null, requestId, unanswered: false, busyAt: null });
     // Only a user message the transcript adds after this point can be this one (pending.js).
-    item.after = sentAfter(store.transcripts.get(key)?.messages);
+    const curMsgs = store.transcripts.get(key)?.messages;
+    item.after = sentAfter(curMsgs);
+    item.seenIds = seenIdsOf(curMsgs);
+    const curBackend = agentNow()?.backend || store.transcripts.get(key)?.backend;
+    if (leavesRecord(curBackend, item.text)) lastSentAt = Date.now();
     store.pending.set(key, [...(store.pending.get(key) || []), item]);
     atBottom = true;
     paint();
@@ -5300,24 +5309,29 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     try {
       // Files first, each once: a retry after a failed send reuses the paths.
       for (const f of item.files || []) {
-        if (item.canceled) return;
+        if (item.canceled) { lastSentAt = 0; return; }
         if (!f.path) { f.path = await uploadAttachment(ws, f.file); paint(); }
       }
-      if (item.canceled) return;
+      if (item.canceled) { lastSentAt = 0; return; }
       item.state = "sending";
       paint();
       const wasWorking = isRunning(agentNow()?.status || store.transcripts.get(key)?.status);
       const res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: withAttachments(item.text, (item.files || []).map((f) => f.path)), interrupt: !!item.interrupt, requestId } });
       if (item.canceled) {
+        lastSentAt = 0;
         if (res.status === "queued" && (res.requestId || item.requestId)) {
           item.requestId = res.requestId || item.requestId;
           void withdraw(item);
         }
         return;
       }
-      if (res.status === "refused") Object.assign(item, { state: "failed", error: res.error, code: res.code });
-      else if (res.status === "delivered" && ranCommand(item)) pollState();
-      else {
+      if (res.status === "refused") {
+        lastSentAt = 0;
+        Object.assign(item, { state: "failed", error: res.error, code: res.code });
+      } else if (res.status === "delivered" && ranCommand(item)) {
+        lastSentAt = 0;
+        pollState();
+      } else {
         item.state = res.status === "queued" ? "queued" : wasWorking && !item.interrupt ? "waiting" : "sent";
         pollSoon();
       }
@@ -5325,12 +5339,14 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       if (res.requestId) item.requestId = res.requestId;
       // The question card tracks a typed answer through the same receipts.
       if (res?.answered) {
+        lastSentAt = 0;
         localAnswerSubmission = res;
         store.pending.set(key, (store.pending.get(key) || []).filter((x) => x !== item));
         void refreshState();
       }
       setTimeout(() => loadTranscript({ replace: true }), 1200);
     } catch (err) {
+      lastSentAt = 0;
       Object.assign(item, { state: "failed", error: err.message, code: null, unanswered: unanswered(err) });
     }
     paint();
@@ -5548,9 +5564,19 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     projectEl.hidden = !project;
     // Of two agents side by side, the focused one names the window.
     if (screen?.el === el) document.title = ro ? `${title} · ${memberName(teamAgent(member, ws, run)?.member)} · Rudder` : `${title} · Rudder`;
-    const transcriptSettled = t?.status && !["working", "starting"].includes(t.status) && a?.status === "working";
-    const rawStatus = closedNow ? "closed" : transcriptSettled ? t.status : a?.status || t?.status;
-    if (interruptedAt && (!isRunning(rawStatus) || Date.now() - interruptedAt > 25_000)) {
+    const nowMs = Date.now();
+    const transcriptStarted = (t?.status === "working" || t?.status === "starting") && !isRunning(a?.status) && nowMs < boostUntil;
+    const transcriptSettled = t?.status && !["working", "starting"].includes(t.status) && a?.status === "working" && !(nowMs < boostUntil);
+    const pendingWorking = !ro && !interruptedAt && lastSentAt > 0 && nowMs - lastSentAt < 6000
+      && !t?.compacting && t?.attention !== "error" && !pendingAsks(a).length
+      && ((store.pending.get(key) || []).some((pi) => (pi.state === "sending" || pi.state === "sent") && leavesRecord(a?.backend || t?.backend, pi.text))
+        || (t?.messages?.length > 0 && t.messages[t.messages.length - 1].role === "user"));
+    const rawStatus = closedNow ? "closed"
+      : transcriptStarted ? t.status
+      : transcriptSettled ? t.status
+      : pendingWorking ? "working"
+      : a?.status || t?.status;
+    if (interruptedAt && (!isRunning(rawStatus) || nowMs - interruptedAt > 25_000)) {
       interruptedAt = 0;
       interruptBtn.disabled = false;
       if (!isRunning(rawStatus)) setTimeout(() => { plainInterrupt = false; }, 400);
@@ -5560,7 +5586,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     const st = closedNow ? CLOSED_STATUS
       : freezing ? { label: "Interrupted", cls: "s-needs", live: false }
       : t?.attention === "error" && a?.reason !== "error" ? failedTurn({ attentionDetail: t.attentionDetail })
-      : transcriptSettled ? statusOf(t.status)
+      : (transcriptStarted || transcriptSettled || pendingWorking) ? statusOf(status)
       : a ? agentStatus(a) : statusOf(status);
     const sub = el.querySelector(".subtitle");
     sub.className = `subtitle ${st.cls}`;
@@ -6026,9 +6052,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   const CHAT_LIVE_MS = 1000;
   const CHAT_IDLE_MS = 10000;
   // After a send, how long the state and the chat stay fast until the agent
-  // is seen working. A Gemini 4 Neon turn can take seconds to start, and a
-  // slash command that starts no turn just runs this out.
-  const BOOST_MS = 20000;
+  // is seen working. A Gemini 4 Carbon or Neon turn can take tens of seconds
+  // on its first step, and a slash command that starts no turn just runs this out.
+  const BOOST_MS = 45000;
   let timer = null;
   let ticking = false;
   const chatLive = () => fastPoll() || (store.pending.get(key) || []).some((p) => p.state !== "failed");
@@ -6063,7 +6089,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     const a = agentNow();
     if (!a) return;
     const running = isRunning(a.status);
-    if (running) boostUntil = 0;
+    if (running) { boostUntil = 0; lastSentAt = 0; }
     const sig = [a.status, a.updatedAt, a.phase, a.lastMessage, pendingAsks(a).length].join("|");
     const moved = stateSig !== null && sig !== stateSig;
     const before = wasRunning;
@@ -6071,7 +6097,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     wasRunning = running;
     if (!moved || destroyed || document.hidden) return;
     if (running && !before) tray?.poke();
-    if (before && !running) { loadTranscript({ replace: true }); return; }
+    if (before && !running) { lastSentAt = 0; loadTranscript({ replace: true }); return; }
     // Polled every CHAT_LIVE_MS while it worked: that covers it. Otherwise
     // read now, and the next poll is timed for what the agent does now.
     if (!before && !ticking) { clearTimeout(timer); timer = setTimeout(tick, 0); }

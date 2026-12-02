@@ -134,13 +134,18 @@ try {
 // The archive is verified and unpacked here. Offstage would keep it 7 days,
 // and a team's stored artifacts may total 512 MiB: about 30 releases a week
 // filled that and every later upload was refused (2026-11-24). Delete it now.
+let deleted = 0
 for (const name of [archiveName, checksumName]) {
   const response = await fetch(`${process.env.OFFSTAGE_API_URL}/v1/tasks/${task.id}/artifacts/${name}`, {
     method: "DELETE",
     headers: { authorization: `Bearer ${process.env.OFFSTAGE_API_KEY}` },
   })
-  if (response.status !== 204) {
+  if (response.status === 204) {
+    deleted += 1
+  } else if (response.status === 404) {
+    log(`Offstage artifact delete for ${name} answered 404 (${(await response.text()).slice(0, 160)}); continuing`)
+  } else {
     throw new Error(`Offstage did not delete ${name} of task ${task.id}: ${response.status} ${await response.text()}`)
   }
 }
-log(`Deleted the artifacts of Offstage task ${task.id}`)
+if (deleted > 0) log(`Deleted ${deleted} artifact(s) of Offstage task ${task.id}`)

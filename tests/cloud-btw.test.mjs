@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { askBtw, buildBtwPrompt, wrapForkEnter } from "../cloud/worker/btw.mjs";
+import { askBtw, buildBtwPrompt, cheapestBtwModel, wrapForkEnter } from "../cloud/worker/btw.mjs";
 
 function makeTemp(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rudder-btw-")));
@@ -68,8 +68,82 @@ test("askBtw validates question and history and supports RUDDER_FAKE_BTW_OUTPUT"
   });
   assert.equal(result.answer, "In `src/auth.ts`.");
   assert.equal(result.backend, "claude");
-  assert.equal(result.model, "claude-sonnet-4-6");
+  assert.equal(result.model, "haiku");
   assert.equal(typeof result.durationMs, "number");
+});
+
+test("cheapestBtwModel maps running models to Haiku, Hydrogen Low, Luna, and cheapest provider tiers", () => {
+  assert.equal(cheapestBtwModel("claude", "claude-opus-5-5"), "haiku");
+  assert.equal(cheapestBtwModel("claude", "claude-sonnet-4-6"), "haiku");
+  assert.equal(
+    cheapestBtwModel("claude", "claude-opus-5-5", {
+      harnesses: [{ id: "claude", models: [{ value: "claude-opus-5-5" }, { value: "claude-haiku-4-5-20251001" }, { value: "haiku", alias: true }] }],
+    }),
+    "claude-haiku-4-5-20251001",
+  );
+
+  assert.equal(cheapestBtwModel("antigravity", "gemini-4-neon-high"), "gemini-4-hydrogen-low");
+  assert.equal(cheapestBtwModel("antigravity", "gemini-4-carbon-medium"), "gemini-4-hydrogen-low");
+  assert.equal(cheapestBtwModel("antigravity", "gemini-pro-orchestrator-neon"), "gemini-4-hydrogen-low");
+  assert.equal(cheapestBtwModel("antigravity", "claude-opus-5-5-high"), "claude-sonnet-5-5-low");
+  assert.equal(
+    cheapestBtwModel("antigravity", "claude-opus-5-5-high", {
+      harnesses: [{
+        id: "antigravity",
+        models: [
+          { value: "gemini-4-neon-high" },
+          { value: "gemini-4-hydrogen-low" },
+          { value: "claude-opus-5-5-high" },
+          { value: "claude-sonnet-5-5-low" },
+        ],
+      }],
+    }),
+    "claude-sonnet-5-5-low",
+  );
+
+  assert.equal(
+    cheapestBtwModel("codex", "gpt-6.2-astra", {
+      harnesses: [{
+        id: "codex",
+        models: [
+          { value: "gpt-6.2-astra" },
+          { value: "gpt-6.2-sol" },
+          { value: "gpt-6.1-terra" },
+          { value: "gpt-6-luna" },
+          { value: "gpt-5.6-luna" },
+        ],
+      }],
+    }),
+    "gpt-6-luna",
+  );
+  assert.equal(cheapestBtwModel("codex", "gpt-5.6-sol", { home: "/nonexistent-home" }), "gpt-5.6-luna");
+
+  assert.equal(
+    cheapestBtwModel("opencode", "opencode/big-pickle", {
+      harnesses: [{
+        id: "opencode",
+        models: [
+          { value: "opencode/big-pickle" },
+          { value: "opencode/deepseek-v4.1-flash-free" },
+          { value: "baseten/zai-org/GLM-5.4" },
+          { value: "baseten/zai-org/GLM-5.3-Flash" },
+        ],
+      }],
+    }),
+    "opencode/deepseek-v4.1-flash-free",
+  );
+  assert.equal(
+    cheapestBtwModel("opencode", "baseten/zai-org/GLM-5.4", {
+      harnesses: [{
+        id: "opencode",
+        models: [
+          { value: "baseten/zai-org/GLM-5.4" },
+          { value: "baseten/zai-org/GLM-5.3-Flash" },
+        ],
+      }],
+    }),
+    "baseten/zai-org/GLM-5.3-Flash",
+  );
 });
 
 test("askBtw invokes each backend CLI read-only, wraps .fork/enter on Linux, falls back cleanly, and cleans up on abort", async (t) => {
@@ -151,7 +225,7 @@ process.stdout.write("\\x1b[36magy:" + args.slice(0, 4).join(",") + "\\x1b[0m\\n
     env,
   });
   assert.equal(claudeAns.backend, "claude");
-  assert.equal(claudeAns.model, "claude-opus-4-6");
+  assert.equal(claudeAns.model, "haiku");
   assert.equal(claudeAns.answer, `claude:${process.platform === "linux" ? "1" : "0"}:true`);
 
   const agyAns = await askBtw({
@@ -160,16 +234,17 @@ process.stdout.write("\\x1b[36magy:" + args.slice(0, 4).join(",") + "\\x1b[0m\\n
     env,
   });
   assert.equal(agyAns.backend, "antigravity");
-  assert.equal(agyAns.answer, "agy:--dangerously-skip-permissions,--disable-slash-commands,--model,gemini-4-neon");
+  assert.equal(agyAns.model, "gemini-4-hydrogen-low");
+  assert.equal(agyAns.answer, "agy:--dangerously-skip-permissions,--disable-slash-commands,--model,gemini-4-hydrogen-low");
 
-  // Fallback when preferred backend fails: falls back to claude without passing codex's model id.
+  // Fallback when preferred backend fails: falls back to claude on its cheapest model (haiku).
   const fallbackAns = await askBtw({
     record: { backend: "codex", model: "gpt-5-codex", workspace: { path: cwd } },
     question: "fallback test",
     env: { ...env, FAIL_CODEX: "1" },
   });
   assert.equal(fallbackAns.backend, "claude");
-  assert.equal(fallbackAns.model, null);
+  assert.equal(fallbackAns.model, "haiku");
 
   // AbortSignal terminates a slow child immediately without leaving orphans.
   const pidFile = path.join(root, "slow.pid");

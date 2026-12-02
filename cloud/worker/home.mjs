@@ -1132,6 +1132,7 @@ async function handleRpc(method, params) {
       repoDir: targetProject.dir,
       question: params.question,
       history: params.history,
+      harnesses: models?.value?.harnesses ?? null,
       env: baseChildEnv,
       envFor: (backend, account) => loginEnv(backend, account),
     });

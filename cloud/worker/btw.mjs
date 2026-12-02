@@ -175,6 +175,138 @@ function validModel(model) {
   return trimmed && trimmed !== "auto" && VALID_MODEL.test(trimmed) ? trimmed : null;
 }
 
+function readCodexVisibleSlugs(env, home) {
+  const codexHome = env?.CODEX_HOME?.trim() || path.join(home || os.homedir(), ".codex");
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(codexHome, "models_cache.json"), "utf8"));
+    return (parsed?.models ?? [])
+      .filter((m) => typeof m?.slug === "string" && m.slug && m.slug !== "codex-auto-review" && m.visibility !== "hide")
+      .map((m) => m.slug);
+  } catch {
+    return [];
+  }
+}
+
+function parseVersionNums(text) {
+  const m = /(\d+(?:[.-]\d+)*)/.exec(text);
+  return m ? m[1].split(/[.-]/).map((n) => Number.parseInt(n, 10) || 0) : [];
+}
+
+function compareVersionsDesc(a, b) {
+  const va = parseVersionNums(a);
+  const vb = parseVersionNums(b);
+  const len = Math.max(va.length, vb.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (vb[i] ?? 0) - (va[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return a.localeCompare(b);
+}
+
+/**
+ * Selects the cheapest, fastest model variant matching the backend and family
+ * currently running (e.g. Haiku for Claude, Hydrogen Low for Gemini on
+ * Antigravity, Luna for Codex, and Flash/Lite/Free within the active OpenCode
+ * provider).
+ */
+export function cheapestBtwModel(backend, runningModel = null, { harnesses = null, env = process.env, home = os.homedir() } = {}) {
+  const raw = validModel(runningModel);
+  const harnessRow = Array.isArray(harnesses) ? harnesses.find((h) => h?.id === backend) : null;
+  const listed = Array.isArray(harnessRow?.models)
+    ? harnessRow.models.filter((m) => !m?.alias && validModel(m?.value)).map((m) => m.value)
+    : [];
+
+  if (backend === "claude") {
+    if (raw && !raw.startsWith("claude-") && !["opus", "fable", "sonnet", "haiku", "opusplan", "default"].includes(raw.toLowerCase())) {
+      if (raw.toLowerCase() === "morph/kimi") return "morph/deepseek";
+      return raw;
+    }
+    const listedHaiku = listed.find((id) => /^claude-haiku-\d/i.test(id) && !id.includes("["));
+    return listedHaiku || "haiku";
+  }
+
+  if (backend === "antigravity") {
+    const lower = (raw || "").toLowerCase();
+    if (lower.startsWith("claude-")) {
+      const pickClaude = listed.find((id) => /^claude-.*haiku.*-low$/i.test(id))
+        || listed.find((id) => /^claude-.*haiku/i.test(id))
+        || listed.find((id) => /^claude-.*sonnet.*-low$/i.test(id))
+        || listed.find((id) => /^claude-.*sonnet/i.test(id))
+        || listed.find((id) => /^claude-.*-low$/i.test(id));
+      if (pickClaude) return pickClaude;
+      const ver = /^claude-(?:opus|fable|sonnet|haiku)-(\d+(?:-\d+)*)/i.exec(raw)?.[1];
+      if (lower.includes("haiku")) return ver ? `claude-haiku-${ver}-low` : raw;
+      return ver ? `claude-sonnet-${ver}-low` : "claude-sonnet-5-5-low";
+    }
+    if (lower.startsWith("gpt-") || /^o\d/.test(lower)) {
+      const pickGpt = listed.find((id) => /^gpt-.*(?:luna|nano|mini).*-low$/i.test(id))
+        || listed.find((id) => /^gpt-.*(?:luna|nano|mini)/i.test(id))
+        || listed.find((id) => /^gpt-.*-low$/i.test(id));
+      if (pickGpt) return pickGpt;
+    }
+    const major = /^gemini-(\d+(?:\.\d+)?)-/i.exec(raw || "")?.[1] || null;
+    if (listed.length) {
+      const pickGemini = (major && listed.find((id) => id.toLowerCase() === `gemini-${major}-hydrogen-low`))
+        || listed.find((id) => /^gemini-.*-hydrogen-low$/i.test(id))
+        || listed.find((id) => /^gemini-.*-hydrogen\b/i.test(id))
+        || listed.find((id) => /^gemini-.*flash-lite/i.test(id))
+        || listed.find((id) => /^gemini-.*flash.*-low$/i.test(id))
+        || listed.find((id) => /^gemini-.*flash/i.test(id));
+      if (pickGemini) return pickGemini;
+    }
+    const gemTier = /^gemini-(\d+(?:\.\d+)?)-(?:neon|carbon|hydrogen)\b/i.exec(raw || "");
+    if (gemTier) return `gemini-${gemTier[1]}-hydrogen-low`;
+    const gemLegacy = /^gemini-(\d+(?:\.\d+)?)-(?:pro|flash)\b/i.exec(raw || "");
+    if (gemLegacy && Number.parseFloat(gemLegacy[1]) < 4) return `gemini-${gemLegacy[1]}-flash-lite`;
+    return "gemini-4-hydrogen-low";
+  }
+
+  if (backend === "codex") {
+    const slugs = listed.length ? listed : readCodexVisibleSlugs(env, home);
+    if (slugs.length) {
+      const codexTier = (slug) => {
+        const s = slug.toLowerCase();
+        if (/(?:^|-)luna(?:-|$)|(?:^|-)nano(?:-|$)/.test(s)) return 0;
+        if (/(?:^|-)mini(?:-|$)/.test(s)) return 1;
+        if (/(?:^|-)spark(?:-|$)|(?:^|-)terra(?:-|$)/.test(s)) return 2;
+        if (/(?:^|-)sol(?:-|$)/.test(s)) return 3;
+        return 4;
+      };
+      const sorted = [...slugs].sort((a, b) => codexTier(a) - codexTier(b) || compareVersionsDesc(a, b));
+      return sorted[0];
+    }
+    const lower = (raw || "").toLowerCase();
+    if (/^gpt-5\.6\b/.test(lower)) return "gpt-5.6-luna";
+    if (/^o\d/.test(lower)) return "o4-mini";
+    if (/^gpt-4/.test(lower)) return "gpt-4.1-mini";
+    return "gpt-6-luna";
+  }
+
+  if (backend === "opencode") {
+    const provider = raw && raw.includes("/") ? raw.slice(0, raw.indexOf("/")) : "opencode";
+    const pool = listed.filter((id) => id.startsWith(`${provider}/`));
+    if (pool.length) {
+      const openTier = (id) => {
+        const s = id.slice(provider.length + 1).toLowerCase();
+        if (/haiku|hydrogen|luna|flash-lite|nano/.test(s)) return 0;
+        if (s.endsWith("-free") && /flash|lightning|lite|mini|small|fast/.test(s)) return 0;
+        if (/flash|lightning|lite|mini|small|fast/.test(s)) return 1;
+        if (s.endsWith("-free")) return 2;
+        if (/sonnet|terra|carbon/.test(s)) return 3;
+        return 4;
+      };
+      const sorted = [...pool].sort((a, b) => openTier(a) - openTier(b) || compareVersionsDesc(a, b));
+      return sorted[0];
+    }
+    if (provider === "anthropic") return "anthropic/claude-haiku-4-5";
+    if (provider === "google" || provider === "gemini") return `${provider}/gemini-2.5-flash-lite`;
+    if (provider === "openai") return "openai/gpt-4.1-mini";
+    return raw;
+  }
+
+  return raw;
+}
+
 function buildBackendInvocation(backend, { prompt, model, cwd, env }) {
   const childEnv = { ...env };
   delete childEnv.CLAUDECODE;
@@ -226,6 +358,8 @@ function buildBackendInvocation(backend, { prompt, model, cwd, env }) {
       "--skip-git-repo-check",
       "-s",
       "read-only",
+      "-c",
+      'model_reasoning_effort="low"',
       ...(chosen ? ["-m", chosen] : []),
       prompt,
     ];
@@ -349,6 +483,7 @@ export async function askBtw({
   repoDir = null,
   question,
   history = [],
+  harnesses = null,
   signal = undefined,
   env = process.env,
   envFor = null,
@@ -372,10 +507,11 @@ export async function askBtw({
 
   const fake = env.RUDDER_FAKE_BTW_OUTPUT ?? process.env.RUDDER_FAKE_BTW_OUTPUT;
   if (typeof fake === "string" && fake !== "") {
+    const chosenModel = cheapestBtwModel(preferredBackend, record?.model || null, { harnesses, env, home });
     return {
       answer: stripAnsi(fake).trim(),
       backend: preferredBackend,
-      model: record?.model || null,
+      model: chosenModel,
       durationMs: Math.max(0, Date.now() - startedAt),
     };
   }
@@ -388,7 +524,8 @@ export async function askBtw({
     const backendEnv = typeof envFor === "function"
       ? envFor(backend, backend === preferredBackend ? (record?.account ?? "main") : "main")
       : env;
-    const model = backend === preferredBackend ? (record?.model || null) : null;
+    const sourceModel = backend === preferredBackend ? (record?.model || null) : null;
+    const model = cheapestBtwModel(backend, sourceModel, { harnesses, env: backendEnv, home });
     const invocation = buildBackendInvocation(backend, { prompt, model, cwd, env: backendEnv });
     if (!invocation) {
       continue;

@@ -8488,6 +8488,25 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     }));
     return;
   }
+  if (req.method === "GET" && url.pathname === "/api/app/diff") {
+    // Structured diff and revision scopes for the Changes panel (cloud/worker/diff.mjs).
+    const { repo } = requireHomeRepo(account.accountId, url.searchParams.get("workspace") ?? "");
+    const run = (url.searchParams.get("run") ?? "").trim();
+    const scope = (url.searchParams.get("scope") ?? "").trim().slice(0, 128);
+    const result = await homeRpc(home.id, "diff", {
+      workspaceId: repo.id,
+      runId: run,
+      scope,
+      etag: pollIfNoneMatch(req),
+    }) as { etag?: unknown; notModified?: unknown } & Record<string, unknown>;
+    const etag = typeof result?.etag === "string" && result.etag ? result.etag : undefined;
+    if (result?.notModified === true && etag) {
+      sendAppNotModified(res, etag);
+      return;
+    }
+    await sendAppPollJson(req, res, result as Json, etag);
+    return;
+  }
   if (req.method === "POST" && url.pathname === "/api/app/send") {
     const body = await readJsonBody(req);
     const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");

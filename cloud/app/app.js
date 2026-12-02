@@ -14,6 +14,7 @@ import { ContextMeter } from "/app/context-meter.js";
 import { noticeParts } from "/app/notice-text.js";
 import { GoalChip } from "/app/goal-chip.js";
 import { filesButton, followFiles } from "/app/files-panel.js";
+import { diffButton, diffOpen, followDiff, openDiffPanel, toggleDiffPanel } from "/app/diff-panel.js";
 import { canvasButton, followCanvas } from "/app/canvas-panel.js";
 import { FilesHubScreen } from "/app/files-hub.js";
 import { ArtifactScreen, ArtifactsFolder, ArtifactsSection, onArtifactsChange } from "/app/artifacts.js";
@@ -920,6 +921,7 @@ function mountScreen(dir = "forward", { revealSidebar = false } = {}) {
   screen.update?.();
   desktop?.update(route, { revealSidebar });
   followFiles(route, findAgent);
+  followDiff(route, findAgent, screen?.diff?.hooks);
   followCanvas(route, findAgent);
   followNotes(route, findAgent);
   followBtw(route, findAgent);
@@ -1100,6 +1102,7 @@ function DesktopShell() {
     screen.update?.();
     update(r);
     followFiles(r, findAgent);
+    followDiff(r, findAgent, screen?.diff?.hooks);
     followCanvas(r, findAgent);
     followNotes(r, findAgent);
     followBtw(r, findAgent);
@@ -3980,18 +3983,26 @@ function ProjectScreen(ws) {
   phoneBar.addEventListener("change", placeWarm);
   const refreshBtn = refreshButton(refreshState);
   const canvasBtn = canvasButton({ ws, findAgent });
+  const projDiffTarget = {
+    ws,
+    run: null,
+    findAgent,
+    onInsertReview: (text) => composer.restore(composer.textarea.value ? `${composer.textarea.value}\n\n${text}` : text),
+  };
+  const diffBtn = diffButton(projDiffTarget);
   const filesBtn = filesButton({ ws, findAgent });
   refreshBtn.classList.add("pb-refresh");
   const moreBtn = h(`<button type="button" class="icon-btn pb-more" aria-label="Project actions" aria-haspopup="menu">${icon("more")}</button>`);
   moreBtn.addEventListener("click", () => showAgentMenu({
     anchor: moreBtn, label: "Project actions", returnFocus: moreBtn,
     items: [
+      { icon: "diff", label: "Changes", run: () => diffBtn.click() },
       { icon: "folder", label: "Files", run: () => filesBtn.click() },
       { icon: "canvas", label: "Canvas", run: () => canvasBtn.click() },
       { icon: "refresh", label: "Refresh", run: () => refreshBtn.click() },
     ],
   }));
-  bar.append(refreshBtn, canvasBtn, filesBtn, moreBtn);
+  bar.append(refreshBtn, diffBtn, canvasBtn, filesBtn, moreBtn);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
@@ -4199,6 +4210,12 @@ function ProjectScreen(ws) {
   const stopMarkdownReady = onMarkdownReady(update);
   return {
     el,
+    diff: {
+      isOpen: () => diffOpen(),
+      toggle: () => { void toggleDiffPanel(projDiffTarget); },
+      open: () => { void openDiffPanel(projDiffTarget); },
+      hooks: { onInsertReview: projDiffTarget.onInsertReview },
+    },
     update() { update(); artifacts.update(); },
     destroy() { stopMarkdownReady(); artifacts.destroy(); },
   };
@@ -4863,7 +4880,17 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     findAgent,
     onPromote: (text) => composer.restore(composer.textarea.value ? `${composer.textarea.value}\n\n${text}` : text),
   };
-  if (!ro && !allAgents) bar.querySelector(".nt-toggle")?.before(btwButton(btwTarget));
+  const diffTarget = {
+    ws,
+    run,
+    findAgent,
+    onSendReview: (text) => { void send(text); },
+    onInsertReview: (text) => composer.restore(composer.textarea.value ? `${composer.textarea.value}\n\n${text}` : text),
+  };
+  if (!ro && !allAgents) {
+    bar.querySelector(".cv-toggle")?.before(diffButton(diffTarget));
+    bar.querySelector(".nt-toggle")?.before(btwButton(btwTarget));
+  }
 
   // `/`: what the agent's own CLI offers there (slash-menu.js).
   if (!ro) mountSlashMenu(composer, {
@@ -4873,6 +4900,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     modelControl: chatModel,
     openTerminal: () => setTerm(true),
     openBtw: (question) => void openBtw(btwTarget, question),
+    openDiff: allAgents ? null : () => void openDiffPanel(diffTarget),
   });
 
   // The agent's terminal: the right-hand panel (terminal-panel.js), opened
@@ -5210,6 +5238,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     if (find) add(`<button type="button" role="menuitem">${icon("search")}<span>Find in chat</span></button>`, () => find.open());
     const priv = lockBtn.classList.contains("on");
     const tucked = [
+      [bar.querySelector(".df-toggle"), "Changes"],
       [bar.querySelector(".fp-toggle"), "Files"],
       [bar.querySelector(".cv-toggle"), "Canvas"],
       [bar.querySelector(".btw-toggle"), "Side question (/btw)"],
@@ -6060,6 +6089,12 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     update: () => { noteState(); paint(); },
     // The Cmd+K palette's "Show agent's terminal" (paletteCommands). A teammate's agent has none.
     terminal: ro ? null : { isOpen: () => terminalOpen(ws, run), set: setTerm },
+    diff: ro || allAgents ? null : {
+      isOpen: () => diffOpen(),
+      toggle: () => { void toggleDiffPanel(diffTarget); },
+      open: () => { void openDiffPanel(diffTarget); },
+      hooks: { onSendReview: diffTarget.onSendReview, onInsertReview: diffTarget.onInsertReview },
+    },
     // Alt+V and Alt+B (the keydown listener after mountCommandPalette).
     chat: { previous: previousMessage, newest: newestMessage },
     // Cmd+F and Search everything's messages (mountChatFindKey, mountGlobalSearch).
@@ -6148,6 +6183,17 @@ function paletteCommands() {
     rows.push({ label: open ? "Hide agent's terminal" : "Show agent's terminal", detail: findAgent(route.ws, route.run)?.title || "",
       icon: icon("terminal"), keywords: ["screen", "tui"], run: () => term.set(!open) });
   }
+  const diffCtl = screen?.diff;
+  if (diffCtl) {
+    const open = diffCtl.isOpen();
+    rows.push({
+      label: open ? "Hide changes" : "Changes",
+      detail: /Mac/.test(navigator.platform) ? "Cmd+Shift+D" : "Ctrl+Shift+D",
+      icon: icon("diff"),
+      keywords: ["diff", "review", "changes", "git", "jj", "commits"],
+      run: () => diffCtl.toggle(),
+    });
+  }
   if (route.name === "all" || route.name === "all-agent") rows.push({ label: "New chat", detail: "All agents", icon: icon("plus"), run: go(`${ALL_PATH}/new`) });
   if (here) {
     rows.push({ label: "New chat", detail: name(here), icon: icon("plus"), keywords: ["agent", "task"], run: startChat(here) });
@@ -6211,6 +6257,19 @@ document.addEventListener("keydown", (e) => {
   if (!term || document.querySelector("dialog[open]")) return;
   e.preventDefault();
   term.set(!term.isOpen());
+}, { capture: true });
+// Cmd+Shift+D (Ctrl+Shift+D elsewhere) and Option/Alt+D toggle the Changes
+// diff panel on a project or agent screen.
+document.addEventListener("keydown", (e) => {
+  if (e.repeat || document.querySelector("dialog[open]")) return;
+  const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+  const modShiftD = e.code === "KeyD" && e.shiftKey && !e.altKey && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
+  const altD = e.code === "KeyD" && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !document.activeElement?.closest(".tp");
+  if (!modShiftD && !altD) return;
+  const diffCtl = screen?.diff;
+  if (!diffCtl) return;
+  e.preventDefault();
+  diffCtl.toggle();
 }, { capture: true });
 // Alt+V and Alt+B walk the open chat (AgentScreen), the composer focused or
 // not: back one of your messages per press, and down to the newest. They match e.code,

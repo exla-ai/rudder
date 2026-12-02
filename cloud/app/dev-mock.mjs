@@ -1657,6 +1657,79 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/api/app/file-ref") return fileRefMock(res, url, req.method === "POST" ? await readBody(req) : null);
     if (p === "/api/app/agent-notes") return agentNotesMock(res, url, req.method === "POST" ? await readBody(req) : null);
+    if (p === "/api/app/diff" && req.method === "GET") {
+      const wsId = url.searchParams.get("workspace") || projects[0]?.workspaceId || "ws_1";
+      const runId = url.searchParams.get("run") || "checkout";
+      const scope = url.searchParams.get("scope") || (runId === "checkout" ? "uncommitted" : "all");
+      const proj = projects.find((x) => x.workspaceId === wsId) || projects[0];
+      const targets = [
+        { id: "checkout", title: "Main checkout", status: "checkout" },
+        ...(proj?.agents || []).map((a) => ({ id: a.id, title: a.title || a.id, status: a.status })),
+      ];
+      return json(res, 200, {
+        workspace: runId,
+        scope,
+        scopes: runId === "checkout"
+          ? [{ id: "uncommitted", label: "Working copy", detail: "Uncommitted (@)" }]
+          : [
+              { id: "all", label: "All branch changes", detail: "2 revisions" },
+              { id: "working", label: "Working copy", detail: "Current revision" },
+            ],
+        targets,
+        vcs: "jj",
+        merged: false,
+        status: proj?.agents?.find((a) => a.id === runId)?.status || null,
+        note: "",
+        fileCount: 2,
+        totalAdditions: 5,
+        totalDeletions: 2,
+        truncated: false,
+        etag: `mock-${wsId}-${runId}-${scope}`,
+        files: [
+          {
+            path: "src/run-manager.ts",
+            oldPath: null,
+            kind: "modified",
+            binary: false,
+            truncated: false,
+            additions: 3,
+            deletions: 2,
+            hunks: [{
+              header: "@@ -41,5 +41,6 @@ export async function launchWorker(opts) {",
+              oldStart: 41, oldCount: 5, newStart: 41, newCount: 6,
+              context: "export async function launchWorker(opts) {",
+              lines: [
+                { kind: "ctx", oldNo: 41, newNo: 41, text: "  const timeoutMs = opts.timeoutMs ?? 30_000;" },
+                { kind: "del", oldNo: 42, newNo: null, text: "  const ready = await waitForSocket(opts.socketPath);" },
+                { kind: "del", oldNo: 43, newNo: null, text: "  if (!ready) throw new Error(\"worker failed\");" },
+                { kind: "add", oldNo: null, newNo: 42, text: "  const ready = await waitForSocket(opts.socketPath, { timeoutMs });" },
+                { kind: "add", oldNo: null, newNo: 43, text: "  if (!ready) {" },
+                { kind: "add", oldNo: null, newNo: 44, text: "    throw new Error(`worker socket timed out after ${timeoutMs}ms`);" },
+                { kind: "ctx", oldNo: 44, newNo: 45, text: "  }" },
+              ],
+            }],
+          },
+          {
+            path: "tests/worker-timeout.test.mjs",
+            oldPath: null,
+            kind: "added",
+            binary: false,
+            truncated: false,
+            additions: 2,
+            deletions: 0,
+            hunks: [{
+              header: "@@ -0,0 +1,2 @@",
+              oldStart: 0, oldCount: 0, newStart: 1, newCount: 2,
+              context: "",
+              lines: [
+                { kind: "add", oldNo: null, newNo: 1, text: "import test from \"node:test\";" },
+                { kind: "add", oldNo: null, newNo: 2, text: "test(\"timeout propagates\", () => {});" },
+              ],
+            }],
+          },
+        ],
+      });
+    }
     if (p === "/api/app/digests" && req.method === "GET") {
       return json(res, 200, { digests: digestStore.map(digestPreviewOf), timeZone: "America/Los_Angeles" });
     }

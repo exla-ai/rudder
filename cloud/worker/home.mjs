@@ -26,6 +26,7 @@ import { writeTerminalColors } from "./theme.mjs";
 
 import { lastAssistantText, userTask, transcriptFile, recentConversation, transcriptDetail, transcriptEtag, transcriptPoll } from "./transcripts.mjs";
 import { searchChats } from "./transcript-search.mjs";
+import { loadWorkspaceDiff } from "./diff.mjs";
 import { handoffPrompt, handoffRefusal, workChanges } from "./handoff.mjs";
 import { createUsageFallback } from "./usage-fallback.mjs";
 import { activeUsageLimit, antigravityAllPoolsLimit, antigravityError, antigravityModelPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
@@ -1195,6 +1196,15 @@ async function handleRpc(method, params) {
   if (method === "subagents") {
     // The chat's subagent tray, and the activity of the one it has open.
     return listSubagents(project.dir, String(params.runId || ""), { home: HOME, open: params.open ? String(params.open) : null });
+  }
+  if (method === "diff") {
+    // Structured unified/split diff and revision scopes for the Changes panel (diff.mjs).
+    return await loadWorkspaceDiff(project.dir, {
+      runId: String(params.runId || ""),
+      scope: String(params.scope || ""),
+      etag: params.etag ? String(params.etag) : null,
+      env: baseChildEnv,
+    });
   }
   if (method === "send") {
     const runId = String(params.runId || "");

@@ -35,6 +35,15 @@ const BUILTIN_BTW = {
   opens: "btw",
   aliases: [],
 };
+const BUILTIN_DIFF = {
+  name: "diff",
+  description: "Review workspace and branch changes in the diff viewer",
+  hint: null,
+  args: null,
+  opens: "diff",
+  immediate: true,
+  aliases: ["changes"],
+};
 
 const lists = new Map(); // `${workspace}|${run}` -> { data, model, at, promise, error, version }
 let seq = 0;
@@ -54,6 +63,9 @@ function withBuiltins(commands) {
   const idx = list.findIndex((c) => c.name === "btw");
   if (idx >= 0) list[idx] = { ...list[idx], opens: "btw", args: null, hint: list[idx].hint || "[question]" };
   else list.push(BUILTIN_BTW);
+  const diffIdx = list.findIndex((c) => c.name === "diff");
+  if (diffIdx >= 0) list[diffIdx] = { ...list[diffIdx], opens: "diff", args: null, hint: null, immediate: true };
+  else list.push(BUILTIN_DIFF);
   return list;
 }
 
@@ -83,7 +95,7 @@ function refresh(workspace, run, entry, model, done, { force = false } = {}) {
  * `openTerminal()` shows the agent's terminal view; `openBtw(question)` opens
  * the Side question (/btw) panel.
  */
-export function mountSlashMenu(composer, { workspace, run, agent, modelControl, openTerminal, openBtw }) {
+export function mountSlashMenu(composer, { workspace, run, agent, modelControl, openTerminal, openBtw, openDiff }) {
   const ta = composer.textarea;
   const form = composer.el.querySelector("form");
   const input = h(`<div class="slash-input"><div class="slash-mirror" aria-hidden="true" hidden><mark class="slash-pill"></mark><span class="slash-rest"></span></div></div>`);
@@ -147,6 +159,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
   const find = (name) => {
     const n = name.toLowerCase();
     if (n === "btw") return BUILTIN_BTW;
+    if ((n === "diff" || n === "changes") && openDiff) return BUILTIN_DIFF;
     return data()?.commands.find((c) => c.name.toLowerCase() === n || (c.aliases || []).some((a) => a.toLowerCase() === n)) ?? null;
   };
 
@@ -171,6 +184,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     if (c.hint) setText(hint, c.hint); else hint.remove();
     const note = el.querySelector(".sm-note");
     if (c.opens === "btw") setText(note, "Opens side panel");
+    else if (c.opens === "diff" && openDiff) setText(note, "Opens Changes");
     else if (c.opens === "model" && chipWorks()) setText(note, "Opens the model picker");
     else if (opensTerminal(c)) setText(note, "Opens in the terminal");
     else note.remove();
@@ -207,7 +221,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     painted = sig;
     const e = list.error;
     const why = e && (e.status === 401 ? "Signed out." : e.waking ? "Waking the cloud machine…" : e.message);
-    const commands = d ? d.commands : [BUILTIN_BTW];
+    const commands = d ? d.commands : [BUILTIN_BTW, ...(openDiff ? [BUILTIN_DIFF] : [])];
     shown = rank(commands, q, d?.backend ?? null);
     if (d) {
       if (!shown.length) { close(); return; }
@@ -232,6 +246,17 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
       setValue("");
       close();
       openBtw("");
+      return;
+    }
+    if (c.opens === "diff" && openDiff) {
+      if (how === "tab") {
+        setValue("/diff");
+        close();
+        return;
+      }
+      setValue("");
+      close();
+      openDiff();
       return;
     }
     if (c.opens === "mcp") {
@@ -267,6 +292,14 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
       setValue("");
       close();
       openBtw(rest);
+      return;
+    }
+    if ((m[1].toLowerCase() === "diff" || m[1].toLowerCase() === "changes") && !rest && openDiff) {
+      e.preventDefault();
+      e.stopPropagation();
+      setValue("");
+      close();
+      openDiff();
       return;
     }
     const c = find(m[1]);
@@ -307,7 +340,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
         e.stopPropagation();
         const c = shown[active].command;
         const exact = query()?.toLowerCase() === c.name.toLowerCase();
-        if (e.key === "Enter" && exact && c.args !== "required" && c.opens !== "btw" && !(c.opens === "model" && chipWorks())) {
+        if (e.key === "Enter" && exact && c.args !== "required" && c.opens !== "btw" && !(c.opens === "diff" && openDiff) && !(c.opens === "model" && chipWorks())) {
           close();
           form.requestSubmit();
           return;

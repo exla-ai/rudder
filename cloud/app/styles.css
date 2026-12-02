@@ -1487,7 +1487,7 @@ input.rename::selection { background: color-mix(in srgb, var(--accent) 26%, tran
 .warm-slot { display: flex; padding: 0 4px; }
 .warm-slot:empty { display: none; }
 @media (max-width: 560px) {
-  .project-screen .topbar > :is(.pb-refresh, .cv-toggle, .fp-toggle) { display: none; }
+  .project-screen .topbar > :is(.pb-refresh, .cv-toggle, .fp-toggle, .df-toggle) { display: none; }
   .pb-more { display: grid; }
 }
 

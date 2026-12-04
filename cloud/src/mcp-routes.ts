@@ -17,7 +17,7 @@ type Dependencies = {
 };
 
 class McpRouteError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly needsUpdate = false) { super(message); }
 }
 
 const NAME = /^[A-Za-z0-9_-]{1,48}$/;
@@ -102,12 +102,13 @@ export class McpRoutes {
       try {
         reply = await this.dependencies.rpc(homeId, params, timeoutMs);
       } catch (error) {
-        throw new McpRouteError(400, error instanceof Error && error.message ? error.message.slice(0, 400) : "The cloud machine could not do that");
+        const needsUpdate = Boolean(error && typeof error === "object" && (error as { needsUpdate?: unknown }).needsUpdate === true);
+        throw new McpRouteError(400, error instanceof Error && error.message ? error.message.slice(0, 400) : "The cloud machine could not do that", needsUpdate);
       }
       send(200, reply);
     } catch (error) {
       if (!(error instanceof McpRouteError)) throw error;
-      send(error.status, { error: error.message });
+      send(error.status, error.needsUpdate ? { error: error.message, needsUpdate: true } : { error: error.message });
     }
     return true;
   }

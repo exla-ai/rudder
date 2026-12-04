@@ -6,6 +6,7 @@
 // Plain ES module, no build step.
 import { h, icon, setText } from "/app/render.js";
 import { api, toast, showError, openSheet, openExternal, PLATFORM, confirmDialog } from "/app/core.js";
+import { UpdateNow } from "/app/home-update.js";
 import { harnessLogo } from "/app/harness-logos.js";
 
 // Remote servers that sign in on their own page (checked 2026-11-30: each
@@ -158,13 +159,14 @@ export function openMcpPanel() {
   const { dlg, body } = openSheet({ title: "MCP servers", className: "mcp-sheet" });
   const lede = h(`<p class="mcp-lede">Add a server once. Rudder signs it in and gives it to every agent on your cloud machine.</p>`);
   const list = h(`<div class="mcp-list" aria-live="polite"><div class="mcp-empty">Loading</div></div>`);
-  const add = h(`<button type="button" class="btn block mcp-add-btn">${icon("plus")}<span>Add a server</span></button>`);
+  const add = h(`<button type="button" class="btn block mcp-add-btn" hidden>${icon("plus")}<span>Add a server</span></button>`);
   const foundWrap = h(`<section class="mcp-found-wrap" hidden><h4>Also on this machine</h4>
     <p class="hint">Set up in one agent only. Share one to give it to every agent; servers that sign in do so once more, in Rudder.</p>
     <div class="mcp-found"></div></section>`);
   body.append(lede, list, add, foundWrap);
 
   let state = null;
+  let updater = null;
   const checking = new Set();
   const waiting = new Map(); // name -> sign-in deadline
   let pollTimer = null;
@@ -172,6 +174,8 @@ export function openMcpPanel() {
   dlg.addEventListener("close", () => {
     closed = true;
     clearTimeout(pollTimer);
+    updater?.destroy();
+    updater = null;
   });
 
   const statusOf = (s) => {
@@ -238,6 +242,7 @@ export function openMcpPanel() {
 
   function render() {
     if (closed || !state) return;
+    add.hidden = false;
     list.replaceChildren(...(state.servers.length ? state.servers.map(row) : [h(`<div class="mcp-empty">No servers yet. Add one to give every agent its tools.</div>`)]));
     const found = foundWrap.querySelector(".mcp-found");
     foundWrap.hidden = !state.found.length;
@@ -266,11 +271,19 @@ export function openMcpPanel() {
   }
 
   async function load() {
+    updater?.destroy();
+    updater = null;
     try {
       state = await api("/api/app/mcp");
     } catch (error) {
-      list.replaceChildren(h(`<div class="mcp-empty"></div>`));
-      setText(list.firstChild, error.message || "Could not reach your cloud machine");
+      add.hidden = true;
+      const box = h(`<div class="mcp-empty"></div>`);
+      setText(box, error.message || "Could not reach your cloud machine");
+      if (error?.needsUpdate) {
+        updater = UpdateNow({ onDone: () => load() });
+        box.appendChild(updater.el);
+      }
+      list.replaceChildren(box);
       return;
     }
     render();

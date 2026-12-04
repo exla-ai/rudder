@@ -122,3 +122,12 @@ test("the hub signs requests in, refreshes an expired token and hides the server
   assert.equal((await call()).status, 200);
   assert.equal(refreshes, 2);
 });
+
+test("home.mjs dispatches machine-wide mcp RPCs before requiring a workspaceId", async () => {
+  const source = await readFile(new URL("../cloud/worker/home.mjs", import.meta.url), "utf8");
+  const mcpAt = source.indexOf('if (method === "mcp")');
+  const projectLookupAt = source.indexOf("const project = projects.get(params.workspaceId);\n  if (!project)");
+  assert.ok(mcpAt > 0, "expected mcp RPC handler in cloud/worker/home.mjs");
+  assert.ok(projectLookupAt > 0, "expected workspaceId guard in cloud/worker/home.mjs");
+  assert.ok(mcpAt < projectLookupAt, "mcp RPC must run before projects.get(params.workspaceId)");
+});

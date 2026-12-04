@@ -790,10 +790,6 @@ pub(crate) fn antigravity_fork_command(
     TerminalCommand::with_args(antigravity_program(), args)
 }
 
-#[allow(dead_code)]
-pub(crate) const ANTIGRAVITY_NO_FORK: &str =
-    "Antigravity can't copy a chat into a new agent; type /fork in the agent's pane";
-
 /// FORK a chat into a new session that opens interactive, with `prompt` as
 /// its next turn when given. The source conversation is left untouched.
 pub(crate) fn fork_command(

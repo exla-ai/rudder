@@ -136,7 +136,7 @@ export async function closeAgent({ ws, run, title, project, repaint }) {
  * branch can compact the copied conversation first, so a source near its
  * context limit still takes a first message.
  */
-export function branchAgent({ ws, run, title, backend }) {
+export function branchAgent({ ws, run, title, backend, initialText = "" }) {
   const { dlg, body, close } = openSheet({ title: "Branch agent", className: "branch-sheet" });
   const form = h(`<form style="display:flex;flex-direction:column;gap:10px;min-height:0">
     <p class="create-note" style="text-align:left;margin:0 2px"></p>
@@ -158,6 +158,10 @@ export function branchAgent({ ws, run, title, backend }) {
     `A new agent starts with a copy of the conversation and files of "${title || "this agent"}", which keeps going as it is.`;
   body.appendChild(form);
   const textarea = form.querySelector("textarea");
+  if (initialText) {
+    textarea.value = initialText;
+    textarea.setSelectionRange(initialText.length, initialText.length);
+  }
   const error = form.querySelector(".err");
   const send = form.querySelector('[type="submit"]');
   let sending = false;

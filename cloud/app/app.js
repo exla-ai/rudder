@@ -4980,6 +4980,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     openGuide: allAgents ? null : () => void openDiffGuide(diffTarget),
     openPreview: allAgents ? null : () => void openPreviewPanel(previewTarget),
     openTriage: () => openNeedsDeck({ store, navigate }),
+    openBranch: allAgents ? null : (text = "") => branchAgent({ ws, run, title: agentNow()?.title, backend: agentNow()?.backend, initialText: text }),
   });
 
   // The agent's terminal: the right-hand panel (terminal-panel.js), opened
@@ -5320,6 +5321,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     if (find) add(`<button type="button" role="menuitem">${icon("search")}<span>Find in chat</span></button>`, () => find.open());
     const priv = lockBtn.classList.contains("on");
     const tucked = [
+      [bar.querySelector(".pv-toggle"), "Live preview", icon("globe")],
       [bar.querySelector(".df-toggle"), "Changes"],
       [bar.querySelector(".fp-toggle"), "Files"],
       [bar.querySelector(".cv-toggle"), "Canvas"],
@@ -5329,6 +5331,10 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     ].filter(([b]) => b && !b.hidden && !b.getClientRects().length);
     for (const [b, label, ic] of tucked) add(`<button type="button" role="menuitem">${ic || b.innerHTML}<span>${escapeHtml(label)}</span></button>`, () => b.click());
     menu.appendChild(h("<hr>"));
+    if (!allAgents) {
+      add(`<button type="button" role="menuitem">${icon("branch")}<span>Branch</span></button>`,
+        () => branchAgent({ ws, run, title: a?.title || store.transcripts.get(key)?.title, backend: a?.backend }));
+    }
     if (canMerge) add(`<button type="button" role="menuitem">${icon("merge")}<span>Merge into main</span></button>`, () => act("merge"));
     if (a?.remoteUrl) add(`<button type="button" role="menuitem">${icon("external")}<span>${a.backend === "antigravity" ? "Open in Antigravity" : "Open in Claude"}</span></button>`, () => openExternal(a.remoteUrl));
     if (canOpenOnMac() && findProject(ws)?.repo) add(`<button type="button" role="menuitem">${MAC_ICON}<span>Open a copy on this Mac</span></button>`, copyHere);
@@ -6340,6 +6346,7 @@ function paletteCommands() {
   }
   const chat = route.name === "agent" ? findAgent(route.ws, route.run) : null;
   if (chat && !chat.pending) {
+    rows.push({ label: "Branch agent", detail: chat.title || chat.task || "Untitled agent", icon: icon("branch"), keywords: ["branch", "fork", "duplicate", "copy", "clone"], run: () => branchAgent({ ws: route.ws, run: route.run, title: chat.title, backend: chat.backend }) });
     rows.push({ label: "Side question (/btw)", detail: chat.title || chat.task || "Untitled agent", icon: icon("inbox"), keywords: ["btw", "side", "question", "quick"], run: () => { void openBtw({ ws: route.ws, run: route.run, findAgent, onPromote: null }); } });
     rows.push({ label: "Notes", detail: chat.title || chat.task || "Untitled agent", icon: NOTES_ICON, run: () => openNotes({ ws: route.ws, run: route.run, findAgent }) });
   }

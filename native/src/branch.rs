@@ -99,12 +99,19 @@ pub(crate) enum Branched {
     Claude { session: String },
     /// Start with `resume <session>`: the forked thread.
     Codex { session: String },
+    /// Start with `--conversation <session>`: the cloned SQLite + brain trajectory.
+    Antigravity { session: String },
+    /// Start with `--session <source_session> --fork`: OpenCode mints the new session at launch.
+    Opencode { source_session: String },
 }
 
 impl Branched {
-    fn session(&self) -> &str {
+    fn session(&self) -> Option<&str> {
         match self {
-            Branched::Claude { session } | Branched::Codex { session } => session,
+            Branched::Claude { session }
+            | Branched::Codex { session }
+            | Branched::Antigravity { session } => Some(session.as_str()),
+            Branched::Opencode { .. } => None,
         }
     }
 }
@@ -270,24 +277,22 @@ pub(crate) fn fork_conversation(source: &BranchSource, target_cwd: &Path) -> Res
             )?;
             Ok(Branched::Codex { session })
         }
-        Backend::Opencode | Backend::Antigravity => Err(branch_unsupported(source.backend)),
+        Backend::Antigravity => {
+            match crate::antigravity::fork_antigravity_session(&source.session, None) {
+                Ok(session) => Ok(Branched::Antigravity { session }),
+                Err(error) if error.contains("not found") => Err(NOTHING_TO_BRANCH.to_string()),
+                Err(error) => Err(error),
+            }
+        }
+        Backend::Opencode => Ok(Branched::Opencode {
+            source_session: source.session.clone(),
+        }),
     }
 }
 
 // ---------------------------------------------------------------------------
 // The App side.
 // ---------------------------------------------------------------------------
-
-/// Antigravity forks a conversation only from inside it (`/fork` in its
-/// pane); there is no command to copy one into a new agent from outside.
-fn branch_unsupported(backend: Backend) -> String {
-    match backend {
-        Backend::Antigravity => {
-            "Antigravity can't copy a chat into a new agent; type /fork in the agent's pane".to_string()
-        }
-        _ => "Branching works for Claude and Codex agents".to_string(),
-    }
-}
 
 fn branch_refusal(run: &AgentRun) -> Option<String> {
     if run.is_orchestrator() {
@@ -301,9 +306,6 @@ fn branch_refusal(run: &AgentRun) -> Option<String> {
     }
     if is_cloud_owned_agent(run) {
         return Some("This agent runs on another machine".to_string());
-    }
-    if matches!(run.backend, Backend::Opencode | Backend::Antigravity) {
-        return Some(branch_unsupported(run.backend));
     }
     if let Some(profile) = run.execution_profile.as_deref().filter(|profile| *profile != "native") {
         return Some(format!("This agent runs on the {profile} profile, which can't be branched"));
@@ -338,8 +340,8 @@ fn branch_request(instruction: &str) -> Result<BranchRequest, String> {
         None => (instruction, None),
     };
     let compact = match head {
-        "branch" => false,
-        "branch compact" => true,
+        "branch" | "fork" => false,
+        "branch compact" | "fork compact" => true,
         _ => return Err(INSTRUCTION_SHAPE.to_string()),
     };
     let prompt = text.map(sanitize_steer_instruction).filter(|text| !text.trim().is_empty());
@@ -546,24 +548,32 @@ impl App {
         run.workspace_path = workspace.path_is_workspace.then_some(workspace.path.clone());
         run.workspace_name = workspace.workspace_name.clone();
         run.jj_change_id = workspace.jj_change_id.clone();
-        run.session_id = Some(branched.session().to_string());
+        run.session_id = branched.session().map(str::to_string);
         run.last_output_at = Instant::now();
         let backend = run.backend;
         let run_id = run.id.clone();
         let account = run.account.clone();
-        let mut command = match &branched {
-            Branched::Claude { session } => claude_resume_command(run, session),
-            Branched::Codex { session } => codex_resume_command(run, session),
+        // After `--`, text that starts with "-" is the prompt, not a flag. A
+        // compacting branch is launched on `/compact`; its message follows.
+        let launch_prompt = if branch.compact { Some("/compact") } else { branch.prompt.as_deref() };
+        let (mut command, append_positional_prompt) = match &branched {
+            Branched::Claude { session } => (claude_resume_command(run, session), true),
+            Branched::Codex { session } => (codex_resume_command(run, session), true),
+            Branched::Antigravity { session } => {
+                (antigravity_fork_command(&run.model, run.effort, session, launch_prompt), false)
+            }
+            Branched::Opencode { source_session } => {
+                (opencode_fork_command(&run.model, run.effort, source_session, launch_prompt), false)
+            }
         };
         // A resumed conversation runs in a terminal here, as an edited chat's does.
         let wired =
             signals::augment_existing_worker_command(&mut command, backend, AgentMode::Execute, &run_id, Some("native"), account.as_deref());
-        // After `--`, text that starts with "-" is the prompt, not a flag. A
-        // compacting branch is launched on `/compact`; its message follows.
-        let launch_prompt = if branch.compact { Some("/compact") } else { branch.prompt.as_deref() };
-        if let Some(prompt) = launch_prompt {
-            command.args.push("--".to_string());
-            command.args.push(prompt.to_string());
+        if append_positional_prompt {
+            if let Some(prompt) = launch_prompt {
+                command.args.push("--".to_string());
+                command.args.push(prompt.to_string());
+            }
         }
         // It reads RUDDER.md first thing; it should find itself there.
         if let Err(error) = self.write_rudder_context_timed(None) {
@@ -647,6 +657,9 @@ mod tests {
         );
         assert_eq!(branch_request("branch compact").unwrap(), request(true, None));
         assert_eq!(branch_request("branch compact\ntry sqlite").unwrap(), request(true, Some("try sqlite")));
+        assert_eq!(branch_request("fork").unwrap(), request(false, None));
+        assert_eq!(branch_request("fork\ntry sqlite").unwrap(), request(false, Some("try sqlite")));
+        assert_eq!(branch_request("fork compact\ntry sqlite").unwrap(), request(true, Some("try sqlite")));
         assert!(branch_request("branched").is_err());
         assert!(branch_request("branch compacted").is_err());
         assert!(branch_request("try this").is_err());

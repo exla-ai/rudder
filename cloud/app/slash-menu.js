@@ -71,6 +71,14 @@ const BUILTIN_TRIAGE = {
   immediate: true,
   aliases: ["needs"],
 };
+const BUILTIN_BRANCH = {
+  name: "branch",
+  description: "Branch this conversation and workspace into a new agent",
+  hint: "[prompt]",
+  args: null,
+  opens: "branch",
+  aliases: ["fork"],
+};
 
 const lists = new Map(); // `${workspace}|${run}` -> { data, model, at, promise, error, version }
 let seq = 0;
@@ -85,8 +93,13 @@ function listFor(workspace, run) {
   return entry;
 }
 
-function withBuiltins(commands, { hasGuide, hasPreview, hasTriage } = {}) {
-  const list = Array.isArray(commands) ? [...commands] : [];
+function withBuiltins(commands, { hasGuide, hasPreview, hasTriage, hasBranch } = {}) {
+  let list = Array.isArray(commands) ? [...commands] : [];
+  if (hasBranch) {
+    // Unify CLI `/fork` with Rudder `/branch` so both copy conversation + jj workspace into a new agent.
+    list = list.filter((c) => c.name !== "fork" && c.name !== "branch");
+    list.push(BUILTIN_BRANCH);
+  }
   const idx = list.findIndex((c) => c.name === "btw");
   if (idx >= 0) list[idx] = { ...list[idx], opens: "btw", args: null, hint: list[idx].hint || "[question]" };
   else list.push(BUILTIN_BTW);
@@ -125,7 +138,7 @@ function refresh(workspace, run, entry, model, done, { force = false } = {}) {
  * `openTerminal()` shows the agent's terminal view; `openBtw(question)` opens
  * the Side question (/btw) panel.
  */
-export function mountSlashMenu(composer, { workspace, run, agent, modelControl, openTerminal, openBtw, openDiff, openGuide, openPreview, openTriage }) {
+export function mountSlashMenu(composer, { workspace, run, agent, modelControl, openTerminal, openBtw, openDiff, openGuide, openPreview, openTriage, openBranch }) {
   const ta = composer.textarea;
   const form = composer.el.querySelector("form");
   const input = h(`<div class="slash-input"><div class="slash-mirror" aria-hidden="true" hidden><mark class="slash-pill"></mark><span class="slash-rest"></span></div></div>`);
@@ -177,7 +190,9 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
   ask();
   const data = () => {
     const raw = (list.data ??= savedList(`${workspace}|${run}`, agent()?.backend ?? null));
-    return raw ? { ...raw, commands: withBuiltins(raw.commands, { hasGuide: !!openGuide, hasPreview: !!openPreview, hasTriage: !!openTriage }) } : null;
+    return raw
+      ? { ...raw, commands: withBuiltins(raw.commands, { hasGuide: !!openGuide, hasPreview: !!openPreview, hasTriage: !!openTriage, hasBranch: !!openBranch }) }
+      : null;
   };
 
   const query = () => {
@@ -193,6 +208,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     if ((n === "guide" || n === "walkthrough") && openGuide) return BUILTIN_GUIDE;
     if ((n === "preview" || n === "ports") && openPreview) return BUILTIN_PREVIEW;
     if ((n === "triage" || n === "needs") && openTriage) return BUILTIN_TRIAGE;
+    if ((n === "branch" || n === "fork") && openBranch) return BUILTIN_BRANCH;
     return data()?.commands.find((c) => c.name.toLowerCase() === n || (c.aliases || []).some((a) => a.toLowerCase() === n)) ?? null;
   };
 
@@ -221,6 +237,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     else if (c.opens === "guide" && openGuide) setText(note, "Opens Diff Guide");
     else if (c.opens === "preview" && openPreview) setText(note, "Opens Preview");
     else if (c.opens === "triage" && openTriage) setText(note, "Opens Triage");
+    else if (c.opens === "branch" && openBranch) setText(note, "Branches into a new agent");
     else if (c.opens === "model" && chipWorks()) setText(note, "Opens the model picker");
     else if (opensTerminal(c)) setText(note, "Opens in the terminal");
     else note.remove();
@@ -263,6 +280,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
       ...(openGuide ? [BUILTIN_GUIDE] : []),
       ...(openPreview ? [BUILTIN_PREVIEW] : []),
       ...(openTriage ? [BUILTIN_TRIAGE] : []),
+      ...(openBranch ? [BUILTIN_BRANCH] : []),
     ];
     shown = rank(commands, q, d?.backend ?? null);
     if (d) {
@@ -312,6 +330,10 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     if (c.opens === "triage" && openTriage) {
       if (how === "tab") { setValue("/triage"); close(); return; }
       setValue(""); close(); openTriage(); return;
+    }
+    if (c.opens === "branch" && openBranch) {
+      if (how === "tab") { setValue(`/${alias || "branch"} `); close(); return; }
+      setValue(""); close(); openBranch(""); return;
     }
     if (c.opens === "mcp") {
       setValue("");
@@ -365,6 +387,9 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     if ((m[1].toLowerCase() === "triage" || m[1].toLowerCase() === "needs") && !rest && openTriage) {
       e.preventDefault(); e.stopPropagation(); setValue(""); close(); openTriage(); return;
     }
+    if ((m[1].toLowerCase() === "branch" || m[1].toLowerCase() === "fork") && openBranch) {
+      e.preventDefault(); e.stopPropagation(); setValue(""); close(); openBranch(rest); return;
+    }
     const c = find(m[1]);
     if (!c) return;
     if (data()?.backend === "opencode" && m[1] !== c.name) {
@@ -404,7 +429,8 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
         const c = shown[active].command;
         const exact = query()?.toLowerCase() === c.name.toLowerCase();
         const opensPanel = c.opens === "btw" || (c.opens === "diff" && openDiff) || (c.opens === "guide" && openGuide)
-          || (c.opens === "preview" && openPreview) || (c.opens === "triage" && openTriage) || (c.opens === "model" && chipWorks());
+          || (c.opens === "preview" && openPreview) || (c.opens === "triage" && openTriage)
+          || (c.opens === "branch" && openBranch) || (c.opens === "model" && chipWorks());
         if (e.key === "Enter" && exact && c.args !== "required" && !opensPanel) {
           close();
           form.requestSubmit();

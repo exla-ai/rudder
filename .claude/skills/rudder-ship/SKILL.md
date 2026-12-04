@@ -20,7 +20,7 @@ checks their hashes and publishes.
 | Step | Where | Takes |
 |---|---|---|
 | 1. Version commit, push `release-check/X.Y.Z` | Release run: draft release `vX.Y.Z`, darwin-arm64 pair on Offstage, Mac app tested, signed and notarized on Offstage, Sparkle feed signed | about 5 min, during step 2 |
-| 2. Checks, then `release.mjs stage` | the home: clean clone, full checks once, linux-x64 pair, npm tarball into the draft | checks, then about 2 min |
+| 2. Proportional checks, then `release.mjs stage` | the home: clean clone, build/type checks + targeted subsystem checks, linux-x64 pair, npm tarball into the draft | about 2 to 4 min |
 | 3. Worker image, Cloud deploy | Fly's builder, from the staged tarball | about 10 to 15 min |
 | 4. Tag `vX.Y.Z` | Release run: npm publish (OIDC), Mac release once Cloud runs X.Y.Z, draft and branch removed | about 3 min |
 
@@ -66,8 +66,16 @@ git -C /workspace/code/exla-ai-rudder -c credential.helper= -c 'credential.helpe
 
 ## 2. Release checks and stage, on the home
 
-Run the checks once, in a clean clone of the pushed branch. Unset `RUDDER_*`
-(a Cloud home's env breaks native tests) and use a separate cargo target dir.
+Match release checks to what actually changed instead of running every suite on
+every ship. Always run `npm run check` and `npm --prefix cloud run build` (and
+`node scripts/release.mjs stage`, which builds the linux-x64 native pair and
+`npm run build`). Add targeted `node --test <file>` or `cargo test <filter>`
+only for non-trivial logic touched in this release, and run the full
+`npm test` / `cargo test --workspace` / `npm run test:tui` suites only when
+cross-cutting runtime, VFS, engine or TUI terminal emulation changed.
+
+Unset `RUDDER_*` (a Cloud home's env breaks native tests) and use a separate
+cargo target dir.
 
 ```sh
 unset $(env | grep -o '^RUDDER_[A-Z_]*')
@@ -78,10 +86,11 @@ cd /workspace/rudder-scratch/release/src
 npm ci && npm --prefix cloud ci
 npm run check
 npm --prefix cloud run build
-npm test
-cargo test --workspace --locked --no-fail-fast
-npm run build
-RUDDER_NATIVE_BIN="$CARGO_TARGET_DIR/release/rudder-native" npm run test:tui
+# Optional targeted checks for non-trivial logic changed in this release:
+#   node --test tests/<changed>.test.mjs
+#   cargo test --manifest-path native/Cargo.toml <filter>
+# Reserve full `npm test`, `cargo test --workspace --locked` and `npm run test:tui`
+# for broad cross-cutting runtime, VFS or TUI terminal-engine changes.
 node scripts/release.mjs stage
 ```
 

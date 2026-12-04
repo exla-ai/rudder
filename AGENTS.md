@@ -71,13 +71,12 @@ reference, plan or task history for a small change.
 
 ## Verification
 
-Agents write good code; checks are a quick sanity pass, not a ritual.
+Agents write good code; match verification to actual risk instead of running tests out of habit.
 
-- Run one targeted check for what you changed: one test file, one
-  `cargo test` filter, or `npm run check`. Docs and copy edits need none.
+- Skip tests and checks on copy, docs, CSS, config or small obvious UI tweaks.
+- Run one narrow check (`npm run check`, one test file, or one `cargo test` filter) only when changing non-trivial logic, state or types.
 - Add a test only when it pins a real bug or tricky logic, not to show work.
-- No full suites, TUI suite or `npm run build` per change, and no waiting
-  on CI. The full suite runs once per release (see Shipping).
+- No full suites, TUI suite or `npm run build` per change, and no waiting on CI. Run broader release suites only for the subsystems a release actually changed (see Shipping).
 - Re-run a failing test alone before treating it as real.
 
 The build cleans `dist/`, compiles TS/board/native and copies the binary. Do not
@@ -93,8 +92,7 @@ create, read-only ones included.
 - **Work on `main`.** No feature branches, PRs or long-lived side branches.
   Commit small and often to local `main`. `release-check/*` branches exist only
   during a release and are deleted after it.
-- **Run only the check for what you changed** (see Verification). The full
-  suite runs once per release, not per commit, task or agent.
+- **Verify proportionally** (see Verification). Skip checks on small obvious edits; run only the check for the subsystem that changed, even during a release.
 - **No prereleases until 4.0.0.** Do not cut alpha versions or deploy Cloud.
   CI is disabled except the tag-triggered Release workflow. Push `main` to
   GitHub when it makes sense (a working milestone, end of day); no version
@@ -125,20 +123,21 @@ Pushing `main` needs no release. A release ships one version to npm, Cloud
 and the Mac app from one commit, and GitHub builds and tests nothing. In
 order: `npm version X.Y.Z --no-git-tag-version` (it also pins `mac/` and
 `cloud/fly.toml`), commit, push that commit to `release-check/X.Y.Z` (Offstage
-builds darwin and the signed Mac app), run the checks below once in a clean
-clone of that branch, `node scripts/release.mjs stage` there, build the worker
-image and deploy Cloud, then tag the same commit and push `main` and the tag.
-The tag run only checks hashes and publishes; never `npm publish` by hand.
-The `rudder-ship` skill has the exact commands. Docs-only pushes need no
-version.
+builds darwin and the signed Mac app), run proportional checks for the changed
+subsystems in a clean clone of that branch, `node scripts/release.mjs stage`
+there, build the worker image and deploy Cloud, then tag the same commit and
+push `main` and the tag. The tag run only checks hashes and publishes; never
+`npm publish` by hand. The `rudder-ship` skill has the exact commands. Docs-only
+pushes need no version.
 
 ```sh
+# Always verify build/bundle integrity (`stage` also runs build-native + npm run build):
 npm run check
-npm test
 npm --prefix cloud run build
-cargo test --workspace
-npm run build
-RUDDER_NATIVE_BIN="$PWD/target/release/rudder-native" npm run test:tui
+# Run subsystem suites ONLY when that subsystem's non-trivial logic changed:
+# - TS / worker logic: node --test tests/<touched>.test.mjs (full `npm test` only for broad core changes)
+# - Rust / engine logic: cargo test -p <crate> <filter> (full `cargo test --workspace` only for cross-cutting runtime/VFS changes)
+# - TUI rendering / PTY input: RUDDER_NATIVE_BIN="$PWD/target/release/rudder-native" npm run test:tui
 ```
 
 Verify `https://rudder.exla.ai/app`, revision/image/deployment, UTC time and

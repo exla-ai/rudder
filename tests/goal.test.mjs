@@ -134,7 +134,7 @@ test("renderContract leads with the Objective + Done-when header", () => {
   assert.equal(contract.split("\n")[1], "Done when: the toggle works and tests pass");
   // Adapters carry the actual user prompt separately from this contract.
   assert.ok(!contract.includes("Task: add a dark mode toggle"));
-  assert.ok(contract.includes("Checks available: npm test."));
+  assert.ok(contract.includes("Checks if needed: npm test."));
   assert.ok(!/rudder done|evidence|followups/i.test(contract));
   assert.ok(contract.length < 1200, `contract stays short (${contract.length})`);
 });

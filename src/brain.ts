@@ -100,7 +100,7 @@ export const PARALLEL_WORK_RULE =
 // Waiting and reading guidance. Mirrors the Rust `wait_and_read_rule!` in
 // native/src/tasks.rs; keep the text in parity (PLAN.md section 20).
 export const WAIT_AND_READ_RULE =
-  "Run one targeted check; add tests only for bugs or tricky logic. Wait on commands directly (Codex: write_stdin); no sleep/poll loops. Use rudder-burst for heavy builds/tests, and jj in workspaces. Cap long output (`| tail -50`); read targeted ranges. No CI babysitting or git archaeology.";
+  "Skip tests on small/UI/copy edits; check only non-trivial logic; add tests only for bugs. Wait on commands directly (Codex: write_stdin), never poll. Use rudder-burst for heavy builds/tests, and jj in workspaces. Cap long output (`| tail -50`); read targeted ranges. No CI wait or git archaeology.";
 
 // Second opinions go through a helper agent that reads files itself. Mirrors
 // the Rust `helper_rule!` in native/src/tasks.rs; keep the text in parity.
@@ -121,7 +121,7 @@ export function renderContract(spec: SpecContract): string {
       ? "Rudder: you own this request in the user's checkout. Preserve unrelated edits. Never force-push."
       : "Rudder: you work in your own jj workspace. Rudder integrates it at session end. When the user explicitly asks to ship, follow the project's release workflow.",
     spec.suggestedTests.length > 0
-      ? `Checks available: ${spec.suggestedTests.join(", ")}.`
+      ? `Checks if needed: ${spec.suggestedTests.join(", ")}.`
       : "",
     `- ${PARALLEL_WORK_RULE}`,
     `- ${WAIT_AND_READ_RULE}`,
@@ -177,29 +177,40 @@ export async function verifyRun(
   // "I did not run the tests". Look for evidence a concrete expected command
   // ran (the spec's success line and suggested tests name them), or real
   // test-runner output, and treat an explicit "couldn't run" as a gap.
-  const expectedCommands = [
-    ...extractCommands(spec?.success ?? ""),
+  // Verify against the node's own explicit contract, not repo-wide suggestedTests:
+  // small copy, CSS or straightforward edits should not be re-steered into running
+  // unit tests unless `spec.success` explicitly required a check command.
+  const explicitCommands = extractCommands(spec?.success ?? "").filter(
+    (cmd, index, all) => cmd && all.indexOf(cmd) === index,
+  );
+  const knownCommands = [
+    ...explicitCommands,
     ...(spec?.suggestedTests ?? []),
   ].filter((cmd, index, all) => cmd && all.indexOf(cmd) === index);
-  const ranCommand = expectedCommands.find((cmd) => transcript.includes(cmd));
+  const ranCommand = knownCommands.find((cmd) => transcript.includes(cmd));
   const testOutputEvidence =
     /\b(\d+\s+(?:passed|passing)|tests?\s+pass(?:ed)?|test result: ok|all checks passed|0 failures|exit code 0)\b/i.test(
       transcript,
     );
-  const refusedVerification =
-    /\b(did not run|didn'?t run|could not run|couldn'?t run|unable to run|skipp(?:ed|ing) (?:the )?(?:tests?|checks?|verification))\b/i.test(
+  const blockedVerification =
+    /\b(could not run|couldn'?t run|unable to run|failed to run)\b/i.test(
+      transcript,
+    );
+  const skippedExplicitCheck =
+    explicitCommands.length > 0 &&
+    /\b(did not run|didn'?t run|skipp(?:ed|ing) (?:the )?(?:tests?|checks?|verification))\b/i.test(
       transcript,
     );
   if (changed || expectsCodeChanges(run.task)) {
-    if (refusedVerification) {
+    if (blockedVerification || skippedExplicitCheck) {
       missing.push("The transcript says verification was skipped or could not run.");
     } else if (ranCommand) {
       satisfied.push(`The transcript shows an expected check ran (${ranCommand}).`);
     } else if (testOutputEvidence) {
       satisfied.push("The transcript contains test/check output evidence.");
-    } else if (expectedCommands.length > 0) {
+    } else if (explicitCommands.length > 0) {
       missing.push(
-        `No evidence the expected checks ran (looked for: ${expectedCommands.slice(0, 4).join(", ")}).`,
+        `No evidence the expected checks ran (looked for: ${explicitCommands.slice(0, 4).join(", ")}).`,
       );
     }
   }

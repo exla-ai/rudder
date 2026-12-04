@@ -58,6 +58,7 @@ test("verifier uses one status decision without requesting a patch", async (t) =
     { name: "non-edit", stdout: "", task: "Explain the architecture", changed: false },
     { name: "skipped-checks", stdout: statuses.changed, transcript: "I did not run any checks.", changed: true, skipped: true },
     { name: "missing-checks", stdout: statuses.changed, transcript: "Finished the task.", changed: true, missingChecks: true },
+    { name: "small-edit-no-tests", stdout: statuses.changed, transcript: "Skipped tests for this small CSS tweak.", success: "Button padding updated.", changed: true, noExplicitCheck: true },
     { name: "stale-status", stdout: statuses.changed, stale: true, changed: true },
   ];
   for (const fixture of cases) {
@@ -68,7 +69,7 @@ test("verifier uses one status decision without requesting a patch", async (t) =
       fs.mkdirSync(runDir, { recursive: true });
       fs.writeFileSync(path.join(repo, "status.json"), JSON.stringify(fixture));
       fs.writeFileSync(path.join(runDir, "output.txt"), fixture.transcript ?? "npm run check\nall checks passed\n");
-      fs.writeFileSync(path.join(runDir, "spec.json"), JSON.stringify({ success: "Run `npm run check`", suggestedTests: ["npm run check"] }));
+      fs.writeFileSync(path.join(runDir, "spec.json"), JSON.stringify({ success: fixture.success ?? "Run `npm run check`", suggestedTests: ["npm run check"] }));
       const run = {
         id, repoRoot: repo, task: fixture.task ?? "Fix the implementation",
         workspace: { enabled: true, path: repo },
@@ -87,7 +88,7 @@ test("verifier uses one status decision without requesting a patch", async (t) =
           : !fixture.changed && !fixture.task ? ["No file changes were detected."] : []);
       const expectedSatisfied = [fixture.changed ? "The run produced file changes." : fixture.task
         ? "No file changes were needed for this prompt." : null];
-      if (!fixture.task && !fixture.skipped && !fixture.missingChecks) {
+      if (!fixture.task && !fixture.skipped && !fixture.missingChecks && !fixture.noExplicitCheck) {
         expectedSatisfied.push("The transcript shows an expected check ran (npm run check).");
       }
       assert.deepEqual(result.satisfied, expectedSatisfied.filter(Boolean));

@@ -5,6 +5,7 @@ dialog.cmdk {
   max-width: min(580px, calc(100vw - 32px));
   margin: calc(var(--sat) + min(12vh, 120px)) auto auto;
 }
+dialog.cmdk[open] { animation: cmdk-in 170ms var(--ease-spring, cubic-bezier(.22, 1, .36, 1)); }
 .cmdk-box {
   display: flex; flex-direction: column;
   max-height: min(480px, calc(var(--vvh) - var(--sat) - min(12vh, 120px) - 24px));
@@ -22,11 +23,14 @@ dialog.cmdk {
 .cmdk-opt {
   display: flex; align-items: center; gap: 12px;
   min-height: 46px; padding: 6px 10px; border-radius: 10px; cursor: pointer;
+  transition: background 110ms ease, transform 100ms ease;
 }
+.cmdk-opt:active { transform: scale(0.992); }
 .cmdk-opt[aria-selected="true"] { background: var(--accent-soft); }
 .cmdk-ic {
   width: 28px; height: 28px; border-radius: 8px; flex: none;
   display: grid; place-items: center; background: var(--surface-2); color: var(--ink-2);
+  transition: background 120ms ease, color 120ms ease;
 }
 .cmdk-ic svg { width: 16px; height: 16px; }
 .cmdk-opt[aria-selected="true"] .cmdk-ic { background: var(--surface); color: var(--accent); }
@@ -41,3 +45,7 @@ dialog.cmdk {
   border-top: 1px solid var(--line); font-size: 12px; color: var(--faint);
 }
 @media (pointer: coarse) { .cmdk-foot { display: none; } }
+@keyframes cmdk-in {
+  from { opacity: 0; transform: translateY(-8px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}

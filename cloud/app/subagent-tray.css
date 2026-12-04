@@ -25,6 +25,7 @@
   display: grid; place-items: center; border-radius: 999px; border: 2px solid var(--bg);
   background: var(--working); color: #fff; font-size: 11px; font-weight: 700; line-height: 1;
   font-variant-numeric: tabular-nums;
+  animation: sat-pop 200ms var(--ease-spring, cubic-bezier(.22, 1, .36, 1));
 }
 .sat-badge[hidden] { display: none; }
 .sat-btn.outdated .sat-badge { min-width: 12px; height: 12px; padding: 0; background: var(--needs); }
@@ -35,6 +36,7 @@
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   -webkit-backdrop-filter: saturate(1.6) blur(18px);
   backdrop-filter: saturate(1.6) blur(18px);
+  animation: sat-up 190ms var(--ease-spring, cubic-bezier(.22, 1, .36, 1));
 }
 @media (min-width: 760px) { .sa-tray { background: color-mix(in srgb, var(--bg-elev) 88%, transparent); } }
 .sa-tray[hidden], .sa-tray [hidden] { display: none; }
@@ -80,6 +82,7 @@
   display: flex; flex-direction: column; margin: 0 0 10px; overflow: hidden;
   max-height: min(52vh, calc(var(--vvh) * 0.5));
   border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-1);
+  animation: sat-up 175ms var(--ease-out, cubic-bezier(.2, .75, .2, 1));
 }
 .sat-open-head { flex: none; display: flex; align-items: center; gap: 4px; padding: 2px 10px 2px 2px; border-bottom: 1px solid var(--line); }
 .sat-open-head .icon-btn { width: 40px; height: 40px; }
@@ -92,4 +95,12 @@
 
 @media (max-width: 420px) {
   .sat-card { width: 204px; }
+}
+@keyframes sat-pop {
+  from { opacity: 0; transform: scale(0.6); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes sat-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
 }

@@ -454,7 +454,7 @@
             vBody.textContent = "At " + agents + " parallel agents (" + windowUnits.toFixed(1) + "x Pro per 5-hour window), Max 5x will throttle mid-session. Max 20x ($200/mo) runs at ~" + Math.round(max20Pct) + "% peak window load vs ~$" + apiCost + "/mo on raw API tokens.";
           } else {
             vTitle.textContent = "Claude Max 20x ($200/mo) + multi-account / Codex parallel split in Rudder";
-            vBody.textContent = "Your swarm exceeds a single Max 20x window (~" + Math.round(max20Pct) + "%). Split worker agents across Claude Code and Codex in Rudder, or connect two accounts with automatic quota routing (raw API equivalent: ~$" + apiCost + "/mo).";
+            vBody.textContent = "Your parallel isolated agents exceed a single Max 20x window (~" + Math.round(max20Pct) + "%). Split worker agents across tasks on Claude Code and Codex from All agents or /plan in Rudder, or connect two accounts with automatic quota routing (raw API equivalent: ~$" + apiCost + "/mo).";
           }
 
           var weeklyRisk = function (cap) {

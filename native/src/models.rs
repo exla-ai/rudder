@@ -802,11 +802,6 @@ fn searchable_command_suggestions() -> Vec<Suggestion> {
             action: SuggestionAction::RunCommand("/fast".to_string()),
         },
         Suggestion {
-            label: "/swarm [n] <task>".to_string(),
-            detail: "n competing experiments at one goal (leave n out and the swarm picks), all on the current model; it proposes them, Enter launches, none merges on its own".to_string(),
-            action: SuggestionAction::Insert("/swarm ".to_string()),
-        },
-        Suggestion {
             label: "/resume".to_string(),
             detail:
                 "pick a recent claude/codex/opencode chat and continue it as a worker, context intact"

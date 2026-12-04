@@ -44,6 +44,33 @@ const BUILTIN_DIFF = {
   immediate: true,
   aliases: ["changes"],
 };
+const BUILTIN_GUIDE = {
+  name: "guide",
+  description: "Walk through branch changes chapter by chapter in the diff viewer",
+  hint: null,
+  args: null,
+  opens: "guide",
+  immediate: true,
+  aliases: ["walkthrough"],
+};
+const BUILTIN_PREVIEW = {
+  name: "preview",
+  description: "Open live localhost and Tailnet app previews beside the chat",
+  hint: null,
+  args: null,
+  opens: "preview",
+  immediate: true,
+  aliases: ["ports"],
+};
+const BUILTIN_TRIAGE = {
+  name: "triage",
+  description: "Step through agents waiting on your approval, answers or review",
+  hint: null,
+  args: null,
+  opens: "triage",
+  immediate: true,
+  aliases: ["needs"],
+};
 
 const lists = new Map(); // `${workspace}|${run}` -> { data, model, at, promise, error, version }
 let seq = 0;
@@ -58,7 +85,7 @@ function listFor(workspace, run) {
   return entry;
 }
 
-function withBuiltins(commands) {
+function withBuiltins(commands, { hasGuide, hasPreview, hasTriage } = {}) {
   const list = Array.isArray(commands) ? [...commands] : [];
   const idx = list.findIndex((c) => c.name === "btw");
   if (idx >= 0) list[idx] = { ...list[idx], opens: "btw", args: null, hint: list[idx].hint || "[question]" };
@@ -66,6 +93,9 @@ function withBuiltins(commands) {
   const diffIdx = list.findIndex((c) => c.name === "diff");
   if (diffIdx >= 0) list[diffIdx] = { ...list[diffIdx], opens: "diff", args: null, hint: null, immediate: true };
   else list.push(BUILTIN_DIFF);
+  if (hasGuide && !list.some((c) => c.name === "guide")) list.push(BUILTIN_GUIDE);
+  if (hasPreview && !list.some((c) => c.name === "preview")) list.push(BUILTIN_PREVIEW);
+  if (hasTriage && !list.some((c) => c.name === "triage")) list.push(BUILTIN_TRIAGE);
   return list;
 }
 
@@ -95,7 +125,7 @@ function refresh(workspace, run, entry, model, done, { force = false } = {}) {
  * `openTerminal()` shows the agent's terminal view; `openBtw(question)` opens
  * the Side question (/btw) panel.
  */
-export function mountSlashMenu(composer, { workspace, run, agent, modelControl, openTerminal, openBtw, openDiff }) {
+export function mountSlashMenu(composer, { workspace, run, agent, modelControl, openTerminal, openBtw, openDiff, openGuide, openPreview, openTriage }) {
   const ta = composer.textarea;
   const form = composer.el.querySelector("form");
   const input = h(`<div class="slash-input"><div class="slash-mirror" aria-hidden="true" hidden><mark class="slash-pill"></mark><span class="slash-rest"></span></div></div>`);
@@ -147,7 +177,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
   ask();
   const data = () => {
     const raw = (list.data ??= savedList(`${workspace}|${run}`, agent()?.backend ?? null));
-    return raw ? { ...raw, commands: withBuiltins(raw.commands) } : null;
+    return raw ? { ...raw, commands: withBuiltins(raw.commands, { hasGuide: !!openGuide, hasPreview: !!openPreview, hasTriage: !!openTriage }) } : null;
   };
 
   const query = () => {
@@ -160,6 +190,9 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     const n = name.toLowerCase();
     if (n === "btw") return BUILTIN_BTW;
     if ((n === "diff" || n === "changes") && openDiff) return BUILTIN_DIFF;
+    if ((n === "guide" || n === "walkthrough") && openGuide) return BUILTIN_GUIDE;
+    if ((n === "preview" || n === "ports") && openPreview) return BUILTIN_PREVIEW;
+    if ((n === "triage" || n === "needs") && openTriage) return BUILTIN_TRIAGE;
     return data()?.commands.find((c) => c.name.toLowerCase() === n || (c.aliases || []).some((a) => a.toLowerCase() === n)) ?? null;
   };
 
@@ -185,6 +218,9 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     const note = el.querySelector(".sm-note");
     if (c.opens === "btw") setText(note, "Opens side panel");
     else if (c.opens === "diff" && openDiff) setText(note, "Opens Changes");
+    else if (c.opens === "guide" && openGuide) setText(note, "Opens Diff Guide");
+    else if (c.opens === "preview" && openPreview) setText(note, "Opens Preview");
+    else if (c.opens === "triage" && openTriage) setText(note, "Opens Triage");
     else if (c.opens === "model" && chipWorks()) setText(note, "Opens the model picker");
     else if (opensTerminal(c)) setText(note, "Opens in the terminal");
     else note.remove();
@@ -221,7 +257,13 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     painted = sig;
     const e = list.error;
     const why = e && (e.status === 401 ? "Signed out." : e.waking ? "Waking the cloud machine…" : e.message);
-    const commands = d ? d.commands : [BUILTIN_BTW, ...(openDiff ? [BUILTIN_DIFF] : [])];
+    const commands = d ? d.commands : [
+      BUILTIN_BTW,
+      ...(openDiff ? [BUILTIN_DIFF] : []),
+      ...(openGuide ? [BUILTIN_GUIDE] : []),
+      ...(openPreview ? [BUILTIN_PREVIEW] : []),
+      ...(openTriage ? [BUILTIN_TRIAGE] : []),
+    ];
     shown = rank(commands, q, d?.backend ?? null);
     if (d) {
       if (!shown.length) { close(); return; }
@@ -258,6 +300,18 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
       close();
       openDiff();
       return;
+    }
+    if (c.opens === "guide" && openGuide) {
+      if (how === "tab") { setValue("/guide"); close(); return; }
+      setValue(""); close(); openGuide(); return;
+    }
+    if (c.opens === "preview" && openPreview) {
+      if (how === "tab") { setValue("/preview"); close(); return; }
+      setValue(""); close(); openPreview(); return;
+    }
+    if (c.opens === "triage" && openTriage) {
+      if (how === "tab") { setValue("/triage"); close(); return; }
+      setValue(""); close(); openTriage(); return;
     }
     if (c.opens === "mcp") {
       setValue("");
@@ -302,6 +356,15 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
       openDiff();
       return;
     }
+    if ((m[1].toLowerCase() === "guide" || m[1].toLowerCase() === "walkthrough") && !rest && openGuide) {
+      e.preventDefault(); e.stopPropagation(); setValue(""); close(); openGuide(); return;
+    }
+    if ((m[1].toLowerCase() === "preview" || m[1].toLowerCase() === "ports") && !rest && openPreview) {
+      e.preventDefault(); e.stopPropagation(); setValue(""); close(); openPreview(); return;
+    }
+    if ((m[1].toLowerCase() === "triage" || m[1].toLowerCase() === "needs") && !rest && openTriage) {
+      e.preventDefault(); e.stopPropagation(); setValue(""); close(); openTriage(); return;
+    }
     const c = find(m[1]);
     if (!c) return;
     if (data()?.backend === "opencode" && m[1] !== c.name) {
@@ -340,7 +403,9 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
         e.stopPropagation();
         const c = shown[active].command;
         const exact = query()?.toLowerCase() === c.name.toLowerCase();
-        if (e.key === "Enter" && exact && c.args !== "required" && c.opens !== "btw" && !(c.opens === "diff" && openDiff) && !(c.opens === "model" && chipWorks())) {
+        const opensPanel = c.opens === "btw" || (c.opens === "diff" && openDiff) || (c.opens === "guide" && openGuide)
+          || (c.opens === "preview" && openPreview) || (c.opens === "triage" && openTriage) || (c.opens === "model" && chipWorks());
+        if (e.key === "Enter" && exact && c.args !== "required" && !opensPanel) {
           close();
           form.requestSubmit();
           return;

@@ -35,11 +35,12 @@
   align-self: flex-start; text-align: left; border: 1px solid var(--line-strong);
   background: var(--surface); color: var(--ink-2); border-radius: 11px;
   padding: 8px 12px; font: inherit; font-size: 13.5px; line-height: 1.35; cursor: pointer;
-  transition: background 120ms, border-color 120ms;
+  transition: background 130ms ease, border-color 130ms ease, color 130ms ease, transform 110ms var(--ease-out, cubic-bezier(.2, .75, .2, 1));
 }
 .btw-starter:hover { background: var(--surface-2); border-color: var(--accent); color: var(--ink); }
+.btw-starter:active { transform: scale(0.98); }
 
-.btw-turn { display: flex; flex-direction: column; gap: 8px; }
+.btw-turn { display: flex; flex-direction: column; gap: 8px; animation: btw-turn-in 180ms var(--ease-out, cubic-bezier(.2, .75, .2, 1)); }
 .btw-q {
   align-self: flex-end; max-width: 88%; padding: 8px 13px;
   border-radius: 16px 16px 5px 16px;
@@ -78,12 +79,21 @@
   border: 1px solid var(--line-strong); border-radius: 12px;
   background: var(--bg); color: var(--ink); font: inherit; font-size: 15px; line-height: 1.4;
   padding: 8px 11px; outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 @media (pointer: coarse) { .btw-form textarea { font-size: 16px; } }
-.btw-form textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.btw-form textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .btw-send {
   flex: none; width: 36px; height: 36px; border: 0; border-radius: 10px;
   display: grid; place-items: center; background: var(--accent); color: #fff; cursor: pointer;
+  transition: transform 110ms var(--ease-out, cubic-bezier(.2, .75, .2, 1)), opacity 130ms ease, filter 130ms ease;
 }
+.btw-send:hover:not(:disabled) { filter: brightness(1.06); }
+.btw-send:active:not(:disabled) { transform: scale(0.93); }
 .btw-send:disabled { opacity: 0.4; cursor: default; }
 .btw-send svg { width: 16px; height: 16px; }
+
+@keyframes btw-turn-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}

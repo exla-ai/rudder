@@ -483,7 +483,7 @@ to timeline.jsonl. Cloud and opencode agents get a two-row note instead.
   `agentNeeds`: a prompt or failed turn, a failure, a conflict, merged work
   that left main, or finished workspace work awaiting review; never folds),
   `one-off`, `todo`, `working`, `done` (finished and not waiting on you: a plan
-  node merging on its own, a swarm candidate, an open PR; folds past 5),
+  node merging on its own or an open PR; folds past 5),
   `cloud`, then the `merged` and `earlier` (stopped, paused, orphaned) drawers.
   Card status words follow the app too ("ready for review", "turn failed",
   "interrupted", "merge conflict", "not in main"); the header counts working
@@ -3179,55 +3179,10 @@ between them; wheel routes to whichever half is under the pointer.
   queue fills, and master writes BLOCK until child exit then fail EIO — which
   looks exactly like an App bug. Foreground `cat >> log` drains correctly.
 
-### 14.10.6 `/swarm`: many competing experiments at one goal (2026-10)
-`/plan` splits one goal into DIFFERENT pieces and merges all of them. `/swarm [n]
-<task>` is the opposite: many attempts at the SAME goal, scored the same way, most
-thrown away. Built for research repos (the first target is raindrop, where each
-experiment is a trading strategy variant). Decided with the user: the grammar is
-exactly `/swarm [n] <task>` (no model arguments: every experiment uses the
-dashboard's `/model`), `n` is optional (the planner picks), and the list is
-approved with Enter after an optional conversation.
-
-- **Same machinery as `/plan`.** `start_swarm_task` -> `start_planner_task` with a
-  `SwarmPlan` on the plan's `PlanState::swarm` (persisted in `plan-queue.json`).
-  The orchestrator command is `swarm_orchestrator_command` (`launch.rs`, the same
-  builder with `swarm: true`): the interactive Claude conductor gets
-  `swarm_orchestrator_system_prompt` and is named `rudder-swarm`; Codex gets the
-  contract in its first turn; the headless planner gets `swarm_plan_prompt`. The
-  list is the usual `RUDDER_PLAN_TASKS` block in RUDDER.md, captured and approved
-  by the same paths (Ctrl+Enter / empty Enter / `RUDDER_APPROVE_PLAN`).
-- **Experiments are derived, not declared.** At approval,
-  `swarm_experiment_ids` fixes the experiments: every node nothing else
-  hard-depends on. A `setup` node (a shared scorer the experiments depend on) is
-  the only thing in a swarm that merges, and merges first.
-- **An experiment never merges by itself.** Each launched experiment's run is
-  flagged `swarm_experiment` (`swarmExperiment` in run.json), and integration,
-  merge-all, review-all, node review, drift nudges and follow-up expansion all
-  skip it. `m` on one merges it, because the user picked it. The row reads
-  `experiment done · m merges it`; the phone reads a finished one as `done`, not
-  `review`, so a swarm of 18 does not fill "Needs you".
-- **Capacity.** At most `swarm.maxParallel` (default 18, user's call) experiments
-  of one swarm run at once, on top of the global `orchestrator.maxParallel`; the
-  rest wait in Todo. Launches also hold while `/proc/meminfo` MemAvailable is under
-  1.5 GB (`SWARM_MIN_FREE_BYTES`; no guard on macOS or under tests). Both holds
-  are a notice, set only when it changes.
-- **Experiments start from the repo as it is on disk.** `jj workspace add` with
-  no `-r` (how every agent workspace is made) bases the workspace on the
-  PARENTS of the main checkout's `@`, so edits still in `@` are invisible to
-  workers. raindrop kept a whole research phase there (exp20 included), and a
-  swarm would have scored experiments against code they could not see. At
-  approval a swarm runs `checkpoint_working_copy` (gitio.rs): when `@` has
-  edits it is described (only if it has no description) and `jj new` closes
-  it, after the "Swarm approved" decision is written so the experiments see
-  that too. `/plan` and `/run` workers still start from `@`'s parents.
-- **Workers are told they are one of N** (`swarm_experiment_brief`, prepended to
-  the launch prompt): stay in your experiment, tune only on training data, report
-  results honestly through `rudder done` with no follow-ups.
-- When every experiment is Done/Failed/Stopped, `announce_finished_swarms` says so
-  once (`finished_announced`).
-- **Not built yet:** a scorer contract and leaderboard (per experiment plus a joint,
-  family-corrected score), a reconciler that writes a report and a combined
-  candidate, and the phone/web leaderboard.
+### 14.10.6 Parallel isolated agents across tasks
+Parallel attempts or multi-part work run as ordinary isolated workers coordinated from `All agents` or decomposed through `/plan`:
+- `/plan` decomposes a goal into a task DAG (`PlanState` in `plan-queue.json`), presents it for approval, and launches ready workers up to `orchestrator.maxParallel`, each in its own jj workspace.
+- Separate tasks or variations started from the dashboard or `All agents` each get their own isolated workspace and land in `Needs you` (`ready for review`) when finished so the user chooses which changes to merge with `m`.
 
 ### 14.10 Product decisions (the durable "why")
 Recorded so future contributors do not relitigate them:- **Autonomy without a confirm gate.** The conductor acts unilaterally (auto-expand,

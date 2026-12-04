@@ -365,7 +365,6 @@ pub(crate) fn create_main_agent(
         plan_id: None,
         reviewed_at: None,
         reconcile_planner: false,
-        swarm_experiment: false,
         resume_turn: false,
         plan_stream: None,
         plan_output_cache: None,
@@ -810,10 +809,6 @@ fn parse_agent_run_record(repo_root: &Path, record: serde_json::Value) -> Option
         .get("reconcilePlanner")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let swarm_experiment = record
-        .get("swarmExperiment")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
     let resume_turn = record
         .get("resumeTurn")
         .and_then(serde_json::Value::as_bool)
@@ -947,7 +942,6 @@ fn parse_agent_run_record(repo_root: &Path, record: serde_json::Value) -> Option
         // orchestrator. Read the persisted discriminator (absent in old records →
         // false, the real planner); load_persisted_agents filters true ones out.
         reconcile_planner,
-        swarm_experiment,
         resume_turn,
         plan_stream: None,
         plan_output_cache: None,
@@ -1478,10 +1472,6 @@ pub(crate) fn save_native_run_record(repo_root: &Path, run: &AgentRun) -> Result
         // identifiable on reload and filtered out instead of resurfacing as a second
         // orchestrator. Absent in old records → defaults to false (the real planner).
         "reconcilePlanner": run.reconcile_planner,
-        // A `/swarm` experiment: compared against its siblings, never merged on its
-        // own. The cloud supervisor reads it so a finished experiment is not
-        // reported as work waiting on the user.
-        "swarmExperiment": run.swarm_experiment,
         "interactiveOrchestrator": run.interactive_orchestrator,
         "task": run.task,
         "pinned": run.pinned,
@@ -2421,44 +2411,6 @@ fn run_jj_with_stale_recovery(cwd: &Path, args: &[&str]) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&retry.stdout).into_owned())
-}
-
-/// Close the checkout's working-copy change so new agent workspaces see its edits.
-/// `jj workspace add` bases a workspace on the PARENTS of the checkout's `@`, so
-/// whatever is still in `@` is invisible to every worker started from it (a repo
-/// kept a whole research phase there, and a swarm's experiments would have run
-/// without it). Keeps a description `@` already has. `Ok(None)` when `@` has no
-/// edits or the folder is not a jj repo; otherwise the change id now holding them.
-pub(crate) fn checkpoint_working_copy(repo: &Path, message: &str) -> Result<Option<String>, String> {
-    if !repo.join(".jj").exists() {
-        return Ok(None);
-    }
-    let state = run_jj_with_stale_recovery(
-        repo,
-        &[
-            "log",
-            "--no-graph",
-            "-r",
-            "@",
-            "-T",
-            "change_id.short() ++ \"\\t\" ++ if(empty, \"empty\", \"edits\") ++ \"\\t\" ++ if(description, \"described\", \"bare\")",
-        ],
-    )
-    .ok_or("jj could not read the working copy")?;
-    let mut fields = state.trim().split('\t');
-    let (Some(change), Some(edits), Some(described)) = (fields.next(), fields.next(), fields.next())
-    else {
-        return Err(format!("unexpected jj output: {}", state.trim()));
-    };
-    if edits == "empty" {
-        return Ok(None);
-    }
-    if described == "bare" {
-        run_jj_with_stale_recovery(repo, &["describe", change, "-m", message])
-            .ok_or("jj describe failed")?;
-    }
-    run_jj_with_stale_recovery(repo, &["new", change]).ok_or("jj new failed")?;
-    Ok(Some(change.to_string()))
 }
 
 /// jj authors every commit Rudder makes and reads only its own config, never

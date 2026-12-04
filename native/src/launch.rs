@@ -429,49 +429,6 @@ pub(crate) fn agent_command(
     )
 }
 
-pub(crate) fn agent_command_with_orchestrator_mode(
-    backend: Backend,
-    model: &str,
-    effort: Option<EffortLevel>,
-    task: &str,
-    mode: AgentMode,
-    session_id: Option<&str>,
-    orchestrator_interactive: bool,
-) -> TerminalCommand {
-    build_agent_command(
-        backend,
-        model,
-        effort,
-        task,
-        mode,
-        session_id,
-        orchestrator_interactive,
-        false,
-    )
-}
-
-/// The `/swarm` orchestrator: the same launch as a `/plan` orchestrator, with the
-/// swarm's prompts (competing experiments, one scorer, nothing merges).
-pub(crate) fn swarm_orchestrator_command(
-    backend: Backend,
-    model: &str,
-    effort: Option<EffortLevel>,
-    task: &str,
-    session_id: Option<&str>,
-    orchestrator_interactive: bool,
-) -> TerminalCommand {
-    build_agent_command(
-        backend,
-        model,
-        effort,
-        task,
-        AgentMode::RudderPlan,
-        session_id,
-        orchestrator_interactive,
-        true,
-    )
-}
-
 /// An agent's first prompt: `task` in Rudder's framing for `mode`. Editing a
 /// chat's first message starts it over with this too (chat_edit.rs).
 pub(crate) fn launch_prompt(
@@ -479,33 +436,19 @@ pub(crate) fn launch_prompt(
     task: &str,
     mode: AgentMode,
     orchestrator_interactive: bool,
-    swarm: bool,
 ) -> Option<String> {
     match mode {
         AgentMode::Execute => Some(execution_prompt(task)),
         AgentMode::Plan => Some(plan_prompt(task)),
         AgentMode::RudderPlan if orchestrator_interactive && backend == Backend::Claude => {
-            Some(if swarm {
-                swarm_orchestrator_prompt(task)
-            } else {
-                rudder_orchestrator_prompt(task)
-            })
+            Some(rudder_orchestrator_prompt(task))
         }
         AgentMode::RudderPlan if orchestrator_interactive && backend == Backend::Codex => {
-            Some(if swarm {
-                codex_swarm_orchestrator_prompt(task)
-            } else {
-                codex_orchestrator_prompt(task)
-            })
+            Some(codex_orchestrator_prompt(task))
         }
         AgentMode::RudderPlan if orchestrator_interactive && backend == Backend::Antigravity => {
-            Some(if swarm {
-                antigravity_swarm_orchestrator_prompt(task)
-            } else {
-                antigravity_orchestrator_prompt(task)
-            })
+            Some(antigravity_orchestrator_prompt(task))
         }
-        AgentMode::RudderPlan if swarm => Some(swarm_plan_prompt(task)),
         AgentMode::RudderPlan => Some(rudder_plan_prompt(task)),
         AgentMode::ReviewAll => Some(task.to_string()),
         AgentMode::Main => {
@@ -523,8 +466,7 @@ pub(crate) fn launch_prompt(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_agent_command(
+pub(crate) fn agent_command_with_orchestrator_mode(
     backend: Backend,
     model: &str,
     effort: Option<EffortLevel>,
@@ -532,9 +474,8 @@ fn build_agent_command(
     mode: AgentMode,
     session_id: Option<&str>,
     orchestrator_interactive: bool,
-    swarm: bool,
 ) -> TerminalCommand {
-    let prompt = launch_prompt(backend, task, mode, orchestrator_interactive, swarm);
+    let prompt = launch_prompt(backend, task, mode, orchestrator_interactive);
     match backend {
         Backend::Claude => {
             let mut args = match mode {
@@ -551,7 +492,7 @@ fn build_agent_command(
                 // only tool activity with no live thinking. The decomposer instead runs
                 // read-only by tool allowlist (inspection only; Edit/Write/Bash blocked),
                 // permission-mode default so reads auto-run, and STREAMS its reasoning +
-                // the RUDDER_PLAN_TASKS block as assistant text — fast and visible live.
+                // the RUDDER_PLAN_TASKS block as assistant text, fast and visible live.
                 // INTERACTIVE orchestrator (opt-in): a normal Claude Code PTY the user
                 // converses with, with the orchestrator system prompt. It writes its DAG to
                 // the orchestrator plan file (which Rudder renders above), so no -p/stream.
@@ -563,13 +504,9 @@ fn build_agent_command(
                     "--allowedTools".to_string(),
                     "Read,Grep,Glob,LS,WebSearch,WebFetch,Bash,Edit,Write".to_string(),
                     "--append-system-prompt".to_string(),
-                    if swarm {
-                        swarm_orchestrator_system_prompt()
-                    } else {
-                        orchestrator_system_prompt()
-                    },
+                    orchestrator_system_prompt(),
                     "--name".to_string(),
-                    if swarm { "rudder-swarm" } else { "rudder-orchestrator" }.to_string(),
+                    "rudder-orchestrator".to_string(),
                 ],
                 AgentMode::RudderPlan => vec![
                     // Print mode: run non-interactively so Rudder parses the plan and

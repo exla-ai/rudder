@@ -14,8 +14,10 @@ import { ContextMeter } from "/app/context-meter.js";
 import { noticeParts } from "/app/notice-text.js";
 import { GoalChip } from "/app/goal-chip.js";
 import { filesButton, followFiles } from "/app/files-panel.js";
-import { diffButton, diffOpen, followDiff, openDiffPanel, toggleDiffPanel } from "/app/diff-panel.js";
+import { diffButton, diffOpen, followDiff, openDiffGuide, openDiffPanel, toggleDiffPanel } from "/app/diff-panel.js";
 import { canvasButton, followCanvas } from "/app/canvas-panel.js";
+import { followPreview, openPreviewPanel, previewButton, previewOpen, togglePreviewPanel } from "/app/preview-panel.js";
+import { bindNeedsDeckShortcuts, openNeedsDeck, triagePill } from "/app/needs-deck.js";
 import { FilesHubScreen } from "/app/files-hub.js";
 import { ArtifactScreen, ArtifactsFolder, ArtifactsSection, onArtifactsChange } from "/app/artifacts.js";
 import { NOTES_ICON, followNotes, notesButton, openNotes } from "/app/notes.js";
@@ -44,7 +46,7 @@ import { SettingsScreen, JoinScreen, SlackLinkScreen, rememberPendingLink, takeP
 import { openTour, tourDue } from "/app/tutorial.js";
 import { canOpenOnMac, openCopyOnMac, MAC_ICON } from "/app/mac-local.js";
 import { TeamScreen, loadTeamFor, teamAgent, teamPath, hasTeam, memberName, firstName } from "/app/team.js";
-import { ALL_PATH, AllAgentsScreen, allAgentPath, allAgentsButton, coordinatorTool } from "/app/all-agents.js";
+import { ALL_PATH, AllAgentsScreen, MissionControlDeck, allAgentPath, allAgentsButton, coordinatorTool } from "/app/all-agents.js";
 import { TailscaleRow, tailscaleState } from "/app/tailscale-step.js";
 import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
@@ -922,6 +924,7 @@ function mountScreen(dir = "forward", { revealSidebar = false } = {}) {
   desktop?.update(route, { revealSidebar });
   followFiles(route, findAgent);
   followDiff(route, findAgent, screen?.diff?.hooks);
+  followPreview(route, findAgent, screen?.preview?.hooks);
   followCanvas(route, findAgent);
   followNotes(route, findAgent);
   followBtw(route, findAgent);
@@ -975,7 +978,8 @@ function DesktopShell() {
   const planCol = el.querySelector(".dsk-plan");
   // One chat with every agent (all-agents.js), at the top of the sidebar.
   const allBtn = allAgentsButton({ variant: "ds" });
-  el.querySelector(".ds-top").after(allBtn.el);
+  const sideTriage = triagePill({ store, navigate, variant: "ds" });
+  el.querySelector(".ds-top").after(allBtn.el, sideTriage);
   // Plan usage of the machine's Claude and Codex sign-ins (agent-stats.js).
   const planUsage = PlanUsage();
   el.querySelector(".ds-foot").prepend(planUsage.el);
@@ -1498,10 +1502,31 @@ function DesktopShell() {
   });
   paintSide();
 
+  const DOT_GRID = `<span class="dot dot-grid" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>`;
+  const sideStatusDetail = (ag, st) => {
+    const asks = pendingAsks(ag);
+    if (asks.length) {
+      const q = asks[0];
+      const inp = q.input && typeof q.input === "object" ? q.input : {};
+      if (q.kind === "question") {
+        const qText = inp.questions?.[0]?.question;
+        return qText ? `Ask: ${String(qText).replace(/\s+/g, " ").trim()}` : st.label;
+      }
+      if (q.kind === "plan") return "Plan ready to approve";
+      if (q.tool && q.tool !== "Tool") return `Allow ${q.tool}?`;
+    }
+    if (ag?.status === "working" && ag.background) return backgroundLabel(ag.background);
+    if (ag?.status === "working") {
+      const m = ag.modelName || ag.model;
+      return m ? `${st.label} · ${m}` : st.label;
+    }
+    if (ag?.pr?.number) return `PR #${ag.pr.number} · ${st.label}`;
+    return st.label;
+  };
   const stepHint = `${alt}+[ and ${alt}+] step through agents`;
   const sideAgent = (x) => {
     // The status line: in "Needs you" the project name gives way before the status does.
-    const a = h(`<a class="ds-agent" data-link draggable="false"><span class="dot"></span><span class="ds-at"><span class="ds-an"></span><span class="ds-as"><span class="ds-ap"></span><span class="ds-sep" aria-hidden="true">·</span><span class="ds-sl"></span></span></span><span class="ds-apin" hidden aria-hidden="true">${icon("pin")}</span></a>`);
+    const a = h(`<a class="ds-agent" data-link draggable="false">${DOT_GRID}<span class="ds-at"><span class="ds-top-line"><span class="ds-an"></span><span class="ds-time"></span></span><span class="ds-as"><span class="ds-ap"></span><span class="ds-sep" aria-hidden="true">·</span><span class="ds-sl"></span></span></span><span class="ds-apin" hidden aria-hidden="true">${icon("pin")}</span></a>`);
     a.title = stepHint;
     return a;
   };
@@ -1543,7 +1568,9 @@ function DesktopShell() {
     // A row being renamed keeps saying so through every refresh (renameRow).
     a.className = `ds-agent ${st.cls}${isRenaming(a.querySelector(".ds-an")) ? " renaming" : ""}`;
     a.classList.toggle("unread", isUnread(p.workspaceId, ag.id));
-    a.querySelector(".dot").classList.toggle("live", !!st.live);
+    const dot = a.querySelector(".dot");
+    dot.classList.toggle("live", !!st.live);
+    dot.classList.toggle("waiting", ag?.status === "working" && !!ag.background);
     if (ag.pending) a.removeAttribute("href"); else a.href = agentPath(p.workspaceId, ag.id);
     const target = { ws: p.workspaceId, run: ag.id };
     a.dataset.ws = target.ws; a.dataset.run = ag.pending ? "" : target.run;
@@ -1552,12 +1579,14 @@ function DesktopShell() {
     a._target = { p, a: ag };
     const name = a.querySelector(".ds-an");
     if (!isRenaming(name)) setText(name, ag.title || ag.task || "Untitled agent");
+    const ago = ag.updatedAt ? rel(ag.updatedAt) : "";
+    setText(a.querySelector(".ds-time"), ag.status === "working" && !ag.background ? "" : (ago === "now" ? "" : ago));
     a.querySelector(".ds-apin").hidden = !ag.pinned;
     const ap = a.querySelector(".ds-ap");
     setText(ap, showProject ? p.name : "");
     ap.hidden = !showProject;
     a.querySelector(".ds-sep").hidden = !showProject;
-    setText(a.querySelector(".ds-sl"), st.label);
+    setText(a.querySelector(".ds-sl"), sideStatusDetail(ag, st));
     const here = route?.name === "agent" && route.ws === p.workspaceId && route.run === ag.id;
     a.classList.toggle("on", here);
     if (here) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
@@ -1654,6 +1683,7 @@ function DesktopShell() {
     const s = store.state;
     tabs.update(route);
     planUsage.update(s);
+    sideTriage.update?.(s);
     setText(el.querySelector(".avatar"), (s?.email || "?").slice(0, 1));
     setText(el.querySelector(".ds-email"), s?.email || "Settings");
     const orgId = ls.get("rudder.org") || "";
@@ -2168,7 +2198,7 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
 function agentRow({ showProject = false } = {}) {
   return (item) => {
     const el = h(`<a class="row agent tap" data-link>
-      <span class="a-dot"><span class="dot"></span></span>
+      <span class="a-dot"><span class="dot dot-grid" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
       <div class="a-body">
         <div class="a-top"><span class="a-title"></span><span class="a-time"></span></div>
         <div class="a-meta"><span class="status-text"></span><span class="chip c-lock" hidden>${icon("lock")}<span>Private</span></span><span class="chip c-proj"></span><span class="chip c-model"></span><span class="chip mono c-phase"></span></div>
@@ -2243,7 +2273,9 @@ function updateAgentRow(el, { p, a }) {
   if (a.pending) el.removeAttribute("href"); else el.href = agentPath(p.workspaceId, a.id);
   el.className = `row agent tap ${st.cls}`;
   el.classList.toggle("unread", isUnread(p.workspaceId, a.id));
-  el.querySelector(".dot").classList.toggle("live", !!st.live);
+  const rowDot = el.querySelector(".dot");
+  rowDot.classList.toggle("live", !!st.live);
+  rowDot.classList.toggle("waiting", a?.status === "working" && !!a.background);
   const titleEl = el.querySelector(".a-title");
   if (!isRenaming(titleEl)) setText(titleEl, a.title || a.task || "Untitled agent");
   setText(el.querySelector(".a-time"), rel(a.updatedAt));
@@ -3228,7 +3260,10 @@ function HomeScreen() {
   acts.appendChild(avatarBtn);
   // One chat with every agent (all-agents.js), top left next to the name.
   const allBtn = allAgentsButton({ variant: "tb" });
-  bar.querySelector(".brand").after(allBtn.el);
+  const homeTriage = triagePill({ store, navigate, variant: "tb" });
+  bar.querySelector(".brand").after(allBtn.el, homeTriage);
+  const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
+  if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
@@ -3355,6 +3390,7 @@ function HomeScreen() {
     }
 
     // Needs you
+    homeTriage.update?.(s);
     const needs = needsList();
     needsSec.hidden = needs.length === 0;
     setText(needsSec.querySelector(".count"), needs.length ? String(needs.length) : "");
@@ -3374,7 +3410,7 @@ function HomeScreen() {
   }
 
   const stopMarkdownReady = onMarkdownReady(update);
-  return { el, update, destroy: () => { stopMarkdownReady(); usage?.destroy(); } };
+  return { el, update, destroy: () => { stopMarkdownReady(); usage?.destroy(); homeTriage.destroy?.(); } };
 }
 
 // A pin tapped on this phone wins until the server's state agrees: a poll
@@ -3805,6 +3841,8 @@ function DigestScreen(id) {
     body.replaceChildren(...parts);
   }
 
+  const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
+  if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, load);
   load();
@@ -3989,6 +4027,13 @@ function ProjectScreen(ws) {
     findAgent,
     onInsertReview: (text) => composer.restore(composer.textarea.value ? `${composer.textarea.value}\n\n${text}` : text),
   };
+  const projPreviewTarget = {
+    ws,
+    run: null,
+    findAgent,
+    onQuotePreview: (text) => composer.restore(composer.textarea.value ? `${composer.textarea.value}\n\n${text}` : text),
+  };
+  const previewBtn = previewButton(projPreviewTarget);
   const diffBtn = diffButton(projDiffTarget);
   const filesBtn = filesButton({ ws, findAgent });
   refreshBtn.classList.add("pb-refresh");
@@ -3997,12 +4042,15 @@ function ProjectScreen(ws) {
     anchor: moreBtn, label: "Project actions", returnFocus: moreBtn,
     items: [
       { icon: "diff", label: "Changes", run: () => diffBtn.click() },
+      { icon: "globe", label: "Live preview", run: () => previewBtn.click() },
       { icon: "folder", label: "Files", run: () => filesBtn.click() },
       { icon: "canvas", label: "Canvas", run: () => canvasBtn.click() },
       { icon: "refresh", label: "Refresh", run: () => refreshBtn.click() },
     ],
   }));
-  bar.append(refreshBtn, diffBtn, canvasBtn, filesBtn, moreBtn);
+  bar.append(refreshBtn, previewBtn, diffBtn, canvasBtn, filesBtn, moreBtn);
+  const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
+  if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
@@ -4176,9 +4224,19 @@ function ProjectScreen(ws) {
     const ports = p.ports || [];
     portsSec.hidden = !ports.length;
     reconcile(portsEl, ports, (x) => x.port,
-      () => h(`<a class="port" target="_blank" rel="noopener noreferrer">${icon("globe")}<span class="pt"></span><small></small>${icon("external")}</a>`),
+      () => {
+        const a = h(`<a class="port" target="_blank" rel="noopener noreferrer">${icon("globe")}<span class="pt"></span><small></small>${icon("external")}</a>`);
+        a.addEventListener("click", (ev) => {
+          if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+          if (!isDesktop()) return;
+          ev.preventDefault();
+          void openPreviewPanel({ ...projPreviewTarget, port: Number(a.dataset.port) || null });
+        });
+        return a;
+      },
       (a, x) => {
         a.href = x.url;
+        a.dataset.port = String(x.port);
         setText(a.querySelector(".pt"), x.label || "Preview");
         setText(a.querySelector("small"), `:${x.port}`);
         a.setAttribute("aria-label", `Open preview ${x.label || ""} on port ${x.port}`);
@@ -4214,10 +4272,17 @@ function ProjectScreen(ws) {
       isOpen: () => diffOpen(),
       toggle: () => { void toggleDiffPanel(projDiffTarget); },
       open: () => { void openDiffPanel(projDiffTarget); },
+      guide: () => { void openDiffGuide(projDiffTarget); },
       hooks: { onInsertReview: projDiffTarget.onInsertReview },
     },
-    update() { update(); artifacts.update(); },
-    destroy() { stopMarkdownReady(); artifacts.destroy(); },
+    preview: {
+      isOpen: () => previewOpen(),
+      toggle: () => { void togglePreviewPanel(projPreviewTarget); },
+      open: () => { void openPreviewPanel(projPreviewTarget); },
+      hooks: { onQuotePreview: projPreviewTarget.onQuotePreview },
+    },
+    update() { update(); artifacts.update(); previewBtn.update?.(); },
+    destroy() { stopMarkdownReady(); artifacts.destroy(); previewBtn.destroy?.(); },
   };
 }
 
@@ -4571,6 +4636,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     closeBtn.addEventListener("click", onClose);
     bar.appendChild(closeBtn);
   }
+  const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
+  if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
 
   const composer = createComposer({
@@ -4889,8 +4956,15 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     onSendReview: (text) => { void send(text); },
     onInsertReview: (text) => composer.restore(composer.textarea.value ? `${composer.textarea.value}\n\n${text}` : text),
   };
+  const previewTarget = {
+    ws,
+    run,
+    findAgent,
+    onQuotePreview: (text) => composer.restore(composer.textarea.value ? `${composer.textarea.value}\n\n${text}` : text),
+  };
+  const agentPreviewBtn = !ro && !allAgents ? previewButton(previewTarget) : null;
   if (!ro && !allAgents) {
-    bar.querySelector(".cv-toggle")?.before(diffButton(diffTarget));
+    bar.querySelector(".cv-toggle")?.before(agentPreviewBtn, diffButton(diffTarget));
     bar.querySelector(".nt-toggle")?.before(btwButton(btwTarget));
   }
 
@@ -4903,6 +4977,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     openTerminal: () => setTerm(true),
     openBtw: (question) => void openBtw(btwTarget, question),
     openDiff: allAgents ? null : () => void openDiffPanel(diffTarget),
+    openGuide: allAgents ? null : () => void openDiffGuide(diffTarget),
+    openPreview: allAgents ? null : () => void openPreviewPanel(previewTarget),
+    openTriage: () => openNeedsDeck({ store, navigate }),
   });
 
   // The agent's terminal: the right-hand panel (terminal-panel.js), opened
@@ -6112,14 +6189,21 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
 
   return {
     el,
-    update: () => { noteState(); paint(); },
+    update: () => { noteState(); paint(); missionDeck?.update?.(); agentPreviewBtn?.update?.(); },
     // The Cmd+K palette's "Show agent's terminal" (paletteCommands). A teammate's agent has none.
     terminal: ro ? null : { isOpen: () => terminalOpen(ws, run), set: setTerm },
     diff: ro || allAgents ? null : {
       isOpen: () => diffOpen(),
       toggle: () => { void toggleDiffPanel(diffTarget); },
       open: () => { void openDiffPanel(diffTarget); },
+      guide: () => { void openDiffGuide(diffTarget); },
       hooks: { onSendReview: diffTarget.onSendReview, onInsertReview: diffTarget.onInsertReview },
+    },
+    preview: ro || allAgents ? null : {
+      isOpen: () => previewOpen(),
+      toggle: () => { void togglePreviewPanel(previewTarget); },
+      open: () => { void openPreviewPanel(previewTarget); },
+      hooks: { onQuotePreview: previewTarget.onQuotePreview },
     },
     // Alt+V and Alt+B (the keydown listener after mountCommandPalette).
     chat: { previous: previousMessage, newest: newestMessage },
@@ -6142,6 +6226,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       runningStrip.destroy();
       quoteReply?.destroy();
       find?.destroy();
+      missionDeck?.destroy?.();
+      agentPreviewBtn?.destroy?.();
       if (screen?.el === el) document.title = "Rudder";
     },
   };
@@ -6218,6 +6304,34 @@ function paletteCommands() {
       icon: icon("diff"),
       keywords: ["diff", "review", "changes", "git", "jj", "commits"],
       run: () => diffCtl.toggle(),
+    });
+    rows.push({
+      label: "Changes walkthrough (Guide)",
+      detail: "Chapter-by-chapter diff guide",
+      icon: icon("diff"),
+      keywords: ["guide", "walkthrough", "chapters", "architecture", "diff"],
+      run: () => diffCtl.guide(),
+    });
+  }
+  const previewCtl = screen?.preview;
+  if (previewCtl) {
+    const open = previewCtl.isOpen();
+    rows.push({
+      label: open ? "Hide live preview" : "Live preview",
+      detail: /Mac/.test(navigator.platform) ? "Option+P" : "Alt+P",
+      icon: icon("globe"),
+      keywords: ["preview", "ports", "localhost", "browser", "tailnet"],
+      run: () => previewCtl.toggle(),
+    });
+  }
+  const blockedCount = needsList().length;
+  if (blockedCount > 0) {
+    rows.push({
+      label: `Triage Needs you (${blockedCount})`,
+      detail: /Mac/.test(navigator.platform) ? "Option+N" : "Alt+N",
+      icon: icon("inbox"),
+      keywords: ["triage", "needs", "approve", "questions", "inbox"],
+      run: () => openNeedsDeck({ store, navigate }),
     });
   }
   if (route.name === "all" || route.name === "all-agent") rows.push({ label: "New chat", detail: "All agents", icon: icon("plus"), run: go(`${ALL_PATH}/new`) });
@@ -6297,6 +6411,16 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   diffCtl.toggle();
 }, { capture: true });
+// Option/Alt+P toggles the Live Preview panel on a project or agent screen.
+document.addEventListener("keydown", (e) => {
+  if (e.repeat || document.querySelector("dialog[open]")) return;
+  if (e.code !== "KeyP" || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || document.activeElement?.closest(".tp")) return;
+  const previewCtl = screen?.preview;
+  if (!previewCtl) return;
+  e.preventDefault();
+  previewCtl.toggle();
+}, { capture: true });
+bindNeedsDeckShortcuts({ store, navigate });
 // Alt+V and Alt+B walk the open chat (AgentScreen), the composer focused or
 // not: back one of your messages per press, and down to the newest. They match e.code,
 // as Option+V and Option+B arrive in e.key as "√" and "∫". The terminal keeps

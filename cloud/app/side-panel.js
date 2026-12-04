@@ -37,7 +37,9 @@ export function sideHasFocus() {
 
 /** Put `panel` in the slot. Resolves false when the panel there kept it. */
 export async function openSide(panel) {
-  if (occupant && occupant !== panel) {
+  const wasSame = occupant === panel;
+  const wasOccupied = Boolean(occupant && occupant !== panel);
+  if (wasOccupied) {
     const leaving = occupant;
     if (!(await leaving.close())) return false;
     if (occupant === leaving) detach(leaving);
@@ -45,6 +47,13 @@ export async function openSide(panel) {
   occupant = panel;
   sideFocused = true;
   placeSide();
+  if (!wasSame && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const cls = wasOccupied ? "side-swapping" : "side-entering";
+    panel.el.classList.remove("side-entering", "side-swapping");
+    void panel.el.offsetWidth;
+    panel.el.classList.add(cls);
+    panel.el.addEventListener("animationend", () => panel.el.classList.remove("side-entering", "side-swapping"), { once: true });
+  }
   return true;
 }
 

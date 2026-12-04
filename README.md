@@ -84,8 +84,8 @@ and press `Enter`. A narrow implementation starts one isolated worker; a broad
 architectural implementation proposes a plan for approval. Questions and
 plan-only requests open one discussion session without implementation workers.
 An isolated worker lands in Review and merges back with `m`. Use `/main <task>`
-for an agent working directly in the checkout, including release work.
-`/swarm [n] <task>` remains available for competing experiments.
+for an agent working directly in the checkout, including release work, or
+coordinate parallel isolated agents across tasks from `All agents` or `/plan`.
 
 Routing works locally without an API key. To opt into bounded model-assisted
 routing, set `RUDDER_TASK_ROUTING=decisions` and `OPENAI_API_KEY`; a failed or
@@ -343,7 +343,7 @@ running, Rudder also exposes matching project skills; the orchestrator can write
 | --- | --- |
 | `/model` | Pick provider, then model, then effort |
 | `/fast` | Fast mode for new agents: flagship model at low effort (Claude opus / Codex gpt-6.1-sol); `/model` switches back |
-| `/swarm [n] <task>` | Run `n` competing experiments at one goal (leave `n` out and the swarm decides). A conversational planner proposes the experiment list; talk to it to change the list, then press `Enter` to launch. Every experiment runs on the current model in its own workspace, at most 18 at a time (`swarm.maxParallel`), and none merges on its own |
+| `/plan <task>` | Propose a task DAG and launch parallel isolated agents across tasks once approved |
 | `/share <text>` | Save shared context, kept out of Git, for all agents in `RUDDER_SHARED.md` |
 | `/main [task]` or `/m` | Start an agent in the main checkout instead of its own workspace |
 | `/review-all` | Combine completed workspaces and start a Codex review-all agent |

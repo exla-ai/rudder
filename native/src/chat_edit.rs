@@ -1249,7 +1249,7 @@ impl App {
         let discussion = run.turns.first().is_some_and(|turn| turn.prompt.starts_with(DISCUSSION_PROMPT_PREFIX));
         let first_turn = new_task.as_ref().map(|task| if discussion { discussion_task_prompt(task) } else { task.clone() });
         let prompt = match &first_turn {
-            Some(task) => launch_prompt(backend, task, run.mode, false, false)
+            Some(task) => launch_prompt(backend, task, run.mode, false)
                 .ok_or_else(|| "This agent has no first prompt to start over with".to_string())?,
             None => outcome.text.clone(),
         };

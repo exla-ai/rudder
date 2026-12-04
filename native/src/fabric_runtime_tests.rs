@@ -147,7 +147,6 @@ fn test_agent_run(id: &str, task: &str) -> AgentRun {
         soft_deps: Vec::new(),
         node_id: None,
         reconcile_planner: false,
-        swarm_experiment: false,
         resume_turn: false,
         plan_stream: None,
         plan_output_cache: None,

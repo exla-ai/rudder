@@ -1,9 +1,9 @@
 // Changes / Diff Viewer panel: review agent and workspace diffs beside the chat
-// in Unified or Split layout, step through individual revisions or the whole
-// branch, jump across modified files, mark files Viewed, and attach inline
+// in Guide, Unified, or Split layout, step through individual revisions or the
+// whole branch, jump across modified files, mark files Viewed, and attach inline
 // line-level review comments directly back to the coding agent.
-import { api, coarse, confirmDialog, ls, pollApi, toast, track } from "/app/core.js";
-import { copyText, escapeHtml, h, icon, setText } from "/app/render.js";
+import { api, app, coarse, confirmDialog, ls, pollApi, toast, track } from "/app/core.js";
+import { copyText, escapeHtml, h, icon, loadMarkdown, renderMarkdown, setText } from "/app/render.js";
 import { dropdown } from "/app/select.js";
 import { closeSide, dragColumn, openSide, placeSide, sideOccupant } from "/app/side-panel.js";
 import { openFileRef } from "/app/file-link.js";
@@ -11,12 +11,15 @@ import { fileRef } from "/app/file-refs.js";
 import { paneFind } from "/app/chat-find.js";
 import { UpdateNow } from "/app/home-update.js";
 import { annotateHunkIntraline, computeIntralineRanges, formatCommentLoc, formatReviewPrompt, pairSplitLines } from "/app/diff-model.js";
-export { computeIntralineRanges, formatReviewPrompt, pairSplitLines };
+import { buildDiffGuide, classifyFileLayer, detectFileNotes, extractChangedSymbols } from "/app/diff-guide.js";
+export { buildDiffGuide, classifyFileLayer, computeIntralineRanges, detectFileNotes, extractChangedSymbols, formatReviewPrompt, pairSplitLines };
 
 const CHECKOUT = "checkout";
 const POLL_MS = 3000;
 const LAYOUT_KEY = "rudder.diffLayout";
 const NAV_KEY = "rudder.diffNav";
+const VALID_LAYOUTS = new Set(["guide", "unified", "split"]);
+const normalizeLayout = (v) => (VALID_LAYOUTS.has(v) ? v : "unified");
 
 // Lazy syntax highlighter shared with Markdown code blocks.
 let hljs = null;
@@ -121,12 +124,14 @@ let commentSeq = 0;
 const reviewsByTarget = new Map();
 // `${ws}|${workspace}|${path}` -> fileSignature when marked Viewed
 const viewedSignatures = new Map();
+// `${ws}|${workspace}|${scope}` -> { sig, loading, answer, model, durationMs, error, open }
+const aiSummaries = new Map();
 
 const state = {
   target: null,       // { ws, run, findAgent, onSendReview, onInsertReview }
   workspace: CHECKOUT, // CHECKOUT or runId currently inspected
   scope: "",
-  layout: ls.get(LAYOUT_KEY, "unified") === "split" ? "split" : "unified",
+  layout: normalizeLayout(ls.get(LAYOUT_KEY, "unified")),
   showNav: ls.get(NAV_KEY, true) !== false,
   filter: "",
   data: null,
@@ -134,14 +139,22 @@ const state = {
   loading: false,
   error: null,
   needsUpdate: false,
+  freshRender: false,
   collapsed: new Set(), // paths collapsed manually
   activeFile: "",
   // Active inline comment draft: { id?, path, side: "new"|"old", startLine, endLine, anchorKey, snippet, body }
   draft: null,
+  enteringDraftSig: "",
+  enteringCommentId: "",
+  lastReviewCount: 0,
   timer: 0,
+  swapTimer: 0,
+  reviewHideTimer: 0,
   controller: null,
   updater: null,
 };
+
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const el = h(`<section class="df" aria-label="Changes">
   <div class="side-grip" aria-hidden="true"></div>
@@ -159,6 +172,7 @@ const el = h(`<section class="df" aria-label="Changes">
     <select class="df-scope" aria-label="Revision scope"></select>
     <span class="df-stats"></span>
     <div class="df-modes" role="group" aria-label="Diff layout">
+      <button type="button" class="df-mode" data-mode="guide">Guide</button>
       <button type="button" class="df-mode" data-mode="unified">Unified</button>
       <button type="button" class="df-mode" data-mode="split">Split</button>
     </div>
@@ -191,9 +205,11 @@ const wsSelect = $(".df-ws");
 const scopeSelect = $(".df-scope");
 const mergeBtn = $(".df-merge");
 const findBtn = $(".df-find");
+const refreshBtn = $(".df-refresh");
 const filesBtn = $(".df-files-btn");
 const filesCountEl = $(".df-files-count");
 const statsEl = $(".df-stats");
+const modesEl = $(".df-modes");
 const noticeEl = $(".df-notice");
 const filterWrap = $(".df-filter-wrap");
 const filterInput = $(".df-filter");
@@ -213,7 +229,7 @@ findBtn.hidden = !diffFind;
 findBtn.addEventListener("click", () => diffFind?.open());
 
 const narrowContainer = () => el.clientWidth > 0 && el.clientWidth < 660;
-const effectiveLayout = () => (narrowContainer() ? "unified" : state.layout);
+const effectiveLayout = () => (state.layout === "guide" ? "guide" : narrowContainer() ? "unified" : state.layout);
 
 const panel = {
   el,
@@ -224,7 +240,17 @@ export const diffOpen = () => sideOccupant() === panel;
 
 $(".side-grip").addEventListener("pointerdown", dragColumn);
 $(".df-close").addEventListener("click", () => { void closeDiffPanel(); });
-$(".df-refresh").addEventListener("click", () => { state.etag = null; void fetchDiff({ force: true }); });
+refreshBtn.addEventListener("click", async () => {
+  state.etag = null;
+  refreshBtn.classList.add("spinning");
+  const started = Date.now();
+  try {
+    await fetchDiff({ force: true });
+  } finally {
+    const wait = reducedMotion() ? 0 : Math.max(0, 360 - (Date.now() - started));
+    setTimeout(() => refreshBtn.classList.remove("spinning"), wait);
+  }
+});
 $(".df-nav-scrim").addEventListener("click", () => setNavShown(false));
 
 filesBtn.addEventListener("click", () => setNavShown(!state.showNav));
@@ -240,16 +266,18 @@ el.classList.toggle("show-nav", state.showNav && !coarse);
 
 for (const b of el.querySelectorAll(".df-mode")) {
   b.addEventListener("click", () => {
-    const mode = b.dataset.mode === "split" ? "split" : "unified";
+    const mode = normalizeLayout(b.dataset.mode);
     if (state.layout === mode) return;
     state.layout = mode;
     ls.set(LAYOUT_KEY, mode);
     paintModes();
-    paintDiffBody();
+    paintNav();
+    paintDiffBody({ animateSwap: true });
   });
 }
 
 function paintModes() {
+  modesEl.dataset.active = state.layout;
   for (const b of el.querySelectorAll(".df-mode")) {
     const on = b.dataset.mode === state.layout;
     b.classList.toggle("on", on);
@@ -267,7 +295,7 @@ wsSelect.addEventListener("change", () => {
   state.data = null;
   state.draft = null;
   state.collapsed.clear();
-  void fetchDiff({ force: true });
+  void fetchDiff({ force: true, fresh: true });
 });
 
 scopeSelect.addEventListener("change", () => {
@@ -276,7 +304,7 @@ scopeSelect.addEventListener("change", () => {
   state.scope = next;
   state.etag = null;
   state.draft = null;
-  void fetchDiff({ force: true });
+  void fetchDiff({ force: true, fresh: true });
 });
 
 filterInput.addEventListener("input", () => {
@@ -327,7 +355,7 @@ new ResizeObserver(() => {
   const nowNarrow = narrowContainer();
   if (nowNarrow !== wasNarrow) {
     wasNarrow = nowNarrow;
-    if (state.data) paintDiffBody();
+    if (state.data && state.layout === "split") paintDiffBody();
   }
 }).observe(el);
 
@@ -441,8 +469,36 @@ async function submitComments(comments, { clearQueue = false } = {}) {
 
 function paintReviewBar() {
   const comments = currentComments();
-  reviewBar.hidden = !comments.length;
-  if (!comments.length) return;
+  clearTimeout(state.reviewHideTimer);
+  if (!comments.length) {
+    const prev = state.lastReviewCount;
+    state.lastReviewCount = 0;
+    reviewBar.classList.remove("entering");
+    if (!reviewBar.hidden && prev > 0 && !reducedMotion()) {
+      reviewBar.classList.add("leaving");
+      state.reviewHideTimer = setTimeout(() => {
+        reviewBar.classList.remove("leaving");
+        if (!currentComments().length) reviewBar.hidden = true;
+      }, 150);
+    } else {
+      reviewBar.classList.remove("leaving");
+      reviewBar.hidden = true;
+    }
+    return;
+  }
+  const wasHidden = reviewBar.hidden || reviewBar.classList.contains("leaving");
+  reviewBar.classList.remove("leaving");
+  reviewBar.hidden = false;
+  if (wasHidden && !reducedMotion()) {
+    reviewBar.classList.remove("entering");
+    void reviewBar.offsetWidth;
+    reviewBar.classList.add("entering");
+  } else if (comments.length !== state.lastReviewCount && !reducedMotion()) {
+    reviewSumEl.classList.remove("bumped");
+    void reviewSumEl.offsetWidth;
+    reviewSumEl.classList.add("bumped");
+  }
+  state.lastReviewCount = comments.length;
   const fileSet = new Set(comments.map((c) => c.path));
   setText(
     reviewSumEl,
@@ -476,12 +532,24 @@ export async function toggleDiffPanel(target) {
   await openDiffPanel(target);
 }
 
+/** Open the Changes panel directly in chapter Walkthrough Guide mode. */
+export async function openDiffGuide(target) {
+  return openDiffPanel({ ...target, layout: "guide" });
+}
+
 export async function openDiffPanel(target) {
   if (!diffOpen() && !(await openSide(panel))) return;
+  let layoutSwitched = false;
+  if (target?.layout && VALID_LAYOUTS.has(target.layout) && state.layout !== target.layout) {
+    state.layout = target.layout;
+    ls.set(LAYOUT_KEY, state.layout);
+    paintModes();
+    layoutSwitched = true;
+  }
   const wantWorkspace = target.run || CHECKOUT;
   const changedTarget = state.target?.ws !== target.ws || state.workspace !== wantWorkspace;
   state.target = target;
-  track("feature_used", { feature: "diff" });
+  track("feature_used", { feature: state.layout === "guide" ? "diff_guide" : "diff" });
   if (changedTarget) {
     state.workspace = wantWorkspace;
     state.scope = "";
@@ -490,9 +558,13 @@ export async function openDiffPanel(target) {
     state.draft = null;
     state.collapsed.clear();
     if (narrowContainer()) setNavShown(false);
-    await fetchDiff({ force: true });
+    await fetchDiff({ force: true, fresh: true });
   } else {
     paintHeader();
+    if (layoutSwitched) {
+      paintNav();
+      paintDiffBody({ animateSwap: true });
+    }
     paintReviewBar();
     schedulePoll();
   }
@@ -524,7 +596,7 @@ export function followDiff(route, findAgent, hooks = {}) {
     state.data = null;
     state.draft = null;
     state.collapsed.clear();
-    void fetchDiff({ force: true });
+    void fetchDiff({ force: true, fresh: true });
   } else {
     paintHeader();
     paintReviewBar();
@@ -553,7 +625,7 @@ function schedulePoll() {
   }, POLL_MS);
 }
 
-async function fetchDiff({ force = false, silent = false } = {}) {
+async function fetchDiff({ force = false, silent = false, fresh = false } = {}) {
   const ws = state.target?.ws;
   if (!ws) return;
   state.controller?.abort();
@@ -579,23 +651,26 @@ async function fetchDiff({ force = false, silent = false } = {}) {
     });
     if (controller.signal.aborted) return;
     if (data) {
+      const firstData = !state.data;
       state.data = data;
       state.scope = data.scope || askScope;
       state.etag = etag || data.etag || null;
       state.error = null;
       state.needsUpdate = false;
       state.loading = false;
+      state.freshRender = Boolean((fresh || firstData) && !silent);
       // Sync Viewed collapse: collapse files still matching their Viewed signature
       for (const f of data.files || []) {
         if (isFileViewed(f)) state.collapsed.add(f.path);
       }
       if (!state.activeFile || !data.files?.some((f) => f.path === state.activeFile)) {
-        state.activeFile = data.files?.[0]?.path || "";
+        state.activeFile = orderedFiles()[0]?.path || "";
       }
       ensureHighlighter(() => {
         if (diffOpen() && state.data === data) highlightVisibleCode();
       });
-      paintAll();
+      paintAll({ animateSwap: fresh && !firstData });
+      state.freshRender = false;
     }
   } catch (err) {
     if (controller.signal.aborted) return;
@@ -613,10 +688,10 @@ async function fetchDiff({ force = false, silent = false } = {}) {
 
 // ---------- Rendering ----------
 
-function paintAll() {
+function paintAll({ animateSwap = false } = {}) {
   paintHeader();
   paintNav();
-  paintDiffBody();
+  paintDiffBody({ animateSwap });
   paintReviewBar();
 }
 
@@ -676,6 +751,41 @@ function paintHeader() {
   $(".df-next").disabled = !hasFiles;
 }
 
+function buildNavRow(file, badgeLetter, commentCounts) {
+  const parts = file.path.split("/");
+  const base = parts.pop() || file.path;
+  const dir = parts.join("/");
+  const viewed = isFileViewed(file);
+  const cmts = commentCounts.get(file.path) || 0;
+  const row = h(`<button type="button" class="df-nav-row">
+    <span class="df-badge k-${escapeHtml(file.kind)}">${badgeLetter[file.kind] || "M"}</span>
+    <span class="df-nav-path"><span class="df-nav-name"></span>${dir ? `<span class="df-nav-dir"></span>` : ""}</span>
+    <span class="df-nav-meta"></span>
+  </button>`);
+  row.classList.toggle("active", state.activeFile === file.path);
+  row.classList.toggle("viewed", viewed);
+  setText(row.querySelector(".df-nav-name"), base);
+  if (dir) setText(row.querySelector(".df-nav-dir"), dir);
+  const meta = row.querySelector(".df-nav-meta");
+  if (cmts) {
+    const cBadge = h(`<span class="df-nav-cmt"></span>`);
+    setText(cBadge, String(cmts));
+    meta.appendChild(cBadge);
+  }
+  if (viewed) {
+    meta.appendChild(h(`<span class="df-nav-check" title="Viewed">${icon("check")}</span>`));
+  } else {
+    if (file.additions) meta.appendChild(h(`<span class="df-add">+${file.additions}</span>`));
+    if (file.deletions) meta.appendChild(h(`<span class="df-del">-${file.deletions}</span>`));
+  }
+  row.title = file.path;
+  row.addEventListener("click", () => {
+    jumpToFile(file.path);
+    if (narrowContainer()) setNavShown(false);
+  });
+  return row;
+}
+
 function paintNav() {
   const files = state.data?.files || [];
   filterWrap.hidden = files.length <= 6;
@@ -691,66 +801,94 @@ function paintNav() {
   }
 
   const badgeLetter = { modified: "M", added: "A", deleted: "D", renamed: "R" };
-  const rows = filtered.map((file) => {
-    const parts = file.path.split("/");
-    const base = parts.pop() || file.path;
-    const dir = parts.join("/");
-    const viewed = isFileViewed(file);
-    const cmts = commentCounts.get(file.path) || 0;
-    const row = h(`<button type="button" class="df-nav-row">
-      <span class="df-badge k-${escapeHtml(file.kind)}">${badgeLetter[file.kind] || "M"}</span>
-      <span class="df-nav-path"><span class="df-nav-name"></span>${dir ? `<span class="df-nav-dir"></span>` : ""}</span>
-      <span class="df-nav-meta"></span>
-    </button>`);
-    row.classList.toggle("active", state.activeFile === file.path);
-    row.classList.toggle("viewed", viewed);
-    setText(row.querySelector(".df-nav-name"), base);
-    if (dir) setText(row.querySelector(".df-nav-dir"), dir);
-    const meta = row.querySelector(".df-nav-meta");
-    if (cmts) {
-      const cBadge = h(`<span class="df-nav-cmt"></span>`);
-      setText(cBadge, String(cmts));
-      meta.appendChild(cBadge);
+  if (effectiveLayout() === "guide" && !q) {
+    const guide = buildDiffGuide(files);
+    const items = [];
+    for (const ch of guide.chapters) {
+      const groupHead = h(`<button type="button" class="df-nav-group">
+        <span class="df-nav-group-num">${String(ch.index).padStart(2, "0")}</span>
+        <span class="df-nav-group-title"></span>
+      </button>`);
+      setText(groupHead.querySelector(".df-nav-group-title"), ch.title);
+      groupHead.addEventListener("click", () => {
+        jumpToChapter(ch.id);
+        if (narrowContainer()) setNavShown(false);
+      });
+      items.push(groupHead);
+      for (const file of ch.files) {
+        items.push(buildNavRow(file, badgeLetter, commentCounts));
+      }
     }
-    if (viewed) {
-      meta.appendChild(h(`<span class="df-nav-check" title="Viewed">${icon("check")}</span>`));
-    } else {
-      if (file.additions) meta.appendChild(h(`<span class="df-add">+${file.additions}</span>`));
-      if (file.deletions) meta.appendChild(h(`<span class="df-del">-${file.deletions}</span>`));
-    }
-    row.title = file.path;
-    row.addEventListener("click", () => {
-      jumpToFile(file.path);
-      if (narrowContainer()) setNavShown(false);
-    });
-    return row;
-  });
+    navListEl.replaceChildren(...items);
+    return;
+  }
+
+  const rows = filtered.map((file) => buildNavRow(file, badgeLetter, commentCounts));
   navListEl.replaceChildren(...rows);
+}
+
+function jumpToChapter(chapterId) {
+  const sec = [...scrollEl.querySelectorAll(".df-chapter")].find((node) => node.dataset.chapterId === chapterId);
+  if (!sec) return;
+  sec.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" });
+  const head = sec.querySelector(".df-chapter-head");
+  if (head && !reducedMotion()) {
+    head.classList.remove("df-chapter-flash");
+    void head.offsetWidth;
+    head.classList.add("df-chapter-flash");
+  }
 }
 
 function jumpToFile(filePath) {
   state.activeFile = filePath;
+  const card = [...scrollEl.querySelectorAll(".df-file")].find((node) => node.dataset.path === filePath);
   if (state.collapsed.has(filePath)) {
     state.collapsed.delete(filePath);
-    paintDiffBody();
+    if (card?._setCollapsed) card._setCollapsed(false);
+    else paintDiffBody();
   }
   paintNav();
-  const card = [...scrollEl.querySelectorAll(".df-file")].find((node) => node.dataset.path === filePath);
-  card?.scrollIntoView({ block: "start", behavior: "smooth" });
+  const targetCard = card?.isConnected
+    ? card
+    : [...scrollEl.querySelectorAll(".df-file")].find((node) => node.dataset.path === filePath);
+  if (targetCard) {
+    targetCard.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" });
+    if (!reducedMotion()) {
+      targetCard.classList.remove("df-target-flash");
+      void targetCard.offsetWidth;
+      targetCard.classList.add("df-target-flash");
+    }
+  }
+}
+
+function orderedFiles() {
+  const files = state.data?.files || [];
+  if (!files.length) return files;
+  return effectiveLayout() === "guide"
+    ? buildDiffGuide(files).chapters.flatMap((ch) => ch.files)
+    : files;
 }
 
 function stepFile(delta) {
-  const files = state.data?.files || [];
+  const files = orderedFiles();
   if (!files.length) return;
   const idx = Math.max(0, files.findIndex((f) => f.path === state.activeFile));
   const next = files[(idx + delta + files.length) % files.length];
   if (next) jumpToFile(next.path);
 }
 
-function paintDiffBody() {
+function paintDiffBody({ animateSwap = false } = {}) {
   state.updater?.destroy?.();
   state.updater = null;
   const prevTop = scrollEl.scrollTop;
+
+  if (animateSwap && !reducedMotion()) {
+    clearTimeout(state.swapTimer);
+    scrollEl.classList.remove("df-swapping");
+    void scrollEl.offsetWidth;
+    scrollEl.classList.add("df-swapping");
+    state.swapTimer = setTimeout(() => scrollEl.classList.remove("df-swapping"), 180);
+  }
 
   if (state.loading && !state.data) {
     scrollEl.replaceChildren(h(`<div class="df-empty"><div class="df-empty-ic"><span class="spin"></span></div><div class="df-empty-title">Loading changes…</div></div>`));
@@ -760,7 +898,7 @@ function paintDiffBody() {
     const box = h(`<div class="df-empty err"><div class="df-empty-ic">${icon("alert")}</div><div class="df-empty-title">Unable to load changes</div><div class="df-empty-sub"></div></div>`);
     setText(box.querySelector(".df-empty-sub"), state.error);
     if (state.needsUpdate) {
-      state.updater = UpdateNow({ onDone: () => { state.etag = null; void fetchDiff({ force: true }); } });
+      state.updater = UpdateNow({ onDone: () => { state.etag = null; void fetchDiff({ force: true, fresh: true }); } });
       box.appendChild(state.updater.el);
     }
     scrollEl.replaceChildren(box);
@@ -781,20 +919,323 @@ function paintDiffBody() {
   const layout = effectiveLayout();
   const comments = currentComments();
   const badgeLetter = { modified: "M", added: "A", deleted: "D", renamed: "R" };
-  const cards = files.map((file) => buildFileCard(file, layout, comments, badgeLetter));
-  scrollEl.replaceChildren(...cards);
+  const fresh = state.freshRender && !reducedMotion();
+
+  if (layout === "guide") {
+    const nodes = buildGuideWalkthrough(files, comments, badgeLetter, fresh);
+    scrollEl.replaceChildren(...nodes);
+  } else {
+    const cards = files.map((file, i) => buildFileCard(file, layout, comments, badgeLetter, i, fresh));
+    scrollEl.replaceChildren(...cards);
+  }
   scrollEl.scrollTop = prevTop;
   highlightVisibleCode();
 }
 
-function buildFileCard(file, layout, comments, badgeLetter) {
+function resolveBtwRun() {
+  const ws = state.target?.ws;
+  if (!ws) return null;
+  if (state.workspace && state.workspace !== CHECKOUT) return state.workspace;
+  if (state.target?.run) return state.target.run;
+  const proj = app.store?.state?.projects?.find((p) => p.workspaceId === ws);
+  return proj?.agents?.find((a) => a && !a.pending)?.id || null;
+}
+
+function buildAiGuidePrompt(guide) {
+  const lines = [
+    `Give a concise code-review walkthrough for this ${guide.totalFiles}-file diff (+${guide.totalAdditions} / -${guide.totalDeletions}) across ${guide.chapters.length} chapters.`,
+    "Format in short Markdown with three brief sections: **What changed & why**, **Key invariants & edge cases to check**, and **Suggested review focus**. Plain copy, no em dashes.",
+    "",
+    "Chapters:",
+  ];
+  for (const ch of guide.chapters.slice(0, 8)) {
+    const fileList = ch.files.slice(0, 8).map((f) => `\`${f.path}\` (+${f.additions}/-${f.deletions})`).join(", ");
+    const syms = ch.symbols?.length ? ` [symbols: ${ch.symbols.slice(0, 5).join(", ")}]` : "";
+    lines.push(`${ch.index}. ${ch.title}: ${fileList}${syms}`);
+  }
+  return lines.join("\n");
+}
+
+function buildGuideWalkthrough(files, comments, badgeLetter, fresh) {
+  const guide = buildDiffGuide(files);
+  const totalImpact = Math.max(1, guide.totalAdditions + guide.totalDeletions);
+  const addPct = Math.round((guide.totalAdditions / totalImpact) * 100);
+  const delPct = Math.max(0, 100 - addPct);
+  const btwRun = resolveBtwRun();
+  const aiKey = `${state.target?.ws || ""}|${state.workspace}|${state.scope || "default"}`;
+  const guideSig = files.map((f) => `${f.path}:${f.additions}:${f.deletions}`).join("|");
+
+  const hero = h(`<section class="df-guide-hero${fresh ? " df-entering" : ""}" aria-label="Walkthrough overview">
+    <div class="df-guide-hero-top">
+      <div class="df-guide-lead">
+        <span class="df-guide-kicker">${icon("spark")}<span>Walkthrough Guide</span></span>
+        <span class="df-guide-counts">${guide.chapters.length} ${guide.chapters.length === 1 ? "chapter" : "chapters"} · ${guide.totalFiles} ${guide.totalFiles === 1 ? "file" : "files"}</span>
+      </div>
+      <div class="df-guide-hero-actions">
+        <button type="button" class="btn small df-ai-btn" hidden>${icon("spark")}<span>AI walkthrough</span></button>
+        <div class="df-guide-impact" title="+${guide.totalAdditions} additions, -${guide.totalDeletions} deletions">
+          <span class="df-guide-impact-nums">
+            <span class="df-add">+${guide.totalAdditions.toLocaleString()}</span>
+            <span class="df-del">-${guide.totalDeletions.toLocaleString()}</span>
+          </span>
+          <span class="df-guide-impact-bar" aria-hidden="true">
+            ${guide.totalAdditions ? `<span class="df-impact-add" style="width:${addPct}%"></span>` : ""}
+            ${guide.totalDeletions ? `<span class="df-impact-del" style="width:${delPct}%"></span>` : ""}
+          </span>
+        </div>
+      </div>
+    </div>
+    <div class="df-guide-ai" hidden></div>
+    <div class="df-guide-progress">
+      <div class="df-guide-prog-head">
+        <span class="df-guide-prog-label"></span>
+        <span class="df-guide-prog-pct"></span>
+      </div>
+      <div class="df-guide-prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="${guide.totalFiles}" aria-valuenow="0">
+        <div class="df-guide-prog-fill"></div>
+      </div>
+    </div>
+    <div class="df-guide-flow" role="navigation" aria-label="Architecture flow"></div>
+  </section>`);
+
+  const aiBtn = hero.querySelector(".df-ai-btn");
+  const aiSlot = hero.querySelector(".df-guide-ai");
+  if (btwRun) {
+    aiBtn.hidden = false;
+    const paintAiSlot = () => {
+      const entry = aiSummaries.get(aiKey);
+      if (!entry || (!entry.loading && !entry.answer && !entry.error)) {
+        aiSlot.hidden = true;
+        setText(aiBtn.querySelector("span"), "AI walkthrough");
+        aiBtn.disabled = false;
+        return;
+      }
+      aiBtn.disabled = !!entry.loading;
+      setText(aiBtn.querySelector("span"), entry.loading ? "Summarizing…" : entry.open === false ? "Show walkthrough" : "Hide walkthrough");
+      if (entry.open === false && !entry.loading) {
+        aiSlot.hidden = true;
+        return;
+      }
+      aiSlot.hidden = false;
+      if (entry.loading) {
+        aiSlot.replaceChildren(h(`<div class="df-ai-loading"><span class="spin"></span><span>Synthesizing diff walkthrough via fast side model…</span></div>`));
+        return;
+      }
+      if (entry.error) {
+        const errBox = h(`<div class="df-ai-err"><span></span><button type="button" class="btn small">Retry</button></div>`);
+        setText(errBox.querySelector("span"), entry.error);
+        errBox.querySelector("button").addEventListener("click", () => { void runAiSummary(true); });
+        aiSlot.replaceChildren(errBox);
+        return;
+      }
+      const box = h(`<div class="df-ai-card">
+        <div class="df-ai-meta"><span class="df-ai-model"></span><button type="button" class="df-ai-refresh" title="Regenerate walkthrough">${icon("refresh")}</button></div>
+        <div class="df-ai-md md"></div>
+      </div>`);
+      const metaBits = [entry.model || "Fast model"];
+      if (entry.durationMs) metaBits.push(`${(entry.durationMs / 1000).toFixed(1)}s`);
+      if (entry.sig !== guideSig) metaBits.push("outdated");
+      setText(box.querySelector(".df-ai-model"), metaBits.join(" · "));
+      box.querySelector(".df-ai-refresh").addEventListener("click", () => { void runAiSummary(true); });
+      renderMarkdown(box.querySelector(".df-ai-md"), entry.answer);
+      aiSlot.replaceChildren(box);
+    };
+    const runAiSummary = async (force = false) => {
+      const existing = aiSummaries.get(aiKey);
+      if (!force && existing && existing.answer && existing.sig === guideSig) {
+        existing.open = existing.open === false;
+        paintAiSlot();
+        return;
+      }
+      const entry = { sig: guideSig, loading: true, answer: "", model: "", durationMs: 0, error: "", open: true };
+      aiSummaries.set(aiKey, entry);
+      paintAiSlot();
+      track("feature_used", { feature: "diff_guide_ai" });
+      try {
+        await loadMarkdown();
+        const res = await api("/api/app/btw", {
+          method: "POST",
+          body: { workspace: state.target.ws, run: btwRun, question: buildAiGuidePrompt(guide), history: [] },
+        });
+        entry.answer = String(res?.answer || "").trim() || "No walkthrough generated.";
+        entry.model = res?.model || res?.backend || "";
+        entry.durationMs = Number(res?.durationMs) || 0;
+      } catch (err) {
+        entry.error = err?.message || "Could not generate AI walkthrough";
+      } finally {
+        entry.loading = false;
+        if (hero.isConnected) paintAiSlot();
+      }
+    };
+    aiBtn.addEventListener("click", () => { void runAiSummary(false); });
+    paintAiSlot();
+  }
+
+  const flowEl = hero.querySelector(".df-guide-flow");
+  guide.layers.forEach((layer, idx) => {
+    if (idx > 0) {
+      flowEl.appendChild(h(`<span class="df-flow-arrow" aria-hidden="true">${icon("chevron")}</span>`));
+    }
+    const pill = h(`<button type="button" class="df-flow-node" data-layer-key="${escapeHtml(layer.key)}" data-chapter-target="${escapeHtml(layer.chapterId)}">
+      <span class="df-flow-top">
+        <span class="df-flow-step">${idx + 1}</span>
+        <span class="df-flow-title"></span>
+        <span class="df-flow-check" hidden title="Layer viewed">${icon("check")}</span>
+      </span>
+      <span class="df-flow-meta">
+        <span class="df-flow-fcount">${layer.fileCount} ${layer.fileCount === 1 ? "file" : "files"}</span>
+        ${layer.additions ? `<span class="df-add">+${layer.additions}</span>` : ""}
+        ${layer.deletions ? `<span class="df-del">-${layer.deletions}</span>` : ""}
+      </span>
+    </button>`);
+    setText(pill.querySelector(".df-flow-title"), layer.title);
+    pill.addEventListener("click", () => jumpToChapter(layer.chapterId));
+    flowEl.appendChild(pill);
+  });
+
+  const sections = [];
+  let cardSeq = 0;
+
+  const syncGuideProgress = () => {
+    let viewedTotal = 0;
+    for (const f of files) {
+      if (isFileViewed(f)) viewedTotal += 1;
+    }
+    const pct = guide.totalFiles ? Math.round((viewedTotal / guide.totalFiles) * 100) : 0;
+    const progLabel = hero.querySelector(".df-guide-prog-label");
+    const progPct = hero.querySelector(".df-guide-prog-pct");
+    const progTrack = hero.querySelector(".df-guide-prog-track");
+    const progFill = hero.querySelector(".df-guide-prog-fill");
+    setText(progLabel, `${viewedTotal} of ${guide.totalFiles} ${guide.totalFiles === 1 ? "file" : "files"} viewed`);
+    setText(progPct, viewedTotal === guide.totalFiles ? "Complete" : `${pct}%`);
+    progPct.classList.toggle("done", viewedTotal === guide.totalFiles);
+    progTrack.setAttribute("aria-valuenow", String(viewedTotal));
+    progFill.style.width = `${pct}%`;
+    progFill.classList.toggle("done", viewedTotal === guide.totalFiles);
+
+    for (const pill of flowEl.querySelectorAll(".df-flow-node")) {
+      const layerKey = pill.dataset.layerKey;
+      const layerChapters = guide.chapters.filter((c) => c.layerKey === layerKey);
+      const layerFiles = layerChapters.flatMap((c) => c.files);
+      const layerDone = layerFiles.length > 0 && layerFiles.every((f) => isFileViewed(f));
+      pill.classList.toggle("viewed", layerDone);
+      const checkEl = pill.querySelector(".df-flow-check");
+      if (checkEl) checkEl.hidden = !layerDone;
+    }
+
+    for (const entry of sections) {
+      const allDone = entry.chapter.files.every((f) => isFileViewed(f));
+      entry.sec.classList.toggle("viewed", allDone);
+      entry.chapterViewedBtn.classList.toggle("on", allDone);
+      entry.chapterViewedBtn.setAttribute("aria-pressed", String(allDone));
+      setText(entry.chapterViewedBtn.querySelector("span"), allDone ? "Chapter viewed" : "Mark chapter viewed");
+    }
+  };
+
+  for (const chapter of guide.chapters) {
+    const numStr = String(chapter.index).padStart(2, "0");
+    const sec = h(`<section class="df-chapter" data-chapter-id="${escapeHtml(chapter.id)}" data-layer="${escapeHtml(chapter.layerKey)}">
+      <header class="df-chapter-head">
+        <span class="df-chapter-num">${numStr}</span>
+        <div class="df-chapter-info">
+          <div class="df-chapter-title-row">
+            <h3 class="df-chapter-title"></h3>
+            <span class="df-chapter-stats">
+              <span class="df-chapter-fcount">${chapter.files.length} ${chapter.files.length === 1 ? "file" : "files"}</span>
+              ${chapter.additions ? `<span class="df-add">+${chapter.additions}</span>` : ""}
+              ${chapter.deletions ? `<span class="df-del">-${chapter.deletions}</span>` : ""}
+            </span>
+          </div>
+          <p class="df-chapter-sum"></p>
+          <div class="df-chapter-syms" hidden></div>
+        </div>
+        <button type="button" class="df-chapter-viewed-btn" aria-pressed="false">${icon("check")}<span>Mark chapter viewed</span></button>
+      </header>
+      <div class="df-chapter-files"></div>
+    </section>`);
+
+    if (fresh && chapter.index <= 4) {
+      sec.style.setProperty("--df-i", String(chapter.index));
+      sec.classList.add("df-entering");
+      sec.addEventListener("animationend", () => sec.classList.remove("df-entering"), { once: true });
+    }
+
+    setText(sec.querySelector(".df-chapter-title"), chapter.title);
+    setText(sec.querySelector(".df-chapter-sum"), chapter.summary);
+
+    const symsEl = sec.querySelector(".df-chapter-syms");
+    if (chapter.symbols.length) {
+      symsEl.hidden = false;
+      for (const sym of chapter.symbols) {
+        const ownerFile = chapter.files.find((f) => extractChangedSymbols(f, 8).includes(sym)) || chapter.files[0];
+        const chip = h(`<button type="button" class="df-sym-pill" title="Jump to ${escapeHtml(ownerFile.path)}">${icon("code")}<span></span></button>`);
+        setText(chip.querySelector("span"), sym);
+        chip.addEventListener("click", () => jumpToFile(ownerFile.path));
+        symsEl.appendChild(chip);
+      }
+    }
+
+    const chapterViewedBtn = sec.querySelector(".df-chapter-viewed-btn");
+    const filesWrap = sec.querySelector(".df-chapter-files");
+
+    for (const file of chapter.files) {
+      const notes = detectFileNotes(file);
+      const card = buildFileCard(file, "unified", comments, badgeLetter, cardSeq++, false, {
+        guideNotes: notes,
+        onViewedChange: syncGuideProgress,
+      });
+      filesWrap.appendChild(card);
+    }
+
+    chapterViewedBtn.addEventListener("click", () => {
+      const nextViewed = !chapter.files.every((f) => isFileViewed(f));
+      const fileCards = [...filesWrap.querySelectorAll(".df-file")];
+      for (const f of chapter.files) {
+        setFileViewed(f, nextViewed);
+        const card = fileCards.find((node) => node.dataset.path === f.path);
+        if (card) {
+          card.classList.toggle("viewed", nextViewed);
+          const vBtn = card.querySelector(".df-viewed-btn");
+          if (vBtn) {
+            vBtn.classList.toggle("on", nextViewed);
+            vBtn.setAttribute("aria-pressed", String(nextViewed));
+          }
+          card._setCollapsed?.(nextViewed);
+        }
+      }
+      syncGuideProgress();
+      paintNav();
+    });
+
+    sections.push({ chapter, sec, chapterViewedBtn });
+  }
+
+  syncGuideProgress();
+  return [hero, ...sections.map((s) => s.sec)];
+}
+
+function buildGuideNoteEl(note) {
+  const isCaution = note.kind === "caution";
+  const row = h(`<div class="df-guide-note k-${isCaution ? "caution" : "note"}">
+    <span class="df-guide-note-ic">${icon(isCaution ? "alert" : "spark")}</span>
+    <span class="df-guide-note-text"></span>
+    ${note.line ? `<span class="df-guide-note-ln">Line ${note.line}</span>` : ""}
+  </div>`);
+  setText(row.querySelector(".df-guide-note-text"), note.text);
+  return row;
+}
+
+function buildFileCard(file, layout, comments, badgeLetter, index = 0, fresh = false, options = {}) {
   const collapsed = state.collapsed.has(file.path);
   const viewed = isFileViewed(file);
+  const guideNotes = options.guideNotes || [];
+  const hasCaution = guideNotes.some((n) => n.kind === "caution");
   const card = h(`<article class="df-file${collapsed ? " collapsed" : ""}${viewed ? " viewed" : ""}">
     <div class="df-fhead">
-      <button type="button" class="df-fold" aria-label="${collapsed ? "Expand file" : "Collapse file"}">${icon("chevron")}</button>
+      <button type="button" class="df-fold" aria-expanded="${!collapsed}" aria-label="${collapsed ? "Expand file" : "Collapse file"}">${icon("chevron")}</button>
       <span class="df-badge k-${escapeHtml(file.kind)}" title="${escapeHtml(file.kind)}">${badgeLetter[file.kind] || "M"}</span>
       <span class="df-fpath" title="Open ${escapeHtml(file.path)}"></span>
+      ${guideNotes.length ? `<span class="df-fhead-note k-${hasCaution ? "caution" : "note"}" title="${escapeHtml(guideNotes.map((n) => n.text).join(" · "))}">${icon(hasCaution ? "alert" : "spark")}<span>${escapeHtml(guideNotes[0].text)}</span></span>` : ""}
       <span class="df-fstats">
         ${file.additions ? `<span class="df-add">+${file.additions}</span>` : ""}
         ${file.deletions ? `<span class="df-del">-${file.deletions}</span>` : ""}
@@ -803,11 +1244,20 @@ function buildFileCard(file, layout, comments, badgeLetter) {
       <button type="button" class="icon-btn df-copy-path" aria-label="Copy file path" title="Copy path">${icon("copy")}</button>
       <button type="button" class="df-viewed-btn${viewed ? " on" : ""}" aria-pressed="${viewed}">${icon("check")}<span>Viewed</span></button>
     </div>
-    <div class="df-hunks"></div>
+    <div class="df-collapse"><div class="df-collapse-in"><div class="df-hunks"></div></div></div>
   </article>`);
   card.dataset.path = file.path;
+  if (fresh && index < 6) {
+    card.style.setProperty("--df-i", String(index));
+    card.classList.add("df-entering");
+    card.addEventListener("animationend", () => card.classList.remove("df-entering"), { once: true });
+  }
 
   const pathSpan = card.querySelector(".df-fpath");
+  const foldBtn = card.querySelector(".df-fold");
+  const viewedBtn = card.querySelector(".df-viewed-btn");
+  const hunksEl = card.querySelector(".df-hunks");
+
   const bdi = document.createElement("bdi");
   if (file.oldPath && file.oldPath !== file.path) {
     const oldSpan = document.createElement("span");
@@ -819,12 +1269,97 @@ function buildFileCard(file, layout, comments, badgeLetter) {
   }
   pathSpan.appendChild(bdi);
 
-  const toggleFold = () => {
-    if (state.collapsed.has(file.path)) state.collapsed.delete(file.path);
-    else state.collapsed.add(file.path);
-    paintDiffBody();
+  const populateHunks = () => {
+    if (card._populated) return;
+    card._populated = true;
+    if (file.binary) {
+      hunksEl.appendChild(h(`<div class="df-binary">Binary file changed</div>`));
+      return;
+    }
+    const curLayout = layout === "split" && effectiveLayout() === "split" ? "split" : "unified";
+    const fileComments = currentComments().filter((c) => c.path === file.path);
+    const table = h(`<div class="df-table${curLayout === "split" ? " split" : ""}"></div>`);
+    table.dataset.path = file.path;
+
+    const notesByHunk = new Map();
+    for (const note of guideNotes) {
+      const idx = Number.isInteger(note.hunkIndex) && note.hunkIndex >= 0 && note.hunkIndex < (file.hunks?.length || 0)
+        ? note.hunkIndex
+        : 0;
+      if (!notesByHunk.has(idx)) notesByHunk.set(idx, []);
+      notesByHunk.get(idx).push(note);
+    }
+
+    (file.hunks || []).forEach((hunk, hIdx) => {
+      const hunkEl = h(`<div class="df-hunk"><div class="df-hunk-head"><span class="df-hunk-range"></span><span class="df-hunk-ctx"></span></div></div>`);
+      setText(hunkEl.querySelector(".df-hunk-range"), `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`);
+      setText(hunkEl.querySelector(".df-hunk-ctx"), hunk.context || "");
+
+      for (const note of notesByHunk.get(hIdx) || []) {
+        hunkEl.appendChild(buildGuideNoteEl(note));
+      }
+
+      const annotated = annotateHunkIntraline(hunk.lines || []);
+      if (curLayout === "split") {
+        for (const pair of pairSplitLines(annotated)) {
+          if (pair.meta) {
+            const row = h(`<div class="df-line k-meta"><span class="df-gutter-act"></span><span class="df-num"></span><span class="df-num"></span><span class="df-sign">\\</span><span class="df-code"></span></div>`);
+            setText(row.querySelector(".df-code"), pair.meta.text);
+            hunkEl.appendChild(row);
+            continue;
+          }
+          const splitRow = h(`<div class="df-split-row"></div>`);
+          splitRow.append(
+            buildSplitSide(file, pair.left, "old", annotated),
+            buildSplitSide(file, pair.right, "new", annotated),
+          );
+          hunkEl.appendChild(splitRow);
+          if (pair.left && pair.left === pair.right) {
+            if (pair.left.oldNo) appendLineCommentsAndDraft(hunkEl, file, "old", pair.left.oldNo, fileComments);
+            if (pair.right.newNo) appendLineCommentsAndDraft(hunkEl, file, "new", pair.right.newNo, fileComments);
+          } else {
+            if (pair.left?.oldNo) appendLineCommentsAndDraft(hunkEl, file, "old", pair.left.oldNo, fileComments);
+            if (pair.right?.newNo) appendLineCommentsAndDraft(hunkEl, file, "new", pair.right.newNo, fileComments);
+          }
+        }
+      } else {
+        for (const ln of annotated) {
+          const row = buildUnifiedLine(file, ln, annotated);
+          hunkEl.appendChild(row);
+          if (ln.kind === "del" && ln.oldNo) {
+            appendLineCommentsAndDraft(hunkEl, file, "old", ln.oldNo, fileComments);
+          } else if (ln.newNo) {
+            appendLineCommentsAndDraft(hunkEl, file, "new", ln.newNo, fileComments);
+          }
+        }
+      }
+      table.appendChild(hunkEl);
+    });
+
+    hunksEl.appendChild(table);
+    if (file.truncated) {
+      hunksEl.appendChild(h(`<div class="df-ftrunc">Large file diff trimmed here. Open the full file to inspect remaining lines.</div>`));
+    }
+    highlightVisibleCode(card);
   };
-  card.querySelector(".df-fold").addEventListener("click", toggleFold);
+
+  const setCollapsed = (nextCollapsed) => {
+    if (!nextCollapsed && !card._populated) {
+      populateHunks();
+      void card.offsetWidth;
+    }
+    card.classList.toggle("collapsed", nextCollapsed);
+    foldBtn.setAttribute("aria-expanded", String(!nextCollapsed));
+    foldBtn.setAttribute("aria-label", nextCollapsed ? "Expand file" : "Collapse file");
+  };
+  card._setCollapsed = setCollapsed;
+
+  foldBtn.addEventListener("click", () => {
+    const nextCollapsed = !state.collapsed.has(file.path);
+    if (nextCollapsed) state.collapsed.add(file.path);
+    else state.collapsed.delete(file.path);
+    setCollapsed(nextCollapsed);
+  });
 
   const openFull = () => {
     if (!state.target?.ws) return;
@@ -839,70 +1374,18 @@ function buildFileCard(file, layout, comments, badgeLetter) {
     if (await copyText(file.path)) toast("Path copied");
   });
 
-  card.querySelector(".df-viewed-btn").addEventListener("click", () => {
-    setFileViewed(file, !isFileViewed(file));
+  viewedBtn.addEventListener("click", () => {
+    const nextViewed = !isFileViewed(file);
+    setFileViewed(file, nextViewed);
+    card.classList.toggle("viewed", nextViewed);
+    viewedBtn.classList.toggle("on", nextViewed);
+    viewedBtn.setAttribute("aria-pressed", String(nextViewed));
+    setCollapsed(nextViewed);
+    options.onViewedChange?.();
     paintNav();
-    paintDiffBody();
   });
 
-  const hunksEl = card.querySelector(".df-hunks");
-  if (collapsed) return card;
-
-  if (file.binary) {
-    hunksEl.appendChild(h(`<div class="df-binary">Binary file changed</div>`));
-    return card;
-  }
-
-  const fileComments = comments.filter((c) => c.path === file.path);
-  const table = h(`<div class="df-table${layout === "split" ? " split" : ""}"></div>`);
-  table.dataset.path = file.path;
-
-  for (const hunk of file.hunks || []) {
-    const hunkEl = h(`<div class="df-hunk"><div class="df-hunk-head"><span class="df-hunk-range"></span><span class="df-hunk-ctx"></span></div></div>`);
-    setText(hunkEl.querySelector(".df-hunk-range"), `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`);
-    setText(hunkEl.querySelector(".df-hunk-ctx"), hunk.context || "");
-
-    const annotated = annotateHunkIntraline(hunk.lines || []);
-    if (layout === "split") {
-      for (const pair of pairSplitLines(annotated)) {
-        if (pair.meta) {
-          const row = h(`<div class="df-line k-meta"><span class="df-gutter-act"></span><span class="df-num"></span><span class="df-num"></span><span class="df-sign">\\</span><span class="df-code"></span></div>`);
-          setText(row.querySelector(".df-code"), pair.meta.text);
-          hunkEl.appendChild(row);
-          continue;
-        }
-        const splitRow = h(`<div class="df-split-row"></div>`);
-        splitRow.append(
-          buildSplitSide(file, pair.left, "old", annotated),
-          buildSplitSide(file, pair.right, "new", annotated),
-        );
-        hunkEl.appendChild(splitRow);
-        if (pair.left && pair.left === pair.right) {
-          if (pair.left.oldNo) appendLineCommentsAndDraft(hunkEl, file, "old", pair.left.oldNo, fileComments);
-          if (pair.right.newNo) appendLineCommentsAndDraft(hunkEl, file, "new", pair.right.newNo, fileComments);
-        } else {
-          if (pair.left?.oldNo) appendLineCommentsAndDraft(hunkEl, file, "old", pair.left.oldNo, fileComments);
-          if (pair.right?.newNo) appendLineCommentsAndDraft(hunkEl, file, "new", pair.right.newNo, fileComments);
-        }
-      }
-    } else {
-      for (const ln of annotated) {
-        const row = buildUnifiedLine(file, ln, annotated);
-        hunkEl.appendChild(row);
-        if (ln.kind === "del" && ln.oldNo) {
-          appendLineCommentsAndDraft(hunkEl, file, "old", ln.oldNo, fileComments);
-        } else if (ln.newNo) {
-          appendLineCommentsAndDraft(hunkEl, file, "new", ln.newNo, fileComments);
-        }
-      }
-    }
-    table.appendChild(hunkEl);
-  }
-
-  hunksEl.appendChild(table);
-  if (file.truncated) {
-    hunksEl.appendChild(h(`<div class="df-ftrunc">Large file diff trimmed here. Open the full file to inspect remaining lines.</div>`));
-  }
+  if (!collapsed) populateHunks();
   return card;
 }
 
@@ -997,6 +1480,7 @@ function openCommentDraft(file, side, lineNo, hunkLines, extendRange = false) {
       endLine,
       snippet: buildDiffSnippet(hunkLines, side, startLine, endLine),
     };
+    state.enteringDraftSig = "";
   } else {
     state.draft = {
       id: null,
@@ -1008,6 +1492,7 @@ function openCommentDraft(file, side, lineNo, hunkLines, extendRange = false) {
       snippet: buildDiffSnippet(hunkLines, side, lineNo, lineNo),
       body: cur && cur.path === file.path && cur.endLine === lineNo ? cur.body : "",
     };
+    state.enteringDraftSig = `${file.path}|${side}|${lineNo}`;
   }
   paintDiffBody();
   requestAnimationFrame(() => scrollEl.querySelector(".df-cmt-ta")?.focus());
@@ -1020,7 +1505,9 @@ function appendLineCommentsAndDraft(container, file, side, lineNo, fileComments)
 
   const slot = h(`<div class="df-cmt-slot"></div>`);
   for (const c of anchored) {
-    const card = h(`<div class="df-cmt-card">
+    const isEntering = state.enteringCommentId === c.id && !reducedMotion();
+    if (isEntering) state.enteringCommentId = "";
+    const card = h(`<div class="df-cmt-card${isEntering ? " entering" : ""}">
       <div class="df-cmt-card-top">
         <span class="df-cmt-badge"></span>
         <span>Queued for review</span>
@@ -1035,24 +1522,37 @@ function appendLineCommentsAndDraft(container, file, side, lineNo, fileComments)
     setText(card.querySelector(".df-cmt-body"), c.body);
     card.querySelector('[data-act="edit"]').addEventListener("click", () => {
       state.draft = { ...c };
+      state.enteringDraftSig = `${c.path}|${c.side}|${c.endLine}`;
       paintDiffBody();
       requestAnimationFrame(() => scrollEl.querySelector(".df-cmt-ta")?.focus());
     });
     card.querySelector('[data-act="del"]').addEventListener("click", () => {
-      setCurrentComments(currentComments().filter((x) => x.id !== c.id));
-      paintNav();
-      paintDiffBody();
-      paintReviewBar();
+      const finishRemove = () => {
+        setCurrentComments(currentComments().filter((x) => x.id !== c.id));
+        paintNav();
+        paintDiffBody();
+        paintReviewBar();
+      };
+      if (reducedMotion()) {
+        finishRemove();
+        return;
+      }
+      const target = slot.children.length === 1 ? slot : card;
+      target.classList.add("leaving");
+      setTimeout(finishRemove, 140);
     });
     slot.appendChild(card);
   }
 
   if (hasDraft) {
     const d = state.draft;
+    const draftSig = `${d.path}|${d.side}|${d.endLine}`;
+    const isEntering = state.enteringDraftSig === draftSig && !reducedMotion();
+    if (isEntering) state.enteringDraftSig = "";
     const queuedCount = currentComments().filter((x) => x.id !== d.id).length;
     const canDirectSend = Boolean(state.workspace !== CHECKOUT || state.target?.run);
     const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
-    const editor = h(`<div class="df-cmt-editor">
+    const editor = h(`<div class="df-cmt-editor${isEntering ? " entering" : ""}">
       <div class="df-cmt-head">
         <span>Comment on <span class="df-cmt-loc"></span></span>
       </div>
@@ -1069,6 +1569,17 @@ function appendLineCommentsAndDraft(container, file, side, lineNo, fileComments)
     ta.value = d.body || "";
     ta.addEventListener("input", () => { if (state.draft) state.draft.body = ta.value; });
 
+    const closeEditorAnimated = () => {
+      state.draft = null;
+      if (reducedMotion()) {
+        paintDiffBody();
+        return;
+      }
+      const target = slot.children.length === 1 ? slot : editor;
+      target.classList.add("leaving");
+      setTimeout(() => paintDiffBody(), 140);
+    };
+
     const saveComment = () => {
       const text = ta.value.trim();
       if (!text) { ta.focus(); return; }
@@ -1076,9 +1587,11 @@ function appendLineCommentsAndDraft(container, file, side, lineNo, fileComments)
       if (d.id) {
         const idx = list.findIndex((x) => x.id === d.id);
         if (idx >= 0) list[idx] = { ...d, body: text };
+        state.enteringCommentId = d.id;
       } else {
+        const newId = `dc-${++commentSeq}`;
         list.push({
-          id: `dc-${++commentSeq}`,
+          id: newId,
           path: d.path,
           side: d.side,
           startLine: d.startLine,
@@ -1086,6 +1599,7 @@ function appendLineCommentsAndDraft(container, file, side, lineNo, fileComments)
           snippet: d.snippet || "",
           body: text,
         });
+        state.enteringCommentId = newId;
       }
       setCurrentComments(list);
       state.draft = null;
@@ -1094,10 +1608,7 @@ function appendLineCommentsAndDraft(container, file, side, lineNo, fileComments)
       paintReviewBar();
     };
 
-    editor.querySelector('[data-act="cancel"]').addEventListener("click", () => {
-      state.draft = null;
-      paintDiffBody();
-    });
+    editor.querySelector('[data-act="cancel"]').addEventListener("click", closeEditorAnimated);
     editor.querySelector('[data-act="save"]').addEventListener("click", saveComment);
     editor.querySelector('[data-act="send-now"]')?.addEventListener("click", async () => {
       const text = ta.value.trim();
@@ -1122,8 +1633,7 @@ function appendLineCommentsAndDraft(container, file, side, lineNo, fileComments)
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        state.draft = null;
-        paintDiffBody();
+        closeEditorAnimated();
       } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         saveComment();
@@ -1135,9 +1645,9 @@ function appendLineCommentsAndDraft(container, file, side, lineNo, fileComments)
   container.appendChild(slot);
 }
 
-function highlightVisibleCode() {
+function highlightVisibleCode(root = scrollEl) {
   if (!hljs) return;
-  for (const table of scrollEl.querySelectorAll(".df-table")) {
+  for (const table of root.querySelectorAll(".df-table")) {
     const lang = langForPath(table.dataset.path || "");
     if (!lang) continue;
     for (const codeEl of table.querySelectorAll(".df-code")) {

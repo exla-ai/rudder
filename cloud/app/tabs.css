@@ -15,7 +15,9 @@
 .tab-list::-webkit-scrollbar { display: none; }
 .tab {
   position: relative; flex: 0 1 auto; width: 200px; min-width: 96px; height: 30px; display: flex; align-items: center;
-  border-radius: 8px; color: var(--muted); transition: background 120ms, color 120ms;
+  border-radius: 8px; color: var(--muted);
+  transition: background 140ms ease, color 140ms ease, box-shadow 150ms ease;
+  animation: tab-in 160ms var(--ease-out, cubic-bezier(.2, .75, .2, 1));
 }
 .tab:hover { background: color-mix(in srgb, var(--surface-2) 55%, transparent); color: var(--ink-2); }
 .tab.on { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-1); }
@@ -44,9 +46,11 @@
 .tab-x {
   flex: none; width: 22px; height: 22px; margin-right: 4px; display: grid; place-items: center;
   border: 0; border-radius: 6px; background: none; color: var(--muted); opacity: 0;
+  transition: opacity 130ms ease, background 120ms ease, color 120ms ease, transform 100ms ease;
 }
 .tab:hover .tab-x, .tab.on .tab-x, .tab-x:focus-visible { opacity: 1; }
 .tab-x:hover { background: var(--surface-3); color: var(--ink); }
+.tab-x:active { transform: scale(0.88); }
 .tab-x svg { width: 12px; height: 12px; stroke-width: 2.2; }
 /* A project's chip (tabs.js paintChip) before its tabs: the name on a tint
    of the project's color (--tg), and once collapsed, how many tabs it hides
@@ -77,9 +81,16 @@
 .tab-new {
   flex: none; width: 30px; height: 30px; display: grid; place-items: center;
   border: 0; border-radius: 8px; background: none; color: var(--muted);
+  transition: background 120ms ease, color 120ms ease, transform 110ms ease;
 }
 .tab-new:hover { background: var(--surface-2); color: var(--ink); }
+.tab-new:active { transform: scale(0.92); }
 .tab-new svg { width: 17px; height: 17px; }
+
+@keyframes tab-in {
+  from { opacity: 0; transform: translateY(3px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
 
 /* With the sidebar hidden, its show button sits at the strip's left end,
    so the topbar below needs no room for it. */

@@ -1779,24 +1779,6 @@ fn lift_gam_reply(lines: &[String]) -> Option<String> {
     (!reply.is_empty()).then(|| truncate_chars(&reply, GAM_MESSAGE_BUDGET_CHARS))
 }
 
-/// What makes a plan a `/swarm`: many competing experiments at one goal instead of a
-/// DAG of pieces that all merge. Persisted inside the plan's `plan-queue.json` entry.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SwarmPlan {
-    /// The experiment count the user typed (`/swarm 12 ...`); `None` lets the swarm
-    /// planner decide how many.
-    #[serde(default)]
-    requested: Option<usize>,
-    /// Node ids of the experiments, fixed at approval (`swarm_experiment_ids`). Any
-    /// other node is setup, which merges like a plan node so experiments start from it.
-    #[serde(default)]
-    experiments: std::collections::BTreeSet<String>,
-    /// The "swarm finished" notice has been shown; it is said once, not every tick.
-    #[serde(default)]
-    finished_announced: bool,
-}
-
 /// Everything ONE `/plan` owns. Several orchestrators run at once, each driving its
 /// own DAG, so none of this may be global: two plans reuse the same node ids (`n0`,
 /// `n1`, …) and each has its own approval gate, refine/rebase turn, and final gate.
@@ -1882,8 +1864,6 @@ struct PlanState {
     /// is paused for input, rendered as a clean numbered prompt in the orchestrator pane.
     /// Set when the planner pauses; cleared on DAG-capture / approval / fresh plan.
     pending_questions: Vec<String>,
-    /// `Some` when this plan is a `/swarm`.
-    swarm: Option<SwarmPlan>,
 }
 
 /// An open finished-work drawer: which bucket, and which member is highlighted.
@@ -2964,11 +2944,6 @@ struct AgentRun {
     /// the REPLACE path (`evaluate_completed_plan`), so the existing plan's
     /// not-yet-launched nodes are preserved. Ordinary planners have this `false`.
     reconcile_planner: bool,
-    /// True for a `/swarm` experiment: one of many competing attempts at the same goal.
-    /// Its work is compared, never merged automatically, so integration, merge-all,
-    /// review-all, drift nudges and follow-up expansion all pass it by. Persisted as
-    /// `swarmExperiment` so a restart and the cloud supervisor see it too.
-    swarm_experiment: bool,
     /// The dashboard shut down while this agent was mid-turn. The home-boot
     /// reopen resumes it with one "continue" turn instead of no turn, then
     /// clears it. Persisted as `resumeTurn` only while true.
@@ -3154,7 +3129,6 @@ impl AgentRun {
             && !self.is_main()
             && !self.is_oneoff()
             && !self.is_orchestrator()
-            && !self.swarm_experiment
     }
 
     /// A "pinned planner" renders in the orchestrator section at the top of the list
@@ -3325,7 +3299,6 @@ fn fork_row(
         plan_id: None,
         reviewed_at: None,
         reconcile_planner: false,
-        swarm_experiment: false,
         resume_turn: false,
         plan_stream: None,
         plan_output_cache: None,
@@ -3568,13 +3541,6 @@ impl App {
             Some(id) => id == self.plans[plan_index].id,
             None => self.plans.len() == 1,
         }
-    }
-
-    /// Whether `run` belongs to a `/swarm` plan, for the labels that say "swarm" and
-    /// "experiments" where a `/plan` says "orchestrator" and "tasks".
-    fn run_is_in_swarm(&self, run: &AgentRun) -> bool {
-        (0..self.plans.len())
-            .any(|index| self.plans[index].swarm.is_some() && self.run_belongs_to_plan(run, index))
     }
 
     /// The workers belonging to `plan_index`. Node ids are per-plan, so any question
@@ -9855,7 +9821,6 @@ impl App {
             node_id: None,
             // Discriminator: route completion to the APPEND path, not REPLACE.
             reconcile_planner: true,
-            swarm_experiment: false,
             resume_turn: false,
             plan_stream: None,
             plan_output_cache: None,
@@ -10025,7 +9990,6 @@ impl App {
             plan_id,
             reviewed_at: None,
             reconcile_planner: false,
-            swarm_experiment: false,
             resume_turn: false,
             plan_stream: None,
             plan_output_cache: None,
@@ -10539,7 +10503,6 @@ Until the first packet arrives, reply only: \"standing by\"."
             plan_id: None,
             reviewed_at: None,
             reconcile_planner: false,
-            swarm_experiment: false,
             resume_turn: false,
             plan_stream: None,
             plan_output_cache: None,
@@ -10645,7 +10608,6 @@ Until the first packet arrives, reply only: \"standing by\"."
             plan_id: None,
             reviewed_at: None,
             reconcile_planner: false,
-            swarm_experiment: false,
             resume_turn: false,
             plan_stream: None,
             plan_output_cache: None,
@@ -11703,32 +11665,16 @@ Address the objection directly. If you disagree, say why inside \
     }
 
     fn start_rudder_plan_task(&mut self, input: &str) {
-        self.start_planner_task(input, None, format!("plan {}", summarize_task(input)));
+        self.start_planner_task(input, format!("plan {}", summarize_task(input)));
     }
 
-    /// `/swarm [n] <task>`: a planner that designs `count` competing experiments (or
-    /// decides how many), shown for approval like a plan. On Enter every experiment
-    /// runs in its own workspace, at most `swarm_max_parallel()` at once, and none of
-    /// them merges on its own.
-    fn start_swarm_task(&mut self, count: Option<usize>, task: &str) {
-        let request = swarm_request(count, task);
-        self.start_planner_task(
-            &request,
-            Some(SwarmPlan {
-                requested: count,
-                ..SwarmPlan::default()
-            }),
-            format!("swarm {}", summarize_task(task)),
-        );
-    }
-
-    fn start_planner_task(&mut self, input: &str, swarm: Option<SwarmPlan>, summary: String) {
+    fn start_planner_task(&mut self, input: &str, summary: String) {
         // SEVERAL ORCHESTRATORS: a fresh `/plan` opens its OWN plan next to any plan
         // already running, so two goals can be decomposed and conducted side by side.
         // (This replaced an at-most-one rule that retired every existing orchestrator
         // row and wiped the plan state; that made a second `/plan` silently destroy the
-        // first one's DAG.) A plan is only ever RECYCLED when it is spent — no queue, no
-        // live workers, nothing at the gate — so a user who runs one `/plan` after
+        // first one's DAG.) A plan is only ever RECYCLED when it is spent: no queue, no
+        // live workers, nothing at the gate, so a user who runs one `/plan` after
         // another still sees exactly one orchestrator row rather than a growing museum
         // of finished ones. refine/rebase reuse their own orchestrator in place and
         // never reach here.
@@ -11756,8 +11702,6 @@ Address the objection directly. If you disagree, say why inside \
             self.retire_planner_row(&stale_id);
         }
         let plan = &mut self.plans[plan_index];
-        let is_swarm = swarm.is_some();
-        plan.swarm = swarm;
         // Remember the original request so the refine loop can re-plan against it
         // (each refinement layers the user's feedback on top of this, not on top of
         // the previous composite prompt).
@@ -11780,26 +11724,15 @@ Address the objection directly. If you disagree, say why inside \
         };
         let session_id = mint_session_id_for(backend);
         let account = new_agent_account(backend, &model);
-        let mut command = if is_swarm {
-            swarm_orchestrator_command(
-                backend,
-                &model,
-                effort,
-                input,
-                session_id.as_deref(),
-                interactive_planner,
-            )
-        } else {
-            agent_command_with_orchestrator_mode(
-                backend,
-                &model,
-                effort,
-                input,
-                AgentMode::RudderPlan,
-                session_id.as_deref(),
-                interactive_planner,
-            )
-        };
+        let mut command = agent_command_with_orchestrator_mode(
+            backend,
+            &model,
+            effort,
+            input,
+            AgentMode::RudderPlan,
+            session_id.as_deref(),
+            interactive_planner,
+        );
         let wired = signals::apply_account(&mut command, backend, account.as_deref());
         let options = TerminalPaneOptions {
             size: TerminalSize::default(),
@@ -11868,7 +11801,6 @@ Address the objection directly. If you disagree, say why inside \
             soft_deps: Vec::new(),
             node_id: None,
             reconcile_planner: false,
-            swarm_experiment: false,
             resume_turn: false,
             plan_stream: None,
             plan_output_cache: None,
@@ -11909,12 +11841,7 @@ Address the objection directly. If you disagree, say why inside \
                 Self::attach_output_waker(&self.pty_output_waker, &terminal);
                 run.execution_profile = terminal.execution_profile().map(str::to_string);
                 run.terminal = Some(terminal);
-                self.notice = Some(if is_swarm {
-                    "swarm planner started · it proposes the experiments, Enter launches them"
-                        .to_string()
-                } else {
-                    "planner started".to_string()
-                });
+                self.notice = Some("planner started".to_string());
             }
             Err(error) => {
                 run.status = AgentStatus::Failed;
@@ -13513,16 +13440,6 @@ Address the objection directly. If you disagree, say why inside \
                     self.start_discussion_task(rest);
                 } else {
                     self.start_rudder_plan_task(rest);
-                }
-                true
-            }
-            Some("/swarm") => {
-                // Many competing experiments at one goal: the swarm planner proposes
-                // them, Enter launches them, and none merges on its own.
-                let rest = command_rest(input, "/swarm");
-                match parse_swarm_args(rest) {
-                    Ok((count, task)) => self.start_swarm_task(count, &task),
-                    Err(usage) => self.notice = Some(usage),
                 }
                 true
             }
@@ -15151,7 +15068,6 @@ Address the objection directly. If you disagree, say why inside \
             plan_id: None,
             reviewed_at: None,
             reconcile_planner: false,
-            swarm_experiment: false,
             resume_turn: false,
             plan_stream: None,
             plan_output_cache: None,
@@ -15450,11 +15366,9 @@ Address the objection directly. If you disagree, say why inside \
         self.plans[plan_index].awaiting_approval = true;
         self.persist_plan_queue();
         self.open_plan_review();
-        self.notice = Some(if self.plans[plan_index].swarm.is_some() {
-            format!("swarm proposed {count} experiments · talk to it to change them · Ctrl+Enter launches")
-        } else {
-            format!("orchestrator proposed a {count}-node plan — edit inline · Ctrl+Enter approve")
-        });
+        self.notice = Some(format!(
+            "orchestrator proposed a {count}-node plan: edit inline · Ctrl+Enter approve"
+        ));
         self.dirty = true;
     }
 
@@ -15526,11 +15440,9 @@ Address the objection directly. If you disagree, say why inside \
         self.plans[plan_index].plan_summary = extract_rudder_plan_summary(&text);
         self.persist_plan_queue();
         self.open_plan_review();
-        self.notice = Some(if self.plans[plan_index].swarm.is_some() {
-            format!("swarm updated the list · now {count} experiment(s) · Ctrl+Enter launches")
-        } else {
-            format!("orchestrator updated the plan — now {count} node(s) · edit inline · Ctrl+Enter approve")
-        });
+        self.notice = Some(format!(
+            "orchestrator updated the plan: now {count} node(s) · edit inline · Ctrl+Enter approve"
+        ));
         self.dirty = true;
     }
 
@@ -17307,8 +17219,8 @@ Address the objection directly. If you disagree, say why inside \
     /// Codex and Antigravity run a slash command only when it is typed. Given
     /// at launch, Codex sends it to the model as text (0.170), so `/goal
     /// <text>` for a stopped chat never set a goal, and agy drops the command
-    /// name and sends the rest as a plain prompt (1.5.18), so `/swarm <task>`
-    /// for a stopped chat ran the task with no swarm. A command for such a
+    /// name and sends the rest as a plain prompt (1.5.18), so `/plan <task>`
+    /// for a stopped chat ran the task with no plan mode. A command for such a
     /// chat with no process reopens its conversation, and the command is
     /// typed once the composer shows.
     fn reopen_for_typed_command(&mut self, index: usize, instruction: &str) -> bool {
@@ -18511,7 +18423,7 @@ Address the objection directly. If you disagree, say why inside \
     /// (the run is held `pending`, not marked ingested, until that result lands). Returns
     /// true only when a node was added synchronously here.
     fn ingest_worker_followups(&mut self, index: usize) -> bool {
-        let (run_id, node_id, sidecar_note, cwd, task, is_complete, is_experiment) = {
+        let (run_id, node_id, sidecar_note, cwd, task, is_complete) = {
             let Some(run) = self.agents.get_mut(index) else {
                 return false;
             };
@@ -18535,19 +18447,8 @@ Address the objection directly. If you disagree, say why inside \
                 run.cwd.clone(),
                 run.task_summary.clone(),
                 is_complete,
-                run.swarm_experiment,
             )
         };
-
-        // A swarm experiment reports results, not next steps: keep its account for the
-        // finished card, but never grow the swarm from it or mine its diff for more.
-        if is_experiment {
-            if let Some(note) = sidecar_note {
-                self.set_run_done_summary(index, &note);
-            }
-            self.mark_run_ingested(run_id);
-            return false;
-        }
 
         // Old runs may still have a `rudder done` sidecar; use it when present.
         if let Some(note) = sidecar_note {
@@ -19230,13 +19131,6 @@ Address the objection directly. If you disagree, say why inside \
         self.plans[plan_index].awaiting_approval = false;
         self.plans[plan_index].planner_paused_for_input = false;
         self.plans[plan_index].pending_questions.clear();
-        // A swarm's experiments are fixed here, from the list the user approved: every
-        // node nothing else depends on. The rest is setup, which merges first.
-        let experiments = swarm_experiment_ids(&self.plans[plan_index].planned_nodes);
-        if let Some(swarm) = self.plans[plan_index].swarm.as_mut() {
-            swarm.experiments = experiments;
-            swarm.finished_announced = false;
-        }
         self.persist_plan_queue();
         self.plans[plan_index].plan_review = PlanReviewState::default();
         self.worker_view = WorkerView::Terminal;
@@ -19255,45 +19149,17 @@ Address the objection directly. If you disagree, say why inside \
             .iter()
             .map(|n| n.title.clone())
             .collect();
-        if self.plans[plan_index].swarm.is_some() {
-            self.record_decision(
-                "Swarm approved",
-                &format!(
-                    "Approved a swarm of {} experiments for: {}. Experiments: {}.",
-                    titles.len(),
-                    goal.trim(),
-                    titles.join("; ")
-                ),
-                Some("user-approved swarm; each experiment runs in its own workspace, all are scored the same way, and none merges on its own"),
-            );
-        } else {
-            self.record_decision(
-                "Plan approved",
-                &format!(
-                    "Approved a {}-task plan for: {}. Tasks: {}.",
-                    titles.len(),
-                    goal.trim(),
-                    titles.join("; ")
-                ),
-                Some("user-approved plan; workers implement these nodes in isolated workspaces, honoring the dependency edges"),
-            );
-        }
-        // Experiments must start from the repo as it is on disk, edits still in the
-        // working copy included (after the decision above, so they see it too).
-        if self.plans[plan_index].swarm.is_some() {
-            match checkpoint_working_copy(&self.cwd, "rudder: checkpoint before /swarm") {
-                Ok(Some(change)) => self.push_activity(format!(
-                    "checkpointed the working copy as {change} so every experiment starts from it"
-                )),
-                Ok(None) => {}
-                Err(error) => {
-                    self.notice = Some(format!(
-                        "swarm: could not checkpoint the working copy ({error}); experiments will not see its edits"
-                    ))
-                }
-            }
-        }
-        // GENERATE graph.json from the approved DAG — the user's "it generates the
+        self.record_decision(
+            "Plan approved",
+            &format!(
+                "Approved a {}-task plan for: {}. Tasks: {}.",
+                titles.len(),
+                goal.trim(),
+                titles.join("; ")
+            ),
+            Some("user-approved plan; workers implement these nodes in isolated workspaces, honoring the dependency edges"),
+        );
+        // GENERATE graph.json from the approved DAG: the user's "it generates the
         // graph json" step. build_mirror_payload projects every planned node, so this
         // persists the full approved plan at the approval moment. run_scheduler
         // re-mirrors once workers launch so the board then tracks them as running.
@@ -19836,7 +19702,6 @@ Address the objection directly. If you disagree, say why inside \
         let candidate = self.agents.iter().position(|run| {
             run.status == AgentStatus::Done
                 && !run.pinned
-                && !run.swarm_experiment
                 && !run.is_main()
                 && !run.merge_resolver
                 && !run.has_merge_conflict()
@@ -19968,7 +19833,7 @@ Address the objection directly. If you disagree, say why inside \
 
     /// A finished worker that Rudder integrates on its own: planned nodes and
     /// isolated workers started from the dashboard. Main, one-off, orchestrator,
-    /// swarm experiments and rows that already need the user are left alone.
+    /// and rows that already need the user are left alone.
     fn is_auto_integration_candidate(&self, run: &AgentRun) -> bool {
         // A worker's turn ending is not the work being finished: the user may still
         // be talking to it. Only planned nodes merge on their own (the plan waits on
@@ -19978,7 +19843,6 @@ Address the objection directly. If you disagree, say why inside \
         // (recorded as "regoal") and attached clients, so any typed input counts too.
         run.status == AgentStatus::Done
             && self.plan_may_merge(run)
-            && !run.swarm_experiment
             && !run.is_main()
             && !run.is_oneoff()
             && !run.is_orchestrator()
@@ -20525,67 +20389,17 @@ Address the objection directly. If you disagree, say why inside \
         )
     }
 
-    /// Dispatch every plan. Plans are independent — each has its own queue, ledgers and
-    /// workspaces — so they are scheduled one after another and share only the global
+    /// Dispatch every plan. Plans are independent: each has its own queue, ledgers and
+    /// workspaces, so they are scheduled one after another and share only the global
     /// parallelism cap, which is a machine limit rather than a plan-level one.
     fn run_scheduler(&mut self) {
         for plan_index in 0..self.plans.len() {
             self.run_scheduler_for(plan_index);
         }
-        self.announce_finished_swarms();
         // MIRROR the plans into graph.json so the board reflects these DAGs. Covers
         // both the just-launched nodes (now Running agents) and the queues that
         // remain in Todo. Coalesced + non-fatal inside mirror_graph.
         self.mirror_graph();
-    }
-
-    /// Say once when a swarm's last experiment stops. Nothing in a swarm merges by
-    /// itself, so without this a finished swarm just goes quiet.
-    fn announce_finished_swarms(&mut self) {
-        for plan_index in 0..self.plans.len() {
-            let plan = &self.plans[plan_index];
-            let Some(swarm) = plan.swarm.as_ref() else {
-                continue;
-            };
-            if swarm.finished_announced
-                || swarm.experiments.is_empty()
-                || plan.awaiting_approval
-                || !plan.planned_nodes.is_empty()
-            {
-                continue;
-            }
-            let mut done = 0usize;
-            let mut failed = 0usize;
-            let mut finished = true;
-            for id in &swarm.experiments {
-                let latest = self
-                    .plan_agents(plan_index)
-                    .filter(|run| run.node_id.as_deref() == Some(id.as_str()))
-                    .last();
-                match latest.map(|run| run.status) {
-                    Some(AgentStatus::Done | AgentStatus::Merged) => done += 1,
-                    Some(AgentStatus::Failed | AgentStatus::Stopped) => failed += 1,
-                    _ => {
-                        finished = false;
-                        break;
-                    }
-                }
-            }
-            if !finished {
-                continue;
-            }
-            let total = swarm.experiments.len();
-            if let Some(swarm) = self.plans[plan_index].swarm.as_mut() {
-                swarm.finished_announced = true;
-            }
-            self.persist_plan_queue();
-            self.notice = Some(if failed == 0 {
-                format!("swarm finished: all {total} experiments done · Enter opens one, m merges one you pick")
-            } else {
-                format!("swarm finished: {done} of {total} experiments done, {failed} failed or stopped · Enter opens one, m merges one you pick")
-            });
-            self.dirty = true;
-        }
     }
 
     fn run_scheduler_for(&mut self, plan_index: usize) {
@@ -20595,8 +20409,6 @@ Address the objection directly. If you disagree, say why inside \
         let cap = max_parallel();
         let planner_task = self.plans[plan_index].planned_origin.clone();
         let mut launched = 0usize;
-        let swarm = self.plans[plan_index].swarm.clone();
-        let mut swarm_hold: Option<String> = None;
 
         // Launch at most MAX_LAUNCH_PER_TICK nodes per pass. Workspace setup runs
         // off the UI thread now, but one at a time, so a whole wave of newly-ready
@@ -20607,12 +20419,6 @@ Address the objection directly. If you disagree, say why inside \
         // launch decision is recomputed each iteration so a node launched this pass
         // (now Running) updates the cap accounting before the next pick.
         while launched < MAX_LAUNCH_PER_TICK {
-            if swarm.is_some() {
-                if let Some(hold) = self.swarm_launch_hold(plan_index) {
-                    swarm_hold = Some(hold);
-                    break;
-                }
-            }
             let Some(position) = self.next_node_to_launch_in(plan_index, cap) else {
                 break;
             };
@@ -20625,36 +20431,20 @@ Address the objection directly. If you disagree, say why inside \
                 .insert(node.id.clone());
             self.persist_plan_queue();
             let title = node.title.clone();
-            let node_id = node.id.clone();
-            let experiment = swarm
-                .as_ref()
-                .filter(|swarm| swarm.experiments.contains(&node_id));
-            let mut depends_on = self.dependency_context(&node);
-            if let Some(swarm) = experiment {
-                depends_on.insert_str(0, &swarm_experiment_brief(&node_id, swarm.experiments.len()));
-            }
+            let depends_on = self.dependency_context(&node);
             let prompt = planned_node_worker_prompt(&planner_task, &node, &depends_on);
             self.start_execute_task_node(&prompt, Some(&title), Some(node), None);
-            if experiment.is_some() {
-                self.mark_swarm_experiment(&node_id);
-            }
             launched += 1;
         }
 
         if launched > 0 {
             let remaining = self.plans[plan_index].planned_nodes.len();
-            let noun = if swarm.is_some() { "experiment" } else { "node" };
             self.notice = Some(if remaining > 0 {
-                format!("launched {launched} {noun}(s), {remaining} waiting in todo")
+                format!("launched {launched} node(s), {remaining} waiting in todo")
             } else {
-                format!("launched {launched} {noun}(s)")
+                format!("launched {launched} node(s)")
             });
             self.dirty = true;
-        } else if let Some(hold) = swarm_hold {
-            if self.notice.as_deref() != Some(hold.as_str()) {
-                self.notice = Some(hold);
-                self.dirty = true;
-            }
         } else {
             // DEADLOCK SURFACE: a queued node whose HARD dep FAILED can never become ready
             // (is_ready only satisfies a hard dep that MERGED), so it would sit in Todo
@@ -20720,52 +20510,6 @@ Address the objection directly. If you disagree, say why inside \
     #[cfg(test)]
     fn next_node_to_launch(&self, cap: usize) -> Option<usize> {
         self.next_node_to_launch_in(self.active_plan_index(), cap)
-    }
-
-    /// Why a swarm may not start another experiment right now, or `None` when it may:
-    /// its own slots (`swarm.maxParallel`) are all running, or the machine is short
-    /// of memory. Only experiments that are actually waiting are held, so a swarm
-    /// whose queue is empty never reports a hold.
-    fn swarm_launch_hold(&self, plan_index: usize) -> Option<String> {
-        if self.plans[plan_index].planned_nodes.is_empty() {
-            return None;
-        }
-        let waiting = self.plans[plan_index].planned_nodes.len();
-        let cap = swarm_max_parallel();
-        let running = self
-            .plan_agents(plan_index)
-            .filter(|run| run.node_id.is_some() && run.status == AgentStatus::Running)
-            .count();
-        if running >= cap {
-            return Some(format!(
-                "swarm: {running} experiments running (the limit is {cap}), {waiting} waiting"
-            ));
-        }
-        let free = available_memory_bytes()?;
-        (free < SWARM_MIN_FREE_BYTES).then(|| {
-            format!(
-                "swarm: holding {waiting} experiment(s), only {:.1} GB of memory free",
-                free as f64 / (1024.0 * 1024.0 * 1024.0)
-            )
-        })
-    }
-
-    /// Flag the freshly launched run for `node_id` as a swarm experiment and persist it,
-    /// so it is never integrated and the flag survives a restart.
-    fn mark_swarm_experiment(&mut self, node_id: &str) {
-        let cwd = self.cwd.clone();
-        if let Some(run) = self
-            .agents
-            .iter_mut()
-            .rev()
-            .find(|run| run.node_id.as_deref() == Some(node_id))
-        {
-            run.swarm_experiment = true;
-            // Saved with the rest of the row once its workspace is ready.
-            if !self.pending_launches.contains_key(&run.id) {
-                let _ = save_native_run_record(&cwd, run);
-            }
-        }
     }
 
     fn next_node_to_launch_in(&self, plan_index: usize, cap: usize) -> Option<usize> {
@@ -22266,9 +22010,6 @@ Address the objection directly. If you disagree, say why inside \
                     && matches!(r.mode, AgentMode::Execute)
                     && r.status == AgentStatus::Running
                     && !r.merge_resolver
-                    // Swarm experiments are SUPPOSED to touch the same files: they
-                    // compete and never merge, so an overlap is not a collision.
-                    && !r.swarm_experiment
                     // Still preparing: its cwd is the dashboard checkout, not its own.
                     && !self.pending_launches.contains_key(&r.id)
             })
@@ -24333,15 +24074,6 @@ fn disable_rudder_mouse_capture(stdout: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-/// Memory the machine can still hand out, from `/proc/meminfo`. `None` where there is
-/// no such file (macOS) and under tests, which then never hold a swarm for memory.
-fn available_memory_bytes() -> Option<u64> {
-    if cfg!(test) {
-        return None;
-    }
-    meminfo_available_bytes(&std::fs::read_to_string("/proc/meminfo").ok()?)
-}
-
 fn command_rest<'a>(input: &'a str, command: &str) -> &'a str {
     input.trim_start().strip_prefix(command).unwrap_or_default()
 }
@@ -25282,8 +25014,6 @@ struct PlanQueueSnapshot {
     final_gate_summary: Option<String>,
     #[serde(default)]
     awaiting_approval: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    swarm: Option<SwarmPlan>,
 }
 
 impl PlanQueueSnapshot {
@@ -25300,7 +25030,6 @@ impl PlanQueueSnapshot {
             final_gate_status: plan.final_gate_status,
             final_gate_summary: plan.final_gate_summary.clone(),
             awaiting_approval: plan.awaiting_approval,
-            swarm: plan.swarm.clone(),
         }
     }
 
@@ -25329,7 +25058,6 @@ impl PlanQueueSnapshot {
             final_gate_status: self.final_gate_status,
             final_gate_summary: self.final_gate_summary,
             awaiting_approval: self.awaiting_approval,
-            swarm: self.swarm,
             ..PlanState::default()
         }
     }

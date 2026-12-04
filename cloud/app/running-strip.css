@@ -9,6 +9,7 @@
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   -webkit-backdrop-filter: saturate(1.6) blur(18px);
   backdrop-filter: saturate(1.6) blur(18px);
+  animation: rs-up 180ms var(--ease-out, cubic-bezier(.2, .75, .2, 1));
 }
 @media (min-width: 760px) { .run-strip { background: color-mix(in srgb, var(--bg-elev) 88%, transparent); } }
 .run-strip[hidden], .run-strip [hidden] { display: none; }
@@ -35,10 +36,12 @@ body.desktop .dsk-main .run-strip > * { max-width: 860px; margin-left: auto; mar
   display: flex; flex-direction: column; gap: 2px; margin: 0 0 8px; padding: 4px;
   max-height: min(40vh, calc(var(--vvh) * 0.4)); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
   border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-1);
+  animation: rs-list-in 165ms var(--ease-out, cubic-bezier(.2, .75, .2, 1));
 }
 .rs-row {
   display: flex; flex-direction: column; justify-content: center; gap: 2px; width: 100%; min-height: 36px; padding: 6px 8px;
   border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  transition: background 120ms ease;
 }
 .rs-row:hover { background: var(--surface-2); }
 .rs-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -57,4 +60,12 @@ body.desktop .dsk-main .run-strip > * { max-width: 860px; margin-left: auto; mar
 
 @media (pointer: coarse) {
   .rs-head, .rs-row { min-height: 44px; }
+}
+@keyframes rs-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes rs-list-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
 }

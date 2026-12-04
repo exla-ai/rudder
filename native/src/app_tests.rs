@@ -9091,7 +9091,6 @@ fn test_agent_run(id: &str, task: &str) -> AgentRun {
         soft_deps: Vec::new(),
         node_id: None,
         reconcile_planner: false,
-        swarm_experiment: false,
         resume_turn: false,
         plan_stream: None,
         plan_output_cache: None,
@@ -11393,7 +11392,6 @@ fn delete_agent_requires_second_d() {
         soft_deps: Vec::new(),
         node_id: None,
         reconcile_planner: false,
-        swarm_experiment: false,
         resume_turn: false,
         plan_stream: None,
         plan_output_cache: None,
@@ -13772,31 +13770,33 @@ fn orchestrator_prompts_include_global_monitoring_contract() {
 fn conductor_launch_keeps_one_contract_and_the_complete_first_request() {
     let task = "Objective: fix the reader\nDone when: boundary checks pass\n\nKeep the existing public wire bytes.";
     for backend in [Backend::Claude, Backend::Codex] {
-        for swarm in [false, true] {
-            let command = if swarm {
-                swarm_orchestrator_command(backend, "", None, task, None, true)
-            } else {
-                agent_command_with_orchestrator_mode(backend, "", None, task, AgentMode::RudderPlan, None, true)
-            };
-            let combined = command.args.join("\n");
-            assert_eq!(combined.matches(task).count(), 1, "one whole request for {backend:?}, swarm={swarm}");
-            assert_eq!(combined.matches("PROJECT RULES:").count(), 1, "one bootstrap contract");
-            assert_eq!(combined.matches("RUDDER_GENERATED_START").count(), 1);
-            for marker in ["RUDDER_PLAN_TASKS_START", "RUDDER_PLAN_TASKS_END", "RUDDER_APPROVE_PLAN", "RUDDER_INJECT"] {
-                assert!(combined.contains(marker), "missing {marker} for {backend:?}");
-            }
-            assert!(combined.contains("Never") && combined.contains("preemptively"), "approval remains explicit");
-            assert!(combined.contains("Only ever Edit/Write"), "product files stay read-only");
-            if backend == Backend::Claude {
-                let system = command.args.windows(2).find(|pair| pair[0] == "--append-system-prompt").expect("Claude system arg");
-                assert!(!system[1].contains(task));
-                assert!(command.args.last().unwrap().ends_with(task));
-                assert!(!command.args.last().unwrap().contains("PROJECT RULES:"));
-            } else {
-                assert!(!command.args.iter().any(|arg| arg == "--append-system-prompt"));
-                assert!(command.args.last().unwrap().contains("PROJECT RULES:"));
-                assert!(command.args.last().unwrap().ends_with(task));
-            }
+        let command = agent_command_with_orchestrator_mode(
+            backend,
+            "",
+            None,
+            task,
+            AgentMode::RudderPlan,
+            None,
+            true,
+        );
+        let combined = command.args.join("\n");
+        assert_eq!(combined.matches(task).count(), 1, "one whole request for {backend:?}");
+        assert_eq!(combined.matches("PROJECT RULES:").count(), 1, "one bootstrap contract");
+        assert_eq!(combined.matches("RUDDER_GENERATED_START").count(), 1);
+        for marker in ["RUDDER_PLAN_TASKS_START", "RUDDER_PLAN_TASKS_END", "RUDDER_APPROVE_PLAN", "RUDDER_INJECT"] {
+            assert!(combined.contains(marker), "missing {marker} for {backend:?}");
+        }
+        assert!(combined.contains("Never") && combined.contains("preemptively"), "approval remains explicit");
+        assert!(combined.contains("Only ever Edit/Write"), "product files stay read-only");
+        if backend == Backend::Claude {
+            let system = command.args.windows(2).find(|pair| pair[0] == "--append-system-prompt").expect("Claude system arg");
+            assert!(!system[1].contains(task));
+            assert!(command.args.last().unwrap().ends_with(task));
+            assert!(!command.args.last().unwrap().contains("PROJECT RULES:"));
+        } else {
+            assert!(!command.args.iter().any(|arg| arg == "--append-system-prompt"));
+            assert!(command.args.last().unwrap().contains("PROJECT RULES:"));
+            assert!(command.args.last().unwrap().ends_with(task));
         }
     }
     assert!(!rudder_orchestrator_prompt("").contains("RUDDER_APPROVE_PLAN"));
@@ -15312,6 +15312,19 @@ fn production_command_registry_refuses_retired_slash_commands() {
         assert_eq!(app.agents.len(), before, "direct dispatch cannot bypass the registry");
         assert!(app.notice.as_deref().unwrap_or_default().contains("retired"));
     }
+
+    app.notice = None;
+    let before = app.agents.len();
+    app.start_task_from_input("/swarm 4 beat the benchmark");
+    assert_eq!(app.agents.len(), before, "/swarm must not spawn anything");
+    assert!(
+        app.notice
+            .as_deref()
+            .unwrap_or_default()
+            .contains("unknown command /swarm"),
+        "removed /swarm is refused as an unknown Rudder command: {:?}",
+        app.notice
+    );
 }
 
 #[cfg(not(windows))]
@@ -32403,227 +32416,6 @@ fn a_merge_that_left_trunk_is_a_persisted_phase() {
     assert_eq!(run.lifecycle_label(), "merged-not-in-trunk");
 }
 
-// ---- /swarm ----
-
-#[test]
-fn swarm_args_take_an_optional_count_before_the_task() {
-    assert_eq!(
-        parse_swarm_args("12 beat the market on weather").unwrap(),
-        (Some(12), "beat the market on weather".to_string())
-    );
-    assert_eq!(
-        parse_swarm_args("beat the market").unwrap(),
-        (None, "beat the market".to_string())
-    );
-    // A number that is part of the task, not a count, stays in the task.
-    assert_eq!(
-        parse_swarm_args("2024 data only, find an edge").unwrap(),
-        (None, "2024 data only, find an edge".to_string())
-    );
-    assert!(parse_swarm_args("").is_err(), "no task is a usage error");
-    assert!(parse_swarm_args("8").is_err(), "a count with no task is a usage error");
-}
-
-#[test]
-fn swarm_experiments_are_the_nodes_nothing_depends_on() {
-    // `setup` builds the shared scorer; the experiments hard-depend on it, so it
-    // is the only node that merges. Everything else is an experiment.
-    let nodes = vec![
-        test_planned_node("setup", &[]),
-        test_planned_node("e1", &["setup"]),
-        test_planned_node("e2", &["setup"]),
-        test_planned_node("e3", &[]),
-    ];
-    let ids: Vec<String> = swarm_experiment_ids(&nodes).into_iter().collect();
-    assert_eq!(ids, vec!["e1", "e2", "e3"]);
-}
-
-#[test]
-fn swarm_memory_guard_reads_meminfo() {
-    let meminfo = "MemTotal:       16384000 kB\nMemFree:          100000 kB\nMemAvailable:    2048000 kB\n";
-    assert_eq!(meminfo_available_bytes(meminfo), Some(2_048_000 * 1024));
-    assert_eq!(meminfo_available_bytes("MemTotal: 1 kB\n"), None);
-}
-
-#[test]
-fn swarm_max_parallel_defaults_to_eighteen() {
-    assert_eq!(config_swarm_max_parallel(&serde_json::json!({})), 18);
-    assert_eq!(
-        config_swarm_max_parallel(&serde_json::json!({"swarm": {"maxParallel": 40}})),
-        40
-    );
-    assert_eq!(
-        config_swarm_max_parallel(&serde_json::json!({"swarm": {"maxParallel": 0}})),
-        18,
-        "a nonsense cap falls back to the default"
-    );
-}
-
-#[test]
-fn swarm_experiments_never_auto_merge() {
-    let mut app = App::new();
-    let mut run = test_agent_run("run-e1", "momentum variant");
-    run.status = AgentStatus::Done;
-    run.node_id = Some("e1".to_string());
-    run.swarm_experiment = true;
-    app.agents.push(run);
-
-    app.integrate_ready_plan_nodes();
-
-    // A plain plan node in this state is merged (and, with no workspace, fails);
-    // an experiment is left alone for the user to pick.
-    assert_eq!(app.agents[0].status, AgentStatus::Done);
-    assert!(app.agents[0].last_error.is_none());
-    assert!(
-        agent_status_text(&app.agents[0]).contains("experiment done"),
-        "a finished experiment says it waits for the user: {:?}",
-        agent_status_text(&app.agents[0])
-    );
-}
-
-#[test]
-fn swarm_holds_launches_at_its_own_cap() {
-    let mut app = App::new();
-    let cap = swarm_max_parallel();
-    app.plans[0].swarm = Some(SwarmPlan::default());
-    app.plans[0].awaiting_approval = false;
-    app.plans[0].planned_nodes = vec![test_planned_node("e99", &[])];
-    for index in 0..cap.saturating_sub(1) {
-        let mut run = test_agent_run(&format!("run-e{index}"), "experiment");
-        run.node_id = Some(format!("e{index}"));
-        run.status = AgentStatus::Running;
-        app.agents.push(run);
-    }
-    assert_eq!(app.swarm_launch_hold(0), None, "a free slot launches");
-
-    let mut run = test_agent_run("run-full", "experiment");
-    run.node_id = Some("e-full".to_string());
-    run.status = AgentStatus::Running;
-    app.agents.push(run);
-    let hold = app.swarm_launch_hold(0).expect("a full swarm holds");
-    assert!(hold.contains(&format!("the limit is {cap}")), "{hold}");
-    assert!(hold.contains("1 waiting"), "{hold}");
-}
-
-#[test]
-fn a_finished_swarm_says_so_once() {
-    let repo = unique_test_repo("swarm-finished");
-    let mut app = App::new();
-    app.cwd = repo.clone();
-    app.plans[0].swarm = Some(SwarmPlan {
-        requested: Some(2),
-        experiments: ["e1".to_string(), "e2".to_string()].into_iter().collect(),
-        finished_announced: false,
-    });
-    app.plans[0].awaiting_approval = false;
-    let mut first = test_agent_run("run-e1", "first idea");
-    first.node_id = Some("e1".to_string());
-    first.status = AgentStatus::Done;
-    app.agents.push(first);
-    let mut second = test_agent_run("run-e2", "second idea");
-    second.node_id = Some("e2".to_string());
-    second.status = AgentStatus::Running;
-    app.agents.push(second);
-
-    app.announce_finished_swarms();
-    assert!(app.notice.is_none(), "one experiment is still running");
-
-    app.agents[1].status = AgentStatus::Failed;
-    app.announce_finished_swarms();
-    let notice = app.notice.clone().unwrap_or_default();
-    assert!(notice.contains("swarm finished: 1 of 2 experiments done"), "{notice}");
-    assert!(app.plans[0].swarm.as_ref().unwrap().finished_announced);
-
-    app.notice = None;
-    app.announce_finished_swarms();
-    assert!(app.notice.is_none(), "the notice fires once");
-    let _ = fs::remove_dir_all(&repo);
-}
-
-#[test]
-fn swarm_plan_survives_a_restart() {
-    let mut app = App::new();
-    app.plans[0].swarm = Some(SwarmPlan {
-        requested: None,
-        experiments: ["e1".to_string()].into_iter().collect(),
-        finished_announced: true,
-    });
-    let file = PlanQueueFile {
-        plans: app.plans.iter().map(PlanQueueSnapshot::from_plan).collect(),
-    };
-    let raw = serde_json::to_string(&file).unwrap();
-    let restored = PlanQueueFile::parse(&raw).unwrap().into_plans();
-    assert_eq!(restored[0].swarm, app.plans[0].swarm);
-
-    // An ordinary plan writes no swarm key at all.
-    let plain = App::new();
-    let raw = serde_json::to_string(&PlanQueueFile {
-        plans: plain.plans.iter().map(PlanQueueSnapshot::from_plan).collect(),
-    })
-    .unwrap();
-    assert!(!raw.contains("swarm"), "{raw}");
-}
-
-#[test]
-fn swarm_orchestrator_commands_carry_the_swarm_contract() {
-    let interactive =
-        swarm_orchestrator_command(Backend::Claude, "opus", None, "beat the market", None, true);
-    let joined = interactive.args.join("\n");
-    assert!(joined.contains("rudder-swarm"), "named as a swarm session");
-    assert!(joined.contains("SWARM orchestrator"), "swarm system prompt");
-    assert!(joined.contains("Never merge experiments"));
-    assert!(joined.contains("beat the market"));
-
-    let plain = agent_command_with_orchestrator_mode(
-        Backend::Claude,
-        "opus",
-        None,
-        "beat the market",
-        AgentMode::RudderPlan,
-        None,
-        true,
-    );
-    assert!(!plain.args.join("\n").contains("SWARM"), "/plan is unchanged");
-
-    let headless =
-        swarm_orchestrator_command(Backend::Claude, "opus", None, "beat the market", None, false);
-    assert!(headless.args.join("\n").contains("swarm planner"));
-}
-
-#[test]
-fn swarm_experiment_brief_keeps_workers_honest() {
-    let brief = swarm_experiment_brief("e3", 12);
-    assert!(brief.contains("experiment e3, one of 12"), "{brief}");
-    assert!(brief.contains("scored results"));
-    assert!(!brief.contains("rudder done"));
-    assert!(brief.ends_with("\n\n"));
-}
-
-#[test]
-fn bare_swarm_shows_its_usage() {
-    let mut app = App::new();
-    assert!(app.handle_command("/swarm"));
-    assert!(app
-        .notice
-        .as_deref()
-        .is_some_and(|notice| notice.starts_with("usage: /swarm [n] <task>")));
-    assert!(app.agents.is_empty(), "nothing starts without a task");
-}
-
-#[test]
-fn swarm_experiment_flag_round_trips_through_run_json() {
-    let repo = unique_test_repo("swarm-runjson");
-    let mut run = test_agent_run("run-e1", "experiment");
-    run.cwd = repo.clone();
-    run.node_id = Some("e1".to_string());
-    run.swarm_experiment = true;
-    save_native_run_record(&repo, &run).unwrap();
-    let raw = fs::read_to_string(repo.join(".rudder/runs/run-e1/run.json")).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(value["swarmExperiment"], serde_json::json!(true));
-    let _ = fs::remove_dir_all(&repo);
-}
-
 #[test]
 fn a_runs_account_round_trips_through_run_json() {
     let repo = unique_test_repo("account-runjson");
@@ -32693,70 +32485,6 @@ fn model_steers_name_the_account() {
     for bad in ["Work", "../x", "a-b", "123456789012345678901234567890123"] {
         assert_eq!(parse_model_spec(&format!("opus high {bad}")), Err(format!("unknown account: {bad}")));
     }
-}
-
-#[test]
-fn swarm_checkpoint_carries_working_copy_edits_into_new_workspaces() {
-    // raindrop kept a whole research phase in the main checkout's working copy;
-    // a workspace added the way Rudder adds one (no -r) is based on that
-    // change's PARENTS, so every experiment would have started without it.
-    let repo = unique_test_repo("swarm-checkpoint");
-    fs::create_dir_all(&repo).unwrap();
-    let run = |program: &str, args: &[&str], cwd: &Path| {
-        let output = Command::new(program).args(args).current_dir(cwd).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{program} {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    };
-    run("git", &["init", "-b", "main"], &repo);
-    run("git", &["config", "user.email", "test@example.com"], &repo);
-    run("git", &["config", "user.name", "Rudder Test"], &repo);
-    fs::write(repo.join("base.txt"), "base\n").unwrap();
-    run("git", &["add", "base.txt"], &repo);
-    run("git", &["commit", "-m", "base"], &repo);
-    run("jj", &["git", "init", "--colocate", "."], &repo);
-    fs::write(repo.join("research.txt"), "exp20\n").unwrap();
-
-    let change = checkpoint_working_copy(&repo, "rudder: checkpoint before /swarm")
-        .unwrap()
-        .expect("a working copy with edits is checkpointed");
-    let description = run(
-        "jj",
-        &["log", "--no-graph", "-r", &change, "-T", "description"],
-        &repo,
-    );
-    assert_eq!(description.trim(), "rudder: checkpoint before /swarm");
-
-    let experiment = repo.with_extension("experiment");
-    run(
-        "jj",
-        &["workspace", "add", &experiment.to_string_lossy(), "--name", "rudder-exp"],
-        &repo,
-    );
-    assert_eq!(
-        fs::read_to_string(experiment.join("research.txt")).unwrap(),
-        "exp20\n",
-        "an experiment starts from the edits"
-    );
-    assert_eq!(
-        checkpoint_working_copy(&repo, "unused").unwrap(),
-        None,
-        "an empty working copy is left alone"
-    );
-
-    // A working copy the user already described keeps its description.
-    run("jj", &["describe", "-m", "my research"], &repo);
-    fs::write(repo.join("more.txt"), "more\n").unwrap();
-    let described = checkpoint_working_copy(&repo, "unused").unwrap().unwrap();
-    let kept = run("jj", &["log", "--no-graph", "-r", &described, "-T", "description"], &repo);
-    assert_eq!(kept.trim(), "my research");
-
-    let _ = fs::remove_dir_all(&experiment);
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
@@ -32875,7 +32603,7 @@ fn only_untouched_planned_nodes_are_integrated_automatically() {
         run.workspace_path = Some(std::env::temp_dir().join("rudder-no-such-ws"));
         run
     };
-    let mut app = App::new();
+    let app = App::new();
     // A dashboard worker whose turn ended may still be in conversation: `m` merges it.
     let worker = finished("worker");
     assert!(!app.is_auto_integration_candidate(&worker));
@@ -32890,11 +32618,7 @@ fn only_untouched_planned_nodes_are_integrated_automatically() {
     let mut oneoff = finished("oneoff");
     oneoff.node_id = Some("n2".to_string());
     oneoff.mode = AgentMode::OneOff;
-    let mut experiment = finished("experiment");
-    experiment.node_id = Some("n3".to_string());
-    experiment.swarm_experiment = true;
     assert!(!app.is_auto_integration_candidate(&oneoff));
-    assert!(!app.is_auto_integration_candidate(&experiment));
 }
 
 #[cfg(not(windows))]
@@ -34411,8 +34135,8 @@ fn chat_edit_after_a_turn_that_failed_goes_back_at_once() {
 #[test]
 fn needs_you_groups_what_waits_on_you_like_the_app_does() {
     // The app's "Needs you": blocked prompts, failed turns and runs, conflicts
-    // and finished work awaiting review. Not a plan node merging on its own,
-    // a swarm candidate or work whose PR is open on GitHub.
+    // and finished work awaiting review. Not a plan node merging on its own or
+    // work whose PR is open on GitHub.
     let mut agents = Vec::new();
     let mut add = |id: &str, edit: &dyn Fn(&mut AgentRun)| {
         let mut run = test_agent_run(id, id);
@@ -34427,10 +34151,6 @@ fn needs_you_groups_what_waits_on_you_like_the_app_does() {
     add("node", &|r| {
         r.status = AgentStatus::Done;
         r.node_id = Some("n1".into());
-    });
-    add("candidate", &|r| {
-        r.status = AgentStatus::Done;
-        r.swarm_experiment = true;
     });
     add("pr", &|r| {
         r.status = AgentStatus::Done;
@@ -34447,10 +34167,10 @@ fn needs_you_groups_what_waits_on_you_like_the_app_does() {
     };
     assert_eq!(names(Bucket::NeedsYou), ["asking", "review", "broke"]);
     assert_eq!(names(Bucket::InProgress), ["busy"]);
-    assert_eq!(names(Bucket::Review), ["node", "candidate", "pr"]);
+    assert_eq!(names(Bucket::Review), ["node", "pr"]);
     assert_eq!(names(Bucket::Closed), ["stopped"]);
     // Needs you is listed first and never folds away.
-    assert_eq!(crate::render::sectioned_agent_order(&agents)[..3], [0, 2, 6]);
+    assert_eq!(crate::render::sectioned_agent_order(&agents)[..3], [0, 2, 5]);
     assert!(!crate::render::bucket_is_drawer(&agents, Bucket::NeedsYou));
 }
 

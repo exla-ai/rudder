@@ -1657,6 +1657,27 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/api/app/file-ref") return fileRefMock(res, url, req.method === "POST" ? await readBody(req) : null);
     if (p === "/api/app/agent-notes") return agentNotesMock(res, url, req.method === "POST" ? await readBody(req) : null);
+    if (p === "/api/app/previews" && req.method === "GET") {
+      const wsId = url.searchParams.get("workspace") || projects[0]?.workspaceId || "wsp_rudder";
+      const proj = projects.find((x) => x.workspaceId === wsId);
+      const previews = (proj?.ports || []).map((pt, idx) => ({
+        id: `${String(pt.port).padStart(8, "0")}${"a".repeat(56)}`.slice(0, 64),
+        tenantId: "home_mock",
+        projectId: wsId,
+        workspaceId: wsId,
+        attemptId: `att_${idx + 1}`,
+        deviceId: "dev_mock",
+        dnsName: "rudder-home.tail4c2e1.ts.net",
+        url: pt.url,
+        port: pt.port,
+        label: pt.label || "Preview",
+        pid: 4000 + idx,
+        processStart: "1000",
+        protocol: pt.url.startsWith("https:") ? "https" : "http",
+        ready: true,
+      }));
+      return json(res, 200, { version: 1, previews });
+    }
     if (p === "/api/app/diff" && req.method === "GET") {
       const wsId = url.searchParams.get("workspace") || projects[0]?.workspaceId || "ws_1";
       const runId = url.searchParams.get("run") || "checkout";

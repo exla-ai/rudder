@@ -6512,6 +6512,7 @@ function paletteCommands() {
     { label: "Digest", icon: icon("sun"), run: go(digestPath(null)) },
     ...(hasTeam(store.state) ? [{ label: "Team", icon: icon("users"), run: go(teamPath()) }] : []),
     { label: "Notifications & Monitors", detail: "Cross-device alerts, HTTP/command/stream monitors & webhook", icon: icon("inbox"), keywords: ["notifications", "monitors", "alerts", "webhook", "ping", "reminders"], run: () => openMonitorCenter({ store, navigate }) },
+    { label: "MCP servers", detail: "Tools every agent on this machine can use", icon: icon("server"), keywords: ["mcp", "servers", "tools", "connectors", "integrations", "sign in"], run: () => openMcpPanel() },
     { label: "Settings", icon: icon("settings"), run: openSettings },
     { label: "Report feedback or bug", detail: "Creates an anonymized GitHub issue", icon: icon("inbox"), keywords: ["feedback", "bug", "issue", "report", "support"], run: () => openFeedbackModal() },
     { label: "Add project", icon: icon("plus"), run: openAddProject },

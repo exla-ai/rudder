@@ -126,6 +126,11 @@ export async function main(): Promise<void> {
     await runMigrationCaptureCommand();
     return;
   }
+  if (process.argv[2] === "notify") {
+    const { runNotifyCli } = await import("./notify-cli.js");
+    await runNotifyCli(process.argv.slice(3));
+    return;
+  }
   if (process.argv[2] === "__fabric-fetch") {
     const { runFabricFetchHelper } = await import("./fabric-fetch.js");
     await runFabricFetchHelper();
@@ -513,7 +518,7 @@ export function isInternalCommand(command: string | undefined): boolean {
 }
 
 // These commands need no jj installation. Completion only writes its evidence.
-const JJ_FREE_COMMANDS = new Set(["__route-task", "engine", "telemetry", "feedback", "login", "logout", "update", "help", "done", "remember", "share"]);
+const JJ_FREE_COMMANDS = new Set(["__route-task", "engine", "telemetry", "feedback", "notify", "login", "logout", "update", "help", "done", "remember", "share"]);
 const RETIRED_CALLBACKS = new Set(["done", "remember", "share"]);
 
 function shouldAutoUpdateForCommand(command: string | undefined): boolean {

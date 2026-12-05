@@ -1,0 +1,411 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { createMonitorManager } from "../cloud/worker/monitors.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..");
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), `rudder-${prefix}-`));
+}
+
+function resolveCloudModule(pkgName) {
+  const candidates = [
+    path.join(repoRoot, "cloud", "package.json"),
+    path.resolve(repoRoot, "..", "..", "..", "cloud", "package.json"),
+  ];
+  for (const pkgJson of candidates) {
+    if (!fs.existsSync(pkgJson)) continue;
+    try {
+      const req = createRequire(pkgJson);
+      return req(pkgName);
+    } catch { /* try next */ }
+  }
+  throw new Error(`Could not resolve ${pkgName} from cloud/node_modules`);
+}
+
+async function loadNotifyPlaneClass(tempDir) {
+  const esbuild = resolveCloudModule("esbuild");
+  const Database = resolveCloudModule("better-sqlite3");
+  const srcFile = path.join(repoRoot, "cloud", "src", "notify-plane.ts");
+  const outFile = path.join(tempDir, "notify-plane.mjs");
+
+  await esbuild.build({
+    entryPoints: [srcFile],
+    outfile: outFile,
+    bundle: false,
+    format: "esm",
+    platform: "node",
+    target: "node20",
+  });
+
+  const mod = await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`);
+  return { NotifyPlane: mod.NotifyPlane, Database };
+}
+
+test("monitors.mjs: HTTP failure -> recovery transitions and no duplicate spam", async () => {
+  const dir = makeTempDir("mon-http");
+  try {
+    let statusToReturn = 200;
+    let bodyToReturn = "all systems ok";
+    const emitted = [];
+
+    const manager = createMonitorManager({
+      homeDir: dir,
+      rudderDir: path.join(dir, ".rudder"),
+      fetch: async () => ({
+        ok: statusToReturn >= 200 && statusToReturn < 300,
+        status: statusToReturn,
+        text: async () => bodyToReturn,
+      }),
+      onNotification: (ev) => {
+        emitted.push(ev);
+        return true;
+      },
+    });
+
+    const created = await manager.handleMonitorRpc("create", {
+      name: "Prod API health",
+      kind: "http",
+      target: "https://api.example.com/health",
+      intervalSec: 15,
+      expectStatus: 200,
+      contains: "ok",
+    });
+
+    assert.equal(created.monitor.status, "healthy");
+    assert.equal(emitted.length, 0, "initial healthy check does not spam");
+
+    // Transition healthy -> failing: emits urgent alert
+    statusToReturn = 502;
+    bodyToReturn = "bad gateway";
+    const failed1 = await manager.handleMonitorRpc("runNow", { id: created.monitor.id });
+    assert.equal(failed1.monitor.status, "failing");
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0].level, "urgent");
+    assert.match(emitted[0].title, /Prod API health is failing/);
+
+    // Still failing: does not emit duplicate alert
+    await manager.handleMonitorRpc("runNow", { id: created.monitor.id });
+    assert.equal(emitted.length, 1);
+
+    // Transition failing -> healthy: emits success recovery alert
+    statusToReturn = 200;
+    bodyToReturn = "all systems ok";
+    const recovered = await manager.handleMonitorRpc("runNow", { id: created.monitor.id });
+    assert.equal(recovered.monitor.status, "healthy");
+    assert.equal(emitted.length, 2);
+    assert.equal(emitted[1].level, "success");
+    assert.match(emitted[1].title, /Prod API health recovered/);
+    assert.equal(recovered.history.length, 2);
+
+    manager.stop();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("monitors.mjs: command check, one-shot reminder, and supervised stream monitor", async () => {
+  const dir = makeTempDir("mon-cmd-stream");
+  try {
+    const emitted = [];
+    const flagFile = path.join(dir, "healthy.flag");
+    fs.writeFileSync(flagFile, "ready\n", "utf8");
+
+    const manager = createMonitorManager({
+      homeDir: dir,
+      rudderDir: path.join(dir, ".rudder"),
+      streamRateLimitMs: 120,
+      streamInitialBackoffMs: 80,
+      onNotification: (ev) => {
+        emitted.push(ev);
+        return true;
+      },
+    });
+
+    // 1. Command check
+    const cmdRes = await manager.handleMonitorRpc("create", {
+      name: "Queue file check",
+      kind: "command",
+      target: `cat "${flagFile}"`,
+      contains: "ready",
+      intervalSec: 15,
+    });
+    assert.equal(cmdRes.monitor.status, "healthy");
+    assert.equal(emitted.length, 0);
+
+    fs.writeFileSync(flagFile, "broken\n", "utf8");
+    const cmdFail = await manager.handleMonitorRpc("runNow", { id: cmdRes.monitor.id });
+    assert.equal(cmdFail.monitor.status, "failing");
+    assert.equal(emitted.length, 1);
+    assert.match(emitted[0].title, /Queue file check is failing/);
+
+    // 2. Timed reminder
+    const remRes = await manager.handleMonitorRpc("create", {
+      name: "Check ad review",
+      kind: "reminder",
+      target: "Verify campaign status",
+      delaySec: 5,
+    });
+    assert.equal(remRes.monitor.status, "scheduled");
+    assert.equal(remRes.monitor.enabled, true);
+
+    // Force fire reminder
+    const remFired = await manager.handleMonitorRpc("runNow", { id: remRes.monitor.id });
+    assert.equal(remFired.monitor.status, "completed");
+    assert.equal(remFired.monitor.enabled, false);
+    assert.equal(emitted.length, 2);
+    assert.equal(emitted[1].source, "reminder");
+    assert.equal(emitted[1].title, "Check ad review");
+
+    // 3. Stream monitor: emits stdout lines with debounce & stops cleanly on delete
+    const streamRes = await manager.handleMonitorRpc("create", {
+      name: "Live error watcher",
+      kind: "stream",
+      target: "printf 'ERROR spike 1\\nERROR spike 2\\n'; sleep 10",
+      contains: "ERROR",
+    });
+
+    await new Promise((r) => setTimeout(r, 260));
+    const streamAlerts = emitted.filter((e) => e.title === "Live error watcher");
+    assert.ok(streamAlerts.length >= 1 && streamAlerts.length <= 2, `expected debounced stream alerts, got ${streamAlerts.length}`);
+    assert.match(streamAlerts[0].body, /ERROR spike/);
+
+    const delRes = await manager.handleMonitorRpc("delete", { id: streamRes.monitor.id });
+    assert.equal(delRes.deleted, true);
+
+    manager.stop();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("monitors.mjs: events.jsonl cursor buffers offline writes and never replays on restart", () => {
+  const dir = makeTempDir("events-cursor");
+  try {
+    const rudderDir = path.join(dir, ".rudder");
+    const eventsFile = path.join(rudderDir, "notifications", "events.jsonl");
+    fs.mkdirSync(path.dirname(eventsFile), { recursive: true });
+
+    let connected = false;
+    const delivered1 = [];
+    const m1 = createMonitorManager({
+      homeDir: dir,
+      rudderDir,
+      isConnected: () => connected,
+      onNotification: (ev) => {
+        delivered1.push(ev);
+        return true;
+      },
+    });
+
+    // Agent appends while home control socket is disconnected
+    fs.appendFileSync(
+      eventsFile,
+      `${JSON.stringify({ id: "ntf_1", ts: Date.now(), title: "Offline build done", level: "success", source: "agent" })}\n`,
+      "utf8",
+    );
+    assert.equal(m1.flushEvents(), 0);
+    assert.equal(delivered1.length, 0);
+
+    // Control reconnects: flushes buffered line once
+    connected = true;
+    assert.equal(m1.flushEvents(), 1);
+    assert.equal(delivered1.length, 1);
+    assert.equal(delivered1[0].id, "ntf_1");
+    m1.stop();
+
+    // Restarting supervisor on the same directory does NOT replay ntf_1
+    const delivered2 = [];
+    const m2 = createMonitorManager({
+      homeDir: dir,
+      rudderDir,
+      isConnected: () => true,
+      onNotification: (ev) => {
+        delivered2.push(ev);
+        return true;
+      },
+    });
+    assert.equal(m2.flushEvents(), 0);
+    assert.equal(delivered2.length, 0);
+
+    // Appending ntf_2 delivers only ntf_2
+    fs.appendFileSync(
+      eventsFile,
+      `${JSON.stringify({ id: "ntf_2", ts: Date.now(), title: "Second alert", level: "info", source: "agent" })}\n`,
+      "utf8",
+    );
+    assert.equal(m2.flushEvents(), 1);
+    assert.equal(delivered2.length, 1);
+    assert.equal(delivered2[0].id, "ntf_2");
+    m2.stop();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("NotifyPlane: SQLite persistence, dedupe, public webhook, and app API routes", async () => {
+  const dir = makeTempDir("notify-plane");
+  let db = null;
+  let server = null;
+  try {
+    const { NotifyPlane, Database } = await loadNotifyPlaneClass(dir);
+    db = new Database(":memory:");
+
+    let currentNow = 1_700_000_000_000;
+    let homeOnline = false;
+    const ingested = [];
+    let baseURL = "http://127.0.0.1";
+
+    const plane = new NotifyPlane({
+      database: db,
+      baseURL,
+      now: () => currentNow,
+      onIngest: (accountId, item) => ingested.push({ accountId, item }),
+      homeRpc: async (_accountId, method, params) => {
+        if (!homeOnline) throw new Error("home offline");
+        return { monitors: [{ id: "mon_1", name: "API", method, action: params.action }], history: [] };
+      },
+      ensureHomeAndRpc: async (_accountId, _method, params) => {
+        homeOnline = true;
+        return { monitor: { id: "mon_new", name: params.name, kind: params.kind }, monitors: [{ id: "mon_new", name: params.name }] };
+      },
+    });
+
+    // 1. Ingest + 60s dedupe coalescing
+    const first = plane.ingestFromHome("acct_1", {
+      id: "ntf_home_1",
+      ts: currentNow,
+      title: "API latency high",
+      body: "p99 = 1400ms",
+      level: "warning",
+      source: "monitor",
+      dedupeKey: "api-lat",
+    });
+    assert.equal(first.id, "ntf_home_1");
+
+    currentNow += 15_000;
+    const deduped = plane.ingestFromHome("acct_1", {
+      id: "ntf_home_2",
+      ts: currentNow,
+      title: "API latency high",
+      body: "p99 = 1900ms",
+      level: "urgent",
+      source: "monitor",
+      dedupeKey: "api-lat",
+    });
+    assert.equal(deduped.id, "ntf_home_1", "unread alert with matching dedupeKey within 60s updates in place");
+    assert.equal(deduped.body, "p99 = 1900ms");
+    assert.equal(deduped.level, "urgent");
+
+    const summary = plane.summaryForState("acct_1");
+    assert.equal(summary.unreadCount, 1);
+    assert.equal(summary.items.length, 1);
+
+    // 2. Spin up HTTP server to test public webhook + authenticated app endpoints end-to-end
+    server = http.createServer(async (req, res) => {
+      const url = new URL(req.url || "/", baseURL);
+      if (plane.servePublicWebhook(req, res, url)) return;
+      if (await plane.handleAppApi(req, res, url, "acct_1")) return;
+      res.writeHead(404).end();
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    baseURL = `http://127.0.0.1:${port}`;
+
+    // GET /api/app/notifications returns items + personal webhook URL
+    const listRes = await fetch(`${baseURL}/api/app/notifications`);
+    assert.equal(listRes.status, 200);
+    const listJson = await listRes.json();
+    assert.equal(listJson.unreadCount, 1);
+    assert.match(listJson.webhookUrl, /\/api\/public\/notify\/[A-Za-z0-9_-]{43}$/);
+
+    const token = listJson.webhookUrl.split("/").pop();
+
+    // Public webhook curl POST triggers cross-device notification without auth headers
+    const whRes = await fetch(`${baseURL}/api/public/notify/${token}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "GitHub deploy finished", body: "Commit abc123 live", level: "success" }),
+    });
+    assert.equal(whRes.status, 200);
+    const whJson = await whRes.json();
+    assert.equal(whJson.ok, true);
+
+    const afterWebhook = plane.summaryForState("acct_1");
+    assert.equal(afterWebhook.unreadCount, 2);
+    assert.equal(afterWebhook.items[0].source, "webhook");
+    assert.equal(afterWebhook.items[0].title, "GitHub deploy finished");
+
+    // GET /api/app/monitors when home is asleep returns homeOffline: true (never 500s)
+    const monOffline = await (await fetch(`${baseURL}/api/app/monitors`)).json();
+    assert.equal(monOffline.homeOffline, true);
+    assert.deepEqual(monOffline.monitors, []);
+
+    // POST /api/app/monitors wakes home and creates monitor
+    const monCreate = await fetch(`${baseURL}/api/app/monitors`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "create", name: "Prod Health", kind: "http", target: "https://example.com" }),
+    });
+    assert.equal(monCreate.status, 200);
+    assert.equal((await monCreate.json()).monitor.name, "Prod Health");
+
+    // Mark all read & clear
+    const readRes = await (await fetch(`${baseURL}/api/app/notifications/read`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ all: true }),
+    })).json();
+    assert.equal(readRes.unreadCount, 0);
+
+    // Rotate webhook invalidates old token
+    const rotRes = await (await fetch(`${baseURL}/api/app/notifications/webhook/rotate`, { method: "POST" })).json();
+    assert.equal(rotRes.ok, true);
+    const oldWhRes = await fetch(`${baseURL}/api/public/notify/${token}`, {
+      method: "POST",
+      body: "should 404",
+    });
+    assert.equal(oldWhRes.status, 404);
+  } finally {
+    if (server) await new Promise((r) => server.close(r));
+    if (db) db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("frontend syntax & style invariants: valid ESM syntax and zero em dashes", () => {
+  const ownedFiles = [
+    "native/src/monitors.rs",
+    "native/src/agent_mcp.rs",
+    "cloud/worker/monitors.mjs",
+    "cloud/src/notify-plane.ts",
+    "cloud/app/notifications.js",
+    "cloud/app/monitor-center.js",
+    "cloud/app/monitor-center.css",
+    "tests/notify-monitor-plane.test.mjs",
+  ];
+
+  for (const relPath of ownedFiles) {
+    const abs = path.join(repoRoot, relPath);
+    const text = fs.readFileSync(abs, "utf8");
+    assert.equal(
+      text.includes("\u2014"),
+      false,
+      `Found forbidden em dash in ${relPath}`,
+    );
+  }
+
+  for (const jsRel of ["cloud/app/notifications.js", "cloud/app/monitor-center.js", "cloud/worker/monitors.mjs"]) {
+    const check = spawnSync(process.execPath, ["--check", path.join(repoRoot, jsRel)], { encoding: "utf8" });
+    assert.equal(check.status, 0, `${jsRel} failed syntax check: ${check.stderr}`);
+  }
+});

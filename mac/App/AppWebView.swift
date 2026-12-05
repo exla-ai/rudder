@@ -200,6 +200,10 @@ struct AppWebView: NSViewRepresentable {
                 }
             case "findInChat":
                 model.pageOpenedChatFind()
+            case "haptic":
+                let kind = body["kind"] as? String
+                let pattern: NSHapticFeedbackManager.FeedbackPattern = kind == "success" ? .levelChange : .alignment
+                NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
             case "openPath":
                 guard let path = body["path"] as? String, let app = body["app"] as? String else { return }
                 if app == "dashboard" {

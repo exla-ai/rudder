@@ -79,6 +79,24 @@ const BUILTIN_BRANCH = {
   opens: "branch",
   aliases: ["fork"],
 };
+const BUILTIN_MONITORS = {
+  name: "monitors",
+  description: "Open cross-device Notifications, Monitors, and Webhooks",
+  hint: null,
+  args: null,
+  opens: "monitors",
+  immediate: true,
+  aliases: ["notify", "alerts"],
+};
+const BUILTIN_FEEDBACK = {
+  name: "feedback",
+  description: "Send anonymized feedback or report a UI bug",
+  hint: null,
+  args: null,
+  opens: "feedback",
+  immediate: true,
+  aliases: ["bug"],
+};
 
 const lists = new Map(); // `${workspace}|${run}` -> { data, model, at, promise, error, version }
 let seq = 0;
@@ -109,6 +127,8 @@ function withBuiltins(commands, { hasGuide, hasPreview, hasTriage, hasBranch } =
   if (hasGuide && !list.some((c) => c.name === "guide")) list.push(BUILTIN_GUIDE);
   if (hasPreview && !list.some((c) => c.name === "preview")) list.push(BUILTIN_PREVIEW);
   if (hasTriage && !list.some((c) => c.name === "triage")) list.push(BUILTIN_TRIAGE);
+  if (!list.some((c) => c.name === "monitors")) list.push(BUILTIN_MONITORS);
+  if (!list.some((c) => c.name === "feedback")) list.push(BUILTIN_FEEDBACK);
   return list;
 }
 
@@ -238,6 +258,8 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     else if (c.opens === "preview" && openPreview) setText(note, "Opens Preview");
     else if (c.opens === "triage" && openTriage) setText(note, "Opens Triage");
     else if (c.opens === "branch" && openBranch) setText(note, "Branches into a new agent");
+    else if (c.opens === "monitors") setText(note, "Opens Monitors");
+    else if (c.opens === "feedback") setText(note, "Opens Feedback");
     else if (c.opens === "model" && chipWorks()) setText(note, "Opens the model picker");
     else if (opensTerminal(c)) setText(note, "Opens in the terminal");
     else note.remove();
@@ -335,6 +357,12 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
       if (how === "tab") { setValue(`/${alias || "branch"} `); close(); return; }
       setValue(""); close(); openBranch(""); return;
     }
+    if (c.opens === "monitors") {
+      setValue(""); close(); app.openMonitors?.(); return;
+    }
+    if (c.opens === "feedback") {
+      setValue(""); close(); app.openFeedback?.(); return;
+    }
     if (c.opens === "mcp") {
       setValue("");
       close();
@@ -390,6 +418,12 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     if ((m[1].toLowerCase() === "branch" || m[1].toLowerCase() === "fork") && openBranch) {
       e.preventDefault(); e.stopPropagation(); setValue(""); close(); openBranch(rest); return;
     }
+    if ((m[1].toLowerCase() === "monitors" || m[1].toLowerCase() === "notify" || m[1].toLowerCase() === "alerts") && !rest && app.openMonitors) {
+      e.preventDefault(); e.stopPropagation(); setValue(""); close(); app.openMonitors(); return;
+    }
+    if ((m[1].toLowerCase() === "feedback" || m[1].toLowerCase() === "bug") && app.openFeedback) {
+      e.preventDefault(); e.stopPropagation(); setValue(""); close(); app.openFeedback(rest ? { errorText: rest } : undefined); return;
+    }
     const c = find(m[1]);
     if (!c) return;
     if (data()?.backend === "opencode" && m[1] !== c.name) {
@@ -430,7 +464,8 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
         const exact = query()?.toLowerCase() === c.name.toLowerCase();
         const opensPanel = c.opens === "btw" || (c.opens === "diff" && openDiff) || (c.opens === "guide" && openGuide)
           || (c.opens === "preview" && openPreview) || (c.opens === "triage" && openTriage)
-          || (c.opens === "branch" && openBranch) || (c.opens === "model" && chipWorks());
+          || (c.opens === "branch" && openBranch) || c.opens === "monitors" || c.opens === "feedback"
+          || (c.opens === "model" && chipWorks());
         if (e.key === "Enter" && exact && c.args !== "required" && !opensPanel) {
           close();
           form.requestSubmit();

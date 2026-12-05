@@ -50,7 +50,9 @@ import { ALL_PATH, AllAgentsScreen, MissionControlDeck, allAgentPath, allAgentsB
 import { TailscaleRow, tailscaleState } from "/app/tailscale-step.js";
 import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
-import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications } from "/app/notifications.js";
+import { autoReportUiError, feedbackButton, openFeedbackModal } from "/app/feedback.js";
+import { monitorBellButton, openMonitorCenter } from "/app/monitor-center.js";
+import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications, syncSystemNotifications } from "/app/notifications.js";
 
 function dayLabel(ms) {
   const d = new Date(ms), now = new Date();
@@ -209,6 +211,9 @@ Object.assign(app, {
   accountsCard: () => AccountsCard(),
   // tailscale-step.js: Tailscale's sign-in page, the way agent sign-ins open theirs.
   openSignInPage: (url) => openSignInPage(url),
+  openFeedback: (opts) => openFeedbackModal(opts),
+  autoReportError: (opts) => autoReportUiError(opts),
+  openMonitors: (tab) => openMonitorCenter({ store, navigate, tab }),
 });
 
 // When an agent you are not looking at newly needs you (the same rows as the
@@ -303,9 +308,11 @@ async function refreshState({ poll = false } = {}) {
         if (pending && pending !== location.pathname) setTimeout(() => navigate(pending), 0);
       }
       const needs = needsList();
-      const count = needs.length;
+      const sysUnread = Number(store.state?.notifications?.unreadCount || 0);
+      const count = needs.length + sysUnread;
       if (count !== store.badge) { store.badge = count; postNative({ type: "badge", count }); }
       notifyNewNeeds(needs);
+      syncSystemNotifications(store.state?.notifications, { navigate });
       // First open on this device: the tour, once, when the app opens on the
       // home screen (tutorial.js). A later poll never pops it up mid-session.
       if (!store.tourChecked) {
@@ -3069,17 +3076,75 @@ function ComputerCard() {
   return { el };
 }
 
-// A fresh account's first step: sign in Claude Code, Codex, or both. Each is
-// its own row; the card goes away once both are signed in or the user closes
-// it (Settings has the same rows), and stays away.
+// First-run quickstart: sign in to ANY ONE coding agent you use and add a
+// project. Everything else (additional harnesses, extra accounts, Tailscale)
+// is optional and tucked out of the way so new users never feel forced to
+// configure five things before running their first task.
 const SETUP_DONE_KEY = "rudder.setupDone";
+function friendlyMachineFailure(reason) {
+  const raw = String(reason || "").trim();
+  if (!raw) return "Your cloud machine hit a snag starting. Click Retry to finish booting.";
+  if (/failed_precondition|claimed by machine|bound to machine|fly api|50[0234]|econn|etimedout|socket hang up/i.test(raw)) {
+    return "Your cloud machine hit a temporary startup snag. Click Retry to finish booting.";
+  }
+  return raw;
+}
+
 function SetupCard() {
   const el = h(`<div class="section setup-sec">
-    <div class="section-head"><h2>Get set up</h2><button type="button" class="icon-btn setup-x" aria-label="Close setup">${icon("x")}</button></div>
-    <div class="card accounts setup" role="list" aria-label="Setup steps"></div></div>`);
-  const list = el.querySelector(".setup");
+    <div class="section-head">
+      <div class="setup-head-copy">
+        <h2>Get started</h2>
+        <span class="pill setup-prog"></span>
+      </div>
+      <button type="button" class="icon-btn setup-x" aria-label="Dismiss setup">${icon("x")}</button>
+    </div>
+    <p class="setup-lead">Sign in to <b>one</b> coding agent you already use, then add a project. Everything else is optional.</p>
+    <div class="card accounts setup" role="list" aria-label="Setup steps">
+      <div class="setup-primary"></div>
+      <div class="acct setup-proj" role="listitem">
+        <div class="m-icon">${icon("folder")}</div>
+        <div class="a-body">
+          <div class="a-title"><span>Add a project</span></div>
+          <div class="a-sub">Clone a GitHub repository or start a fresh folder</div>
+        </div>
+        <span class="setup-check" hidden>${icon("check")}</span>
+        <button type="button" class="btn small a-btn">Add project</button>
+      </div>
+      <div class="setup-optional-wrap">
+        <button type="button" class="setup-opt-toggle" aria-expanded="false">
+          <span class="setup-opt-label">Optional: extra agents &amp; private preview links</span>
+          ${icon("chevron")}
+        </button>
+        <div class="setup-optional" hidden></div>
+      </div>
+    </div>
+  </div>`);
+  const progEl = el.querySelector(".setup-prog");
+  const primaryList = el.querySelector(".setup-primary");
+  const optionalList = el.querySelector(".setup-optional");
+  const optToggle = el.querySelector(".setup-opt-toggle");
+  const optLabel = el.querySelector(".setup-opt-label");
+  const projRow = el.querySelector(".setup-proj");
+  const projBtn = projRow.querySelector(".a-btn");
+  const projCheck = projRow.querySelector(".setup-check");
+  let optionalOpen = false;
+
   el.querySelector(".setup-x").addEventListener("click", () => { ls.set(SETUP_DONE_KEY, true); el.hidden = true; });
-  const SUB = { claude: "Agents run on your Claude subscription", codex: "Agents run on your ChatGPT subscription", antigravity: "Agents run on your Google account" };
+  projBtn.addEventListener("click", () => openAddProject());
+  optToggle.addEventListener("click", () => {
+    optionalOpen = !optionalOpen;
+    optToggle.setAttribute("aria-expanded", String(optionalOpen));
+    optToggle.classList.toggle("open", optionalOpen);
+    optionalList.hidden = !optionalOpen;
+  });
+
+  const SUB = {
+    claude: "Run on your Claude subscription",
+    codex: "Run on your ChatGPT subscription",
+    opencode: "Run with OpenCode providers or free models",
+    antigravity: "Run on your Google account",
+  };
   const rows = new Map();
   for (const agent of AGENTS) {
     const row = h(`<div class="acct" role="listitem">
@@ -3088,31 +3153,65 @@ function SetupCard() {
       <span class="setup-check" hidden>${icon("check")}</span>
       <button type="button" class="btn small accent a-btn">Sign in</button>
     </div>`);
-    setText(row.querySelector(".a-title span"), `Sign in to ${agent.label}`);
+    setText(row.querySelector(".a-title span"), agent.label);
     row.querySelector(".a-btn").addEventListener("click", () => openAgentSignIn(agent.id, MAIN));
-    list.appendChild(row);
+    primaryList.appendChild(row);
     rows.set(agent.id, row);
   }
-  // Tailscale is a step of its own (tailscale-step.js).
   const tailscale = TailscaleRow({ setup: true });
-  list.appendChild(tailscale.el);
+  optionalList.appendChild(tailscale.el);
+
   function update(s) {
     if (ls.get(SETUP_DONE_KEY)) { el.hidden = true; return; }
     const home = s?.home;
+    const hasProject = (s?.projects || []).length > 0;
     const st = Object.fromEntries(AGENTS.map((x) => [x.id, agentLoginState(home, x.id)]));
-    if (AGENTS.every((x) => st[x.id].kind === "ok") && tailscaleState(home).kind === "connected") { ls.set(SETUP_DONE_KEY, true); el.hidden = true; return; }
+    const anySignedIn = AGENTS.some((x) => st[x.id].kind === "ok");
+    if (anySignedIn && hasProject) {
+      ls.set(SETUP_DONE_KEY, true);
+      el.hidden = true;
+      return;
+    }
     tailscale.update(home);
     // A machine that is up but has not reported its logins yet: wait for it.
     el.hidden = !!home?.connected && !home.credentials;
-    for (const [id, row] of rows) {
+
+    const doneCount = (anySignedIn ? 1 : 0) + (hasProject ? 1 : 0);
+    setText(progEl, `${doneCount} of 2 done`);
+    progEl.className = `pill setup-prog ${doneCount > 0 ? "s-done" : "s-idle"}`;
+
+    for (const agent of AGENTS) {
+      const id = agent.id;
+      const row = rows.get(id);
       const x = st[id];
       const sub = row.querySelector(".a-sub");
-      setText(sub, x.kind === "ok" || x.kind === "busy" || x.err ? x.sub : SUB[id]);
+      setText(sub, x.kind === "ok" || x.kind === "busy" || x.err ? x.sub : SUB[id] || "");
       sub.classList.toggle("err", !!x.err);
       row.classList.toggle("done", x.kind === "ok");
       row.querySelector(".setup-check").hidden = x.kind !== "ok";
-      row.querySelector(".a-btn").hidden = x.kind === "ok" || x.kind === "checking" || x.kind === "error";
+      const btn = row.querySelector(".a-btn");
+      btn.hidden = x.kind === "ok" || x.kind === "checking" || x.kind === "error";
+      btn.classList.toggle("accent", !anySignedIn);
+      // Once at least one agent is connected, move unsigned agents into Optional
+      // so the primary checklist stays clean and focused on adding a project.
+      const targetParent = anySignedIn && x.kind !== "ok" && x.kind !== "busy" ? optionalList : primaryList;
+      if (row.parentElement !== targetParent) {
+        if (targetParent === optionalList) optionalList.insertBefore(row, tailscale.el);
+        else primaryList.appendChild(row);
+      }
     }
+
+    setText(optLabel, anySignedIn
+      ? "Optional: connect another agent or Tailscale"
+      : "Optional: private preview links (Tailscale)");
+
+    projRow.classList.toggle("done", hasProject);
+    projCheck.hidden = !hasProject;
+    projBtn.hidden = hasProject;
+    projBtn.classList.toggle("accent", anySignedIn && !hasProject);
+    setText(projRow.querySelector(".a-sub"), hasProject
+      ? `${s.projects.length} ${s.projects.length === 1 ? "project" : "projects"} added`
+      : "Clone a GitHub repository or start a fresh folder");
   }
   return { el, update };
 }
@@ -3252,6 +3351,9 @@ function HomeScreen() {
     micBtn.addEventListener("click", () => postNative({ type: "voice" }));
     acts.appendChild(micBtn);
   }
+  const homeBell = monitorBellButton({ store, navigate });
+  acts.appendChild(feedbackButton());
+  acts.appendChild(homeBell);
   acts.appendChild(refreshButton(refreshState));
   // Team: what your teammates' agents are doing (team.js), once you have one.
   const teamBtn = h(`<a class="icon-btn" href="/app/team" data-link aria-label="Team" title="Team" hidden>${icon("users")}</a>`);
@@ -3292,9 +3394,14 @@ function HomeScreen() {
       <div class="m-body"><div class="m-title"><span>Cloud machine</span><span class="pill"><span class="dot"></span><span class="pl"></span></span></div>
       <div class="m-sub"></div></div>
       <button type="button" class="btn small machine-inspect">Cache & Build</button>
+      <button type="button" class="btn small machine-report" hidden>Report this</button>
       <button type="button" class="btn small accent wake" hidden>${icon("power")}<span>Wake</span></button>
     </div>`);
   machine.querySelector(".machine-inspect").addEventListener("click", openMachine);
+  const machineReportBtn = machine.querySelector(".machine-report");
+  machineReportBtn.addEventListener("click", () => {
+    openFeedbackModal({ errorText: store.state?.home?.failureReason || "Cloud machine failed to start" });
+  });
   const wakeBtn = machine.querySelector(".wake");
   // Who Claude Code and Codex sign in as on the machine, and Sign in buttons.
   const accounts = AccountsCard();
@@ -3348,6 +3455,10 @@ function HomeScreen() {
     if (home) {
       if (machineSlot.firstElementChild !== machine) machineSlot.replaceChildren(machine, accounts.el, ...(usageCard ? [usageCard] : []));
       accounts.update(home);
+      // Avoid duplicating Claude/Codex account rows while Get started is open
+      // above or before the cloud machine has connected to check logins.
+      accounts.el.hidden = !setup.el.hidden || (!home.connected && !agentLoginTrouble(home));
+      if (usageCard) usageCard.hidden = accounts.el.hidden;
       usage?.update(s);
       const ml = machineLabel(home);
       const pill = machine.querySelector(".pill");
@@ -3356,7 +3467,10 @@ function HomeScreen() {
       setText(pill.querySelector(".pl"), ml.label);
       const sub = machine.querySelector(".m-sub");
       let subText;
-      if (home.status === "failed") subText = home.failureReason || "The machine failed to start.";
+      if (home.status === "failed") {
+        subText = friendlyMachineFailure(home.failureReason);
+        autoReportUiError({ errorKind: "machine_failed", errorText: home.failureReason || "Cloud machine failed to start" });
+      }
       else if (home.status === "stopped") subText = "Was asleep to save cost. Waking it now; agents reopen in about a minute.";
       else if (home.status === "queued") subText = "Booting. This can take up to a minute.";
       else if (home.status === "deleting") subText = "Being removed.";
@@ -3385,6 +3499,7 @@ function HomeScreen() {
       // the reason nothing works.
       const anchor = trouble ? projectsSec : computerSlot;
       if (machineSlot.nextElementSibling !== anchor) scroller.insertBefore(machineSlot, anchor);
+      machineReportBtn.hidden = home.status !== "failed";
       wakeBtn.hidden = !(home.status === "stopped" || home.status === "failed");
       setText(wakeBtn.querySelector("span"), home.status === "failed" ? "Retry" : "Wake");
     } else {
@@ -3393,6 +3508,7 @@ function HomeScreen() {
 
     // Needs you
     homeTriage.update?.(s);
+    homeBell.update?.(s);
     const needs = needsList();
     needsSec.hidden = needs.length === 0;
     setText(needsSec.querySelector(".count"), needs.length ? String(needs.length) : "");
@@ -3412,7 +3528,7 @@ function HomeScreen() {
   }
 
   const stopMarkdownReady = onMarkdownReady(update);
-  return { el, update, destroy: () => { stopMarkdownReady(); usage?.destroy(); homeTriage.destroy?.(); } };
+  return { el, update, destroy: () => { stopMarkdownReady(); usage?.destroy(); homeTriage.destroy?.(); homeBell.destroy?.(); } };
 }
 
 // A pin tapped on this phone wins until the server's state agrees: a poll
@@ -4050,7 +4166,8 @@ function ProjectScreen(ws) {
       { icon: "refresh", label: "Refresh", run: () => refreshBtn.click() },
     ],
   }));
-  bar.append(refreshBtn, previewBtn, diffBtn, canvasBtn, filesBtn, moreBtn);
+  const projBell = monitorBellButton({ store, navigate });
+  bar.append(refreshBtn, previewBtn, diffBtn, canvasBtn, filesBtn, projBell, feedbackButton(), moreBtn);
   const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
   if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
@@ -4626,11 +4743,12 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   back.href = backTo;
   back.setAttribute("aria-label", ro ? "Back to team" : allAgents ? "Back to projects" : "Back to project");
   back.addEventListener("click", (e) => { e.preventDefault(); goBack(backTo); });
+  const agentBell = monitorBellButton({ store, navigate });
   if (ro) el.querySelector(".more").hidden = true;
   else if (allAgents) {
     // Its project is hidden and holds no work: no files or canvas.
-    bar.append(h(`<a class="icon-btn" href="${ALL_PATH}/new" data-link aria-label="New chat" title="New chat">${icon("plus")}</a>`));
-  } else bar.append(canvasButton({ ws, run, findAgent }), filesButton({ ws, run, findAgent }), notesButton({ ws, run, findAgent }));
+    bar.append(h(`<a class="icon-btn" href="${ALL_PATH}/new" data-link aria-label="New chat" title="New chat">${icon("plus")}</a>`), agentBell, feedbackButton({ compact: true }));
+  } else bar.append(canvasButton({ ws, run, findAgent }), filesButton({ ws, run, findAgent }), notesButton({ ws, run, findAgent }), agentBell, feedbackButton({ compact: true }));
   // The right of two panes: history belongs to the left one, so it closes instead.
   if (onClose) {
     back.hidden = true;
@@ -6218,7 +6336,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
 
   return {
     el,
-    update: () => { noteState(); paint(); missionDeck?.update?.(); agentPreviewBtn?.update?.(); },
+    update: () => { noteState(); paint(); missionDeck?.update?.(); agentPreviewBtn?.update?.(); agentBell?.update?.(store.state); },
     wake: () => wakeChat(true),
     // The Cmd+K palette's "Show agent's terminal" (paletteCommands). A teammate's agent has none.
     terminal: ro ? null : { isOpen: () => terminalOpen(ws, run), set: setTerm },
@@ -6259,6 +6377,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       find?.destroy();
       missionDeck?.destroy?.();
       agentPreviewBtn?.destroy?.();
+      agentBell?.destroy?.();
       if (screen?.el === el) document.title = "Rudder";
     },
   };
@@ -6392,7 +6511,9 @@ function paletteCommands() {
     { label: "Machine & Cache", detail: "Warm snapshots, overlay forks, sccache and remote cache", icon: icon("server"), keywords: ["vfs", "cache", "warm", "sccache", "burst", "disk"], run: openMachine },
     { label: "Digest", icon: icon("sun"), run: go(digestPath(null)) },
     ...(hasTeam(store.state) ? [{ label: "Team", icon: icon("users"), run: go(teamPath()) }] : []),
+    { label: "Notifications & Monitors", detail: "Cross-device alerts, HTTP/command/stream monitors & webhook", icon: icon("inbox"), keywords: ["notifications", "monitors", "alerts", "webhook", "ping", "reminders"], run: () => openMonitorCenter({ store, navigate }) },
     { label: "Settings", icon: icon("settings"), run: openSettings },
+    { label: "Report feedback or bug", detail: "Creates an anonymized GitHub issue", icon: icon("inbox"), keywords: ["feedback", "bug", "issue", "report", "support"], run: () => openFeedbackModal() },
     { label: "Add project", icon: icon("plus"), run: openAddProject },
   );
   const agents = projects.flatMap((p) => (p.agents || []).filter((a) => !a.pending).map((a) => ({ p, a })))

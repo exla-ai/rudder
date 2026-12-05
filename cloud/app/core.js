@@ -150,6 +150,9 @@ async function request(path, { method, headers, signal, body }) {
     if (Date.now() - (serverErrorAt.get(route) || 0) > 60_000) {
       serverErrorAt.set(route, Date.now());
       track("client_error", { kind: "api_5xx", route, status: res.status });
+      if (!String(path).startsWith("/api/app/feedback")) {
+        app.autoReportError?.({ errorKind: "api_5xx", errorText: `API ${res.status} on ${route}` });
+      }
     }
   }
   return res;
@@ -230,10 +233,12 @@ export function watchVisits() {
   // A script error says only that one happened and where the app was: never
   // its text, which can hold what someone typed.
   let scriptErrors = 0;
-  const scriptError = () => {
+  const scriptError = (ev) => {
     if (scriptErrors >= 5) return;
     scriptErrors += 1;
     track("client_error", { kind: "js_error", route: routeTemplate(location.pathname.replace(/^\/app/, "/api/app")), status: 0 });
+    const reason = ev?.error?.message || ev?.reason?.message || ev?.message || "Unhandled client error";
+    app.autoReportError?.({ errorKind: "js_error", errorText: String(reason) });
   };
   window.addEventListener("error", scriptError);
   window.addEventListener("unhandledrejection", scriptError);
@@ -305,7 +310,12 @@ export function toast(text, { error = false, action = null } = {}) {
   el.textContent = text;
   const act = error && needsUpdateMessages.has(text)
     ? { label: "Update now", run: () => void import("/app/home-update.js").then((m) => m.openUpdateSheet(text)) }
-    : action;
+    : action || (error && app.openFeedback
+      ? { label: "Report", run: () => app.openFeedback({ errorText: text }) }
+      : null);
+  if (error && !needsUpdateMessages.has(text)) {
+    app.autoReportError?.({ errorKind: "toast_error", errorText: text });
+  }
   if (act) {
     const b = h(`<button type="button" class="toast-act"></button>`);
     b.textContent = act.label;

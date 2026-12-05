@@ -43,6 +43,8 @@ import { CanonicalTerminalRelay } from "./private-access/terminal-relay.js";
 import { PrivatePreviewRoutes } from "./private-access/preview-routes.js";
 import { ProjectFileRoutes } from "./project-files/routes.js";
 import { VibeprintRoutes } from "./vibeprint-routes.js";
+import { FeedbackRoutes } from "./feedback.js";
+import { NotifyPlane } from "./notify-plane.js";
 import { McpRoutes } from "./mcp-routes.js";
 import { ArtifactRoutes } from "./artifact-routes.js";
 import { startControlTelemetry, type ControlSnapshot, type ControlTelemetry } from "./telemetry.js";
@@ -1001,6 +1003,14 @@ const server = http.createServer({ noDelay: true }, async (req, res) => {
     }
     // So is an artifact's view link, sandboxed off Rudder's origin (artifact-routes.ts).
     if (artifactRoutes.serveView(req, res, url)) {
+      return;
+    }
+    // Anonymized PNG snapshots attached to public GitHub feedback issues.
+    if (feedbackRoutes.serveAsset(req, res, url)) {
+      return;
+    }
+    // Zero-setup personal notification webhook (`POST /api/public/notify/<token>`).
+    if (notifyPlane.servePublicWebhook(req, res, url)) {
       return;
     }
     if (url.pathname.startsWith("/api/app/")) {
@@ -4375,7 +4385,7 @@ async function createFlyWorkspaceMachineInner(params: CreateWorkspaceMachinePara
   if (params.volumeId) {
     config.mounts = [{ volume: params.volumeId, path: "/workspace" }];
   }
-  const machine = await flyRequest<FlyMachine>(`/v1/apps/${encodeURIComponent(flyAppName)}/machines`, {
+  const createOnce = () => flyRequest<FlyMachine>(`/v1/apps/${encodeURIComponent(flyAppName)}/machines`, {
     method: "POST",
     body: {
       name: flyMachineName(params.namePrefix ?? "rudder-ws", params.workspaceId),
@@ -4383,8 +4393,30 @@ async function createFlyWorkspaceMachineInner(params: CreateWorkspaceMachinePara
       config,
     },
   });
-  if (!machine.id) {
-    return machine;
+  let machine: FlyMachine | undefined;
+  const freed = new Set<string>();
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
+    try {
+      machine = await createOnce();
+      break;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const holder = params.volumeId ? machineHoldingVolume(message) : null;
+      if (!holder || attempt === 6) {
+        throw error;
+      }
+      if (!freed.has(holder)) {
+        freed.add(holder);
+        console.warn(
+          `volume ${params.volumeId} for ${params.workspaceId} is claimed by unrecorded machine ${holder}; destroying orphan before retry`,
+        );
+        await destroyFlyMachine(holder);
+      }
+      await sleep(1_000);
+    }
+  }
+  if (!machine?.id) {
+    return machine ?? {};
   }
   return await startFlyMachine(machine.id, `workspace ${params.workspaceId}`);
 }
@@ -4456,10 +4488,11 @@ async function destroyFlyMachine(machineId: string): Promise<void> {
 
 /**
  * The machine Fly says is holding a volume, read out of its own refusal:
- * "failed_precondition: volume is currently bound to machine: 80e966df155e08".
+ * "failed_precondition: volume is currently bound to machine: 80e966df155e08"
+ * or "failed_precondition: volume already claimed by machine 48e0323f514048".
  */
 function machineHoldingVolume(message: string): string | null {
-  return /bound to machine:?\s*([0-9a-z]+)/i.exec(message)?.[1] ?? null;
+  return /(?:bound to|claimed by) machine:?\s*([0-9a-z]+)/i.exec(message)?.[1] ?? null;
 }
 
 async function destroyWorkspaceVolume(volumeId: string): Promise<void> {
@@ -5872,10 +5905,18 @@ async function startHome(accountId: string, region?: string | null): Promise<Wor
   }
   let machine: FlyMachine | null = null;
   if (existing.machineId) {
-    machine = await flyRequest<FlyMachine>(
-      `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(existing.machineId)}`,
-      { method: "GET" },
-    ).catch(() => null);
+    try {
+      machine = await flyRequest<FlyMachine>(
+        `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(existing.machineId)}`,
+        { method: "GET" },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/not found|404/i.test(message)) {
+        throw error;
+      }
+      machine = null;
+    }
   }
   const now = new Date().toISOString();
   if (machine && (machine.state === "started" || machine.state === "starting")) {
@@ -6963,6 +7004,16 @@ function attachHomeControl(homeId: string, ws: WebSocket): void {
       return;
     }
     if (shellRelay.fromHome(homeId, message as JsonRecord)) return;
+    if (type === "notification_event") {
+      const homeRow = findWorkspaceById.get(homeId) as Record<string, unknown> | undefined;
+      const homeAccount = optionalString(homeRow?.account_id);
+      const event = objectField(message, "event");
+      if (homeAccount && event) {
+        notifyPlane.ingestFromHome(homeAccount, event);
+        schedulePersistDatabase();
+      }
+      return;
+    }
     if (type === "update-failed") {
       noteHomeUpdateFailed(homeId, message);
       return;
@@ -7989,9 +8040,71 @@ const canonicalTerminalRelay = new CanonicalTerminalRelay({
   },
 });
 
+const feedbackRoutes = new FeedbackRoutes({
+  s3,
+  bucket: snapshotBucket,
+  baseURL,
+  hmacSecret: process.env.BETTER_AUTH_SECRET || "rudder-feedback",
+  githubToken: process.env.RUDDER_FEEDBACK_GITHUB_TOKEN || process.env.GITHUB_TOKEN || "",
+  githubRepo: process.env.RUDDER_FEEDBACK_GITHUB_REPO || "exla-ai/rudder",
+  githubApiBase: (process.env.RUDDER_GITHUB_API_URL || "https://api.github.com").replace(/\/$/, ""),
+  anthropicApiKey: process.env.ANTHROPIC_API_KEY || "",
+  readJsonBody,
+  sendJson: (res, status, payload) => sendJson(res, status, payload as Json),
+});
+
+function accountPrivateTerms(accountId: string): string[] {
+  const terms: string[] = [];
+  const home = findHomeRow(accountId);
+  if (home) {
+    terms.push(home.id);
+    if (home.machineId) terms.push(home.machineId);
+    if (home.volumeId) terms.push(home.volumeId);
+    for (const r of homeRepos(home.id)) {
+      if (r.repoName) terms.push(r.repoName);
+      if (r.repoUrl) {
+        const m = /github\.com[:/]+([^/\s]+)\/([^/\s.]+)/i.exec(r.repoUrl);
+        if (m) {
+          terms.push(`${m[1]}/${m[2]}`, m[1], m[2]);
+        }
+      }
+    }
+  }
+  for (const o of orgStore.listOrgsForAccount(accountId)) {
+    if (o.name) terms.push(o.name);
+  }
+  return terms;
+}
+
+const notifyPlane = new NotifyPlane({
+  database,
+  baseURL,
+  sendJson: (res, status, body) => sendJson(res, status, body as Json),
+  readJsonBody,
+  homeRpc: async (accountId, method, params) => {
+    const known = findHomeRow(accountId);
+    if (!known || known.status === "deleting" || !isOpen(homeControls.get(known.id))) {
+      throw Object.assign(new Error("Waking the cloud machine..."), { status: 503 });
+    }
+    return await homeRpc(known.id, method, params as JsonRecord, 15_000);
+  },
+  ensureHomeAndRpc: async (accountId, method, params) => {
+    const ready = await homeWithControl(accountId);
+    return await homeRpc(ready.id, method, params as JsonRecord, 20_000);
+  },
+  onIngest: () => schedulePersistDatabase(),
+});
+
 async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const account = await requireAccount(req);
   noteRequestAccount(req, account.accountId);
+  if (await feedbackRoutes.handle(req, res, url, {
+    accountId: account.accountId,
+    email: account.email ?? null,
+    platform: requestPlatform(req),
+    privateTerms: accountPrivateTerms(account.accountId),
+  })) return;
+  if (await notifyPlane.handleAppApi(req, res, url, account.accountId)) return;
   if (await projectFileRoutes.handle(req, res, url, account.accountId)) return;
   if (await privatePreviewRoutes.handle(req,res,url,account.accountId)) return;
   if (await vibeprintRoutes.handle(req, res, url, account.accountId)) return;
@@ -8017,6 +8130,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
       return;
     }
     await deleteAccount(account.accountId);
+    notifyPlane.removeAccount(account.accountId);
     captureProductEvent(account.accountId, "account_deleted", { platform: requestPlatform(req) });
     sendJson(res, 200, { ok: true });
     return;
@@ -8055,6 +8169,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
       orgs: orgStore.listOrgsForAccount(account.accountId) as unknown as Json,
       github: vaultGithubStatus(account.accountId),
       digest: latestDigestPreview(account.accountId),
+      notifications: notifyPlane.summaryForState(account.accountId) as unknown as Json,
     });
     return;
   }

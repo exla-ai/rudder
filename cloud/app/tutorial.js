@@ -7,7 +7,7 @@
 // Arrow keys, Enter and a swipe move through it; Escape or Skip closes it.
 // Product events carry the step number and step id, nothing typed.
 import { h, icon, setText, copyText } from "/app/render.js";
-import { ls, PLATFORM, coarse, track } from "/app/core.js";
+import { ls, PLATFORM, coarse, track, postNative } from "/app/core.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { INSTALL_LINE, MAC_ICON } from "/app/mac-local.js";
 
@@ -202,32 +202,98 @@ function phoneScene() {
   </div>`;
 }
 
-// Option+[ and Option+] step through the agents. In the Mac app, Cmd+T then
-// opens a tab on the agent's project, with its composer ready (tabs.js).
+const MOD_LABEL = /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "Cmd" : "Ctrl";
+const MOD_SYM = MOD_LABEL === "Cmd" ? "⌘" : "Ctrl";
+const ALT_SYM = ALT === "Option" ? "⌥" : "Alt";
+
+let tourAudioCtx = null;
+function playShortcutChime(slot = 0, complete = false) {
+  postNative({ type: "haptic", kind: complete ? "success" : "tap" });
+  try { navigator.vibrate?.(complete ? [14, 36, 22] : 12); } catch {}
+  const Ctor = window.AudioContext || window.webkitAudioContext;
+  if (!Ctor) return;
+  try {
+    if (!tourAudioCtx) tourAudioCtx = new Ctor();
+    if (tourAudioCtx.state === "suspended") void tourAudioCtx.resume();
+    const ctx = tourAudioCtx;
+    const t0 = ctx.currentTime;
+    const notes = complete
+      ? [[523.25, 0, 0.22], [659.25, 0.055, 0.22], [783.99, 0.11, 0.24], [1174.66, 0.17, 0.34]]
+      : [
+          [[587.33, 0, 0.19], [880, 0.045, 0.24]],
+          [[659.25, 0, 0.19], [987.77, 0.045, 0.24]],
+          [[783.99, 0, 0.19], [1174.66, 0.045, 0.24]],
+        ][slot % 3];
+    for (const [freq, delay, dur] of notes) {
+      const osc = ctx.createOscillator();
+      const sub = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0 + delay);
+      sub.type = "triangle";
+      sub.frequency.setValueAtTime(freq * 2, t0 + delay);
+      const subGain = ctx.createGain();
+      subGain.gain.setValueAtTime(0.18, t0 + delay);
+      gain.gain.setValueAtTime(0.0001, t0 + delay);
+      gain.gain.linearRampToValueAtTime(complete ? 0.095 : 0.08, t0 + delay + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + dur);
+      osc.connect(gain);
+      sub.connect(subGain);
+      subGain.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0 + delay);
+      sub.start(t0 + delay);
+      osc.stop(t0 + delay + dur + 0.02);
+      sub.stop(t0 + delay + dur + 0.02);
+    }
+  } catch {}
+}
+
+const KEY_DRILLS = [
+  { id: "switch", label: "Switch agents", keys: [ALT_SYM, "]"], aria: `${ALT} plus right bracket` },
+  { id: "palette", label: "Command palette", keys: [MOD_SYM, "K"], aria: `${MOD_LABEL} plus K` },
+  { id: "triage", label: "Needs you triage", keys: [ALT_SYM, "N"], aria: `${ALT} plus N` },
+];
+
+// Interactive shortcut playground: press real keys or click keycaps to trigger
+// live UI highlights on the stage, haptic feedback, and a soft chime.
 function keysScene() {
-  const AGENTS = ["Phone app for agent control", "Port scanner for the home", "Fix flaky Ctrl+W chord test"];
-  const titles = AGENTS.map((t, i) => `<b class="trk-t k${i}">${t}</b>`).join("");
-  const tabs = TAB_KEYS ? `<div class="trk-tabs">
-      <span class="trk-tab was s-working"><span class="dot"></span><span class="trk-tabt">${titles}</span>${icon("x")}</span>
-      <span class="trk-tab new">${icon("code")}<span>rudder</span>${icon("x")}</span>
-      <span class="trk-plus">${icon("plus")}</span>
-    </div>` : "";
-  const project = TAB_KEYS ? `<div class="trk-proj">
-      <div class="trk-ph"><b>rudder</b><span>exla-ai/rudder @ main</span></div>
-      <div class="trk-cards"><i></i><i></i></div>
-      <div class="trk-comp on">Start a new task<span class="trk-caret"></span></div>
-    </div>` : "";
-  const main = `${tabs}<div class="trk-head">${titles}</div>
+  const AGENTS = [
+    ["Phone app for agent control", "s-working", "Claude · Opus 5.5"],
+    ["Port scanner for the home", "s-working", "Codex · Sol 6.2"],
+    ["Fix flaky Ctrl+W chord test", "s-needs", "Needs your approval"],
+  ];
+  const titles = AGENTS.map(([t, , sub], i) => `<div class="trk-t${i === 0 ? " on" : ""}" data-idx="${i}"><b>${t}</b><span>${sub}</span></div>`).join("");
+  const main = `<div class="trk-live-pill" hidden><span class="trk-spark">✦</span><span class="trk-live-txt"></span></div>
+    <div class="trk-head">${titles}</div>
     <div class="trk-chat"><i class="w80"></i><i class="w60"></i><i class="w90"></i><i class="w40"></i></div>
-    <div class="trk-comp">Message the agent</div>${project}`;
-  const mod = (sym, word) => ALT === "Option" ? `<span class="trk-sym">${sym}</span><span class="trk-word">${word}</span>` : `<span class="trk-word">${word}</span>`;
-  const cmd = TAB_KEYS ? `<div class="trk-row trk-tabrow"><span class="trk-key trk-mod trk-cmd">${mod("⌘", "command")}</span><span class="trk-key trk-tk">T</span></div>` : "";
-  return `<div class="tr-art tr-keys">${windowScene(main, AGENTS.map((t, i) => [t, i === 2 ? "s-needs" : "s-working"]), { cls: "keys" })}
-    <div class="trk-keys${TAB_KEYS ? " two" : ""}">
-      <div class="trk-row"><span class="trk-key trk-mod trk-opt">${mod("⌥", ALT === "Option" ? "option" : "Alt")}</span><span class="trk-key trk-l">[</span><span class="trk-key trk-r">]</span></div>
-      ${cmd}
+    <div class="trk-palette" hidden>
+      <div class="trk-pal-search">${icon("search")}<span>Jump to agent, project, or action...</span><kbd>Esc</kbd></div>
+      <div class="trk-pal-row on">${icon("inbox")}<span>Triage Needs you (1)</span><kbd>${ALT_SYM} N</kbd></div>
+      <div class="trk-pal-row">${icon("diff")}<span>Changes walkthrough</span><kbd>${ALT_SYM} D</kbd></div>
+      <div class="trk-pal-row">${icon("branch")}<span>Branch agent</span><kbd>/fork</kbd></div>
     </div>
+    <div class="trk-triage" hidden>
+      <div class="trk-tri-top"><span class="pill s-needs"><span class="dot"></span>Needs you · 1 of 1</span><kbd>1..9</kbd></div>
+      <b>Allow <code>cargo test</code> with network access?</b>
+      <div class="trk-tri-btns"><span class="on">1 Allow</span><span>2 Deny</span></div>
+    </div>
+    <div class="trk-comp">Message the agent</div>`;
+  const mod = (sym, word) => sym.length === 1
+    ? `<span class="trk-sym">${sym}</span><span class="trk-word">${word}</span>`
+    : `<span class="trk-word">${word}</span>`;
+  const keyDeck = `<div class="trk-deck">
+    <button type="button" class="trk-combo" data-drill="switch" aria-label="Try ${KEY_DRILLS[0].label}: ${KEY_DRILLS[0].aria}">
+      <span class="trk-key trk-mod">${mod(ALT_SYM, ALT.toLowerCase())}</span><span class="trk-key">]</span>
+    </button>
+    <button type="button" class="trk-combo" data-drill="palette" aria-label="Try ${KEY_DRILLS[1].label}: ${KEY_DRILLS[1].aria}">
+      <span class="trk-key trk-mod">${mod(MOD_SYM, MOD_LABEL.toLowerCase())}</span><span class="trk-key">K</span>
+    </button>
+    <button type="button" class="trk-combo" data-drill="triage" aria-label="Try ${KEY_DRILLS[2].label}: ${KEY_DRILLS[2].aria}">
+      <span class="trk-key trk-mod">${mod(ALT_SYM, ALT.toLowerCase())}</span><span class="trk-key">N</span>
+    </button>
   </div>`;
+  return `<div class="tr-art tr-keys interactive" style="--ag-idx:0">${windowScene(main, AGENTS.map(([t, st], i) => [t, st, i === 0 ? "on" : ""]), { cls: "keys interactive" })}${keyDeck}</div>`;
 }
 
 /* Steps -------------------------------------------------------------- */
@@ -264,42 +330,40 @@ const STEPS = [
   {
     id: "welcome",
     title: "Your agents keep working",
-    body: "Rudder runs Claude Code, Codex, OpenCode and Antigravity on a cloud machine that is yours. Close the laptop and they carry on.",
+    body: "Run Claude Code, Codex, OpenCode, or Antigravity on your own cloud machine. Close your laptop and they finish the job.",
     scene: welcomeScene,
   },
   {
     id: "start",
-    title: "Start an agent",
-    body: "Open a project, say what you want done and press Enter. An agent starts on it right away. Run as many as you like.",
+    title: "Run tasks in parallel",
+    body: "Open a project, describe what you want built, and press Enter. Spin up as many isolated agents at once as you need.",
     scene: startScene,
     play: playStart,
   },
   {
     id: "model",
-    title: "Pick the harness and model",
-    body: "The model chip switches harness, model and effort. Add account signs in a second subscription, so a busy plan never stops you.",
+    title: "Start with one agent subscription",
+    body: "Connect whichever coding agent you already use. You can switch models anytime or add extra accounts later.",
     scene: modelScene,
   },
   {
     id: "subagents",
-    title: "Watch its subagents",
-    body: "When an agent hands work to subagents, the button next to the message bar counts them. Open it to see each one work.",
+    title: "See subagents work live",
+    body: "When an agent delegates subtasks in parallel, open the tray beside the message bar to watch each worker live.",
     scene: subagentsScene,
   },
   {
     id: "keys",
-    title: TAB_KEYS ? "Jump between agents and tabs" : "Jump between agents",
-    body: TAB_KEYS
-      ? `${ALT}+[ and ${ALT}+] step through agents. In a chat, ${ALT}+V goes back a message and ${ALT}+B jumps to the newest. The first Cmd+T opens a second tab and reveals the tab bar. Control+Tab moves to the next tab and Control+Shift+Tab moves back. Cmd+1 to Cmd+8 pick a tab, and Cmd+9 jumps to the last.`
-      : `${ALT}+[ and ${ALT}+] go to the previous and next agent, even while you type. In a chat, ${ALT}+V goes back a message and ${ALT}+B jumps to the newest.`,
+    title: "Try the shortcuts live",
+    body: "Press a shortcut on your keyboard (or click it below) to feel how fast you can jump around.",
     scene: keysScene,
-    // A keyboard shortcut: only where there is a keyboard to press it.
+    interactiveKeys: true,
     when: () => !coarse,
   },
   {
     id: "anywhere",
-    title: "Steer from anywhere",
-    body: "Your phone, the Mac app, the terminal and any browser show the same agents. Connect Tailscale and your previews open privately on all of them.",
+    title: "Steer from your Mac or iPhone",
+    body: "Your phone, the Mac app, and any browser stay in sync. Answer a question from anywhere and keep shipping.",
     scene: phoneScene,
     // The ways in besides this one.
     actions: () => {
@@ -377,7 +441,138 @@ export function openTour({ again = false } = {}) {
 
   let at = -1;
   let timers = [];
+  let stepAbort = null;
   const later = (fn, ms) => { timers.push(setTimeout(fn, ms)); };
+
+  function mountKeysPlayground(art) {
+    stepAbort?.abort();
+    stepAbort = new AbortController();
+    const { signal } = stepAbort;
+    const done = new Set();
+    let agentIdx = 0;
+
+    const wrap = h(`<div class="tr-drills" role="group" aria-label="Interactive shortcuts">
+      <div class="tr-drills-list"></div>
+      <div class="tr-drills-status" role="status" aria-live="polite">0 of 3 tried · press keys or click</div>
+    </div>`);
+    const listEl = wrap.querySelector(".tr-drills-list");
+    const statusEl = wrap.querySelector(".tr-drills-status");
+    const rows = new Map();
+
+    for (const d of KEY_DRILLS) {
+      const row = h(`<button type="button" class="tr-drill" data-drill="${d.id}">
+        <span class="tr-drill-check" aria-hidden="true">${icon("check")}</span>
+        <span class="tr-drill-label"></span>
+        <span class="tr-drill-keys">${d.keys.map((k) => `<kbd>${k}</kbd>`).join("")}</span>
+      </button>`);
+      setText(row.querySelector(".tr-drill-label"), d.label);
+      row.addEventListener("click", () => fire(d.id, 1), { signal });
+      listEl.appendChild(row);
+      rows.set(d.id, row);
+    }
+    acts.replaceChildren(wrap);
+    acts.hidden = false;
+
+    for (const btn of art.querySelectorAll(".trk-combo")) {
+      btn.addEventListener("click", () => fire(btn.dataset.drill, 1), { signal });
+    }
+
+    function flashPill(text) {
+      const pill = art.querySelector(".trk-live-pill");
+      if (!pill) return;
+      setText(pill.querySelector(".trk-live-txt"), text);
+      pill.hidden = false;
+      pill.classList.remove("pop");
+      void pill.offsetWidth;
+      pill.classList.add("pop");
+    }
+
+    function fire(id, dir = 1) {
+      const idx = KEY_DRILLS.findIndex((d) => d.id === id);
+      if (idx < 0) return;
+      const wasComplete = done.size === KEY_DRILLS.length;
+      done.add(id);
+      const justCompleted = !wasComplete && done.size === KEY_DRILLS.length;
+      playShortcutChime(idx, justCompleted);
+
+      const palette = art.querySelector(".trk-palette");
+      const triage = art.querySelector(".trk-triage");
+      if (id === "switch") {
+        if (palette) palette.hidden = true;
+        if (triage) triage.hidden = true;
+        agentIdx = (agentIdx + dir + 3) % 3;
+        art.style.setProperty("--ag-idx", String(agentIdx));
+        art.querySelectorAll(".tw-ag").forEach((el, i) => el.classList.toggle("on", i === agentIdx));
+        art.querySelectorAll(".trk-t").forEach((el, i) => el.classList.toggle("on", i === agentIdx));
+        const names = ["Phone app", "Port scanner", "Fix flaky test"];
+        flashPill(`Jumped to ${names[agentIdx]}`);
+      } else if (id === "palette") {
+        if (triage) triage.hidden = true;
+        if (palette) {
+          palette.hidden = false;
+          palette.classList.remove("pop");
+          void palette.offsetWidth;
+          palette.classList.add("pop");
+        }
+        flashPill("Command palette ready");
+      } else if (id === "triage") {
+        if (palette) palette.hidden = true;
+        if (triage) {
+          triage.hidden = false;
+          triage.classList.remove("pop");
+          void triage.offsetWidth;
+          triage.classList.add("pop");
+        }
+        flashPill("Needs you triage open");
+      }
+
+      const combo = art.querySelector(`.trk-combo[data-drill="${id}"]`);
+      if (combo) {
+        combo.classList.add("done");
+        combo.classList.remove("hit");
+        void combo.offsetWidth;
+        combo.classList.add("hit");
+      }
+      const row = rows.get(id);
+      if (row) {
+        row.classList.add("done");
+        row.classList.remove("hit");
+        void row.offsetWidth;
+        row.classList.add("hit");
+      }
+
+      if (done.size === KEY_DRILLS.length) {
+        statusEl.classList.add("all-done");
+        setText(statusEl, "✦ All 3 nailed! Press Enter to continue");
+      } else {
+        setText(statusEl, `${done.size} of ${KEY_DRILLS.length} tried · keep going!`);
+      }
+      track("tutorial_shortcut_tried", { id, completed: done.size });
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.repeat) return;
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.code === "BracketRight" || e.code === "BracketLeft")) {
+        e.preventDefault();
+        e.stopPropagation();
+        fire("switch", e.code === "BracketRight" ? 1 : -1);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === "KeyK") {
+        e.preventDefault();
+        e.stopPropagation();
+        fire("palette", 1);
+        return;
+      }
+      const altN = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyN";
+      const modShiftU = (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.code === "KeyU";
+      if (altN || modShiftU) {
+        e.preventDefault();
+        e.stopPropagation();
+        fire("triage", 1);
+      }
+    }, { capture: true, signal });
+  }
 
   // Scale the board to the stage, never past 1.3x. Crossing into or out of
   // a narrow stage draws the scene again on the other board.
@@ -399,6 +594,8 @@ export function openTour({ again = false } = {}) {
   function showScene(step, dir) {
     timers.forEach(clearTimeout);
     timers = [];
+    stepAbort?.abort();
+    stepAbort = null;
     const motion = dir !== 0 && !reducedMotion.matches;
     for (const old of fit.querySelectorAll(".tr-art")) {
       if (!motion) { old.remove(); continue; }
@@ -413,6 +610,7 @@ export function openTour({ again = false } = {}) {
       art.style.setProperty("--dir", String(dir));
     }
     fit.appendChild(art);
+    if (step.interactiveKeys) mountKeysPlayground(art);
     if (!reducedMotion.matches) step.play?.(art, later);
   }
 
@@ -426,8 +624,10 @@ export function openTour({ again = false } = {}) {
     setText(count, `${i + 1} of ${total}`);
     setText(titleEl, step.title);
     setText(bodyEl, step.body);
-    acts.replaceChildren(...(step.actions?.() || []));
-    acts.hidden = !acts.children.length;
+    if (!step.interactiveKeys) {
+      acts.replaceChildren(...(step.actions?.() || []));
+      acts.hidden = !acts.children.length;
+    }
     dots.forEach((d, n) => { d.classList.toggle("done", n < i); d.classList.toggle("on", n === i); });
     const last = i === total - 1;
     setText(next.querySelector(".tr-next-l"), last ? (again ? "Done" : "Start using Rudder") : "Next");
@@ -485,6 +685,7 @@ export function openTour({ again = false } = {}) {
 
   dlg.addEventListener("close", () => {
     timers.forEach(clearTimeout);
+    stepAbort?.abort();
     ro.disconnect();
     dlg.remove();
     current = null;

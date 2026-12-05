@@ -59,6 +59,7 @@ import { createSlashCommands } from "./slash-commands.mjs";
 import { createVibeprintHosts } from "./vibeprint-host.mjs";
 import { createHostUpdates, hostInfo, offeredHomeUpdate, readHostUpdateFailure, takeHomeUpdateRequest, writeHomeUpdateStatus } from "./home-host.mjs";
 import { createCoordinatorTools, startCoordinatorBroker, writeCoordinatorFiles } from "./coordinator.mjs";
+import { createMonitorManager } from "./monitors.mjs";
 
 // Rudder's own build, which the home loads its shared modules from: the
 // image's /opt/rudder/dist (RUDDER_DIST in the worker Dockerfile), or a
@@ -369,8 +370,21 @@ let controlEverConnected = false;
 let telemetry = { recordReconnect() {}, recordCleanupRun() {}, async shutdown() {} };
 let lastStateJson = "";
 let ports = []; // [{ port, pid, label, workspaceId|null }]
+const monitors = createMonitorManager({
+  homeDir: HOME,
+  rudderDir: path.join(HOME, ".rudder"),
+  env: baseChildEnv,
+  isConnected: () => Boolean(controlSocket && controlSocket.readyState === WebSocket.OPEN),
+  onNotification: (event) => {
+    if (!controlSocket || controlSocket.readyState !== WebSocket.OPEN) return false;
+    sendControl({ type: "notification_event", event });
+    return true;
+  },
+  log,
+});
 
 connectControl();
+monitors.start();
 void tailscale.boot().then(() => scanPorts()).catch((error) => log(`tailscale: ${error.message}`));
 void checkCredentials();
 void ensureRustToolchain().then(() => ensureGoToolchain());
@@ -431,6 +445,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     logins.dispose();
     tailscale.dispose();
     vibeprint.stopAll();
+    monitors.stop();
     void (buck2Cache?.close() ?? Promise.resolve()).finally(() => cacheProxy?.close());
     for (const project of projects.values()) {
       project.stop();
@@ -768,6 +783,7 @@ function connectControl() {
     lastStateJson = "";
     hostFailureReported = null;
     log("control connected");
+    monitors.flushEvents();
     void publishState();
   });
   socket.on("message", (data) => {
@@ -957,6 +973,9 @@ async function handleRpc(method, params) {
   if (method === "repos") {
     return await listGithubRepos();
   }
+  if (method === "monitors") {
+    return await monitors.handleMonitorRpc(params.action, params);
+  }
   if (method === "models") {
     return await listModels(params);
   }
@@ -1137,9 +1156,6 @@ async function handleRpc(method, params) {
       envFor: (backend, account) => loginEnv(backend, account),
     });
   }
-  if (method === "mcp") {
-    return await mcpHub.handle(params);
-  }
   const project = projects.get(params.workspaceId);
   if (!project) {
     throw new Error("that project is not open on the home machine");
@@ -1190,6 +1206,9 @@ async function handleRpc(method, params) {
   if (method === "transcriptDetail") {
     // A tool's output, a subagent's work or a compaction's summary, opened in the chat.
     return transcriptDetail(project.dir, String(params.runId || ""), { ...transcriptPage(params), id: String(params.id || "") });
+  }
+  if (method === "mcp") {
+    return await mcpHub.handle(params);
   }
   if (method === "slashCommands") {
     return await slashCommands.forRun(project.dir, String(params.runId || ""));

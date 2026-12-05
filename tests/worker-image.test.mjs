@@ -23,12 +23,15 @@ test("the worker image installs what headless Chromium needs to start", async ()
   assert.deepEqual(CHROMIUM_RUNTIME.filter((pkg) => !installed.includes(pkg)), []);
 });
 
-// The image copies worker modules one by one. A module one of them imports but
-// the image lacks stops the home at start (ERR_MODULE_NOT_FOUND).
+// A module a worker module imports but the image lacks stops the home at start
+// (ERR_MODULE_NOT_FOUND): 5.1.23 listed modules one by one and missed
+// monitors.mjs. The image now copies them all with one glob.
 test("the worker image copies every module its worker modules import", async () => {
   const dockerfile = await fs.readFile(new URL("../cloud/worker/Dockerfile", import.meta.url), "utf8");
-  const copied = new Set([...dockerfile.matchAll(/^COPY cloud\/worker\/(\S+\.mjs) \.\/\1$/gm)].map((m) => m[1]));
-  assert.ok(copied.has("home.mjs"), "no worker modules found in the Dockerfile");
+  assert.match(dockerfile, /^COPY cloud\/worker\/\*\.mjs \.\/$/m, "the image copies every worker module");
+  const modules = (await fs.readdir(new URL("../cloud/worker/", import.meta.url))).filter((name) => name.endsWith(".mjs"));
+  const copied = new Set(modules);
+  assert.ok(copied.has("home.mjs"), "no worker modules found");
   const missing = [];
   for (const name of copied) {
     const source = await fs.readFile(new URL(`../cloud/worker/${name}`, import.meta.url), "utf8");

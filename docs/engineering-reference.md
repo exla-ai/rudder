@@ -2075,7 +2075,8 @@ skill has the commands.
    version, the revision and each file's sha256.
 3. On the home, in a clean clone of the branch: the full checks once, then
    `node scripts/release.mjs stage`. It builds the linux-x64 pair, downloads
-   and verifies the darwin pair, packs the npm tarball with both
+   and verifies the darwin pair, runs every `tests/*.test.mjs` against the
+   fresh dist (Release CI runs none), packs the npm tarball with both
    (`RUDDER_NATIVE_PREBUILTS`), checks it and uploads it.
 4. `node scripts/worker-image.mjs X.Y.Z` builds the worker image from that
    tarball and Cloud is deployed, before the tag.

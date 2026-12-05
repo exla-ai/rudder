@@ -992,7 +992,9 @@ function run(bin, args, { cwd, env, timeoutMs = 20_000 }) {
     child.on("error", (error) => { clearTimeout(timer); reject(new Error(`could not start ${bin}: ${error.message}`)); });
     child.on("close", (code) => {
       clearTimeout(timer);
-      if (code !== 0) reject(new Error(`${path.basename(bin)} ${args.join(" ")} exited ${code}: ${(stderr || stdout).trim().split("\n")[0]}`));
+      // The message keeps the first line; `output` keeps all of it for callers
+      // that read an answer from a non-zero exit (a warning can come first).
+      if (code !== 0) reject(Object.assign(new Error(`${path.basename(bin)} ${args.join(" ")} exited ${code}: ${(stderr || stdout).trim().split("\n")[0]}`), { output: `${stdout}\n${stderr}` }));
       else resolve({ stdout, stderr });
     });
   });
@@ -1006,7 +1008,7 @@ export async function readCodexState({ bin, cwd, env, plugins }) {
     run(bin, ["--enable", "goals", "-c", `features.plugins=${plugins}`, "features", "list"], { cwd, env }),
     run(bin, ["login", "status"], { cwd, env }).catch((error) => {
       // `login status` exits 1 when signed out; that is an answer.
-      if (/Not logged in/i.test(error.message)) return { stdout: "Not logged in", stderr: "" };
+      if (/Not logged in/i.test(error.output ?? error.message)) return { stdout: "Not logged in", stderr: "" };
       throw error;
     }),
   ]);

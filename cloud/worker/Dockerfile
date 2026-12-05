@@ -260,62 +260,10 @@ WORKDIR /opt/rudder-worker
 COPY cloud/worker/package.json ./package.json
 RUN npm install --omit=dev --no-audit --no-fund \
   && npm cache clean --force
-COPY cloud/worker/supervisor.mjs ./supervisor.mjs
-COPY cloud/worker/active-runs.mjs ./active-runs.mjs
-COPY cloud/worker/home.mjs ./home.mjs
-COPY cloud/worker/monitors.mjs ./monitors.mjs
-COPY cloud/worker/codex-trust.mjs ./codex-trust.mjs
-COPY cloud/worker/home-host.mjs ./home-host.mjs
-COPY cloud/worker/transcripts.mjs ./transcripts.mjs
-COPY cloud/worker/transcript-search.mjs ./transcript-search.mjs
-COPY cloud/worker/jj-bin.mjs ./jj-bin.mjs
-COPY cloud/worker/diff.mjs ./diff.mjs
-COPY cloud/worker/handoff.mjs ./handoff.mjs
-COPY cloud/worker/usage-fallback.mjs ./usage-fallback.mjs
-COPY cloud/worker/mcp-hub.mjs ./mcp-hub.mjs
-COPY cloud/worker/artifacts.mjs ./artifacts.mjs
-COPY cloud/worker/account-usage.mjs ./account-usage.mjs
-COPY cloud/worker/subagents.mjs ./subagents.mjs
-COPY cloud/worker/outside-agents.mjs ./outside-agents.mjs
-COPY cloud/worker/session-lineage.mjs ./session-lineage.mjs
-COPY cloud/worker/context-usage.mjs ./context-usage.mjs
-COPY cloud/worker/chat-goal.mjs ./chat-goal.mjs
-COPY cloud/worker/opencode.mjs ./opencode.mjs
-COPY cloud/worker/opencode-commands.mjs ./opencode-commands.mjs
-COPY cloud/worker/tool-files.mjs ./tool-files.mjs
-COPY cloud/worker/suggestion.mjs ./suggestion.mjs
-COPY cloud/worker/slash-commands.mjs ./slash-commands.mjs
-COPY cloud/worker/btw.mjs ./btw.mjs
-COPY cloud/worker/spend-usage.mjs ./spend-usage.mjs
-COPY cloud/worker/vibeprint-host.mjs ./vibeprint-host.mjs
-COPY cloud/worker/vibeprint-track.mjs ./vibeprint-track.mjs
-COPY cloud/worker/hook-paths.mjs ./hook-paths.mjs
-COPY cloud/worker/asks.mjs ./asks.mjs
-COPY cloud/worker/agent-status.mjs ./agent-status.mjs
-COPY cloud/worker/logins.mjs ./logins.mjs
-COPY cloud/worker/digest.mjs ./digest.mjs
-COPY cloud/worker/plan.mjs ./plan.mjs
-COPY cloud/worker/theme.mjs ./theme.mjs
-COPY cloud/worker/terminal-transport.mjs ./terminal-transport.mjs
-COPY cloud/worker/machine-shell.mjs ./machine-shell.mjs
-COPY cloud/worker/tailscale-previews.mjs ./tailscale-previews.mjs
-COPY cloud/worker/tailscale-login.mjs ./tailscale-login.mjs
-COPY cloud/worker/tailnet-link.mjs ./tailnet-link.mjs
+# Every worker module, so a new one cannot be left out of the image (5.1.23
+# shipped home.mjs importing a monitors.mjs it lacked and never started).
+COPY cloud/worker/*.mjs ./
 COPY cloud/worker/cache-env.sh ./cache-env.sh
-COPY cloud/worker/cache-proxy.mjs ./cache-proxy.mjs
-COPY cloud/worker/cache-stats.mjs ./cache-stats.mjs
-COPY cloud/worker/task-launch.mjs ./task-launch.mjs
-COPY cloud/worker/steer-inbox.mjs ./steer-inbox.mjs
-COPY cloud/worker/run-watch.mjs ./run-watch.mjs
-COPY cloud/worker/closed-chats.mjs ./closed-chats.mjs
-COPY cloud/worker/cleanup.mjs ./cleanup.mjs
-COPY cloud/worker/telemetry.mjs ./telemetry.mjs
-COPY cloud/worker/burst-protocol.mjs ./burst-protocol.mjs
-COPY cloud/worker/burst-broker.mjs ./burst-broker.mjs
-COPY cloud/worker/coordinator.mjs ./coordinator.mjs
-COPY cloud/worker/coordinator-mcp.mjs ./coordinator-mcp.mjs
-COPY cloud/worker/burst.mjs ./burst.mjs
-COPY cloud/worker/builder.mjs ./builder.mjs
 RUN printf '#!/bin/sh\nexec node /opt/rudder-worker/burst.mjs "$@"\n' > /usr/local/bin/rudder-burst \
   && printf '#!/bin/sh\nexec node /opt/rudder-worker/tailnet-link.mjs "$@"\n' > /usr/local/bin/tailnet-link \
   && chmod 0755 /usr/local/bin/rudder-burst /usr/local/bin/tailnet-link
@@ -345,7 +293,6 @@ RUN set -eu; \
 WORKDIR /opt/rudder-worker
 COPY --from=buck2-tools /usr/local/bin/bazel-remote /usr/local/bin/bazel-remote
 COPY --from=buck2-tools /usr/local/bin/buck2 /usr/local/bin/buck2
-COPY cloud/worker/buck2-cache.mjs ./buck2-cache.mjs
 
 # Last target stays the legacy/default worker, with unchanged backend updater
 # paths/install behavior. Current deploys that omit --target still use this.

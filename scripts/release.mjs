@@ -337,6 +337,41 @@ async function putMac(dir) {
   await putPart(api, await theDraft(api, ctx), ctx, "mac", dir, { build: env.BUILD });
 }
 
+/**
+ * Runs tests/*.test.mjs against the dist just built, before anything is
+ * uploaded. Release CI runs no tests, and 5.1.23 shipped a worker image that
+ * could not start and an MCP route that could not answer, which two of these
+ * tests catch. The suite takes about half a minute on the home. A file that
+ * fails is run again alone once, so a test that only fails under the suite's
+ * load does not stop a release.
+ */
+function nodeTests(env) {
+  log("running the Node tests");
+  const testEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("RUDDER_")));
+  const files = fs.readdirSync("tests").filter(name => name.endsWith(".test.mjs")).sort().map(name => path.join("tests", name));
+  const suite = spawnSync(process.execPath, ["--test", "--test-reporter=tap", ...files], { env: testEnv, encoding: "utf8", maxBuffer: 512 * 1024 ** 2 });
+  const output = `${suite.stdout ?? ""}${suite.stderr ?? ""}`;
+  if (suite.status === 0) {
+    log(`Node tests passed (${/^# pass (\d+)/m.exec(output)?.[1] ?? "?"} tests)`);
+    return;
+  }
+  // Each failure's YAML block names its file (location: '<path>:<line>:<col>').
+  const failed = new Set();
+  for (const block of output.split(/^\s*not ok \d+ - /m).slice(1)) {
+    const file = /tests\/[\w.-]+\.test\.mjs/.exec(block.split(/^\s*\.\.\.$/m)[0])?.[0];
+    if (file) failed.add(file);
+  }
+  check(failed.size > 0, `The Node tests failed (exit ${suite.status}) and no failing file could be named:\n${output.slice(-4000)}`);
+  const still = [...failed].filter(file => {
+    log(`re-running ${file} alone`);
+    const again = spawnSync(process.execPath, ["--test", file], { env: testEnv, encoding: "utf8", maxBuffer: 64 * 1024 ** 2 });
+    if (again.status !== 0) console.error(`${again.stdout ?? ""}${again.stderr ?? ""}`.slice(-6000));
+    return again.status !== 0;
+  });
+  check(!still.length, `Node tests fail on their own: ${still.join(", ")}. Fix them and push the fix to the release branch.`);
+  log(`Node tests passed; ${[...failed].join(", ")} failed only under the full suite`);
+}
+
 async function stage() {
   check(process.platform === "linux" && process.arch === "x64", "Stage on the linux-x64 home: it builds the linux-x64 pair");
   const ctx = checkout();
@@ -391,6 +426,7 @@ async function stage() {
     log("packing the npm tarball");
     const packEnv = { ...env, RUDDER_NATIVE_PREBUILTS: prebuilt, RUDDER_NATIVE_SOURCE_REVISION: ctx.revision };
     run("npm", ["run", "build"], { env: packEnv });
+    nodeTests(env);
     const packed = JSON.parse(execFileSync("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", STAGE], { encoding: "utf8", env: packEnv }));
     check(packed.length === 1 && packed[0].filename === tarballName(ctx.version), `npm pack made ${packed.map(p => p.filename).join(", ")}, not ${tarballName(ctx.version)}`);
     verified = await verifyTarball(tarball, ctx, native);

@@ -9,6 +9,11 @@
 # line saying why in desired.failed.reason. The home reports that to the
 # control plane, which drops the request's token so the next update can go.
 # The control plane keeps accepting the old token throughout.
+#
+# A new image whose container does not stay up (5.1.23 lacked a module and
+# restarted every few seconds) is rolled back to the image that ran before,
+# and remembered in $CONF/failed-images so a later request for it is set
+# aside at once instead of taking the home down again.
 set -eu
 umask 077
 
@@ -19,6 +24,8 @@ DIR="$DATA/.rudder-host"
 DESIRED="$DIR/desired.json"
 FAILED="$DIR/desired.failed.json"
 REASON="$DIR/desired.failed.reason"
+FAILED_IMAGES="$CONF/failed-images"
+STABLE=${RUDDER_HOME_STABLE_SECS:-60}
 
 [ -f "$DESIRED" ] || exit 0
 
@@ -76,6 +83,9 @@ CURRENT=$(cat "$CONF/image" 2>/dev/null || true)
 if [ -n "$CURRENT" ] && [ "$(repository "$IMAGE")" != "$(repository "$CURRENT")" ]; then
   fail "refusing $IMAGE: not the same repository as $CURRENT"
 fi
+if grep -Fqx "$IMAGE" "$FAILED_IMAGES" 2>/dev/null; then
+  fail "$IMAGE did not stay up on this host before, so it stays on $CURRENT (sudo rm $FAILED_IMAGES to try it again)"
+fi
 
 case $IMAGE in
   */*) REGISTRY=${IMAGE%%/*} ;;
@@ -109,3 +119,27 @@ mv -f "$CONF/image.tmp" "$CONF/image"
 rm -f "$DESIRED" "$FAILED" "$REASON"
 
 "$START"
+
+# Running with no restart for $STABLE seconds. A worker that cannot start
+# exits within seconds, and --restart unless-stopped counts each restart.
+stays_up() {
+  waited=0
+  while :; do
+    state=$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' rudder-home 2>/dev/null) || return 1
+    [ "$state" = "true 0" ] || return 1
+    [ "$waited" -lt "$STABLE" ] || return 0
+    sleep 2
+    waited=$((waited + 2))
+  done
+}
+
+if [ -n "$CURRENT" ] && [ "$CURRENT" != "$IMAGE" ] && ! stays_up; then
+  echo "rudder-home-apply-update: $IMAGE did not stay up; going back to $CURRENT" >&2
+  printf '%s\n' "$IMAGE" >> "$FAILED_IMAGES"
+  printf '%s\n' "$CURRENT" > "$CONF/image.tmp"
+  mv -f "$CONF/image.tmp" "$CONF/image"
+  # The new token stays in home.env: Cloud accepts it alongside the old one
+  # until the home uses it, and only it once the new image connected.
+  "$START"
+  exit 1
+fi

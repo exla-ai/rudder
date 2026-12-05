@@ -733,10 +733,11 @@ nodeTest("rudder-home-apply-update pulls, swaps only the token, and sets bad req
   // What an earlier failure left goes once an update works.
   fs.writeFileSync(failed, "{}");
   fs.writeFileSync(hostUpdateReasonPath(host.data), "an earlier failure\n");
-  const applied = host.run("rudder-home-apply-update");
+  const applied = host.run("rudder-home-apply-update", [], { FAKE_INSPECT: "true 0", RUDDER_HOME_STABLE_SECS: "0" });
   assert.equal(applied.status, 0, applied.stderr);
   assert.ok(!`${applied.stdout}${applied.stderr}`.includes(token), "the token is never printed");
-  assert.equal(host.dockerLog().trim(), `pull -q ${NEW_IMAGE}`);
+  assert.equal(host.dockerLog().trim().split("\n")[0], `pull -q ${NEW_IMAGE}`);
+  assert.match(host.dockerLog(), /^inspect -f \{\{\.State\.Running\}\} \{\{\.RestartCount\}\} rudder-home$/m, "the new container is checked");
   assert.equal(fs.readFileSync(envPath, "utf8"), `RUDDER_WORKSPACE_ID=home-x\nRUDDER_HOST_KIND=external\nRUDDER_WORKER_TOKEN=${token}\n`);
   assert.equal(fs.statSync(envPath).mode & 0o777, 0o600);
   assert.equal(fs.readFileSync(imagePath, "utf8").trim(), NEW_IMAGE);
@@ -796,6 +797,42 @@ assert.equal(withdrawHostUpdate(${JSON.stringify(host.data)}, ${JSON.stringify(w
     /docker pull was refused by registry\.fly\.io; log this host in again \(sudo docker login registry\.fly\.io\)/, { FAKE_PULL_FAIL: "1" });
   assert.deepEqual(pull, { key: pull.key, image: "registry.fly.io/workers:4.2.1", tokenHash: workerTokenHash(token), reason: pull.reason });
   assert.equal(workerTokenHash(token), tokenHash(token), "the control plane's hash");
+});
+
+nodeTest("rudder-home-apply-update rolls back an image that does not stay up, and refuses it after", () => {
+  const host = fakeHost();
+  const envPath = path.join(host.conf, "home.env");
+  const imagePath = path.join(host.conf, "image");
+  fs.writeFileSync(envPath, "RUDDER_WORKSPACE_ID=home-x\nRUDDER_WORKER_TOKEN=rdrw_previous_token_0123456789\n", { mode: 0o600 });
+  fs.writeFileSync(imagePath, `${OLD_IMAGE}\n`);
+  const desired = hostUpdatePath(host.data);
+  const failed = path.join(path.dirname(desired), "desired.failed.json");
+
+  // The new container restarted (5.1.23: a module missing from the image).
+  const token = "rdrw_rollback_token_abcdefghijklmn";
+  writeHostUpdate({ volume: host.data, image: NEW_IMAGE, workerToken: token });
+  const rolled = host.run("rudder-home-apply-update", [], { FAKE_INSPECT: "true 1", RUDDER_HOME_STABLE_SECS: "0" });
+  assert.equal(rolled.status, 1);
+  assert.match(rolled.stderr, /did not stay up; going back to/);
+  assert.ok(!`${rolled.stdout}${rolled.stderr}`.includes(token), "the token is never printed");
+  assert.equal(fs.readFileSync(imagePath, "utf8").trim(), OLD_IMAGE, "back on the image that ran before");
+  assert.equal(host.started().trim().split("\n").length, 2, "started on the new image, then on the old one");
+  assert.match(fs.readFileSync(envPath, "utf8"), new RegExp(`^RUDDER_WORKER_TOKEN=${token}$`, "m"), "the new token stays: Cloud accepts it");
+  assert.equal(fs.readFileSync(path.join(host.conf, "failed-images"), "utf8"), `${NEW_IMAGE}\n`);
+  assert.ok(!fs.existsSync(desired), "the path unit does not run it again");
+
+  // Cloud asks for the same image again: set aside at once, nothing pulled or restarted.
+  host.reset();
+  const again = "rdrw_again_token_abcdefghijklmnopq";
+  writeHostUpdate({ volume: host.data, image: NEW_IMAGE, workerToken: again });
+  const refused = host.run("rudder-home-apply-update", [], { FAKE_INSPECT: "true 0", RUDDER_HOME_STABLE_SECS: "0" });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /did not stay up on this host before/);
+  assert.equal(host.dockerLog(), "", "no pull");
+  assert.equal(host.started(), "", "no restart");
+  assert.ok(fs.existsSync(failed), "set aside so the home tells Cloud");
+  assert.equal(readHostUpdateFailure(host.data).tokenHash, workerTokenHash(again));
+  assert.match(fs.readFileSync(envPath, "utf8"), new RegExp(`^RUDDER_WORKER_TOKEN=${token}$`, "m"));
 });
 
 nodeTest("host scripts parse, and the units point at what setup installs", () => {

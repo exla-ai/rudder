@@ -7481,7 +7481,8 @@ function homeSummary(home: Workspace | null): JsonRecord | null {
     tailnet: state?.tailnet ?? null,
     credentials: agentListCredentials(state?.credentials),
     logins: state?.logins ?? null,
-    stateUpdatedAt: state?.updatedAt ?? null,
+    // Not state.updatedAt either: every home heartbeat updates it and defeats
+    // the /api/app/state ETag (304).
     stateLive: homeStateLive(home.id),
     hostKind: home.hostKind ?? "fly",
     hostImage: image,

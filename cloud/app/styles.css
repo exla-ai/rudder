@@ -455,10 +455,11 @@ a { color: var(--accent); }
 .s-accent { --c: var(--accent); --cs: var(--accent-soft); }
 .pill[class*="s-"] { background: var(--cs); color: var(--c); }
 
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--idle)); flex: none; position: relative; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--idle)); flex: none; position: relative; isolation: isolate; }
 .dot.live::after {
   content: ""; position: absolute; inset: -4px; border-radius: 50%;
   background: var(--c); opacity: 0.35; animation: pulse 1.8s ease-out infinite;
+  will-change: transform, opacity;
 }
 @keyframes pulse { 0% { transform: scale(0.5); opacity: 0.45; } 80%, 100% { transform: scale(1.6); opacity: 0; } }
 
@@ -467,12 +468,12 @@ a { color: var(--accent); }
   width: 11px; height: 11px; border-radius: 0; background: transparent;
   display: inline-grid; grid-template-columns: repeat(3, 2.5px); grid-template-rows: repeat(3, 2.5px);
   gap: 1.75px; align-content: center; justify-content: center;
+  contain: strict;
 }
 .dot.dot-grid.live::after { display: none; }
 .dot.dot-grid > i {
   display: block; width: 2.5px; height: 2.5px; border-radius: 0.8px;
   background: var(--c, var(--idle)); opacity: 0.28;
-  transition: opacity 180ms ease, transform 180ms ease, background 180ms ease;
 }
 /* Idle: calm center anchor */
 .s-idle .dot.dot-grid > i:nth-child(5) { opacity: 0.85; }
@@ -525,8 +526,8 @@ a { color: var(--accent); }
 .dot.dot-grid.waiting > i:nth-child(7),
 .dot.dot-grid.waiting > i:nth-child(9) { animation-delay: 640ms; }
 @keyframes dot-grid-wave {
-  0%, 100% { opacity: 0.22; transform: scale(0.88); }
-  45% { opacity: 1; transform: scale(1.08); }
+  0%, 100% { opacity: 0.22; }
+  45% { opacity: 1; }
 }
 @keyframes dot-grid-breathe {
   0%, 100% { opacity: 0.2; }

@@ -23,8 +23,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 export const PRODUCT_EVENTS = [
   "tutorial_viewed",
   "tutorial_step",
+  "tutorial_shortcut_tried",
   "tutorial_completed",
   "tutorial_skipped",
+  "feedback_auto_reported",
+  "feedback_submitted",
   "org_created",
   "org_invite_created",
   "org_invite_accepted",

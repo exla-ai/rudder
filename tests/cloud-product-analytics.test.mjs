@@ -173,7 +173,8 @@ test("handleEventApi answers 204 for known events and 400 for unknown ones", asy
 
 test("every contract event name is whitelisted", () => {
   const names = [
-    "tutorial_viewed", "tutorial_step", "tutorial_completed", "tutorial_skipped", "integration_connect_clicked",
+    "tutorial_viewed", "tutorial_step", "tutorial_shortcut_tried", "tutorial_completed", "tutorial_skipped",
+    "feedback_auto_reported", "feedback_submitted", "integration_connect_clicked",
     "model_picked", "agent_panel_opened", "plan_panel_opened",
     "download_mac_clicked", "install_cli_copied", "phone_link_opened", "chat_model_switched",
     "all_agents_started", "feature_used", "screen_viewed", "session_started", "session_ended", "client_error",

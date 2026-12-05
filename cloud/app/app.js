@@ -3366,8 +3366,6 @@ function HomeScreen() {
   const allBtn = allAgentsButton({ variant: "tb" });
   const homeTriage = triagePill({ store, navigate, variant: "tb" });
   bar.querySelector(".brand").after(allBtn.el, homeTriage);
-  const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
-  if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
@@ -3959,8 +3957,6 @@ function DigestScreen(id) {
     body.replaceChildren(...parts);
   }
 
-  const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
-  if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, load);
   load();
@@ -4168,8 +4164,6 @@ function ProjectScreen(ws) {
   }));
   const projBell = monitorBellButton({ store, navigate });
   bar.append(refreshBtn, previewBtn, diffBtn, canvasBtn, filesBtn, projBell, feedbackButton(), moreBtn);
-  const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
-  if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
@@ -6629,6 +6623,18 @@ function restoreLastRoute() {
   if (r.name === "agent") { depth = 2; history.pushState({ depth }, "", agentPath(r.ws, r.run)); }
 }
 
+// The tools an agent starts and talks to its helpers with (native
+// agent_mcp.rs). An agents_start call whose helper is running shows as its
+// subagent card instead (worker/transcripts.mjs attachHelpers).
+const HELPER_TOOLS = { agents_start: "Start a helper", agents_result: "Wait for a helper", agents_send: "Message a helper" };
+
+function helperTool(tool) {
+  const name = /^mcp__rudder_agents__(agents_[a-z]+)$/.exec(tool.name || "")?.[1];
+  if (!HELPER_TOOLS[name]) return null;
+  const field = (key) => new RegExp(`"${key}":\\s*"([^"]+)"`).exec(tool.input || "")?.[1] || "";
+  return { name: HELPER_TOOLS[name], input: name === "agents_start" ? field("model") : field("run_id") };
+}
+
 noteAppOpened();
 if (!history.state) history.replaceState({ depth: 0 }, "", location.pathname + location.search);
 // /app/join/<token> and /app/link/slack/<code> need an account: if signing in
@@ -6661,16 +6667,4 @@ if (!NATIVE && "serviceWorker" in navigator && (location.protocol === "https:" |
       .catch(() => navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }))
       .catch((err) => console.warn("service worker not registered", err));
   });
-}
-
-// The tools an agent starts and talks to its helpers with (native
-// agent_mcp.rs). An agents_start call whose helper is running shows as its
-// subagent card instead (worker/transcripts.mjs attachHelpers).
-const HELPER_TOOLS = { agents_start: "Start a helper", agents_result: "Wait for a helper", agents_send: "Message a helper" };
-
-function helperTool(tool) {
-  const name = /^mcp__rudder_agents__(agents_[a-z]+)$/.exec(tool.name || "")?.[1];
-  if (!HELPER_TOOLS[name]) return null;
-  const field = (key) => new RegExp(`"${key}":\\s*"([^"]+)"`).exec(tool.input || "")?.[1] || "";
-  return { name: HELPER_TOOLS[name], input: name === "agents_start" ? field("model") : field("run_id") };
 }

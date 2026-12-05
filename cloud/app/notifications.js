@@ -21,6 +21,7 @@ const BELL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const listeners = new Set();
 let nativeStatus = { authorized: false, denied: false, notDetermined: true, digestScheduled: ls.get(REMINDER_KEY) === "on" };
 const deliveredNeedIds = new Set();
+const clearedAgentIds = new Set();
 
 // System notification state: seeded quietly on first state sync so reloading
 // never re-announces historical items.
@@ -124,7 +125,9 @@ export function refreshNotificationStatus(request = false) {
 
 export function clearAgentNotification(workspaceId, runId) {
   const id = agentNotificationId(workspaceId, runId);
-  deliveredNeedIds.delete(id);
+  const hadDelivered = deliveredNeedIds.delete(id);
+  if (!hadDelivered && clearedAgentIds.has(id)) return;
+  clearedAgentIds.add(id);
   if (NATIVE?.notifications) {
     postNative({ type: "clearNotifications", ids: [id, `${id}.done`] });
   }
@@ -207,7 +210,9 @@ export function dispatchAgentEvents(events, { markdownPreview, rowPreview, agent
   if (NATIVE?.notifications) {
     for (const { kind, p, a } of filtered) {
       const path = agentPath(p.workspaceId, a.id);
-      const id = kind === "needs" ? agentNotificationId(p.workspaceId, a.id) : `${agentNotificationId(p.workspaceId, a.id)}.done`;
+      const baseId = agentNotificationId(p.workspaceId, a.id);
+      clearedAgentIds.delete(baseId);
+      const id = kind === "needs" ? baseId : `${baseId}.done`;
       if (kind === "needs") deliveredNeedIds.add(id);
       const projLabel = p.name || p.repo || "Project";
       const reasonLabel = kind === "needs" ? agentStatus(a).label : "Finished";

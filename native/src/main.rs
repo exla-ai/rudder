@@ -12335,7 +12335,11 @@ Address the objection directly. If you disagree, say why inside \
                     && !run.merge_resolver
                     && run.gam.is_none()
                     && !is_cloud_owned_agent(run)
-                    && matches!(run.backend, Backend::Claude | Backend::Codex | Backend::Opencode)
+                    && (matches!(run.backend, Backend::Claude | Backend::Codex | Backend::Opencode)
+                        // An Antigravity chat has no Remote Control session to
+                        // bring back, so it reopens only to finish the turn the
+                        // restart cut off.
+                        || (run.backend == Backend::Antigravity && run.resume_turn))
                     && run
                         .session_id
                         .as_deref()

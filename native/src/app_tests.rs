@@ -33176,6 +33176,7 @@ fn home_boot_continues_only_runs_that_were_mid_turn() {
     write_fake_bin(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(pwd)/argv\"\nsleep 5\n");
     std::env::set_var("RUDDER_CLAUDE_BIN", &fake);
     std::env::set_var("RUDDER_CODEX_BIN", &fake);
+    std::env::set_var("RUDDER_AGY_BIN", &fake);
     std::env::set_var("RUDDER_HOME", dir.join("home"));
 
     let mut app = App::new();
@@ -33185,6 +33186,9 @@ fn home_boot_continues_only_runs_that_were_mid_turn() {
         ("busy-claude", Backend::Claude, true),
         ("idle-claude", Backend::Claude, false),
         ("busy-codex", Backend::Codex, true),
+        // Antigravity has no Remote Control session: only a cut-off turn reopens.
+        ("busy-agy", Backend::Antigravity, true),
+        ("idle-agy", Backend::Antigravity, false),
     ] {
         let mut run = test_agent_run(id, "port the settings screen");
         run.cwd = dir.join(id);
@@ -33220,14 +33224,17 @@ fn home_boot_continues_only_runs_that_were_mid_turn() {
     let busy_claude = argv("busy-claude");
     let idle_claude = argv("idle-claude");
     let busy_codex = argv("busy-codex");
+    let busy_agy = argv("busy-agy");
     let activity = app.activity_log.clone();
     let flags: Vec<bool> = app.agents.iter().map(|run| run.resume_turn).collect();
-    let reopened = app.agents.iter().all(|run| run.terminal.is_some());
+    let reopened: Vec<bool> = app.agents.iter().map(|run| run.terminal.is_some()).collect();
     let statuses: Vec<AgentStatus> = app.agents.iter().map(|run| run.status).collect();
-    let records: Vec<serde_json::Value> = ["busy-claude", "idle-claude", "busy-codex"].iter().map(|id| record(id)).collect();
+    let records: Vec<serde_json::Value> = ["busy-claude", "idle-claude", "busy-codex", "busy-agy"].iter().map(|id| record(id)).collect();
+    let idle_agy_started = dir.join("idle-agy").join("argv").exists();
     for run in app.agents.iter_mut() {
         run.terminal = None;
     }
+    std::env::remove_var("RUDDER_AGY_BIN");
     let _ = fs::remove_dir_all(&dir);
 
     let prompt = HOME_BOOT_CONTINUE_PROMPT.to_string();
@@ -33236,17 +33243,19 @@ fn home_boot_continues_only_runs_that_were_mid_turn() {
     assert!(!idle_claude.contains(&prompt), "an idle row reopens with no turn: {idle_claude:?}");
     assert!(idle_claude.contains(&"session-idle-claude".to_string()));
     assert_eq!(after(&busy_codex, "resume"), Some(prompt.clone()), "{busy_codex:?}");
-    assert!(reopened, "every row is back");
+    assert!(busy_agy.contains(&prompt), "a cut-off Antigravity turn continues: {busy_agy:?}");
+    assert!(!idle_agy_started, "an idle Antigravity row stays closed");
+    assert_eq!(reopened, vec![true, true, true, true, false]);
     // The idle row runs no turn, so no turn end will ever come: it is done at
     // its prompt, not working (it used to read as working across every boot).
-    assert_eq!(statuses, vec![AgentStatus::Running, AgentStatus::Done, AgentStatus::Running]);
+    assert_eq!(statuses, vec![AgentStatus::Running, AgentStatus::Done, AgentStatus::Running, AgentStatus::Running, AgentStatus::Paused]);
     assert_eq!(records[1]["status"], "completed", "{}", records[1]);
-    assert_eq!(flags, vec![false, false, false], "the flag is spent");
+    assert_eq!(flags, vec![false, false, false, false, false], "the flag is spent");
     for record in &records {
         assert!(record.get("resumeTurn").is_none(), "cleared on disk too: {record}");
     }
     assert!(
-        activity.iter().any(|line| line.contains("reopened 3 agent sessions, 2 continuing mid-task")),
+        activity.iter().any(|line| line.contains("reopened 4 agent sessions, 3 continuing mid-task")),
         "{activity:?}"
     );
 }

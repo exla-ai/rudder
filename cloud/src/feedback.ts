@@ -87,17 +87,24 @@ export function scrubFeedbackText(raw: string, privateTerms: string[] = []): str
 
 export function sanitizeRouteShape(route: string): string {
   const clean = String(route || "/app").split("?")[0].split("#")[0].trim();
-  return clean
-    .replace(/^\/app\/projects\/[^/]+\/agents\/[^/]+.*$/, "/app/projects/:project/agents/:agent")
-    .replace(/^\/app\/projects\/[^/]+.*$/, "/app/projects/:project")
-    .replace(/^\/app\/team\/[^/]+.*$/, "/app/team/:member")
-    .replace(/^\/app\/artifacts\/[^/]+.*$/, "/app/artifacts/:id")
-    .slice(0, 120) || "/app";
+  if (/^\/app\/projects\/[^/]+\/agents\/[^/]+/.test(clean)) return "/app/projects/:project/agents/:agent";
+  if (/^\/app\/projects\/[^/]+/.test(clean)) return "/app/projects/:project";
+  if (/^\/app\/team\/[^/]+/.test(clean)) return "/app/team/:member";
+  if (/^\/app\/artifacts\/[^/]+/.test(clean)) return "/app/artifacts/:id";
+  return clean.slice(0, 120) || "/app";
 }
 
 export function computeErrorFingerprint(kind: string, scrubbedError: string): string {
-  const canonical = `${kind}|${scrubbedError.toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " ").trim().slice(0, 240)}`;
-  return createHash("sha256").update(canonical).digest("hex").slice(0, 12);
+  const head = scrubbedError
+    .split(/\r?\n/)[0]
+    .toLowerCase()
+    .replace(/\s+(?:for|in|at|on)\s+<[a-z-]+>.*$/g, "")
+    .replace(/<[a-z-]+>/g, "<>")
+    .replace(/\d+/g, "#")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+  return createHash("sha256").update(`${kind}|${head}`).digest("hex").slice(0, 12);
 }
 
 function decodePngDataUrl(input: unknown): Buffer | null {

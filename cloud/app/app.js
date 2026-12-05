@@ -1089,8 +1089,10 @@ function DesktopShell() {
       p.screen?.destroy?.();
       p.screen?.el.remove();
       p.route = w;
-      p.screen = w ? tabs.revive(i, w.path) || buildScreen(w, i === 1 ? { onClose: closeSide } : {}) : null;
+      const revived = w ? tabs.revive(i, w.path) : null;
+      p.screen = w ? revived || buildScreen(w, i === 1 ? { onClose: closeSide } : {}) : null;
       if (p.screen && p.screen.el.parentElement !== p.el) p.el.appendChild(p.screen.el);
+      if (revived) { revived.update?.(); revived.wake?.(); }
     });
     paintSplit();
     return panes[focused].screen;
@@ -5527,7 +5529,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       // chat-edit.js says why the edit failed; its message is as it was.
       if (receipt.status === "failed") store.pending.set(key, list.filter((p) => p.editRequest !== receipt.requestId));
     }
-    store.pending.set(key, settlePending(store.pending.get(key), t.messages, Date.now(), isRunning(agentNow()?.status || t.status)));
+    store.pending.set(key, settlePending(store.pending.get(key), t.messages, Date.now(), isRunning(agentNow()?.status || t.status) || Boolean(t.compacting)));
   }
 
   // The chat's transcript request. A teammate's agent is read through the team view.
@@ -6185,17 +6187,39 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     // read now, and the next poll is timed for what the agent does now.
     if (!before && !ticking) { clearTimeout(timer); timer = setTimeout(tick, 0); }
   }
+  let lastWakeAt = 0;
+  const wakeChat = (replace = false) => {
+    if (destroyed || document.hidden || el.classList.contains("tab-off")) return;
+    lastWakeAt = Date.now();
+    clearTimeout(timer);
+    if (replace) {
+      void loadTranscript({ replace: true }).finally(() => {
+        if (!destroyed && !document.hidden) {
+          clearTimeout(timer);
+          timer = setTimeout(tick, ro ? (waking ? 10000 : 3000) : waking ? 5000 : chatLive() ? CHAT_LIVE_MS : CHAT_IDLE_MS);
+        }
+      });
+      return;
+    }
+    void tick();
+  };
   const onVis = () => {
     clearTimeout(timer);
-    if (!document.hidden) tick();
+    if (!document.hidden) wakeChat(true);
+  };
+  const onWinFocus = () => {
+    if (Date.now() - lastWakeAt < 1000) return;
+    wakeChat(true);
   };
   document.addEventListener("visibilitychange", onVis);
+  window.addEventListener("focus", onWinFocus);
   const stopMarkdownReady = onMarkdownReady(() => { if (el.isConnected) paint(); });
   tick();
 
   return {
     el,
     update: () => { noteState(); paint(); missionDeck?.update?.(); agentPreviewBtn?.update?.(); },
+    wake: () => wakeChat(true),
     // The Cmd+K palette's "Show agent's terminal" (paletteCommands). A teammate's agent has none.
     terminal: ro ? null : { isOpen: () => terminalOpen(ws, run), set: setTerm },
     diff: ro || allAgents ? null : {
@@ -6224,6 +6248,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       fastPolls.delete(fastPoll);
       mountedChats.delete(chatEntry);
       document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("focus", onWinFocus);
       resizeObs.disconnect();
       agentStats.destroy();
       contextMeter.destroy();
@@ -6269,8 +6294,15 @@ function pollState() {
     pollState();
   }, [...fastPolls].some((f) => f()) ? 1500 : 4000);
 }
+let lastWindowFocusRefreshAt = 0;
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refreshState();
+  if (!document.hidden) { lastWindowFocusRefreshAt = Date.now(); refreshState(); }
+  pollState();
+});
+window.addEventListener("focus", () => {
+  if (document.hidden || Date.now() - lastWindowFocusRefreshAt < 1500) return;
+  lastWindowFocusRefreshAt = Date.now();
+  void refreshState();
   pollState();
 });
 // Re-render relative times every 30s even when data holds still.

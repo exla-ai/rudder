@@ -31656,9 +31656,15 @@ fn a_draft_in_the_composer_blocks_a_typed_message_and_placeholders_do_not() {
             .map(|cells| cells.iter().map(|c| c.contents.as_str()).collect::<String>())
             .collect()
     };
-    // Pre-session startup (~170 ms): bare `>` and bare `? for shortcuts`, no mode/model yet.
+    // Pre-session startup (~170 ms and ~800 ms): bare `>` and `? for shortcuts` with or without
+    // `Gemini 4 Neon · high` before the daemon session adds `auto ·` / mode placeholder.
     let unready = agy("\x1b[38;2;66;133;244m>\x1b[39m", "\x1b[38;2;95;99;104m? for shortcuts\x1b[39m");
     assert!(!terminal_composer_shown(Backend::Antigravity, &agy_lines(&unready)));
+    let unready_with_model = agy(
+        "\x1b[38;2;66;133;244m>\x1b[39m",
+        "\x1b[38;2;95;99;104m? for shortcuts                                  Gemini 4 Neon \u{b7} high\x1b[39m",
+    );
+    assert!(!terminal_composer_shown(Backend::Antigravity, &agy_lines(&unready_with_model)));
     // Connected session at idle: mode placeholder in muted RGB and `auto ·` in the status bar.
     let ready_idle = agy(
         "\x1b[38;2;66;133;244m>\x1b[39m \x1b[38;2;95;99;104mAuto mode: edits & safe commands auto-approved\x1b[39m",
@@ -31666,6 +31672,13 @@ fn a_draft_in_the_composer_blocks_a_typed_message_and_placeholders_do_not() {
     );
     assert!(terminal_composer_shown(Backend::Antigravity, &agy_lines(&ready_idle)));
     assert!(!composer_has_draft(Backend::Antigravity, &ready_idle));
+    // Rejected `> Unknown command: /...` in muted grey RGB keeps `/...` in agy's edit buffer.
+    let agy_unknown_cmd = agy(
+        "\x1b[38;2;66;133;244m>\x1b[38;2;95;99;104m Unknown command: /compact\x1b[39m",
+        "                  \x1b[38;2;227;116;0mauto\x1b[38;2;95;99;104m \u{b7} Gemini 4 Neon \u{b7} high\x1b[39m",
+    );
+    assert!(composer_has_draft(Backend::Antigravity, &agy_unknown_cmd));
+    assert!(antigravity_unknown_command_in_composer(&agy_lines(&agy_unknown_cmd)));
     // Typed draft in default foreground (`? for shortcuts` hidden): blocks glued sends.
     let agy_draft = agy(
         "\x1b[38;2;66;133;244m>\x1b[39m /compact",

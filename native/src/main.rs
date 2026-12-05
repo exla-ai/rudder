@@ -17178,7 +17178,8 @@ Address the objection directly. If you disagree, say why inside \
         let Some(run) = self.agents.get_mut(index) else {
             return false;
         };
-        if run.backend != Backend::Claude {
+        let backend = run.backend;
+        if !matches!(backend, Backend::Claude | Backend::Antigravity) {
             return false;
         }
         let squeezed = |text: &str| text.split_whitespace().collect::<String>();
@@ -17186,17 +17187,33 @@ Address the objection directly. If you disagree, say why inside \
         let Some(terminal) = run.terminal.as_mut() else {
             return false;
         };
-        if sent.is_empty() || !terminal.is_alive() {
+        if !terminal.is_alive() {
             return false;
         }
         let lines = terminal.live_screen_lines();
-        if !terminal_at_idle_prompt(Backend::Claude, &lines)
-            || terminal_composer_blocked(Backend::Claude, &lines).is_some()
-            || !composer_has_draft(Backend::Claude, &terminal.live_styled_rows())
-            || claude_composer_text(&lines).is_none_or(|draft| squeezed(&draft) != sent)
-        {
-            return false;
-        }
+        let clear_bytes: &[u8] = match backend {
+            Backend::Claude => {
+                if sent.is_empty()
+                    || !terminal_at_idle_prompt(Backend::Claude, &lines)
+                    || terminal_composer_blocked(Backend::Claude, &lines).is_some()
+                    || !composer_has_draft(Backend::Claude, &terminal.live_styled_rows())
+                    || claude_composer_text(&lines).is_none_or(|draft| squeezed(&draft) != sent)
+                {
+                    return false;
+                }
+                b"\x03"
+            }
+            Backend::Antigravity => {
+                if recent_lines_look_busy(Backend::Antigravity, &lines)
+                    || terminal_composer_blocked(Backend::Antigravity, &lines).is_some()
+                    || !antigravity_unknown_command_in_composer(&lines)
+                {
+                    return false;
+                }
+                b"\x15"
+            }
+            _ => return false,
+        };
         let now = Instant::now();
         if let Some(cleared) = self.returned_prompt_clears.get(&run.id) {
             let since = now.duration_since(*cleared);
@@ -17207,12 +17224,17 @@ Address the objection directly. If you disagree, say why inside \
                 return false;
             }
         }
-        if terminal.write_input(b"\x03").is_err() {
+        if terminal.write_input(clear_bytes).is_err() {
             return false;
         }
         let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
         self.returned_prompt_clears.insert(run.id.clone(), now);
-        self.push_activity(format!("{label}: cleared the message Claude Code put back in its input box"));
+        let note = if backend == Backend::Antigravity {
+            "cleared rejected command from Antigravity's input box"
+        } else {
+            "cleared the message Claude Code put back in its input box"
+        };
+        self.push_activity(format!("{label}: {note}"));
         true
     }
 

@@ -108,3 +108,34 @@ test("same-second Antigravity transcript entries settle cleanly when seenIds are
   const afterArrival = [...before, { id: "s499", role: "user", ts: sec, text: "hello" }];
   assert.deepEqual(settlePending([sentSameText], afterArrival, sec + 1100, true), [], "new s499 in the same UTC second settles it");
 });
+
+test("glued /compact + follow-up and no-op /compact before a later user turn settle without a page refresh", () => {
+  const sec = Date.UTC(2026, 11, 4, 23, 45, 53);
+  const before = [
+    { id: "s581", role: "user", ts: sec - 60_000, text: "Is this done?" },
+    { id: "s585", role: "assistant", ts: sec - 52_000, text: "Yes, done." },
+  ];
+  const compactSent = { id: "p1", text: "/compact", ts: sec + 514, state: "sent", after: sentAfter(before), seenIds: seenIdsOf(before) };
+  const followUpSent = { id: "p2", text: "how are the ads doign?", ts: sec + 4575, state: "sent", after: sentAfter(before), seenIds: seenIdsOf(before) };
+
+  // Case 1: /compact glued onto the follow-up in the transcript ("/compacthow are the ads doign?").
+  const gluedTranscript = [
+    ...before,
+    { id: "s586", role: "user", ts: sec + 4000, text: "/compacthow are the ads doign?" },
+    { id: "s609", role: "assistant", ts: sec + 105_000, text: "Here is the live readout..." },
+  ];
+  assert.deepEqual(settlePending([compactSent, followUpSent], gluedTranscript, sec + 106_000, false), []);
+
+  // Case 2: /compact printed "Nothing to compact yet." (no record) and a later user turn ran cleanly.
+  const noOpTranscript = [
+    ...before,
+    { id: "s586", role: "user", ts: sec + 4000, text: "how are the ads doign?" },
+    { id: "s609", role: "assistant", ts: sec + 105_000, text: "Here is the live readout..." },
+  ];
+  assert.deepEqual(settlePending([compactSent, followUpSent], noOpTranscript, sec + 106_000, false), []);
+
+  // Case 3: /compact sent AFTER a waiting message does not settle prematurely when the earlier message lands.
+  const firstMsg = { id: "pA", text: "how are the ads doign?", ts: sec + 500, state: "waiting", after: sentAfter(before), seenIds: seenIdsOf(before) };
+  const trailingCompact = { id: "pB", text: "/compact", ts: sec + 6000, state: "waiting", after: sentAfter(before), seenIds: seenIdsOf(before) };
+  assert.deepEqual(settlePending([firstMsg, trailingCompact], noOpTranscript, sec + 7000, true), [trailingCompact]);
+});

@@ -1079,6 +1079,17 @@ pub(crate) fn composer_has_draft(backend: Backend, rows: &[Vec<StyledTerminalCel
             let Some((top, bottom)) = antigravity_composer_bounds(&plain) else {
                 return false;
             };
+            let Some(input) = (top + 1..bottom).find(|&row| plain[row].starts_with('>')) else {
+                return false;
+            };
+            // `agy` renders `> Unknown command: /...` in muted grey RGB while
+            // keeping the rejected `/...` token in its edit buffer.
+            if plain[input]
+                .strip_prefix('>')
+                .is_some_and(|rest| rest.trim_start().to_ascii_lowercase().starts_with("unknown command:"))
+            {
+                return true;
+            }
             // Idle `? for shortcuts` only shows while the input box is empty;
             // placeholders (`Auto mode: …`, `Nothing to compact yet.`) use
             // explicit muted RGB whereas typed text uses default foreground.
@@ -1088,9 +1099,6 @@ pub(crate) fn composer_has_draft(backend: Backend, rows: &[Vec<StyledTerminalCel
             {
                 return false;
             }
-            let Some(input) = (top + 1..bottom).find(|&row| plain[row].starts_with('>')) else {
-                return false;
-            };
             let agy_typed = |cells: &[StyledTerminalCell]| {
                 cells.iter().any(|cell| {
                     !cell.dim
@@ -1137,11 +1145,25 @@ fn antigravity_composer_bounds(rows: &[String]) -> Option<(usize, usize)> {
     is_input.then_some((top, bottom))
 }
 
+/// True when Antigravity rejected a slash command (`> Unknown command: /...`)
+/// and left the rejected command text sitting in its edit buffer.
+pub(crate) fn antigravity_unknown_command_in_composer(lines: &[String]) -> bool {
+    let rows: Vec<String> = lines.iter().map(|line| normalize_terminal_line(line)).collect();
+    let Some((top, bottom)) = antigravity_composer_bounds(&rows) else {
+        return false;
+    };
+    rows[top + 1..bottom].iter().any(|row| {
+        row.strip_prefix('>')
+            .is_some_and(|rest| rest.trim_start().to_ascii_lowercase().starts_with("unknown command:"))
+    })
+}
+
 /// Antigravity draws its composer rules (`───`, `>`, `───`, `? for shortcuts`)
-/// ~170 ms into launch before its daemon session connects (`Unknown command:
-/// /compact`, or a pasted Enter dropped while `--conversation` loads). Once the
-/// session is ready, the status bar names the mode/model (`auto · …`) or an
-/// active turn (`esc to cancel`), or the input row fills in its mode
+/// ~170 ms into launch and `Gemini 4 Neon · high` ~800 ms into launch BEFORE
+/// its daemon session connects (`Unknown command: /compact`, or a pasted Enter
+/// dropped while `--conversation` loads). Once the session is ready, the status
+/// bar adds the session mode (`auto · <model> · <effort>`, `plan · …`, etc.) or
+/// an active turn (`esc to cancel`), or the input row fills in its mode
 /// placeholder (`> Auto mode: …` / `> Plan mode: …`) or text.
 fn antigravity_composer_ready(rows: &[String]) -> bool {
     let Some((top, bottom)) = antigravity_composer_bounds(rows) else {
@@ -1149,7 +1171,10 @@ fn antigravity_composer_ready(rows: &[String]) -> bool {
     };
     let footer_ready = rows[bottom + 1..].iter().any(|row| {
         let lower = row.to_ascii_lowercase();
-        row.contains(" \u{b7} ")
+        lower.matches(" \u{b7} ").count() >= 2
+            || ["auto \u{b7} ", "plan \u{b7} ", "accept edits \u{b7} ", "manual \u{b7} "]
+                .iter()
+                .any(|mode| lower.contains(mode))
             || lower
                 .strip_prefix("esc to cancel")
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))

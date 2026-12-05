@@ -95,13 +95,17 @@ export function settlePending(list, messages, now, busy) {
   // is not the agent's: only the agent's own record settles a message.
   const shown = (messages || []).filter((m) => m.ts != null && !m.recorded && (m.role === "user" || recorded(m)));
   const taken = new Set();
-  return list.filter((p) => {
-    if (p.state === "failed") return true;
+  const claimedAt = new Map();
+  const afterOf = (p, m) => !(p.seenIds ? (p.seenIds.has(m.id) || m.ts < p.after) : m.ts <= p.after) && !p.usedIds?.has(m.id);
+
+  // Pass 1: 1-to-1 exact settlement.
+  const exactSettled = new Set();
+  list.forEach((p, idx) => {
+    if (p.state === "failed") return;
     const key = matchKey(p.text, (p.files || []).map((f) => f.path));
     const command = commandOf(p.text);
     const hit = shown.find((m) => {
-      const tooEarly = p.seenIds ? (p.seenIds.has(m.id) || m.ts < p.after) : m.ts <= p.after;
-      if (tooEarly || p.usedIds?.has(m.id)) return false;
+      if (!afterOf(p, m)) return false;
       const matches = (m.role === "user" && matchKey(m.text, m.attachments || []) === key)
         || (command !== null && recorded(m) === command);
       if (!matches) return false;
@@ -112,7 +116,44 @@ export function settlePending(list, messages, now, busy) {
     });
     if (hit) {
       taken.add(hit.id);
-      return false;
+      claimedAt.set(hit.id, idx);
+      exactSettled.add(p);
+    }
+  });
+
+  // Pass 2: Delivered ("sent" / "waiting") bubbles whose text glued onto an
+  // unclaimed user turn (matching native/src/delivery.rs `recorded.ends_with`)
+  // or a delivered slash command superseded by a subsequent user turn when the
+  // CLI ran it without writing a record (for example "Nothing to compact yet.").
+  const gluedSuffix = new Set();
+  return list.filter((p, idx) => {
+    if (exactSettled.has(p)) return false;
+    if (p.state === "failed") return true;
+    if (p.state === "sent" || p.state === "waiting") {
+      const pText = sentKey(p.text);
+      const paths = (p.files || []).map((f) => f.path).join("\n");
+      const command = commandOf(p.text);
+      const glued = shown.find((m) => {
+        if (m.role !== "user" || taken.has(m.id) || !afterOf(p, m)) return false;
+        if ((m.attachments || []).join("\n") !== paths) return false;
+        const mText = sentKey(m.text);
+        if (!pText || mText.length <= pText.length) return false;
+        if (mText.endsWith(pText) && !gluedSuffix.has(m.id)) {
+          gluedSuffix.add(m.id);
+          claimedAt.set(m.id, idx);
+          return true;
+        }
+        return command !== null && mText.startsWith(pText);
+      });
+      if (glued) return false;
+      if (command !== null) {
+        const passedByLaterTurn = shown.some((m) => {
+          if (m.role !== "user" || !afterOf(p, m)) return false;
+          const owner = claimedAt.get(m.id);
+          return owner === undefined ? m.ts >= p.ts - 1000 : owner > idx;
+        });
+        if (passedByLaterTurn) return false;
+      }
     }
     if (p.state === "queued" && now - p.ts > QUEUE_LIMIT_MS) p.state = "stuck";
     if (p.state === "sent" || p.state === "waiting") {

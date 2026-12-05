@@ -1156,6 +1156,10 @@ async function handleRpc(method, params) {
       envFor: (backend, account) => loginEnv(backend, account),
     });
   }
+  // MCP servers are machine-wide, so the request names no project.
+  if (method === "mcp") {
+    return await mcpHub.handle(params);
+  }
   const project = projects.get(params.workspaceId);
   if (!project) {
     throw new Error("that project is not open on the home machine");
@@ -1206,9 +1210,6 @@ async function handleRpc(method, params) {
   if (method === "transcriptDetail") {
     // A tool's output, a subagent's work or a compaction's summary, opened in the chat.
     return transcriptDetail(project.dir, String(params.runId || ""), { ...transcriptPage(params), id: String(params.id || "") });
-  }
-  if (method === "mcp") {
-    return await mcpHub.handle(params);
   }
   if (method === "slashCommands") {
     return await slashCommands.forRun(project.dir, String(params.runId || ""));

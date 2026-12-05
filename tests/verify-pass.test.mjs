@@ -20,7 +20,9 @@ test("verification reads only the pass it is judging", async (t) => {
   const id = "run-verify";
   const runDir = path.join(repo, ".rudder", "runs", id);
   fs.mkdirSync(runDir, { recursive: true });
-  const firstTurn = "Created SMOKE.md. I didn't run any checks since there's no code to test.\n";
+  // Proportional verification lets a task with no named check skip them, but
+  // a check that could not run is still a gap.
+  const firstTurn = "Created SMOKE.md. I couldn't run the checks: the shell timed out.\n";
   const secondTurn = "Re-checked: SMOKE.md contains `ok` (od -c shows o k \\n). Only change.\n";
   fs.writeFileSync(path.join(runDir, "output.txt"), firstTurn + secondTurn);
 

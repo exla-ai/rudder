@@ -129,17 +129,17 @@ dialog.handoff-dialog { max-width: min(440px, calc(100vw - 32px)); }
 .plan-slot { margin-top: 14px; }
 .plan-slot:empty, .plan-view[hidden] { display: none; }
 .plan-view.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-1); padding: 4px 14px 10px; }
-.pv-head { display: flex; align-items: center; }
-.pv-toggle { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 44px; border: 0; background: none; padding: 0; color: var(--ink); text-align: left; font: inherit; }
-.pv-toggle[disabled] { cursor: default; }
+.plan-view .pv-head { display: flex; align-items: center; }
+.plan-view .pv-toggle { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 44px; border: 0; background: none; padding: 0; color: var(--ink); text-align: left; font: inherit; }
+.plan-view .pv-toggle[disabled] { cursor: default; }
 /* Margin, not padding: a line clamp clips at the padding edge, so bottom
    padding would show the top of a third line over the progress bar. */
-.pv-title { font-weight: 650; font-size: 16px; line-height: 1.3; min-width: 0; flex: 0 1 auto; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; margin: 8px 0; }
-.pv-count { font-size: 13px; color: var(--muted); flex: 1 0 auto; white-space: nowrap; }
-.pv-caret { width: 16px; height: 16px; color: var(--faint); transform: rotate(90deg); transition: transform 160ms; }
+.plan-view .pv-title { font-weight: 650; font-size: 16px; line-height: 1.3; min-width: 0; flex: 0 1 auto; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; margin: 8px 0; }
+.plan-view .pv-count { font-size: 13px; color: var(--muted); flex: 1 0 auto; white-space: nowrap; }
+.plan-view .pv-caret { width: 16px; height: 16px; color: var(--faint); transform: rotate(90deg); transition: transform 160ms; }
 .plan-view.collapsed .pv-caret { transform: none; }
-.pv-bar { height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; margin: 0 0 10px; }
-.pv-bar span { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width 300ms; }
+.plan-view .pv-bar { height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; margin: 0 0 10px; }
+.plan-view .pv-bar span { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width 300ms; }
 .plan-view.collapsed .pv-bar { margin-bottom: 6px; }
 .pv-approve { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: var(--radius-sm); background: var(--needs-soft); margin-bottom: 10px; }
 .pv-ap-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--ink-2); }

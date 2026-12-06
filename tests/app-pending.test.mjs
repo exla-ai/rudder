@@ -139,3 +139,29 @@ test("glued /compact + follow-up and no-op /compact before a later user turn set
   const trailingCompact = { id: "pB", text: "/compact", ts: sec + 6000, state: "waiting", after: sentAfter(before), seenIds: seenIdsOf(before) };
   assert.deepEqual(settlePending([firstMsg, trailingCompact], noOpTranscript, sec + 7000, true), [trailingCompact]);
 });
+
+test("an in-place edit settles when the rewound transcript reuses positional ids", () => {
+  const before = [
+    { id: "u0", role: "user", ts: now + skew - 60_000, text: "first" },
+    { id: "a0", role: "assistant", ts: now + skew - 50_000, text: "reply" },
+    { id: "u1", role: "user", ts: now + skew - 30_000, text: "second" },
+    { id: "a1", role: "assistant", ts: now + skew - 20_000, text: "reply 2" },
+  ];
+  // Editing u1: only messages strictly before u1 are in after/seenIds.
+  const pre = before.slice(0, 2);
+  const edit = {
+    id: "p-edit",
+    text: "second",
+    ts: now,
+    state: "sent",
+    editTarget: "u1",
+    editPreTs: before[2].ts,
+    after: sentAfter(pre),
+    seenIds: seenIdsOf(pre),
+  };
+  // Stale pre-edit transcript still has the old u1 at editPreTs -> does not settle early.
+  assert.deepEqual(settlePending([edit], before, now + 1000, true), [edit]);
+  // Rewound transcript replaces u1 with a fresh timestamp (reusing positional id u1) -> settles cleanly.
+  const rewound = [...pre, { id: "u1", role: "user", ts: now + skew + 500, text: "second" }];
+  assert.deepEqual(settlePending([edit], rewound, now + 2000, true), []);
+});

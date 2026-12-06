@@ -63,7 +63,7 @@ function portsForWorkspace(ws, explicitState) {
   if (!ws) return [];
   const st = explicitState !== undefined ? explicitState : app.store?.state;
   const proj = st?.projects?.find((p) => p.workspaceId === ws);
-  return Array.isArray(proj?.ports) ? proj.ports : [];
+  return Array.isArray(proj?.ports) ? proj.ports.filter((p) => p && p.port && p.url) : [];
 }
 
 function currentTailnet(explicitState) {
@@ -215,6 +215,13 @@ pathInput.addEventListener("blur", () => {
   }
 });
 
+pathInput.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const portEntry = activePortEntry();
+  if (portEntry) pathInput.value = currentPathFor(portEntry);
+  pathInput.blur();
+});
+
 reloadBtn.addEventListener("click", () => {
   const portEntry = activePortEntry();
   if (!portEntry) {
@@ -223,14 +230,8 @@ reloadBtn.addEventListener("click", () => {
   }
   reloadBtn.classList.add("spinning");
   state.reloadNonce += 1;
-  const iframe = screenEl.querySelector("iframe");
-  if (iframe) {
-    const targetUrl = joinPreviewUrl(portEntry.url, currentPathFor(portEntry));
-    iframe.src = targetUrl;
-  } else {
-    state.frameSrc = "";
-    paintPanel();
-  }
+  state.frameSrc = "";
+  paintPanel();
   const wait = reducedMotion() ? 0 : 380;
   setTimeout(() => reloadBtn.classList.remove("spinning"), wait);
 });
@@ -250,6 +251,21 @@ let pipEl = null;
 let pipMode = "desktop"; // "desktop" | "phone"
 let pipPos = null; // { right, bottom }
 
+function clampPipPos() {
+  if (!pipEl || !pipPos) return;
+  const rect = pipEl.getBoundingClientRect();
+  const maxRight = Math.max(12, window.innerWidth - rect.width - 12);
+  const maxBottom = Math.max(12, window.innerHeight - rect.height - 12);
+  pipPos = {
+    right: Math.round(Math.max(12, Math.min(maxRight, pipPos.right))),
+    bottom: Math.round(Math.max(12, Math.min(maxBottom, pipPos.bottom))),
+  };
+  pipEl.style.right = `${pipPos.right}px`;
+  pipEl.style.bottom = `${pipPos.bottom}px`;
+}
+
+window.addEventListener("resize", clampPipPos);
+
 function openPipPreview() {
   const portEntry = activePortEntry();
   if (!portEntry || !state.target?.ws) return;
@@ -263,20 +279,17 @@ function openPipPreview() {
       <span class="pv-pip-dot" aria-hidden="true"></span>
       <span class="pv-pip-title"></span>
       <span class="pv-pip-spacer"></span>
-      <button type="button" class="pv-pip-act pv-pip-vp" title="Toggle desktop / phone size">${pipMode === "phone" ? DESKTOP_SVG : PHONE_SVG}</button>
-      <button type="button" class="pv-pip-act pv-pip-reload" title="Reload">${icon("refresh")}</button>
-      <button type="button" class="pv-pip-act pv-pip-dock" title="Dock to side panel">${DOCK_SVG}</button>
-      <button type="button" class="pv-pip-act pv-pip-close" title="Close">${icon("x")}</button>
+      <button type="button" class="pv-pip-act pv-pip-vp" aria-label="Toggle desktop or phone size" title="Toggle desktop / phone size">${pipMode === "phone" ? DESKTOP_SVG : PHONE_SVG}</button>
+      <button type="button" class="pv-pip-act pv-pip-reload" aria-label="Reload preview" title="Reload">${icon("refresh")}</button>
+      <button type="button" class="pv-pip-act pv-pip-dock" aria-label="Dock to side panel" title="Dock to side panel">${DOCK_SVG}</button>
+      <button type="button" class="pv-pip-act pv-pip-close" aria-label="Close floating preview" title="Close">${icon("x")}</button>
     </div>
     <div class="pv-pip-body"><iframe class="pv-pip-frame" referrerpolicy="no-referrer" allow="clipboard-read; clipboard-write"></iframe></div>
   </aside>`);
   setText(pipEl.querySelector(".pv-pip-title"), `${portEntry.label || "Preview"} :${portEntry.port}`);
-  const frame = pipEl.querySelector(".pv-pip-frame");
+  const pipBody = pipEl.querySelector(".pv-pip-body");
+  let frame = pipEl.querySelector(".pv-pip-frame");
   frame.src = fullUrl;
-  if (pipPos) {
-    pipEl.style.right = `${pipPos.right}px`;
-    pipEl.style.bottom = `${pipPos.bottom}px`;
-  }
 
   const bar = pipEl.querySelector(".pv-pip-bar");
   bar.addEventListener("pointerdown", (e) => {
@@ -307,14 +320,33 @@ function openPipPreview() {
     pipMode = pipMode === "phone" ? "desktop" : "phone";
     pipEl.dataset.mode = pipMode;
     ev.currentTarget.innerHTML = pipMode === "phone" ? DESKTOP_SVG : PHONE_SVG;
+    if (pipPos) {
+      const targetW = pipMode === "phone" ? 244 : Math.min(390, window.innerWidth - 24);
+      const targetH = pipMode === "phone" ? 432 : 268;
+      pipPos = {
+        right: Math.round(Math.max(12, Math.min(Math.max(12, window.innerWidth - targetW - 12), pipPos.right))),
+        bottom: Math.round(Math.max(12, Math.min(Math.max(12, window.innerHeight - targetH - 12), pipPos.bottom))),
+      };
+      pipEl.style.right = `${pipPos.right}px`;
+      pipEl.style.bottom = `${pipPos.bottom}px`;
+    }
   });
-  pipEl.querySelector(".pv-pip-reload").addEventListener("click", () => { frame.src = fullUrl; });
+  pipEl.querySelector(".pv-pip-reload").addEventListener("click", () => {
+    const next = document.createElement("iframe");
+    next.className = "pv-pip-frame";
+    next.referrerPolicy = "no-referrer";
+    next.allow = "clipboard-read; clipboard-write";
+    next.src = fullUrl;
+    pipBody.replaceChildren(next);
+    frame = next;
+  });
   pipEl.querySelector(".pv-pip-dock").addEventListener("click", () => {
     closePipPreview();
     void openPreviewPanel(savedTarget);
   });
   pipEl.querySelector(".pv-pip-close").addEventListener("click", closePipPreview);
   document.body.appendChild(pipEl);
+  clampPipPos();
   track("feature_used", { feature: "preview_pip" });
 }
 
@@ -376,14 +408,13 @@ function fitDeviceScale() {
     deviceEl.style.width = "";
     deviceEl.style.height = "";
     deviceEl.style.transform = "";
-    deviceWrap.style.height = "";
     dimPillEl.hidden = true;
     return;
   }
   const padX = 28;
   const padY = 42;
-  const availW = Math.max(240, stageEl.clientWidth - padX);
-  const availH = Math.max(320, stageEl.clientHeight - padY);
+  const availW = Math.max(120, stageEl.clientWidth - padX);
+  const availH = Math.max(160, stageEl.clientHeight - padY);
   const bezelW = vp.id === "phone" ? 20 : 24;
   const bezelH = vp.id === "phone" ? 44 : 38;
   const totalW = vp.width + bezelW;
@@ -393,7 +424,6 @@ function fitDeviceScale() {
   deviceEl.style.width = `${totalW}px`;
   deviceEl.style.height = `${totalH}px`;
   deviceEl.style.transform = scale < 0.995 ? `scale(${scale.toFixed(4)})` : "";
-  deviceWrap.style.height = `${Math.round(totalH * scale)}px`;
   dimPillEl.hidden = false;
   setText(dimPillEl, scale < 0.98 ? `${vp.dimLabel} (${Math.round(scale * 100)}%)` : vp.dimLabel);
 }
@@ -532,12 +562,12 @@ let watchTimer = 0;
 let lastStateRef = null;
 
 function ensureWatcher() {
-  if (watchTimer) return;
+  if (watchTimer || !state.open) return;
   watchTimer = setInterval(() => {
     for (const entry of [...liveButtons]) {
       if (!entry.alive) liveButtons.delete(entry);
     }
-    if (!liveButtons.size && !state.open) {
+    if (!state.open) {
       clearInterval(watchTimer);
       watchTimer = 0;
       return;
@@ -589,42 +619,22 @@ export function previewOpen() {
 
 /**
  * Topbar Live Preview button for ProjectScreen, AgentScreen, or Diff header.
- * Shows a live green indicator dot and `:port` badge whenever `ports.length > 0`.
  */
 export function previewButton({ ws, run = null, findAgent, onQuotePreview } = {}) {
-  const b = h(`<button type="button" class="icon-btn pv-toggle" aria-label="Live preview">
-    ${icon("globe")}
-    <span class="pv-btn-live" hidden>
-      <span class="pv-btn-dot" aria-hidden="true"></span>
-      <span class="pv-btn-port"></span>
-      <span class="pv-btn-extra" hidden></span>
-    </span>
-  </button>`);
-  const liveBadge = b.querySelector(".pv-btn-live");
-  const portTxt = b.querySelector(".pv-btn-port");
-  const extraTxt = b.querySelector(".pv-btn-extra");
+  const b = h(`<button type="button" class="icon-btn pv-toggle" aria-label="Live preview">${icon("globe")}</button>`);
 
   const paint = (explicitState) => {
     const ports = portsForWorkspace(ws, explicitState);
-    const has = ports.length > 0;
     const isOpen = previewOpen() && state.target?.ws === ws;
-    b.classList.toggle("has-ports", has);
     b.classList.toggle("on", isOpen);
     b.setAttribute("aria-pressed", String(isOpen));
-    liveBadge.hidden = !has;
-    if (has) {
-      setText(portTxt, `:${ports[0].port}`);
-      extraTxt.hidden = ports.length <= 1;
-      if (ports.length > 1) setText(extraTxt, `+${ports.length - 1}`);
-      const label = ports.length === 1
-        ? `Live preview on port ${ports[0].port}`
-        : `Live previews (${ports.map((p) => `:${p.port}`).join(", ")})`;
-      b.title = label;
-      b.setAttribute("aria-label", label);
-    } else {
-      b.title = "Live preview";
-      b.setAttribute("aria-label", "Live preview");
-    }
+    const label = ports.length === 1
+      ? `Live preview on port ${ports[0].port}`
+      : ports.length > 1
+        ? `Live previews (${ports.map((p) => `:${p.port}`).join(", ")})`
+        : "Live preview";
+    b.title = label;
+    b.setAttribute("aria-label", label);
   };
 
   b.addEventListener("click", () => {
@@ -633,7 +643,6 @@ export function previewButton({ ws, run = null, findAgent, onQuotePreview } = {}
 
   const entry = { el: b, paint, alive: true };
   liveButtons.add(entry);
-  ensureWatcher();
   paint();
 
   b.el = b;
@@ -680,6 +689,8 @@ function stopPanel() {
   state.open = false;
   clearTimeout(state.pollTimer);
   state.pollTimer = 0;
+  clearInterval(watchTimer);
+  watchTimer = 0;
 }
 
 /** Follow route or split-pane switches while the Live Preview panel is open. */

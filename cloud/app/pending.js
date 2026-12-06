@@ -96,7 +96,9 @@ export function settlePending(list, messages, now, busy) {
   const shown = (messages || []).filter((m) => m.ts != null && !m.recorded && (m.role === "user" || recorded(m)));
   const taken = new Set();
   const claimedAt = new Map();
-  const afterOf = (p, m) => !(p.seenIds ? (p.seenIds.has(m.id) || m.ts < p.after) : m.ts <= p.after) && !p.usedIds?.has(m.id);
+  const afterOf = (p, m) => !(p.editTarget && m.id === p.editTarget && p.editPreTs != null && m.ts === p.editPreTs)
+    && !(p.seenIds ? (p.seenIds.has(m.id) || m.ts < p.after) : m.ts <= p.after)
+    && !p.usedIds?.has(m.id);
 
   // Pass 1: 1-to-1 exact settlement.
   const exactSettled = new Set();

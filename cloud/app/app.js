@@ -4787,7 +4787,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   const fileLinks = !ro;
   const chatMarkdown = { fileRefs: fileLinks };
   if (!ro) mountFileRefs(msgsEl, { ws, run });
-  const editAction = chatEdit({ workspace: ws, run, agent: agentNow, readOnly: ro, onSent: (text, files, requestId) => { showEdit(text, files, requestId); loadTranscript({ replace: true }); }, onReply: quoteReply && ((text) => quoteReply.reply(text, "you")) });
+  const editAction = chatEdit({ workspace: ws, run, agent: agentNow, readOnly: ro, onSent: (text, files, requestId, messageId) => { showEdit(text, files, requestId, messageId); loadTranscript({ replace: true }); }, onReply: quoteReply && ((text) => quoteReply.reply(text, "you")) });
   // The prompts it goes on, as of the last paint.
   let chatEdits = [];
   // Read only: whose agent this is, where the composer would be.
@@ -5398,13 +5398,25 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   // sent, or waiting while the dashboard has yet to do the edit, so the chat
   // is not left without it. An edit the dashboard refuses leaves the
   // message as it was (reconcilePending).
-  function showEdit(text, paths, requestId) {
-    const curMsgs = store.transcripts.get(key)?.messages;
-    const item = { id: `pending-${Date.now()}-${seq++}`, text, files: paths.map((path) => ({ path })), ts: Date.now(), state: requestId ? "waiting" : "sent", editRequest: requestId };
-    item.after = sentAfter(curMsgs);
-    item.seenIds = seenIdsOf(curMsgs);
+  function showEdit(text, paths, requestId, messageId = null) {
+    const allMsgs = [...(store.earlier.get(key)?.messages || []), ...(store.transcripts.get(key)?.messages || [])];
+    const targetIdx = messageId ? allMsgs.findIndex((m) => m.id === messageId) : -1;
+    const beforeMsgs = targetIdx >= 0 ? allMsgs.slice(0, targetIdx) : allMsgs;
+    const targetMsg = targetIdx >= 0 ? allMsgs[targetIdx] : null;
+    const item = {
+      id: `pending-${Date.now()}-${seq++}`,
+      text,
+      files: paths.map((path) => ({ path })),
+      ts: Date.now(),
+      state: requestId ? "waiting" : "sent",
+      editRequest: requestId,
+      editTarget: messageId || null,
+      editPreTs: targetMsg?.ts ?? null,
+      after: sentAfter(beforeMsgs),
+      seenIds: seenIdsOf(beforeMsgs),
+    };
     lastSentAt = Date.now();
-    store.pending.set(key, [...(store.pending.get(key) || []), item]);
+    store.pending.set(key, [item]);
     paint();
   }
 
@@ -5835,6 +5847,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     // the newest one, then its own. The pages follow on from each other, so
     // the last is the chat's latest prompt, which every edit names.
     chatEdits = [...(earlier?.edits || []), ...(t.edits || [])];
+    const pendingList = store.pending.get(key) || [];
+    const activeEdit = pendingList.find((p) => p.editTarget) || null;
+    let editPlaced = false;
     const items = [];
     let lastDay = null;
     // A run of tool calls between two things the agent SAYS is one collapsed
@@ -5842,6 +5857,12 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     // with the actual replies lost between them.
     let steps = null;
     for (const m of [...(earlier?.messages || []), ...(t.messages || [])]) {
+      if (activeEdit && m.id === activeEdit.editTarget) {
+        steps = null;
+        items.push({ kind: "pending", id: activeEdit.id, p: activeEdit });
+        editPlaced = true;
+        break;
+      }
       // Short turns (a subagent reporting in) would each add "Worked for 1s".
       if (m.kind === "turn" && !(m.durationMs >= SHORT_TURN_MS)) continue;
       // A turn's time belongs to the turn above it, even past midnight.
@@ -5868,8 +5889,10 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     // you sent stands above its card). The card stands where its marker will
     // (compaction.js), from the size the context meter last read. The marker
     // that replaces it settles in from it.
-    const pendingList = store.pending.get(key) || [];
-    for (const p of pendingList) items.push({ kind: "pending", id: p.id, p });
+    for (const p of pendingList) {
+      if (editPlaced && p === activeEdit) continue;
+      items.push({ kind: "pending", id: p.id, p });
+    }
     if (t.compacting) { items.push({ kind: "compacting", id: "compacting", since: t.compacting.since, before: t.context?.used }); compactEndedAt = 0; }
     else if (msgsEl.querySelector(".compact.live")) compactEndedAt = Date.now();
 
@@ -5959,10 +5982,10 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       md.hidden = !body;
       paintAttachments(node.querySelector(".atts"), p.files || []);
       const uploading = (p.files || []).filter((f) => !f.path).length;
-      let label = p.interrupt ? "Interrupting…" : "Sending…";
+      let label = p.interrupt ? "Interrupting…" : p.editTarget ? "Editing…" : "Sending…";
       if (p.state === "queued") label = p.interrupt ? "Interrupting…" : "Queued";
-      else if (p.state === "waiting") label = "Waiting for agent";
-      else if (p.state === "sent") label = "Sent";
+      else if (p.state === "waiting") label = p.editTarget ? "Editing…" : "Waiting for agent";
+      else if (p.state === "sent") label = p.editTarget ? "Editing…" : "Sent";
       else if (p.state === "uploading" && uploading) label = `Uploading ${p.files.length - uploading + 1} of ${p.files.length}`;
       const foot = node.querySelector(".m-foot");
       const canEditPending = !p.acting && !p.editRequest && p.state !== "sent";

@@ -8,7 +8,7 @@
    hides there). Sizes are the bar's content width. */
 .agent-bar { container-type: inline-size; }
 @container (max-width: 719px) {
-  .agent-bar > :is(.lock-toggle, .cv-toggle, .fp-toggle, .nt-toggle) { display: none; }
+  .agent-bar > :is(.lock-toggle, .pv-toggle, .cv-toggle, .fp-toggle, .nt-toggle) { display: none; }
 }
 
 /* Header line: "· 86 tok/s" after "Working". When it is short,

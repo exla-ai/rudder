@@ -146,7 +146,11 @@ export function chatEdit({ workspace, run, agent, readOnly, onSent, onReply = nu
     const send = form.querySelector('[type="submit"]');
     textarea.value = text;
     let sending = false;
-    const sync = () => { send.disabled = sending || !textarea.value.trim(); };
+    const sync = () => {
+      send.disabled = sending || !textarea.value.trim();
+      send.textContent = sending ? "Sending…" : "Send";
+      textarea.readOnly = sending;
+    };
     const grow = () => fitTextarea(textarea);
     const editor = {
       note(isBusy) {
@@ -191,7 +195,7 @@ export function chatEdit({ workspace, run, agent, readOnly, onSent, onReply = nu
         if (res?.status === "queued") queued.set(res.requestId, messageId);
         const later = stopping ? "Stopping the turn, then sending the edited message" : "Editing when the cloud machine picks it up";
         toast(res?.status === "queued" ? later : "Sent the edited message");
-        onSent(value, attachments, res?.status === "queued" ? res.requestId : null);
+        onSent(value, attachments, res?.status === "queued" ? res.requestId : null, messageId);
         app.refreshState();
       } catch (err) {
         // Closed while it was sending: the box is gone, so say it here.

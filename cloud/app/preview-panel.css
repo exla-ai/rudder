@@ -6,45 +6,6 @@
   background: var(--accent-soft);
   color: var(--accent);
 }
-.icon-btn.pv-toggle.has-ports {
-  width: auto; height: 34px; padding: 0 10px 0 9px; margin: 0 2px;
-  display: inline-flex; align-items: center; gap: 6px;
-  border-radius: 10px; border: 1px solid color-mix(in srgb, var(--done) 30%, var(--line-strong));
-  background: color-mix(in srgb, var(--done-soft) 58%, var(--surface));
-  color: var(--ink);
-}
-@media (hover: hover) {
-  .icon-btn.pv-toggle.has-ports:hover {
-    background: color-mix(in srgb, var(--done-soft) 88%, var(--surface));
-    border-color: color-mix(in srgb, var(--done) 48%, var(--line-strong));
-  }
-}
-.icon-btn.pv-toggle.has-ports.on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.icon-btn.pv-toggle.has-ports > svg { width: 17px; height: 17px; flex: none; color: var(--done); }
-.icon-btn.pv-toggle.has-ports.on > svg { color: var(--accent); }
-
-.pv-btn-live {
-  display: inline-flex; align-items: center; gap: 5px;
-  font: 600 12px/1 var(--mono); color: var(--ink);
-}
-.pv-btn-dot {
-  width: 6.5px; height: 6.5px; border-radius: 50%;
-  background: var(--done); flex: none;
-  box-shadow: 0 0 0 2px var(--done-soft);
-}
-.pv-btn-extra {
-  padding: 1px 4px; border-radius: 5px;
-  background: var(--surface-2); color: var(--muted);
-  font-size: 10.5px; font-weight: 600;
-}
-@media (max-width: 420px) {
-  .pv-btn-port, .pv-btn-extra { display: none; }
-  .icon-btn.pv-toggle.has-ports { padding: 0 8px; gap: 4px; }
-}
 
 /* ---------- Panel Shell ---------- */
 .pv-panel {
@@ -70,6 +31,7 @@
   display: flex; align-items: center; gap: 5px; min-width: 0;
   overflow-x: auto; scrollbar-width: none; padding: 2px 0;
 }
+.pv-ports:empty { display: none; }
 .pv-ports::-webkit-scrollbar { display: none; }
 .pv-port-pill {
   flex: none; display: inline-flex; align-items: center; gap: 5px;
@@ -119,12 +81,15 @@
 @container (max-width: 580px) {
   .pv-vp > span { display: none; }
   .pv-vp { padding: 0 7px; }
+  .pv-quote > span { display: none; }
+  .pv-quote { padding: 0 9px; }
 }
 @container (max-width: 430px) {
   .pv-title > span { display: none; }
   .pv-head { padding-left: 10px; gap: 6px; }
-  .pv-quote > span { display: none; }
-  .pv-quote { padding: 0 9px; }
+}
+@media (max-width: 640px) {
+  .pv-pip-btn { display: none; }
 }
 
 /* ---------- Address & Action Bar ---------- */
@@ -173,15 +138,16 @@
 }
 
 .pv-device-wrap {
-  flex: 1 1 auto; min-height: 0; width: 100%;
+  flex: 1 1 auto; min-height: 0; width: 100%; overflow: hidden;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   position: relative;
 }
 
 .pv-device {
+  flex: none;
   display: flex; flex-direction: column;
   background: #ffffff;
-  transform-origin: top center;
+  transform-origin: center center;
   transition: border-radius 180ms var(--ease-out), box-shadow 180ms ease;
 }
 
@@ -245,6 +211,7 @@
 .pv-frame {
   flex: 1 1 auto; width: 100%; height: 100%; border: 0; background: #ffffff;
 }
+.dsk.resizing .pv-frame { pointer-events: none; }
 
 .pv-dim-pill {
   position: absolute; bottom: 8px; right: 10px;
@@ -299,6 +266,7 @@
 
 .pv-empty-acts { display: flex; justify-content: center; }
 .pv-refresh-btn { min-height: 38px; padding: 0 16px; font-size: 14px; }
+.pv-refresh-btn.spinning svg { animation: spin 0.9s linear infinite; }
 
 @media (prefers-reduced-motion: reduce) {
   .pv-device, .pv-pip { animation: none !important; transition: none !important; }

@@ -36,6 +36,7 @@ import { COLORS, arrange, groupColors, groupsOf, moveGroup, ownColor, placeFor, 
 import { rowMenu, showAgentMenu } from "/app/agent-menu.js";
 import { teamAgent } from "/app/team.js";
 import { artifactTitle } from "/app/artifacts.js";
+import { feedbackButton } from "/app/feedback.js";
 
 const KEY = "rudder.tabs"; // { tabs: [{ id, path, split }], active, collapsed: [ws] }
 const MAC = PLATFORM === "mac";
@@ -88,6 +89,7 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     <button type="button" class="tab-new" aria-label="New tab">${icon("plus")}</button>
     <span class="sr-only" role="status"></span>
   </div>`);
+  el.appendChild(feedbackButton());
   const list = el.querySelector(".tab-list");
   const newBtn = el.querySelector(".tab-new");
   newBtn.title = `New tab${shortcut("Cmd+T")}`;

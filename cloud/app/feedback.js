@@ -10,9 +10,71 @@ import { api, NATIVE, openExternal, openSheet, PLATFORM, toast, track } from "/a
 
 const AUTO_REPORTED_KEY = "rudder.autoReportedErrors";
 const MAX_AUTO_PER_SESSION = 4;
+const MAX_DIAG_ENTRIES = 40;
 let lastAutoAt = 0;
+const diagRing = [];
 
-const FEEDBACK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`;
+/**
+ * Records a lightweight, scrubbed UI/thread diagnostic event into the in-memory
+ * ring buffer so manual feedback and automatic error reports carry recent
+ * route, thread, stall, and runtime context.
+ */
+export function recordUiDiag(kind, detail = {}) {
+  try {
+    const safeKind = String(kind || "event").replace(/[^a-z0-9_.-]/gi, "").slice(0, 32) || "event";
+    const parts = [];
+    if (detail && typeof detail === "object") {
+      for (const [k, v] of Object.entries(detail).slice(0, 6)) {
+        if (v === undefined || v === null || v === "") continue;
+        const val = typeof v === "number" || typeof v === "boolean"
+          ? String(v)
+          : clientScrubLabel(String(v)).slice(0, 64);
+        if (val) parts.push(`${k}=${val}`);
+      }
+    }
+    diagRing.push({ at: Date.now(), kind: safeKind, text: parts.join(" ") });
+    if (diagRing.length > MAX_DIAG_ENTRIES) diagRing.splice(0, diagRing.length - MAX_DIAG_ENTRIES);
+  } catch {}
+}
+
+function recentUiDiagnostics() {
+  const now = Date.now();
+  return diagRing.slice(-25).map((e) => {
+    const ago = Math.max(0, Math.round((now - e.at) / 1000));
+    return `-${ago}s ${e.kind}${e.text ? `: ${e.text}` : ""}`.slice(0, 160);
+  });
+}
+
+// Capture UI main-thread stalls (>400ms) and unhandled runtime errors once.
+if (typeof window !== "undefined" && !window.__rudderDiagHooked) {
+  window.__rudderDiagHooked = true;
+  window.addEventListener("error", (ev) => {
+    const msg = ev?.message || ev?.error?.message || "";
+    if (!msg || /ResizeObserver loop/i.test(msg)) return;
+    recordUiDiag("js_error", { msg });
+    autoReportUiError({ errorKind: "js_error", errorText: msg });
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    const msg = ev?.reason?.message || (typeof ev?.reason === "string" ? ev.reason : "");
+    if (!msg || /AbortError/i.test(msg)) return;
+    recordUiDiag("unhandled_rejection", { msg });
+    autoReportUiError({ errorKind: "unhandled_rejection", errorText: msg });
+  });
+  if (typeof PerformanceObserver !== "undefined") {
+    try {
+      const obs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (entry.duration >= 400) {
+            recordUiDiag("ui_stall", { ms: Math.round(entry.duration), platform: PLATFORM || "browser" });
+          }
+        }
+      });
+      obs.observe({ entryTypes: ["longtask"] });
+    } catch {}
+  }
+}
+
+const FEEDBACK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/></svg>`;
 
 function clientScrubLabel(text, { maskProse = false } = {}) {
   const s = String(text || "").replace(/\s+/g, " ").trim();
@@ -46,6 +108,32 @@ function roundRect(ctx, x, y, w, hgt, r) {
   ctx.closePath();
 }
 
+function drawSkeletonLines(ctx, x, y, w, hgt, color, { maxLines = 3, rightAlign = false } = {}) {
+  const padX = 12;
+  const padY = 11;
+  const availW = w - padX * 2;
+  const availH = hgt - padY * 2;
+  if (availW < 24 || availH < 6) return;
+  const barH = 7;
+  const gap = 8;
+  const count = Math.max(1, Math.min(maxLines, Math.floor((availH + gap) / (barH + gap))));
+  const ratios = [0.78, 0.92, 0.56, 0.84];
+  ctx.fillStyle = color;
+  for (let i = 0; i < count; i++) {
+    const bw = Math.max(24, Math.min(availW, Math.round(availW * ratios[i % ratios.length])));
+    const bx = rightAlign ? x + w - padX - bw : x + padX;
+    const by = y + padY + i * (barH + gap);
+    roundRect(ctx, bx, by, bw, barH, 3.5);
+    ctx.fill();
+  }
+}
+
+function isVisibleNode(el) {
+  if (!el || el.hidden || el.closest(".fb-sheet, .tab-off, [hidden]")) return false;
+  const cs = getComputedStyle(el);
+  return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+}
+
 /**
  * Renders a crisp, zero-PII UI snapshot of the current viewport onto an
  * offscreen `<canvas>` and returns a `data:image/png;base64,...` URL.
@@ -74,47 +162,78 @@ export function captureAnonymizedScreenPng() {
     const line = rootStyle.getPropertyValue("--line-strong").trim() || (dark ? "#2e323b" : "#dedad0");
     const danger = rootStyle.getPropertyValue("--danger").trim() || "#dc2626";
     const accent = rootStyle.getPropertyValue("--accent").trim() || "#2563eb";
+    const skel = dark ? "rgba(255, 255, 255, 0.14)" : "rgba(24, 24, 27, 0.11)";
+    const skelStrong = dark ? "rgba(255, 255, 255, 0.22)" : "rgba(24, 24, 27, 0.18)";
+    const userFill = dark ? "rgba(59, 130, 246, 0.22)" : "rgba(37, 99, 235, 0.11)";
 
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, vw, vh);
 
-    // Draw structural boxes in visual order.
+    // 1. Structural chrome & cards.
     const boxes = document.querySelectorAll(
-      ".dsk-side, .topbar, .card, .setup-sec .card, .msg, .composer, .empty, dialog[open] .dialog, .toast",
+      ".dsk-side, .tab-strip, .topbar, .dsk-files, .card, .setup-sec .card, .msg.user .bubble, .msg.assistant, .composer form, .empty, dialog[open] .dialog, .toast",
     );
     for (const el of boxes) {
-      if (el.closest(".fb-sheet") || el.hidden) continue;
+      if (!isVisibleNode(el)) continue;
       const r = el.getBoundingClientRect();
-      if (r.width < 12 || r.height < 12 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
+      if (r.width < 16 || r.height < 16 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
       const isToastErr = el.classList.contains("toast") && el.classList.contains("error");
       const isSide = el.classList.contains("dsk-side");
-      const isBar = el.classList.contains("topbar");
-      ctx.fillStyle = isToastErr ? danger : isSide || isBar ? surface2 : surface;
-      roundRect(ctx, r.left, r.top, r.width, r.height, isSide || isBar ? 0 : 10);
+      const isBar = el.classList.contains("topbar") || el.classList.contains("tab-strip");
+      const isUserBubble = el.matches(".msg.user .bubble");
+      const isAssistant = el.matches(".msg.assistant");
+      if (isAssistant) {
+        drawSkeletonLines(ctx, r.left, r.top, Math.min(r.width, 620), r.height, skel, { maxLines: 4 });
+        continue;
+      }
+      ctx.fillStyle = isToastErr ? danger : isUserBubble ? userFill : isSide || isBar ? surface2 : surface;
+      roundRect(ctx, r.left, r.top, r.width, r.height, isSide || isBar ? 0 : isUserBubble ? 14 : 10);
       ctx.fill();
       ctx.strokeStyle = isToastErr ? danger : line;
       ctx.lineWidth = 1;
       ctx.stroke();
+      if (isUserBubble) {
+        drawSkeletonLines(ctx, r.left, r.top, r.width, r.height, skelStrong, { maxLines: 2 });
+      }
     }
 
-    // Draw safe redacted text & buttons.
+    // 2. Sidebar rows & tab pills as clean redacted bars (never overlapping text).
+    for (const el of document.querySelectorAll(".tab, .ds-agent, .ds-proj")) {
+      if (!isVisibleNode(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 24 || r.height < 14 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
+      const isTab = el.classList.contains("tab");
+      if (isTab) {
+        ctx.fillStyle = el.classList.contains("on") ? surface : "transparent";
+        roundRect(ctx, r.left, r.top, r.width, r.height, 7);
+        ctx.fill();
+      }
+      ctx.fillStyle = el.classList.contains("on") ? skelStrong : skel;
+      const barW = Math.max(24, Math.min(r.width - 20, Math.round(r.width * 0.62)));
+      roundRect(ctx, r.left + 10, r.top + (r.height - 7) / 2, barW, 7, 3.5);
+      ctx.fill();
+    }
+
+    // 3. Safe UI chrome labels (clipped to their own box, skipping private chat/sidebar text).
     const labels = document.querySelectorAll(
-      "h1, h2, h3, .topbar .title, .m-title span, .m-sub, .a-title span, .a-sub, .pill, button.btn, .toast, .empty p, .msg",
+      ".topbar .title, h1, h2, h3, button.btn, .toast, .empty p, .err",
     );
     ctx.textBaseline = "middle";
+    const drawn = [];
     for (const el of labels) {
-      if (el.closest(".fb-sheet") || el.hidden) continue;
+      if (!isVisibleNode(el) || el.closest(".ds-agents, .projects .project, .chat, .msgs")) continue;
       const r = el.getBoundingClientRect();
-      if (r.width < 8 || r.height < 8 || r.bottom < 0 || r.top > vh) continue;
+      if (r.width < 12 || r.height < 10 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
+      if (drawn.some((b) => !(r.right <= b.left || r.left >= b.right || r.bottom <= b.top || r.top >= b.bottom))) continue;
 
-      const isPrivateChatOrSidebar = Boolean(
-        el.classList.contains("msg")
-        || el.closest(".ds-agents, .projects .project, .chat"),
-      );
-      const raw = el.textContent || "";
-      const clean = clientScrubLabel(raw, { maskProse: isPrivateChatOrSidebar });
+      const clean = clientScrubLabel(el.textContent || "");
       if (!clean) continue;
+      drawn.push(r);
 
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(r.left, r.top, r.width, r.height);
+      ctx.clip();
       if (el.matches("button.btn")) {
         const isAccent = el.classList.contains("accent") || el.classList.contains("primary");
         ctx.fillStyle = isAccent ? accent : surface2;
@@ -123,14 +242,14 @@ export function captureAnonymizedScreenPng() {
         ctx.fillStyle = isAccent ? "#ffffff" : ink;
         ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
         ctx.fillText(clean.slice(0, 22), r.left + 8, r.top + r.height / 2, Math.max(16, r.width - 16));
-        continue;
+      } else {
+        const isErr = el.classList.contains("err") || (el.classList.contains("toast") && el.classList.contains("error"));
+        const isHeading = el.matches("h1, h2, h3, .topbar .title");
+        ctx.fillStyle = el.classList.contains("toast") && isErr ? "#ffffff" : isErr ? danger : isHeading ? ink : muted;
+        ctx.font = `${isHeading ? "600 12px" : "400 11px"} -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText(clean, r.left + 4, r.top + r.height / 2, Math.max(24, r.width - 8));
       }
-
-      const isErr = el.classList.contains("err") || (el.classList.contains("toast") && el.classList.contains("error"));
-      const isHeading = el.matches("h1, h2, h3, .topbar .title, .m-title span, .a-title span");
-      ctx.fillStyle = el.classList.contains("toast") && isErr ? "#ffffff" : isErr ? danger : isHeading ? ink : muted;
-      ctx.font = `${isHeading ? "600 12px" : "400 11px"} -apple-system, BlinkMacSystemFont, sans-serif`;
-      ctx.fillText(clean, r.left + 4, r.top + Math.min(18, r.height / 2), Math.max(24, r.width - 8));
+      ctx.restore();
     }
 
     // Watermark badge in bottom-right corner confirming redaction.
@@ -227,6 +346,7 @@ export function autoReportUiError({ errorKind = "ui_error", errorText = "" } = {
           appVersion: typeof NATIVE?.version === "string" ? NATIVE.version : "web",
           screenshot,
           screenshotKind: "wireframe",
+          diagnostics: recentUiDiagnostics(),
         },
       });
       track("feedback_auto_reported", { errorKind });
@@ -251,26 +371,29 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
   let screenshotKind = "wireframe";
   let includeShot = Boolean(snapshot);
 
+  const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+  const pasteKey = mac ? "⌘V" : "Ctrl+V";
   const form = h(`<form class="fb-form">
     <p class="fb-note">Creates a scrubbed, anonymous GitHub issue for the Rudder team. Emails, repo names, secrets, and chat messages are stripped automatically.</p>
     <label class="fb-label" for="fb-msg">${errorText ? "What were you doing when this happened? (optional)" : "What broke, felt confusing, or could be better?"}</label>
-    <textarea id="fb-msg" class="fb-ta" rows="4" placeholder="${errorText ? "Add any extra context..." : "Tell us what happened or what you would love to see..."}"></textarea>
+    <textarea id="fb-msg" class="fb-ta" rows="4" placeholder="${errorText ? "Add any extra context... (paste a screenshot with " + pasteKey + ")" : "Tell us what happened or what you would love to see... (paste a screenshot with " + pasteKey + ")"}"></textarea>
     <div class="fb-err-box" hidden>
       <div class="fb-err-head">Error captured (auto-scrubbed before posting)</div>
       <pre class="fb-err-pre"></pre>
     </div>
-    <div class="fb-shot-card" hidden>
+    <div class="fb-shot-card">
       <div class="fb-shot-top">
         <label class="fb-check-row">
-          <input type="checkbox" class="fb-inc" checked>
-          <span>Include anonymized UI snapshot</span>
+          <input type="checkbox" class="fb-inc" ${snapshot ? "checked" : ""}>
+          <span class="fb-inc-lbl">${snapshot ? "Include anonymized UI snapshot" : "Attach a screenshot"}</span>
         </label>
         <div class="fb-shot-acts">
-          <span class="pill s-done fb-scrub-pill">Auto-redacted</span>
-          <label class="btn small fb-upload-lbl">Replace image<input type="file" accept="image/*" hidden></label>
+          <span class="pill s-done fb-scrub-pill"${snapshot ? "" : " hidden"}>Auto-redacted</span>
+          <label class="btn small fb-upload-lbl">${snapshot ? "Replace image" : "Upload image"}<input type="file" accept="image/*" hidden></label>
         </div>
       </div>
-      <div class="fb-shot-preview"><img alt="Anonymized UI snapshot preview"></div>
+      <div class="fb-shot-preview"${snapshot ? "" : " hidden"}><img alt="Screenshot preview"></div>
+      <div class="fb-shot-hint">Tip: paste (${pasteKey}) or drop a screenshot anywhere in this window.</div>
     </div>
     <div class="fb-submit-err err" hidden></div>
     <div class="fb-foot">
@@ -286,6 +409,7 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
   const shotImg = form.querySelector(".fb-shot-preview img");
   const shotPreviewWrap = form.querySelector(".fb-shot-preview");
   const incCheck = form.querySelector(".fb-inc");
+  const incLbl = form.querySelector(".fb-inc-lbl");
   const scrubPill = form.querySelector(".fb-scrub-pill");
   const fileIn = form.querySelector('input[type="file"]');
   const submitErr = form.querySelector(".fb-submit-err");
@@ -296,48 +420,67 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
     setText(errPre, clientScrubLabel(errorText));
   }
   if (currentPng) {
-    shotCard.hidden = false;
     shotImg.src = currentPng;
   }
 
+  async function attachImageFile(file, source = "attached") {
+    if (!file || !file.type?.startsWith("image/")) return;
+    try {
+      currentPng = await readUploadedImageAsPng(file);
+      screenshotKind = "user";
+      includeShot = true;
+      incCheck.checked = true;
+      setText(incLbl, "Include attached screenshot");
+      shotPreviewWrap.hidden = false;
+      shotImg.src = currentPng;
+      scrubPill.hidden = false;
+      setText(scrubPill, "Checked for PII on send");
+      scrubPill.className = "pill s-needs fb-scrub-pill";
+      if (source === "pasted") toast("Screenshot pasted");
+    } catch (err) {
+      toast(err?.message || "Could not attach image", { error: true });
+    }
+  }
+
   incCheck.addEventListener("change", () => {
-    includeShot = incCheck.checked;
+    includeShot = incCheck.checked && Boolean(currentPng);
+    if (!currentPng && incCheck.checked) {
+      incCheck.checked = false;
+      fileIn.click();
+      return;
+    }
     shotPreviewWrap.hidden = !includeShot;
   });
 
   fileIn.addEventListener("change", async () => {
     const file = fileIn.files?.[0];
-    if (!file) return;
-    try {
-      currentPng = await readUploadedImageAsPng(file);
-      screenshotKind = "user";
-      includeShot = true;
-      incCheck.checked = true;
-      shotCard.hidden = false;
-      shotPreviewWrap.hidden = false;
-      shotImg.src = currentPng;
-      setText(scrubPill, "Checked for PII on send");
-      scrubPill.className = "pill s-needs fb-scrub-pill";
-    } catch (err) {
-      toast(err.message || "Could not attach image", { error: false });
-    }
+    fileIn.value = "";
+    if (file) await attachImageFile(file, "uploaded");
   });
 
-  form.addEventListener("paste", async (e) => {
+  dlg.addEventListener("paste", async (e) => {
     const item = [...(e.clipboardData?.items || [])].find((it) => it.type.startsWith("image/"));
     const file = item?.getAsFile();
     if (!file) return;
-    try {
-      currentPng = await readUploadedImageAsPng(file);
-      screenshotKind = "user";
-      includeShot = true;
-      incCheck.checked = true;
-      shotCard.hidden = false;
-      shotPreviewWrap.hidden = false;
-      shotImg.src = currentPng;
-      setText(scrubPill, "Checked for PII on send");
-      scrubPill.className = "pill s-needs fb-scrub-pill";
-    } catch {}
+    e.preventDefault();
+    await attachImageFile(file, "pasted");
+  });
+
+  form.addEventListener("dragover", (e) => {
+    if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+    e.preventDefault();
+    shotCard.classList.add("fb-drop-active");
+  });
+  form.addEventListener("dragleave", (e) => {
+    if (e.relatedTarget && form.contains(e.relatedTarget)) return;
+    shotCard.classList.remove("fb-drop-active");
+  });
+  form.addEventListener("drop", async (e) => {
+    shotCard.classList.remove("fb-drop-active");
+    const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith("image/"));
+    if (!file) return;
+    e.preventDefault();
+    await attachImageFile(file, "dropped");
   });
 
   form.querySelector(".fb-cancel").addEventListener("click", close);
@@ -365,6 +508,7 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
           appVersion: typeof NATIVE?.version === "string" ? NATIVE.version : "web",
           screenshot: includeShot ? currentPng : null,
           screenshotKind,
+          diagnostics: recentUiDiagnostics(),
         },
       });
       close();
@@ -386,10 +530,10 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
 }
 
 /**
- * Compact top-right `Feedback` button for screen topbars.
+ * Subtle gray top-right `Report feedback` button with a bug icon.
  */
 export function feedbackButton({ compact = false } = {}) {
-  const b = h(`<button type="button" class="fb-top-btn${compact ? " compact" : ""}" aria-label="Report feedback" title="Report feedback or a bug">${FEEDBACK_ICON}<span class="fb-top-lbl">Feedback</span></button>`);
+  const b = h(`<button type="button" class="fb-top-btn${compact ? " compact" : ""}" aria-label="Report feedback" title="Report feedback or a bug">${FEEDBACK_ICON}<span class="fb-top-lbl">Report feedback</span></button>`);
   b.addEventListener("click", () => openFeedbackModal());
   return b;
 }

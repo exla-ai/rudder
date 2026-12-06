@@ -2,25 +2,30 @@
 
 .fb-top-btn {
   display: inline-flex; align-items: center; gap: 6px;
-  height: 30px; padding: 0 10px; border-radius: 999px;
-  border: 1px solid var(--line-strong); background: var(--surface);
-  color: var(--ink-2); font: 500 12.5px/1 var(--font);
-  cursor: pointer; flex: none; margin: 0 2px;
+  height: 28px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--muted); font: 500 12.5px/1 var(--font);
+  cursor: pointer; flex: none; margin: 0 2px; white-space: nowrap;
   transition: border-color 150ms ease, background 150ms ease, color 150ms ease, transform 110ms ease;
 }
 .fb-top-btn svg { width: 14px; height: 14px; flex: none; color: var(--muted); transition: color 150ms ease; }
-.fb-top-btn:hover { border-color: var(--accent); color: var(--ink); background: var(--surface-2); }
-.fb-top-btn:hover svg { color: var(--accent); }
+.fb-top-btn:hover { color: var(--ink-2); background: var(--surface-2); border-color: var(--line); }
+.fb-top-btn:hover svg { color: var(--ink-2); }
 .fb-top-btn:active { transform: scale(0.97); }
 .fb-top-btn.compact { width: 34px; height: 34px; padding: 0; justify-content: center; border-radius: 9px; border-color: transparent; background: transparent; }
 .fb-top-btn.compact .fb-top-lbl { display: none; }
-.fb-top-btn.compact svg { width: 18px; height: 18px; }
+.fb-top-btn.compact svg { width: 17px; height: 17px; }
 .fb-top-btn.compact:hover { background: var(--surface-2); border-color: transparent; }
+
+/* On desktop with the top tab bar visible, Report feedback lives at the far
+   right of the tab strip itself rather than repeating inside every screen topbar. */
+.tab-strip > .fb-top-btn { margin-left: auto; margin-right: 0; }
+.dsk:has(> .tab-strip:not([hidden])) .topbar .fb-top-btn { display: none; }
 
 @media (max-width: 680px) {
   .fb-top-btn { width: 34px; height: 34px; padding: 0; justify-content: center; border-radius: 9px; border-color: transparent; background: transparent; }
   .fb-top-btn .fb-top-lbl { display: none; }
-  .fb-top-btn svg { width: 18px; height: 18px; }
+  .fb-top-btn svg { width: 17px; height: 17px; }
 }
 
 .fb-sheet .dialog { max-width: 480px; }
@@ -49,6 +54,11 @@
   border-radius: 11px; border: 1px solid var(--line-strong);
   background: var(--surface-2); padding: 9px 11px;
   display: flex; flex-direction: column; gap: 8px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.fb-shot-card.fb-drop-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .fb-shot-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .fb-check-row { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 500; cursor: pointer; }
@@ -56,9 +66,10 @@
 .fb-upload-lbl { cursor: pointer; margin: 0; }
 .fb-shot-preview {
   border-radius: 8px; overflow: hidden; border: 1px solid var(--line);
-  background: var(--bg); max-height: 180px; display: flex; justify-content: center;
+  background: var(--bg); max-height: 200px; display: flex; justify-content: center; align-items: center;
 }
-.fb-shot-preview img { display: block; width: 100%; height: auto; max-height: 180px; object-fit: cover; object-position: top; }
+.fb-shot-preview img { display: block; width: 100%; height: auto; max-height: 200px; object-fit: contain; }
+.fb-shot-hint { font-size: 11.5px; color: var(--muted); }
 
 .fb-submit-err { font-size: 12.5px; color: var(--danger); }
 .fb-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }

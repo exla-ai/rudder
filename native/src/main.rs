@@ -17258,8 +17258,16 @@ Address the objection directly. If you disagree, say why inside \
             run.status,
             AgentStatus::Done | AgentStatus::Paused | AgentStatus::Stopped | AgentStatus::Failed | AgentStatus::Orphaned
         );
-        if !matches!(run.backend, Backend::Codex | Backend::Antigravity)
-            || !instruction.trim_start().starts_with('/')
+        let needs_typed_reopen = match run.backend {
+            Backend::Codex => instruction.trim_start().starts_with('/'),
+            // agy 1.5.25 races `--conversation <id>` against `-i <prompt>`: if the saved
+            // conversation takes >~800ms to hydrate, `-i` starts a new empty conversation
+            // and cancels the resume stream. Reopen with `--conversation <id>` alone and
+            // type the message once the composer is ready.
+            Backend::Antigravity => true,
+            _ => false,
+        };
+        if !needs_typed_reopen
             || live
             || !at_rest
             || run.is_orchestrator()

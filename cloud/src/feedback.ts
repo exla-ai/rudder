@@ -376,6 +376,12 @@ export class FeedbackRoutes {
     } else if (pngBytes && screenshotKind === "user" && !canEmbedPng) {
       lines.push("_Attached screenshot omitted from public issue because automated privacy review detected potentially unredacted text._", "");
     }
+    const diagLines = Array.isArray(body?.diagnostics)
+      ? body.diagnostics
+        .filter((d): d is string => typeof d === "string" && d.trim().length > 0)
+        .slice(-25)
+        .map((d) => scrubFeedbackText(d.slice(0, 160), []))
+      : [];
     lines.push(
       "### Context",
       "",
@@ -385,6 +391,9 @@ export class FeedbackRoutes {
       `- **Reporter hash:** \`anon-${anonReporter}\``,
       `- **Reported UTC:** \`${new Date(now).toISOString()}\``,
     );
+    if (diagLines.length > 0) {
+      lines.push("", "<details><summary>UI & thread diagnostics</summary>", "", "```text", ...diagLines, "```", "</details>");
+    }
     if (fingerprint) {
       lines.push("", `<!-- rudder-error-fp:${fingerprint} -->`);
     }

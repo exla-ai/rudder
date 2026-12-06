@@ -234,11 +234,12 @@ export function watchVisits() {
   // its text, which can hold what someone typed.
   let scriptErrors = 0;
   const scriptError = (ev) => {
+    const reason = String(ev?.error?.message || ev?.reason?.message || ev?.message || "Unhandled client error");
+    if (/ResizeObserver loop|AbortError/i.test(reason)) return;
     if (scriptErrors >= 5) return;
     scriptErrors += 1;
     track("client_error", { kind: "js_error", route: routeTemplate(location.pathname.replace(/^\/app/, "/api/app")), status: 0 });
-    const reason = ev?.error?.message || ev?.reason?.message || ev?.message || "Unhandled client error";
-    app.autoReportError?.({ errorKind: "js_error", errorText: String(reason) });
+    app.autoReportError?.({ errorKind: "js_error", errorText: reason });
   };
   window.addEventListener("error", scriptError);
   window.addEventListener("unhandledrejection", scriptError);

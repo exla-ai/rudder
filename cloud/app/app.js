@@ -3367,8 +3367,6 @@ function HomeScreen() {
   const allBtn = allAgentsButton({ variant: "tb" });
   const homeTriage = triagePill({ store, navigate, variant: "tb" });
   bar.querySelector(".brand").after(allBtn.el, homeTriage);
-  const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
-  if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
@@ -3960,8 +3958,6 @@ function DigestScreen(id) {
     body.replaceChildren(...parts);
   }
 
-  const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
-  if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, load);
   load();
@@ -4169,8 +4165,6 @@ function ProjectScreen(ws) {
   }));
   const projBell = monitorBellButton({ store, navigate });
   bar.append(refreshBtn, previewBtn, diffBtn, canvasBtn, filesBtn, projBell, feedbackButton(), moreBtn);
-  const missionDeck = allAgents && !ro ? MissionControlDeck({ store, navigate, mode: "chat" }) : null;
-  if (missionDeck) bar.after(missionDeck.el);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
@@ -5924,11 +5918,17 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     }
 
     // A message holds the view: a day's line or a run of steps moves as
-    // messages go in above it.
-    const kept = new Set(items.filter((x) => x.kind === "msg").map((x) => String(x.id)));
+    // messages go in above it. Include the DOM template shape in message keys
+    // so positional ids that change role/kind across a conversation switch or
+    // edit rewind never reuse an incompatible DOM node.
+    const msgShape = (m) => (m.role === "tool" && m.tool?.ask ? "asked"
+      : m.role === "system" && m.kind === "peer" ? (m.peer?.idle && !m.text ? "peer-idle" : "peer")
+      : `${m.role || ""}:${m.kind || ""}`);
+    const itemKey = (x) => (x.kind === "msg" ? `${msgShape(x.m)}|${x.id}` : String(x.id));
+    const kept = new Set(items.filter((x) => x.kind === "msg").map(itemKey));
     const anchor = seen.find((s) => kept.has(s.node.dataset.key));
     paintEarlier(t, earlier);
-    reconcile(msgsEl, items, (x) => x.id, createItem, updateItem);
+    reconcile(msgsEl, items, itemKey, createItem, updateItem);
     // Hide the bottom bouncing dots when an Interrupt & send pending message is
     // already below the stopping turn so the dots never jump below your new message.
     typing.hidden = status !== "working" || !!t.compacting || !!agent?.background || pendingList.some((p) => p.interrupt);

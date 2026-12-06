@@ -52,13 +52,11 @@ if (typeof window !== "undefined" && !window.__rudderDiagHooked) {
     const msg = ev?.message || ev?.error?.message || "";
     if (!msg || /ResizeObserver loop/i.test(msg)) return;
     recordUiDiag("js_error", { msg });
-    autoReportUiError({ errorKind: "js_error", errorText: msg });
   });
   window.addEventListener("unhandledrejection", (ev) => {
     const msg = ev?.reason?.message || (typeof ev?.reason === "string" ? ev.reason : "");
     if (!msg || /AbortError/i.test(msg)) return;
     recordUiDiag("unhandled_rejection", { msg });
-    autoReportUiError({ errorKind: "unhandled_rejection", errorText: msg });
   });
   if (typeof PerformanceObserver !== "undefined") {
     try {

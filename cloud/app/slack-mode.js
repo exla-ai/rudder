@@ -99,16 +99,17 @@ function resolvePendingBranches(ws, agents, onResolved) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Mode switcher (Agents | Slack)                                     */
+/* Mode switcher (Chat | Threads)                                     */
 /* ------------------------------------------------------------------ */
 
 const HASH_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>`;
 const THREAD_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+const THREADS_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>`;
 
 export function ModeSwitcher({ variant = "ds", onChange } = {}) {
   const el = h(`<div class="mode-switch ${variant}" role="group" aria-label="View mode">
-    <button type="button" data-mode="agents" aria-pressed="${!slackMode}">${icon("agents")}<span>Agents</span></button>
-    <button type="button" data-mode="slack" aria-pressed="${slackMode}">${HASH_SVG}<span>Slack</span></button>
+    <button type="button" data-mode="agents" aria-pressed="${!slackMode}">${THREAD_SVG}<span>Chat</span></button>
+    <button type="button" data-mode="slack" aria-pressed="${slackMode}">${THREADS_SVG}<span>Threads</span></button>
   </div>`);
   const btns = [...el.querySelectorAll("button")];
   const paint = () => {

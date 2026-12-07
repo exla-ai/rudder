@@ -1,14 +1,26 @@
-/* Tabs in the desktop shell (tabs.js): a strip across the top of the main
-   area and its side column, the sidebar beside it at full height. */
-.dsk { grid-template-rows: auto minmax(0, 1fr); }
+/* Tabs in the desktop shell (tabs.js): a slim top utility bar (Report feedback)
+   above the tab strip across the top of the main area and its side column,
+   with the sidebar beside them at full height. */
+.dsk { grid-template-rows: auto auto minmax(0, 1fr); }
 .dsk-side { grid-row: 1 / -1; grid-column: 1; }
-.tab-strip { grid-row: 1; grid-column: 2 / -1; }
-.dsk-main { grid-row: 2; grid-column: 2; }
-.dsk-plan, .dsk-files { grid-row: 2; grid-column: 3; }
+.dsk-top-util {
+  grid-row: 1; grid-column: 2 / -1;
+  display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+  padding: calc(var(--sat) + 4px) calc(var(--sar) + 10px) 0 10px;
+  background: var(--bg);
+  min-height: calc(var(--sat) + 28px);
+}
+.dsk:has(> .tab-strip[hidden]) > .dsk-top-util {
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.tab-strip { grid-row: 2; grid-column: 2 / -1; }
+.dsk-main { grid-row: 3; grid-column: 2; }
+.dsk-plan, .dsk-files { grid-row: 3; grid-column: 3; }
 
 .tab-strip {
   display: flex; align-items: center; gap: 4px; min-width: 0;
-  height: calc(var(--sat) + 42px); padding: var(--sat) calc(var(--sar) + 10px) 0 10px;
+  height: 40px; padding: 0 calc(var(--sar) + 10px) 0 10px;
   background: var(--bg); border-bottom: 1px solid var(--line);
 }
 .tab-list { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 3px; overflow-x: auto; scrollbar-width: none; padding: 5px 2px; }
@@ -95,7 +107,7 @@
 /* With the sidebar hidden, its show button sits at the strip's left end,
    so the topbar below needs no room for it. */
 body.side-closed .tab-strip { padding-left: calc(var(--sal) + 52px); }
-.dsk:has(> .tab-strip:not([hidden])) > .ds-show { top: calc(var(--sat) + 4px); }
+.dsk:has(> .tab-strip:not([hidden])) > .ds-show { top: calc(var(--sat) + 31px); }
 body.desktop.side-closed .dsk:has(> .tab-strip:not([hidden])) .dsk-pane.p0 .topbar { padding-left: 16px; }
 
 /* A tab's screens while another tab is on screen: the size they had, out of

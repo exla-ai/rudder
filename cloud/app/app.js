@@ -1270,7 +1270,9 @@ function DesktopShell() {
     }),
     loadSplit: (s) => { split = s; },
   });
-  main.before(tabs.el);
+  const topUtil = h(`<div class="dsk-top-util"></div>`);
+  topUtil.appendChild(feedbackButton());
+  main.before(topUtil, tabs.el);
   const divider = main.querySelector(".pane-div");
   const dropEl = main.querySelector(".split-drop");
   const zones = [...dropEl.querySelectorAll(".sd-zone")];

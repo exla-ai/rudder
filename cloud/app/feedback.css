@@ -17,10 +17,10 @@
 .fb-top-btn.compact svg { width: 17px; height: 17px; }
 .fb-top-btn.compact:hover { background: var(--surface-2); border-color: transparent; }
 
-/* On desktop with the top tab bar visible, Report feedback lives at the far
-   right of the tab strip itself rather than repeating inside every screen topbar. */
-.tab-strip > .fb-top-btn { margin-left: auto; margin-right: 0; }
-.dsk:has(> .tab-strip:not([hidden])) .topbar .fb-top-btn { display: none; }
+/* On desktop, Report feedback lives in the top-right utility bar above the tab
+   strip rather than repeating inside every screen topbar. */
+.dsk-top-util > .fb-top-btn { height: 24px; padding: 0 8px; font-size: 12px; margin: 0; }
+.dsk:has(> .dsk-top-util) .topbar .fb-top-btn { display: none; }
 
 @media (max-width: 680px) {
   .fb-top-btn { width: 34px; height: 34px; padding: 0; justify-content: center; border-radius: 9px; border-color: transparent; background: transparent; }

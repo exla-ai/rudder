@@ -4,7 +4,7 @@ use super::*;
 use rudder_engine::{content::{self, StagedContentStore}, directory::{self, LocalDirectoryStore,
     PagedDirectory, DirectoryEntry, EntryNode}, execution::finalization_budget::FinalizationBudget,
     store::LocalStore};
-use std::{os::unix::fs::{MetadataExt, OpenOptionsExt}, sync::{Arc, Mutex,
+use std::{os::unix::fs::MetadataExt, sync::{Arc, Mutex,
     atomic::{AtomicBool, Ordering}}};
 
 /// V1 remains the default. Selecting V2 is DATA, never a Root qualification ACK.

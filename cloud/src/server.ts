@@ -2272,7 +2272,6 @@ function issueRudderToken(accountId: string, email?: string): { token: string; a
 
 function renderLoginPage(url: URL, res: ServerResponse): void {
   const deviceCode = url.searchParams.get("device_code") || "";
-  const callbackURL = `/cli/approve?device_code=${encodeURIComponent(deviceCode)}`;
   const providers = configuredProviders();
   const buttons: string[] = [];
   if (providers.google) {
@@ -9324,7 +9323,7 @@ function phoneGithubView(flow: PhoneGithubLogin): JsonRecord {
   };
 }
 
-async function handlePhoneGithub(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<void> {
+async function handlePhoneGithub(_req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<void> {
   const action = url.pathname.slice("/api/app/github/".length);
   if (action === "cancel") {
     phoneGithubLogins.delete(accountId);

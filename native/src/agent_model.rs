@@ -191,7 +191,7 @@ pub(crate) fn parse_account_arg(arg: &str) -> Result<Option<String>, String> {
 /// Why this row keeps the model it was started with, the same rows
 /// `deliver_model_request` refuses.
 pub(crate) fn model_switch_refusal(run: &AgentRun) -> Option<&'static str> {
-    (run.is_orchestrator() || run.gam.is_some() || run.plain_process || is_cloud_owned_agent(run))
+    (run.is_orchestrator() || run.plain_process || is_cloud_owned_agent(run))
         .then_some("this agent keeps the model it was started with")
 }
 

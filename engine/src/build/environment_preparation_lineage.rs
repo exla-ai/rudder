@@ -2,7 +2,7 @@
 //! or an execution/project grant. Only actual acknowledged preparation issues
 //! this owner. A completed operation's clock is not its immutable fact lifetime.
 use super::*;
-use crate::store::{ImageImportFence,backed_retention::BackedPinOwner};
+use crate::store::backed_retention::BackedPinOwner;
 use std::{fs::File,sync::Arc};
 pub(crate) struct EnvironmentPreparationLineage{
     pub(in crate::build) index:Arc<BuildIndex>,pub(in crate::build) parent:Arc<BackedPinOwner>,

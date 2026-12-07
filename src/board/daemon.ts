@@ -299,7 +299,6 @@ async function handleRequest(
   }
   const slugMatch = pathname.match(/^\/rudder\/([^/]+)\/?$/);
   if (method === "GET" && slugMatch) {
-    const slug = slugMatch[1] ?? "";
     sendHtml(res, renderShell());
     return;
   }

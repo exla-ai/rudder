@@ -50,7 +50,6 @@ view_state! {
     nav_mode: bool = false,
     leader_pending: bool = false,
     worker_view: WorkerView = WorkerView::Terminal,
-    gam_transcript_visible: bool = true,
     nest_view: bool = false,
     gods_view: bool = false,
     gods_view_cursor: usize = 0,

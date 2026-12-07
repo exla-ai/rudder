@@ -13,16 +13,6 @@ const CLAUDE_DECOMPOSER_DISALLOWED: &str = "Edit,Write,MultiEdit,NotebookEdit,Ba
 // The standalone /plan FRONT-END pre-approves the read tools PLUS Bash so it can investigate
 // without prompts; --permission-mode plan still blocks edits.
 const CLAUDE_PLAN_FRONTEND_TOOLS: &str = "Read,Grep,Glob,LS,WebSearch,WebFetch,Bash";
-// The gam adversarial reviewer gets the read tools ONLY. No Bash: unlike Codex's
-// sandbox (which refuses writes while allowing command exec), a Claude Bash call
-// can write any file it likes, so an allowlist that included Bash would not be
-// read-only at all.
-const GAM_ADVERSARIAL_CLAUDE_TOOLS: &str = "Read,Grep,Glob,LS";
-/// Named explicitly as well as omitted from the allowlist. The reviewer runs
-/// with prompts disabled, so "not on the allowlist" is the only thing standing
-/// between it and a write; saying which tools are forbidden means a future
-/// widening of the allowlist cannot silently hand it a pen.
-const GAM_ADVERSARIAL_CLAUDE_DENIED: &str = "Edit,Write,NotebookEdit,Bash,Task";
 const ORCHESTRATOR_SKILLS_DIR: &str = ".claude/skills";
 
 pub(crate) fn mint_session_id_for(backend: Backend) -> Option<String> {
@@ -195,14 +185,6 @@ fn claude_session_command(run: &AgentRun, session_flag: &str, session_id: &str) 
             "--allowedTools".to_string(),
             CLAUDE_PLAN_FRONTEND_TOOLS.to_string(),
         ],
-        AgentMode::GamAdversarial => vec![
-            "--permission-mode".to_string(),
-            "bypassPermissions".to_string(),
-            "--allowedTools".to_string(),
-            GAM_ADVERSARIAL_CLAUDE_TOOLS.to_string(),
-            "--disallowedTools".to_string(),
-            GAM_ADVERSARIAL_CLAUDE_DENIED.to_string(),
-        ],
         _ => vec![
             "--permission-mode".to_string(),
             "bypassPermissions".to_string(),
@@ -301,9 +283,7 @@ pub(crate) fn codex_resume_command(run: &AgentRun, session_id: &str) -> Terminal
             // The prompt contract forbids product-file edits.
             push_codex_interactive_orchestrator_args(&mut args, run.effort);
         }
-        // The gam reviewer resumes exactly as it launched: read-only, no
-        // approvals, so a resumed pane cannot quietly gain write access.
-        AgentMode::GamAdversarial | AgentMode::Plan | AgentMode::RudderPlan => {
+        AgentMode::Plan | AgentMode::RudderPlan => {
             args.push("--no-alt-screen".to_string());
             args.push("--enable".to_string());
             args.push("goals".to_string());
@@ -461,8 +441,6 @@ pub(crate) fn launch_prompt(
             }
         }
         AgentMode::OneOff => Some(oneoff_prompt(task)),
-        // For the gam reviewer the "task" IS the review packet Rudder assembled.
-        AgentMode::GamAdversarial => Some(task.to_string()),
     }
 }
 
@@ -539,29 +517,6 @@ pub(crate) fn agent_command_with_orchestrator_mode(
                     "--name".to_string(),
                     format!("plan:{}", short_task(task)),
                 ],
-                // The gam adversarial reviewer: read-only by TOOL POLICY, and
-                // it must NEVER be able to raise a prompt.
-                //
-                // This ran under `--permission-mode default`, which asks for
-                // approval on anything outside the allowlist. Nobody is there to
-                // answer: the reviewer is a background half of a pair, so the
-                // first time it reached for a tool it did not have -- Bash to
-                // check a claim, or any of the MCP tools its own context gets
-                // handed -- it stopped dead on an invisible prompt and the pair
-                // hung forever with the row still reading "running". Observed
-                // live: 27 minutes, no output, no tool calls, 0% CPU.
-                //
-                // bypassPermissions removes the prompt; the read-only guarantee
-                // moves entirely onto the tool policy, which is named twice so a
-                // permissive allowlist can never quietly re-admit a writer.
-                AgentMode::GamAdversarial => vec![
-                    "--permission-mode".to_string(),
-                    "bypassPermissions".to_string(),
-                    "--allowedTools".to_string(),
-                    GAM_ADVERSARIAL_CLAUDE_TOOLS.to_string(),
-                    "--disallowedTools".to_string(),
-                    GAM_ADVERSARIAL_CLAUDE_DENIED.to_string(),
-                ],
             };
             if !model.trim().is_empty() {
                 args.push("--model".to_string());
@@ -629,15 +584,6 @@ pub(crate) fn agent_command_with_orchestrator_mode(
                 AgentMode::Execute | AgentMode::ReviewAll | AgentMode::Main | AgentMode::OneOff => {
                     args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
                 }
-                // The reviewer runs under Codex's own filesystem sandbox: it may
-                // run commands and read anything, but writes are refused by the
-                // runtime, not by prompt discipline alone.
-                AgentMode::GamAdversarial => {
-                    args.push("--sandbox".to_string());
-                    args.push("read-only".to_string());
-                    args.push("--ask-for-approval".to_string());
-                    args.push("never".to_string());
-                }
                 AgentMode::Plan | AgentMode::RudderPlan => {
                     args.push("--sandbox".to_string());
                     args.push("read-only".to_string());
@@ -650,7 +596,7 @@ pub(crate) fn agent_command_with_orchestrator_mode(
                 AgentMode::Execute | AgentMode::ReviewAll | AgentMode::Main | AgentMode::OneOff => {
                     push_codex_worker_config_overrides(&mut args, effort);
                 }
-                AgentMode::GamAdversarial | AgentMode::Plan | AgentMode::RudderPlan => {
+                AgentMode::Plan | AgentMode::RudderPlan => {
                     push_codex_planner_config_overrides(&mut args, effort);
                 }
             }
@@ -695,9 +641,7 @@ pub(crate) fn agent_command_with_orchestrator_mode(
 /// apply, and an `ask` still shows its prompt, which the dashboard flags.
 ///
 /// Planners run in Antigravity's own plan mode (`--mode plan`), which plans
-/// before it edits. Antigravity has no read-only sandbox, so it is never the
-/// gam reviewer (main.rs refuses that pairing); the arm below only keeps the
-/// match whole.
+/// before it edits.
 pub(crate) fn antigravity_mode_args(mode: AgentMode, orchestrator_interactive: bool) -> Vec<String> {
     let mut args = match mode {
         AgentMode::Execute | AgentMode::ReviewAll | AgentMode::Main | AgentMode::OneOff => {
@@ -706,7 +650,7 @@ pub(crate) fn antigravity_mode_args(mode: AgentMode, orchestrator_interactive: b
         AgentMode::RudderPlan if orchestrator_interactive => {
             vec!["--dangerously-skip-permissions".to_string()]
         }
-        AgentMode::RudderPlan | AgentMode::Plan | AgentMode::GamAdversarial => {
+        AgentMode::RudderPlan | AgentMode::Plan => {
             vec!["--mode".to_string(), "plan".to_string()]
         }
     };

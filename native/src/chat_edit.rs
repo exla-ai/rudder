@@ -1006,7 +1006,7 @@ fn edit_refusal(run: &AgentRun) -> Option<String> {
     if is_cloud_owned_agent(run) {
         return Some("This agent runs on another machine now".to_string());
     }
-    if run.is_orchestrator() || run.gam.is_some() || run.plain_process {
+    if run.is_orchestrator() || run.plain_process {
         return Some("Messages in this agent can't be edited".to_string());
     }
     if run.status == AgentStatus::Merged {

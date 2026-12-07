@@ -378,7 +378,6 @@ pub(crate) fn create_main_agent(
         tokens_in: 0,
         tokens_out: 0,
         parent_run: None,
-        gam: None,
     }
 }
 
@@ -960,7 +959,6 @@ fn parse_agent_run_record(repo_root: &Path, record: serde_json::Value) -> Option
         tokens_in,
         tokens_out,
         parent_run: record.get("parentRunId").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
-        gam: gam_state_from_record(&record),
     };
     // A record persisted with the resolver labels ("Resolve merge conflicts: …")
     // and merged out of band (records written before the merge-time restore
@@ -1036,181 +1034,6 @@ pub(crate) fn agent_status_from_record(status: Option<&str>) -> AgentStatus {
         Some("migrated") => AgentStatus::Migrated,
         _ => AgentStatus::Stopped,
     }
-}
-
-/// Read a persisted `/gam` pair link back off a run record. Old records (and
-/// every non-gam run) have no `gam` object and load as `None`.
-pub(crate) fn gam_state_from_record(record: &serde_json::Value) -> Option<crate::GamState> {
-    use crate::{
-        GamMessage, GamMessageKind, GamOutcome, GamPhase, GamRole, GamState, GAM_RUNAWAY_ROUNDS,
-    };
-    let gam = record.get("gam")?;
-    let role = gam
-        .get("role")
-        .and_then(serde_json::Value::as_str)
-        .and_then(GamRole::parse)?;
-    let peer_run_id = gam
-        .get("peerId")
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(ToOwned::to_owned)?;
-    let task = gam
-        .get("task")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let phase = match gam.get("phase").and_then(serde_json::Value::as_str) {
-        Some("verdict") => GamPhase::AwaitingVerdict,
-        Some("accepted") => GamPhase::Settled(GamOutcome::Accepted),
-        // The reason rides in `outcomeReason` (records older than it reload
-        // with an empty one and still read as ended-without-agreement).
-        Some("escalated") => GamPhase::Settled(GamOutcome::Escalated(String::new())),
-        Some("halted") => GamPhase::Settled(GamOutcome::Halted(String::new())),
-        Some("stalled") => GamPhase::Settled(GamOutcome::Stalled(String::new())),
-        Some("stopped") => GamPhase::Settled(GamOutcome::StoppedByUser),
-        // A mid-turn check cannot survive a restart: the generator turn it was
-        // watching is gone with its PTY. It reloads as an ordinary working turn,
-        // which is the state the pair would have been in either way.
-        _ => GamPhase::GeneratorWorking,
-    };
-    let phase = match (
-        &phase,
-        gam.get("outcomeReason").and_then(serde_json::Value::as_str),
-    ) {
-        (GamPhase::Settled(outcome), Some(reason)) if !reason.trim().is_empty() => {
-            GamPhase::Settled(outcome.with_reason(reason.to_string()))
-        }
-        _ => phase,
-    };
-    let user_notes = gam
-        .get("pendingNotes")
-        .and_then(serde_json::Value::as_array)
-        .map(|notes| {
-            notes
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .filter(|note| !note.trim().is_empty())
-                .map(ToOwned::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let transcript = gam
-        .get("transcript")
-        .and_then(serde_json::Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    let text = entry
-                        .get("text")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    if text.trim().is_empty() {
-                        return None;
-                    }
-                    Some(GamMessage {
-                        round: entry
-                            .get("round")
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or(0) as u32,
-                        speaker: entry
-                            .get("speaker")
-                            .and_then(serde_json::Value::as_str)
-                            .and_then(GamRole::parse)?,
-                        kind: entry
-                            .get("kind")
-                            .and_then(serde_json::Value::as_str)
-                            .and_then(GamMessageKind::parse)?,
-                        text,
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    Some(GamState {
-        role,
-        peer_run_id,
-        round: gam
-            .get("round")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0) as u32,
-        runaway_rounds: gam
-            .get("runawayRounds")
-            // Records written before the round cap became a runaway guard carry
-            // "maxRounds": 4. Reading that as the new guard would stop a
-            // reloaded pair after four rounds, which is the behaviour being
-            // removed, so old values are ignored rather than honoured.
-            .and_then(serde_json::Value::as_u64)
-            .map(|value| value as u32)
-            .filter(|value| *value > 0)
-            .unwrap_or(GAM_RUNAWAY_ROUNDS),
-        // Progress is compared against the round BEFORE it, which a restart has
-        // no memory of; starting empty just means the first round after a
-        // reload cannot be judged a stall.
-        last_progress: None,
-        phase,
-        task,
-        last_objection: gam
-            .get("lastObjection")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        last_reply: gam
-            .get("lastReply")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        // Transient timestamps: meaningless across a restart.
-        phase_since: None,
-        transcript,
-        steers: gam
-            .get("steers")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0) as u32,
-        // The mid-turn watch is armed by a live turn, not by a record: there is
-        // no PTY to watch until something starts one again.
-        next_interim_at: None,
-        last_interim_progress: None,
-        awaiting_since: None,
-        user_notes,
-    })
-}
-
-/// Mirror of `gam_state_from_record` for writes. Absent from the JSON entirely
-/// when the row is not part of a `/gam` pair, so old readers see nothing new.
-pub(crate) fn gam_state_to_json(gam: &crate::GamState) -> serde_json::Value {
-    serde_json::json!({
-        "role": gam.role.as_str(),
-        "peerId": gam.peer_run_id,
-        "round": gam.round,
-        "runawayRounds": gam.runaway_rounds,
-        "phase": gam.phase.as_str(),
-        // Why a settled pair ended, so a reloaded "needs you" can still say why.
-        "outcomeReason": match &gam.phase {
-            crate::GamPhase::Settled(outcome) => outcome.reason().to_string(),
-            _ => String::new(),
-        },
-        "pendingNotes": gam.user_notes,
-        "task": gam.task,
-        "lastObjection": gam.last_objection,
-        "lastReply": gam.last_reply,
-        "steers": gam.steers,
-        // The dialogue is the only part of the exchange that outlives the PTYs,
-        // so it is the one thing here worth writing per round.
-        "transcript": gam
-            .transcript
-            .iter()
-            .map(|message| {
-                serde_json::json!({
-                    "round": message.round,
-                    "speaker": message.speaker.as_str(),
-                    "kind": message.kind.as_str(),
-                    "text": message.text,
-                })
-            })
-            .collect::<Vec<_>>(),
-    })
 }
 
 pub(crate) fn integration_evidence_from_record(record: &serde_json::Value) -> IntegrationEvidence {
@@ -1520,9 +1343,6 @@ pub(crate) fn save_native_run_record(repo_root: &Path, run: &AgentRun) -> Result
     // Why a turn failed, as the agent's own hook said it ("Individual quota
     // reached ... Resets in 1h50m"): the app says so instead of a bare "Turn failed".
     record["attentionDetail"] = serde_json::json!(run_attention_detail(run));
-    if let Some(gam) = run.gam.as_ref() {
-        record["gam"] = gam_state_to_json(gam);
-    }
     // Native and TS commands share run.json. Preserve fields owned by the TS
     // merge/undo/verifier layers instead of replacing the document with the
     // native projection on every UI transition.

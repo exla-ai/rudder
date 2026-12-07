@@ -163,16 +163,6 @@ export function addEvent(totals: Totals, event: UsageEvent): void {
   totals.cacheSavings += (event.cacheRead * Math.max(0, price.input - price.cacheRead)) / 1_000_000;
 }
 
-function mergeTotals(into: Totals, from: Totals): void {
-  into.input += from.input;
-  into.output += from.output;
-  into.cacheWrite += from.cacheWrite;
-  into.cacheRead += from.cacheRead;
-  into.cost += from.cost;
-  into.cacheSavings += from.cacheSavings;
-  into.calls += from.calls;
-}
-
 // ---------------------------------------------------------------------------
 // Session log locations.
 // ---------------------------------------------------------------------------

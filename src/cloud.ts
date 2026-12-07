@@ -40,13 +40,10 @@ import {
   nowIso,
   pathExists,
   promptConfirm,
-  promptText,
-  promptSelect,
   promptSecret,
   readJson,
   runCommand,
   shortenHome,
-  shellQuote,
   waitForFile,
   writeJson,
 } from "./util.js";
@@ -596,7 +593,6 @@ async function saveCloudLogin(
   options: CloudCommandOptions,
   source: string,
 ): Promise<void> {
-  const previous = await loadCloudAuth();
   await saveCloudAuth({
     version: 1,
     token,
@@ -3610,7 +3606,6 @@ async function runAttach(
 
 class AttachSplash {
   private stdout: NodeJS.WriteStream;
-  private label: string;
   private frame = 0;
   private status: string;
   private timer: NodeJS.Timeout | undefined;
@@ -3619,7 +3614,6 @@ class AttachSplash {
 
   constructor(stdout: NodeJS.WriteStream, label: string) {
     this.stdout = stdout;
-    this.label = label;
     this.status = `Connecting to ${label}`;
   }
 

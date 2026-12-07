@@ -28,6 +28,7 @@ import http from "node:http";
 import https from "node:https";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
+import { writeFileAtomic } from "./utils.mjs";
 
 export const HUB_PORT = 47391;
 export const HARNESSES = [
@@ -37,9 +38,9 @@ export const HARNESSES = [
   { id: "opencode", name: "OpenCode", bin: "opencode" },
 ];
 const HARNESS_IDS = new Set(HARNESSES.map((h) => h.id));
-// Servers Rudder itself gives its agents (native agent_mcp.rs, gam_link.rs,
+// Servers Rudder itself gives its agents (native agent_mcp.rs,
 // coordinator.mjs, memory.mjs): never listed, imported or overwritten here.
-const RESERVED = new Set(["rudder_agents", "all_agents", "rudder_gam", "rudder_memory"]);
+const RESERVED = new Set(["rudder_agents", "all_agents", "rudder_memory"]);
 export const NAME = /^[A-Za-z0-9_-]{1,48}$/;
 const PROTOCOL = "2025-06-18";
 const SIGNIN_TTL_MS = 15 * 60_000;
@@ -96,13 +97,6 @@ function checkName(name) {
   if (typeof name !== "string" || !NAME.test(name)) throw new McpError("Names use letters, digits, - and _ (up to 48)");
   if (RESERVED.has(name)) throw new McpError(`${name} is Rudder's own server`);
   return name;
-}
-
-function writeFileAtomic(file, text, mode = 0o600) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, text, { mode });
-  fs.renameSync(tmp, file);
 }
 
 function readJsonFile(file) {

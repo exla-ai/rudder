@@ -358,8 +358,8 @@ impl App {
     }
 
     /// Whether a sync may be typed into this row at all. Rows with no pane are
-    /// asleep (waking one for context would spend a whole resume); a `/gam`
-    /// pair, a resolver or a merge owns its row's turns; a planned node about to
+    /// asleep (waking one for context would spend a whole resume); a resolver
+    /// or a merge owns its row's turns; a planned node about to
     /// merge on its own is finished; managed protocol rows end turns outside
     /// the hook path that keeps the reply quiet.
     fn sync_recipient_eligible(&self, index: usize) -> bool {
@@ -371,7 +371,6 @@ impl App {
         };
         sync_participant(run)
             && !self.launch_preparing(&run.id)
-            && run.gam.is_none()
             && !run.merge_resolver
             && !run.has_merge_conflict()
             && run.integration.phase != IntegrationPhase::Integrating

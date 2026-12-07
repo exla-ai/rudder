@@ -4,6 +4,7 @@
 // the result; nothing here is cached, so a digest is never staler than disk.
 import fs from "node:fs";
 import path from "node:path";
+import { toMillis } from "./utils.mjs";
 import { userTask } from "./transcripts.mjs";
 
 const MAX_RUNS = 80;
@@ -140,14 +141,4 @@ function clip(text, max) {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
-function toMillis(value) {
-  if (value === null || value === undefined || value === "") {
-    return null;
-  }
-  const number = Number(value);
-  if (Number.isFinite(number)) {
-    return number;
-  }
-  const parsed = Date.parse(String(value));
-  return Number.isFinite(parsed) ? parsed : null;
-}
+

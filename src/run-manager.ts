@@ -9,7 +9,6 @@ import path from "node:path";
 import { createSpec, renderContract, verifyRun } from "./brain.js";
 import { getBackend } from "./backends.js";
 import { efficiencyContext, learnIntegratedRun } from "./agent-efficiency/production.js";
-import { nativeAgentCommand } from "./native-agents.js";
 import { toolCacheEnv } from "./tool-cache.js";
 import { homeScratchEnv } from "./home-scratch.js";
 import { mergeGeneratedRudderMd, withRudderMdLock } from "./rudder-md.js";
@@ -64,12 +63,10 @@ import {
   newRunId,
   nowIso,
   pathExists,
-  runCommand,
   shortenHome,
   textFromAssistantMessage,
   writeJson,
 } from "./util.js";
-import { taskDisplayLabel } from "./task-summary.js";
 import { captureSharedContextFromInput, ensureRudderExcluded, redactSharedSecretValues, syncSharedContextToWorkspaces } from "./surfaces.js";
 
 // The pause before an automatic steering pass. Overridable via
@@ -930,10 +927,6 @@ function effortForBackend(backend: BackendId, config: Awaited<ReturnType<typeof 
     return config.backends.antigravity?.effort;
   }
   return config.backends.acpx?.reasoningEffort ?? config.backends.acpx?.effort;
-}
-
-function shortRunTask(run: RunRecord): string {
-  return taskDisplayLabel(run, 34) || "agent";
 }
 
 function workspaceKind(run: RunRecord): string {

@@ -3,7 +3,7 @@
 //! No path constructor, uid0 constructor, saved receipt or LocalStore pin grant.
 use super::*;
 use super::finalization_budget::{FinalizationBudget,FinalizationConstraint};
-use anyhow::{bail,Context};
+use anyhow::Context;
 use crate::protocol::{canonical_json,ObjectRef};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};

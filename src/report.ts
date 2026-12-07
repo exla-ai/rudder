@@ -1,14 +1,11 @@
 import path from "node:path";
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import type { RunRecord, RunStatus, BackendId } from "./types.js";
 import {
   readJson,
   nowIso,
-  shortenHome,
   slugPrefix,
 } from "./util.js";
-import { projectStateDir } from "./state.js";
 
 /**
  * Reporting and analytics for Rudder runs.

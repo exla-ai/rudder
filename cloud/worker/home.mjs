@@ -61,6 +61,7 @@ import { createHostUpdates, hostInfo, offeredHomeUpdate, readHostUpdateFailure, 
 import { createCoordinatorTools, startCoordinatorBroker, writeCoordinatorFiles } from "./coordinator.mjs";
 import { createMonitorManager } from "./monitors.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
+import { toMillis } from "./utils.mjs";
 
 // Rudder's own build, which the home loads its shared modules from: the
 // image's /opt/rudder/dist (RUDDER_DIST in the worker Dockerfile), or a
@@ -3382,18 +3383,6 @@ function clamp(value, min, max) {
 
 function firstLine(text) {
   return String(text || "").trim().split("\n").filter(Boolean).pop()?.slice(0, 300) ?? "";
-}
-
-function toMillis(value) {
-  if (value === null || value === undefined || value === "") {
-    return null;
-  }
-  const number = Number(value);
-  if (Number.isFinite(number)) {
-    return number;
-  }
-  const parsed = Date.parse(String(value));
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function sleep(ms) {

@@ -301,9 +301,6 @@ fn branch_refusal(run: &AgentRun) -> Option<String> {
     if run.plain_process {
         return Some("Only agents can be branched".to_string());
     }
-    if run.gam.is_some() || run.mode == AgentMode::GamAdversarial {
-        return Some("Agents in a /gam pair can't be branched".to_string());
-    }
     if is_cloud_owned_agent(run) {
         return Some("This agent runs on another machine".to_string());
     }

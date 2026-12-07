@@ -32,6 +32,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { statOrNull } from "./utils.mjs";
 import {
   SUBAGENT_PROMPT_LIMIT,
   antigravityChildReader,
@@ -175,17 +176,6 @@ function saveSoon(store) {
     fs.renameSync(tmp, store.file);
   }, SAVE_MS);
   store.timer.unref?.();
-}
-
-function statOrNull(file) {
-  try {
-    return fs.statSync(file);
-  } catch (error) {
-    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
-      return null;
-    }
-    throw error;
-  }
 }
 
 // Running ones first, newest first; then the rest by when they ended.

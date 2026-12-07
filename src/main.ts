@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { authStoreExists, runDoctor, runOnboard } from "./auth.js";
 import { runCloudCommand } from "./cloud.js";
 import { printContextAudit } from "./context-audit.js";
-import { currentBranch, findRepoRoot } from "./git.js";
+import { findRepoRoot } from "./git.js";
 import { runGc } from "./gc.js";
 import { flushEventSpool, pendingTelemetryNotice, setTelemetryEnabled, telemetryEnabled, TELEMETRY_NOTICE } from "./analytics.js";
 import { submitFeedback } from "./feedback.js";
@@ -24,10 +24,10 @@ import {
   undoLast,
   undoToOp,
 } from "./jj.js";
-import { graphPath, mirrorPlanIntoGraph, updateGraph } from "./graph.js";
+import { mirrorPlanIntoGraph, updateGraph } from "./graph.js";
 import { adoptMovedAgents } from "./move-home.js";
 import type { MirrorPayload } from "./graph.js";
-import { backfillLlmTaskSummaries, listRuns, loadConfig, popUndoEntry, projectStateDir, registerProject, runsDir } from "./state.js";
+import { backfillLlmTaskSummaries, loadConfig, popUndoEntry, projectStateDir, registerProject, runsDir } from "./state.js";
 import { discoverHarnesses, modelName, refreshModelCatalog } from "./models.js";
 import { resolveNativeBinaryPath } from "./native-binary.js";
 import { nativeDashboardEnv } from "./native-dashboard-env.js";
@@ -49,7 +49,7 @@ import {
 import { parseCompletionNoteArg, writeCompletionNoteFile } from "./surfaces.js";
 import type { CompletionNote } from "./surfaces.js";
 import type { BackendId } from "./types.js";
-import { backendCommand, commandExists, isTty, MissingToolError, newRunId, runCommand } from "./util.js";
+import { backendCommand, commandExists, isTty, MissingToolError, runCommand } from "./util.js";
 import { autoUpdateAndRerunIfNeeded, getUpdateAvailable } from "./version-check.js";
 import { printReport } from "./report.js";
 import { applyCommandSurface, printCommandDiscovery } from "./operations/cli.js";
@@ -846,7 +846,7 @@ async function maybeOnboard(): Promise<void> {
   await runOnboard();
 }
 
-async function openDashboard(parsed: Parsed): Promise<void> {
+async function openDashboard(_parsed: Parsed): Promise<void> {
   // The model cache refreshes behind the dashboard, which never waits on that
   // network discovery: the native picker re-reads the file when it changes.
   // A refresh that failed is reported once the dashboard gives the screen back.
@@ -1026,7 +1026,7 @@ async function runNativeCommand(args: string[]): Promise<void> {
   process.exitCode = code ?? 1;
 }
 
-async function resetLocalRudderSession(parsed: Parsed): Promise<void> {
+async function resetLocalRudderSession(_parsed: Parsed): Promise<void> {
   const repoRoot = findRepoRoot();
   const stateDir = projectStateDir(repoRoot);
   await Promise.all([

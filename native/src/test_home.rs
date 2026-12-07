@@ -8,14 +8,9 @@
 //! prefix).
 
 /// The Rudder home a test process shares unless a test picks its own.
+#[cfg(all(test, unix))]
 pub(crate) fn shared_test_rudder_home() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("rudder-test-cwd-{}-home", std::process::id()))
-}
-
-/// Whether this test runs on the shared home. State one test would leak into
-/// the next through it (the last /gam pair) is neither read nor written.
-pub(crate) fn on_shared_test_rudder_home() -> bool {
-    cfg!(test) && std::env::var_os("RUDDER_HOME").is_some_and(|home| home == shared_test_rudder_home().as_os_str())
 }
 
 // The same hook a constructor attribute uses: the loader runs it before `main`,

@@ -364,7 +364,7 @@ impl AgentRun {
                 // "verifying" label read as active work when the agent had in
                 // fact finished and was awaiting review/merge.
                 AgentStatus::Done
-                    if self.is_main() || self.is_oneoff() || self.is_gam_adversary() =>
+                    if self.is_main() || self.is_oneoff() =>
                 {
                     "completed"
                 }

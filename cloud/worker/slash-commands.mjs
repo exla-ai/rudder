@@ -40,6 +40,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { statOrNull } from "./utils.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
@@ -1125,15 +1126,6 @@ function contentHash(file, stat) {
   const hash = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
   contentHashes.set(file, { sig, hash });
   return hash;
-}
-
-function statOrNull(file) {
-  try {
-    return fs.statSync(file);
-  } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-    throw error;
-  }
 }
 
 // `rel` -> content hash of the file at `file`, or of each file in the folder

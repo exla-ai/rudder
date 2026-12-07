@@ -3,7 +3,7 @@
 use super::*;
 use fs2::FileExt;
 use rudder_engine::journal::{
-    HeldJournalFile, Journal, OwnerFence, ReadOnlyJournal,
+    HeldJournalFile, Journal, OwnerFence,
 };
 use rudder_engine::paths::{local_project_id, FabricPaths};
 use serde::{Deserialize, Serialize};

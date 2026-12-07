@@ -3,7 +3,7 @@
 use anyhow::{Context,Result,ensure};
 use gix::{ObjectId,objs::Kind};
 use rudder_engine::execution::finalization_budget::FinalizationBudget;
-use std::{fs::{self,File,OpenOptions},io::{Write,Read},path::{Path,PathBuf},os::unix::{fs::{MetadataExt,OpenOptionsExt,PermissionsExt,FileExt,DirBuilderExt},ffi::OsStrExt},sync::{Arc,atomic::{AtomicBool,Ordering}}};
+use std::{fs::{self,File,OpenOptions},io::Write,path::{Path,PathBuf},os::unix::{fs::{MetadataExt,OpenOptionsExt,PermissionsExt,FileExt,DirBuilderExt},ffi::OsStrExt},sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use super::GitImportLimits;
 pub(super) const MAX_PACK_BYTES:u64=64<<20;
 use gix::features::zlib::{Status,stream::deflate::{Compress,FlushCompress}};

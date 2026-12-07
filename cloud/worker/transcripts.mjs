@@ -11,6 +11,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { statOrNull, toMillis } from "./utils.mjs";
 import { phoneStatus, pidAlive } from "./agent-status.mjs";
 import { contextUsage } from "./context-usage.mjs";
 import { activeGoal } from "./chat-goal.mjs";
@@ -61,16 +62,7 @@ function fileSignature(stat) {
   return stat ? `${stat.size}:${stat.mtimeMs}` : "none";
 }
 
-function statOrNull(file) {
-  try {
-    return fs.statSync(file);
-  } catch (error) {
-    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
-      return null;
-    }
-    throw error;
-  }
-}
+
 // Whether the agent's process is up. A kept poll (pollEntry) reads again
 // when that changes, since no file need change when the process dies.
 function processUp(record) {
@@ -3805,18 +3797,6 @@ function oneLine(text) {
 function clip(text, limit = TOOL_OUTPUT_LIMIT) {
   const value = String(text || "");
   return value.length > limit ? `${value.slice(0, limit)}\n… (${value.length - limit} more characters)` : value;
-}
-
-function toMillis(value) {
-  if (value === null || value === undefined || value === "") {
-    return null;
-  }
-  const number = Number(value);
-  if (Number.isFinite(number)) {
-    return number;
-  }
-  const parsed = Date.parse(String(value));
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 // The chat's subagent tray (subagents.mjs) reads subagents with the same readers.

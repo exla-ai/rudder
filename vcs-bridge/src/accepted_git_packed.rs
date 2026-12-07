@@ -2,7 +2,7 @@
 //! object is independently reconstructed/hash-verified before index publication.
 //! No subprocess, source mutation, fallback, Drop IO or serialized authority.
 use super::*;
-use std::{fs::{File,OpenOptions},io::{Read,Write},os::unix::{fs::{MetadataExt,OpenOptionsExt,PermissionsExt,FileExt,DirBuilderExt},ffi::OsStrExt},path::PathBuf};
+use std::{fs::{File,OpenOptions},io::{Read,Write},os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt,FileExt,DirBuilderExt},path::PathBuf};
 use gix::features::zlib::{Inflate,FlushDecompress,Status};
 
 pub const MAX_ENCODED_BYTES:u64=384<<20;

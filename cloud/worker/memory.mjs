@@ -14,6 +14,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { writeFileAtomic } from "./utils.mjs";
 
 export const MEMORY_SERVER = "rudder_memory";
 export const DEFAULT_MEMORY_PORT = 6767;
@@ -67,13 +68,6 @@ function serializeEnvFile(values) {
     lines.push(`${key}=${safe}`);
   }
   return lines.length ? `${lines.join("\n")}\n` : "";
-}
-
-function writeFileAtomic(file, text, mode = 0o600) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, text, { mode });
-  fs.renameSync(tmp, file);
 }
 
 function readText(file) {

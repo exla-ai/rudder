@@ -151,11 +151,12 @@ export function RsiCanvasScreen({ ws, store, navigate, projectPath, agentPath, g
       maxX = Math.max(maxX, n.x + NODE_W);
       maxY = Math.max(maxY, n.y + NODE_H);
     }
+    const availW = selectedId && rect.width > 720 ? rect.width - 370 : rect.width;
     const pad = 80;
     const w = Math.max(320, maxX - minX + pad * 2);
     const hgt = Math.max(240, maxY - minY + pad * 2);
-    scale = Math.max(0.45, Math.min(1.15, Math.min(rect.width / w, rect.height / hgt)));
-    tx = (rect.width - (maxX - minX) * scale) / 2 - minX * scale;
+    scale = Math.max(0.45, Math.min(1.15, Math.min(availW / w, rect.height / hgt)));
+    tx = (availW - (maxX - minX) * scale) / 2 - minX * scale;
     ty = (rect.height - (maxY - minY) * scale) / 2 - minY * scale;
     applyTransform();
   }
@@ -306,7 +307,7 @@ export function RsiCanvasScreen({ ws, store, navigate, projectPath, agentPath, g
         <div class="rsi-node-meta">
           ${harnessLogo(backend)}
           <span>${escapeHtml(modelLabel)}</span>
-          ${fallbacks.length ? `<span class="rsi-fb-tag" title="When usage runs out: ${escapeHtml(fallbacks.map((f) => f.name || f.model).join(' → '))}">↻ ${fallbacks.length} fallback</span>` : ""}
+          ${fallbacks.length ? `<span class="rsi-fb-tag" title="When usage runs out: ${escapeHtml(fallbacks.map((f) => f.name || f.model).join(' → '))}">${fallbacks.length} fallback${fallbacks.length === 1 ? "" : "s"}</span>` : ""}
         </div>
         <div class="rsi-node-preview"></div>
         <div class="rsi-node-foot">

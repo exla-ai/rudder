@@ -984,7 +984,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
           <label style="display:flex;align-items:center;gap:4px;cursor:pointer">
             <input type="checkbox" class="ev-j" ${s.judge?.enabled ? "checked" : ""}> Tier 2 LLM judge
           </label>
-          <span>Sample: <input type="number" class="input ev-sr" min="0" max="100" value="${Math.round((s.judge?.sampleRate ?? 0) * 100)}" style="width:54px;padding:2px 5px;font-size:11.5px">%</span>
+          <span>Sample: <input type="number" class="input ev-sr" min="0" max="100" value="${Math.round((s.judge?.sampleRate ?? 0) * 100)}" style="width:54px;height:26px;min-height:0;padding:2px 6px;font-size:11.5px">%</span>
         </div>
       </div>`);
       const sync = async () => {

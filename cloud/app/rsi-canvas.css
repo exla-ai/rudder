@@ -318,12 +318,14 @@
 .rsi-fb-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   padding: 6px 8px;
   border-radius: 8px;
   border: 1px solid var(--line);
   font-size: 12px;
 }
+.rsi-fb-row svg { width: 15px; height: 15px; flex: none; }
+.rsi-fb-row .icon-btn { width: 24px; height: 24px; flex: none; }
 .rsi-fb-row span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .rsi-empty-hint {

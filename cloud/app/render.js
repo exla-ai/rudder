@@ -17,15 +17,107 @@ export function onMarkdownReady(fn) {
 }
 export function markdownReady() { return !!libs; }
 
+// Marked extensions for Gemini / standard LaTeX math:
+//   - Block:  $$...$$ and \[...\]
+//   - Inline: \(...\) and $...$ (guarded against currency like "$5 and $10")
+// Emits inert data-math placeholders so Markdown never mangles `_` or `\\`
+// inside equations, and KaTeX renders safe DOM inside enhance() after DOMPurify.
+const MATH_EXTENSIONS = [
+  {
+    name: "mathBlock",
+    level: "block",
+    start(src) {
+      const m = src.match(/(?:^|\n)[ \t]*(?:\$\$|\\\[)/);
+      return m ? m.index : undefined;
+    },
+    tokenizer(src) {
+      const dollar = /^[ \t]*\$\$([\s\S]+?)\$\$[ \t]*(?:\n|$)/.exec(src);
+      if (dollar && dollar[1].trim()) {
+        return { type: "mathBlock", raw: dollar[0], text: dollar[1].trim() };
+      }
+      const bracket = /^[ \t]*\\\[([\s\S]+?)\\\][ \t]*(?:\n|$)/.exec(src);
+      if (bracket && bracket[1].trim()) {
+        return { type: "mathBlock", raw: bracket[0], text: bracket[1].trim() };
+      }
+      return undefined;
+    },
+    renderer(token) {
+      return `<div class="math-block" data-math="${escapeHtml(token.text)}">${escapeHtml(token.text)}</div>\n`;
+    },
+  },
+  {
+    name: "mathInline",
+    level: "inline",
+    start(src) {
+      const m = src.match(/\\\(|\\\[|\$/);
+      return m ? m.index : undefined;
+    },
+    tokenizer(src) {
+      // Inline display \[...\] inside a paragraph
+      const brk = /^\\\[([\s\S]+?)\\\]/.exec(src);
+      if (brk && brk[1].trim()) {
+        return { type: "mathInline", raw: brk[0], text: brk[1].trim(), display: true };
+      }
+      // Inline \(...\)
+      const paren = /^\\\(([^\n]+?)\\\)/.exec(src);
+      if (paren && paren[1].trim()) {
+        return { type: "mathInline", raw: paren[0], text: paren[1].trim(), display: false };
+      }
+      // Inline $$...$$ inside a paragraph
+      const dd = /^\$\$([^\n]+?)\$\$/.exec(src);
+      if (dd && dd[1].trim()) {
+        return { type: "mathInline", raw: dd[0], text: dd[1].trim(), display: true };
+      }
+      // Inline $...$ guarded so currency ("$5 and $10", "$HOME") never triggers math.
+      const single = /^\$(?!\s)((?:[^$\\\n]|\\.)+?)(?<!\s)\$(?!\d)/.exec(src);
+      if (single) {
+        const inner = single[1];
+        // Reject currency spans like "$5 to $10" (starts with digits + space, no LaTeX operators).
+        const looksCurrency = /^\d[\d,.]*\s+/.test(inner) && !/[\\^_{}=<>+\-*/]/.test(inner);
+        if (!looksCurrency && inner.trim()) {
+          return { type: "mathInline", raw: single[0], text: inner.trim(), display: false };
+        }
+      }
+      return undefined;
+    },
+    renderer(token) {
+      const cls = token.display ? "math-block" : "math-inline";
+      const tag = token.display ? "div" : "span";
+      return `<${tag} class="${cls}" data-math="${escapeHtml(token.text)}">${escapeHtml(token.text)}</${tag}>`;
+    },
+  },
+];
+
 export function loadMarkdown() {
   if (libsPromise) return libsPromise;
   libsPromise = Promise.all([
     // Pinned in cloud/package.json and bundled as lazy chunks (scripts/build-app.mjs).
     import("marked"),
     import("dompurify/dist/purify.es.mjs"),
-  ]).then(([m, p]) => {
+    import("katex"),
+  ]).then(([m, p, k]) => {
     const marked = new m.Marked({ gfm: true, breaks: false });
+    // Only double-tilde ~~text~~ triggers strikethrough; single tildes like
+    // "~1.4s (~2x faster)" must never accidentally strike through prose.
+    marked.use({
+      tokenizer: {
+        del(src) {
+          const match = /^~~(?=\S)([\s\S]*?\S)~~(?!~)/.exec(src);
+          if (match) {
+            return {
+              type: "del",
+              raw: match[0],
+              text: match[1],
+              tokens: this.lexer.inlineTokens(match[1]),
+            };
+          }
+          return undefined;
+        },
+      },
+      extensions: MATH_EXTENSIONS,
+    });
     const purify = p.default;
+    const katex = k.default || k;
     purify.addHook("uponSanitizeAttribute", (node, attr) => {
       if (node.tagName !== "A" || attr.attrName !== "href" || !/^vnc:\/\//i.test(attr.attrValue)) return;
       try {
@@ -42,7 +134,7 @@ export function loadMarkdown() {
         if (/^vnc:/i.test(href)) node.setAttribute("title", href);
       }
     });
-    libs = { marked, purify };
+    libs = { marked, purify, katex };
     const waiting = [...listeners];
     listeners.clear();
     for (const fn of waiting) { try { fn(); } catch (e) { console.error(e); } }
@@ -168,6 +260,18 @@ const tableEdges = new ResizeObserver((entries) => {
 });
 
 function enhance(root) {
+  if (libs?.katex) {
+    for (const node of root.querySelectorAll(".math-block[data-math], .math-inline[data-math]")) {
+      const tex = node.getAttribute("data-math") || "";
+      if (!tex) continue;
+      const displayMode = node.classList.contains("math-block");
+      try {
+        libs.katex.render(tex, node, { displayMode, throwOnError: false, strict: "ignore", trust: false });
+      } catch {
+        // Leave escaped fallback text in place.
+      }
+    }
+  }
   for (const table of root.querySelectorAll("table")) {
     const wrap = document.createElement("div");
     wrap.className = "table-wrap";

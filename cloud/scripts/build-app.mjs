@@ -124,6 +124,7 @@ async function bundle(styles) {
   const common = {
     absWorkingDir: CLOUD, bundle: true, minify: true, write: false, metafile: true, outdir: OUT, charset: "utf8",
     entryNames: "assets/[name]-[hash]", chunkNames: "assets/[name]-[hash]", assetNames: "assets/[name]-[hash]",
+    loader: { ".woff2": "file", ".woff": "file", ".ttf": "file" },
     sourcemap: "linked", legalComments: "eof", logLevel: "silent", plugins: [appPaths(await lazyAppModules())],
   };
   const css = await esbuild.build({

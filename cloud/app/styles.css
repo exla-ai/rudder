@@ -1,4 +1,17 @@
 /* Rudder app. Mobile first, light + dark. */
+@import "katex/dist/katex.min.css";
+
+.md .math-block {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  padding: 6px 2px;
+  margin: 8px 0;
+  -webkit-overflow-scrolling: touch;
+}
+.md .math-block .katex-display { margin: 0; }
+.md .math-inline .katex { font-size: 1.04em; }
 
 /* The palettes also apply to any [data-theme] element, so Settings > Appearance
    can draw the app in a theme the page is not using. */

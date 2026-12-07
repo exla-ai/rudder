@@ -154,7 +154,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
   }
 
   const stateSummary = st?.state?.notifications || { unreadCount: 0, items: [] };
-  let activeTab = tab === "monitors" || tab === "send" ? tab : "inbox";
+  let activeTab = tab === "monitors" || tab === "send" || tab === "evals" ? tab : "inbox";
   let inboxFilter = "all"; // "all" | "urgent" | "monitors"
   let items = Array.isArray(stateSummary.items) ? [...stateSummary.items] : [];
   let unreadCount = Number(stateSummary.unreadCount) || 0;
@@ -188,6 +188,9 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
           <span>Monitors</span>
           <span class="mc-tab-pill subtle" data-role="monitors-badge" hidden>0</span>
         </button>
+        <button type="button" role="tab" data-tab="evals" aria-selected="false">
+          <span>Evals</span>
+        </button>
         <button type="button" role="tab" data-tab="send" aria-selected="false">
           <span>Send & Webhook</span>
         </button>
@@ -196,6 +199,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
       <div class="mc-body">
         <section class="mc-pane" data-pane="inbox"></section>
         <section class="mc-pane" data-pane="monitors" hidden></section>
+        <section class="mc-pane" data-pane="evals" hidden></section>
         <section class="mc-pane" data-pane="send" hidden></section>
       </div>
     </div>
@@ -203,6 +207,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
 
   const inboxPane = dlg.querySelector('[data-pane="inbox"]');
   const monitorsPane = dlg.querySelector('[data-pane="monitors"]');
+  const evalsPane = dlg.querySelector('[data-pane="evals"]');
   const sendPane = dlg.querySelector('[data-pane="send"]');
   const inboxBadge = dlg.querySelector('[data-role="inbox-badge"]');
   const monitorsBadge = dlg.querySelector('[data-role="monitors-badge"]');
@@ -893,17 +898,154 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
     }
   }
 
+  let evalsData = null;
+  let evalCreateOpen = false;
+
+  async function loadEvals() {
+    try {
+      evalsData = await api("/api/app/evals");
+      if (activeTab === "evals") paintEvals();
+    } catch {
+      if (activeTab === "evals") {
+        evalsPane.replaceChildren(h(`<div class="mc-empty">Evals are unavailable on this home.</div>`));
+      }
+    }
+  }
+
+  function paintEvals() {
+    if (!evalsData) {
+      evalsPane.replaceChildren(h(`<div class="mc-empty">Loading evals…</div>`));
+      return;
+    }
+    const wrap = h(`<div style="display:flex;flex-direction:column;gap:12px"></div>`);
+    const bar = h(`<div class="mc-toolbar">
+      <span style="font-size:12px;color:var(--muted)">Passive evals grade tool calls &amp; turns in the background (Tier 1 rules + optional sampled Tier 2 LLM judge).</span>
+      <button type="button" class="btn small accent mc-ev-new">${evalCreateOpen ? "Cancel" : "+ Custom eval"}</button>
+    </div>`);
+    bar.querySelector(".mc-ev-new").addEventListener("click", () => { evalCreateOpen = !evalCreateOpen; paintEvals(); });
+    wrap.appendChild(bar);
+
+    if (evalCreateOpen) {
+      const form = h(`<div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px">
+        <input class="input ev-name" placeholder="Eval name (e.g. Web search grounded)" maxlength="100">
+        <input class="input ev-tools" placeholder="Tool match glob (e.g. search_web, WebSearch, or *)" value="search_web, WebSearch">
+        <textarea class="input ev-rubric" rows="2" placeholder="Tier 2 LLM judge rubric (plain English)…"></textarea>
+        <div style="display:flex;align-items:center;gap:10px;font-size:12px">
+          <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" class="ev-judge-on" checked> Enable Tier 2 LLM judge</label>
+          <label style="display:flex;align-items:center;gap:6px">Sample: <input type="number" class="input ev-sample" min="0" max="100" value="35" style="width:64px;padding:3px 6px">%</label>
+          <button type="button" class="btn small accent ev-save" style="margin-left:auto">Save eval</button>
+        </div>
+      </div>`);
+      form.querySelector(".ev-save").addEventListener("click", async () => {
+        const name = form.querySelector(".ev-name").value.trim();
+        if (!name) return toast("Give this eval a name");
+        const tools = form.querySelector(".ev-tools").value.split(",").map((s) => s.trim()).filter(Boolean);
+        const rubric = form.querySelector(".ev-rubric").value.trim();
+        const judgeOn = form.querySelector(".ev-judge-on").checked && Boolean(rubric);
+        const sampleRate = Math.max(0, Math.min(1, (Number(form.querySelector(".ev-sample").value) || 35) / 100));
+        try {
+          evalsData = await api("/api/app/evals", {
+            method: "POST",
+            body: {
+              op: "save",
+              spec: {
+                name,
+                enabled: true,
+                trigger: "tool_call",
+                match: { tools: tools.length ? tools : ["*"] },
+                rules: [{ kind: "not_error", label: "Tool did not error" }],
+                judge: { enabled: judgeOn, sampleRate, includeNextAssistantTurn: true, rubric },
+              },
+            },
+          });
+          evalCreateOpen = false;
+          toast("Custom eval saved");
+          paintEvals();
+        } catch (err) {
+          showError(err);
+        }
+      });
+      wrap.appendChild(form);
+    }
+
+    for (const s of evalsData.specs || []) {
+      const rate = s.stats?.passRate;
+      const pill = rate === null || rate === undefined ? "No runs yet" : `${rate}% (${s.stats.passed}/${s.stats.total})`;
+      const card = h(`<div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:8px">
+          <strong style="font-size:13px;flex:1">${escapeHtml(s.name)}</strong>
+          <span class="mc-tab-pill ${rate !== null && rate < 80 ? "" : "subtle"}">${escapeHtml(pill)}</span>
+          <label style="font-size:11.5px;display:flex;align-items:center;gap:4px;cursor:pointer">
+            <input type="checkbox" class="ev-en" ${s.enabled ? "checked" : ""}> On
+          </label>
+        </div>
+        ${s.description ? `<div style="font-size:12px;color:var(--muted)">${escapeHtml(s.description)}</div>` : ""}
+        <div style="display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--muted);flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer">
+            <input type="checkbox" class="ev-j" ${s.judge?.enabled ? "checked" : ""}> Tier 2 LLM judge
+          </label>
+          <span>Sample: <input type="number" class="input ev-sr" min="0" max="100" value="${Math.round((s.judge?.sampleRate ?? 0) * 100)}" style="width:54px;padding:2px 5px;font-size:11.5px">%</span>
+        </div>
+      </div>`);
+      const sync = async () => {
+        try {
+          evalsData = await api("/api/app/evals", {
+            method: "POST",
+            body: {
+              op: "toggle",
+              id: s.id,
+              enabled: card.querySelector(".ev-en").checked,
+              judgeEnabled: card.querySelector(".ev-j").checked,
+              sampleRate: Math.max(0, Math.min(1, (Number(card.querySelector(".ev-sr").value) || 0) / 100)),
+            },
+          });
+          paintEvals();
+        } catch (err) {
+          showError(err);
+        }
+      };
+      card.querySelector(".ev-en").addEventListener("change", sync);
+      card.querySelector(".ev-j").addEventListener("change", sync);
+      card.querySelector(".ev-sr").addEventListener("change", sync);
+      wrap.appendChild(card);
+    }
+
+    const recent = (evalsData.results || []).slice(0, 20);
+    if (recent.length) {
+      const head = h(`<h4 style="margin:6px 0 0;font-size:12px;color:var(--muted);text-transform:uppercase">Recent evaluations</h4>`);
+      wrap.appendChild(head);
+      for (const r of recent) {
+        const row = h(`<div class="card" style="padding:8px 10px;display:flex;align-items:center;gap:8px;font-size:12px">
+          <span style="font-weight:700;color:${r.pass ? "#16a34a" : "#ef4444"}">${r.pass ? "PASS" : "FAIL"}</span>
+          <div style="flex:1;min-width:0">
+            <div><strong>${escapeHtml(r.evalName || r.evalId)}</strong> · <span style="color:var(--muted)">${escapeHtml(r.toolName || "")} (${escapeHtml(r.stage || "rule")})</span></div>
+            <div style="color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(r.reason || "")}</div>
+          </div>
+          ${r.workspaceId && r.runId ? `<button type="button" class="btn small ev-open">Open chat</button>` : ""}
+        </div>`);
+        row.querySelector(".ev-open")?.addEventListener("click", () => {
+          dlg.close();
+          nav?.(`/app/p/${encodeURIComponent(r.workspaceId)}/a/${encodeURIComponent(r.runId)}`);
+        });
+        wrap.appendChild(row);
+      }
+    }
+    evalsPane.replaceChildren(wrap);
+  }
+
   function setTab(next) {
-    activeTab = next === "monitors" || next === "send" ? next : "inbox";
+    activeTab = next === "monitors" || next === "send" || next === "evals" ? next : "inbox";
     for (const tabBtn of dlg.querySelectorAll(".mc-tabs [data-tab]")) {
       tabBtn.setAttribute("aria-selected", String(tabBtn.dataset.tab === activeTab));
     }
     inboxPane.hidden = activeTab !== "inbox";
     monitorsPane.hidden = activeTab !== "monitors";
+    evalsPane.hidden = activeTab !== "evals";
     sendPane.hidden = activeTab !== "send";
 
     if (activeTab === "inbox") paintInbox();
     else if (activeTab === "monitors") paintMonitors();
+    else if (activeTab === "evals") { paintEvals(); void loadEvals(); }
     else paintSendPane();
   }
 

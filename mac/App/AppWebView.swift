@@ -75,12 +75,13 @@ struct AppWebView: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
         let model: AppModel
         weak var webView: WKWebView?
         private var urlObservation: NSKeyValueObservation?
         private var tabKeyMonitor: Any?
         private var revealTask: Task<Void, Never>?
+        private var activeDownloads: [ObjectIdentifier: URL] = [:]
 
         init(model: AppModel) {
             self.model = model
@@ -238,7 +239,15 @@ struct AppWebView: NSViewRepresentable {
                 return
             }
             if url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" {
-                decisionHandler(.allow)
+                decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow)
+                return
+            }
+            // Same-origin file/artifact downloads stay inside WKWebView instead of opening the browser.
+            let isSameServer = url.host?.lowercased() == model.session.server.host?.lowercased()
+            if navigationAction.shouldPerformDownload
+                || (isSameServer && (url.path.hasPrefix("/api/app/file-download/") || url.path.hasPrefix("/api/app/artifacts/")))
+            {
+                decisionHandler(.download)
                 return
             }
             // The Canvas panel frames vibeprint's relay page (canvas-panel.js).
@@ -259,6 +268,69 @@ struct AppWebView: NSViewRepresentable {
             }
             decisionHandler(.cancel)
             openExternally(url)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationResponse: WKNavigationResponse,
+            decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
+        ) {
+            if let http = navigationResponse.response as? HTTPURLResponse,
+               let disposition = http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased(),
+               disposition.contains("attachment")
+            {
+                decisionHandler(.download)
+                return
+            }
+            decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
+        }
+
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        func download(
+            _ download: WKDownload,
+            decideDestinationUsing response: URLResponse,
+            suggestedFilename: String,
+            completionHandler: @escaping @MainActor (URL?) -> Void
+        ) {
+            let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads", isDirectory: true)
+            try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+            let sanitized = suggestedFilename
+                .replacingOccurrences(of: "/", with: "-")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseName = sanitized.isEmpty ? "download" : sanitized
+            let dest = uniqueDownloadURL(in: downloadsDir, filename: baseName)
+            activeDownloads[ObjectIdentifier(download)] = dest
+            completionHandler(dest)
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            activeDownloads.removeValue(forKey: ObjectIdentifier(download))
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+            activeDownloads.removeValue(forKey: ObjectIdentifier(download))
+        }
+
+        private func uniqueDownloadURL(in directory: URL, filename: String) -> URL {
+            let fm = FileManager.default
+            var candidate = directory.appendingPathComponent(filename)
+            if !fm.fileExists(atPath: candidate.path) { return candidate }
+            let ext = candidate.pathExtension
+            let stem = candidate.deletingPathExtension().lastPathComponent
+            for i in 2...999 {
+                let nextName = ext.isEmpty ? "\(stem) (\(i))" : "\(stem) (\(i)).\(ext)"
+                candidate = directory.appendingPathComponent(nextName)
+                if !fm.fileExists(atPath: candidate.path) { return candidate }
+            }
+            return directory.appendingPathComponent("\(UUID().uuidString)-\(filename)")
         }
 
         func webView(

@@ -52,6 +52,7 @@ import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
+import { RsiCanvasScreen } from "/app/rsi-canvas.js";
 import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications, syncSystemNotifications } from "/app/notifications.js";
 
 function dayLabel(ms) {
@@ -714,11 +715,13 @@ function parseRoute(path) {
     const ws = decodeURIComponent(parts[2]);
     if (parts[3] === "a" && parts[4]) return { name: "agent", ws, run: decodeURIComponent(parts[4]), path };
     if (parts[3] === "artifacts" && parts[4]) return { name: "artifact", ws, id: decodeURIComponent(parts[4]), path };
+    if (parts[3] === "flow") return { name: "flow", ws, path };
     return { name: "project", ws, path };
   }
   return { name: "home", path: "/app" };
 }
 const projectPath = (ws) => `/app/p/${encodeURIComponent(ws)}`;
+const flowPath = (ws) => `${projectPath(ws)}/flow`;
 const agentPath = (ws, run) => `${projectPath(ws)}/a/${encodeURIComponent(run)}`;
 const digestPath = (id) => (id ? `/app/digest/${encodeURIComponent(id)}` : "/app/digest");
 
@@ -861,6 +864,7 @@ const FULL_PAGE = new Set(["join", "slack-link"]);
 
 function buildScreen(route, paneOpts = {}) {
   if (route.name === "project") return ProjectScreen(route.ws);
+  if (route.name === "flow") return RsiCanvasScreen({ ws: route.ws, store, navigate, projectPath, agentPath, goBack });
   if (route.name === "agent") return AgentScreen(route.ws, route.run, paneOpts);
   if (route.name === "artifact") {
     return ArtifactScreen({ ws: route.ws, id: route.id, back: projectPath(route.ws), goBack, openChat: (run) => navigate(agentPath(route.ws, run)) });
@@ -4149,10 +4153,14 @@ function ProjectScreen(ws) {
   const diffBtn = diffButton(projDiffTarget);
   const filesBtn = filesButton({ ws, findAgent });
   refreshBtn.classList.add("pb-refresh");
+  const flowSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="7" r="3"/><circle cx="18" cy="7" r="3"/><circle cx="12" cy="18" r="3"/><path d="M9 7h6M16.5 9.6l-3 5.8M7.5 9.6l3 5.8"/></svg>`;
+  const flowBtn = h(`<button type="button" class="icon-btn" aria-label="Agent Flow (RSI Canvas)" title="Agent Flow (RSI Canvas)">${flowSvg}</button>`);
+  flowBtn.addEventListener("click", () => navigate(flowPath(ws)));
   const moreBtn = h(`<button type="button" class="icon-btn pb-more" aria-label="Project actions" aria-haspopup="menu">${icon("more")}</button>`);
   moreBtn.addEventListener("click", () => showAgentMenu({
     anchor: moreBtn, label: "Project actions", returnFocus: moreBtn,
     items: [
+      { icon: "agents", label: "Agent Flow (RSI Canvas)", run: () => navigate(flowPath(ws)) },
       { icon: "diff", label: "Changes", run: () => diffBtn.click() },
       { icon: "globe", label: "Live preview", run: () => previewBtn.click() },
       { icon: "folder", label: "Files", run: () => filesBtn.click() },
@@ -4160,7 +4168,7 @@ function ProjectScreen(ws) {
       { icon: "refresh", label: "Refresh", run: () => refreshBtn.click() },
     ],
   }));
-  bar.append(refreshBtn, previewBtn, diffBtn, canvasBtn, filesBtn, feedbackButton(), moreBtn);
+  bar.append(refreshBtn, flowBtn, previewBtn, diffBtn, canvasBtn, filesBtn, feedbackButton(), moreBtn);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 

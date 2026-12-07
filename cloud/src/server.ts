@@ -8748,6 +8748,27 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, moved);
     return;
   }
+  if (url.pathname === "/api/app/rsi-canvas" && (req.method === "GET" || req.method === "POST")) {
+    const body = req.method === "POST" ? await readJsonBody(req) : {};
+    const ws = req.method === "GET"
+      ? (url.searchParams.get("workspace") ?? "")
+      : (stringField(body, "workspace") ?? "");
+    const { repo } = requireHomeRepo(account.accountId, ws);
+    const params: JsonRecord = req.method === "GET"
+      ? { workspaceId: repo.id, op: "get" }
+      : { ...(body as JsonRecord), workspaceId: repo.id };
+    const result = await homeRpc(home.id, "rsiCanvas", params, 30_000);
+    sendJson(res, 200, result);
+    return;
+  }
+  if (url.pathname === "/api/app/evals" && (req.method === "GET" || req.method === "POST")) {
+    const params = req.method === "GET"
+      ? { op: "summary" }
+      : (await readJsonBody(req) as JsonRecord);
+    const result = await homeRpc(home.id, "evals", params, 20_000);
+    sendJson(res, 200, result);
+    return;
+  }
   if (req.method === "POST" && url.pathname === "/api/app/agent-fallback") {
     // When usage runs out: the models one chat carries on with, in order, up
     // to three; none turns it off. The home keeps them and switches the chat

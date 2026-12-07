@@ -1,0 +1,538 @@
+// Custom Evals engine for Rudder:
+// - Tier 1 (deterministic, 0ms, free): rules on normalized tool calls & turns.
+// - Tier 2 (optional, sampled LLM-as-judge): reuses `btw.mjs` cheapest model to
+//   grade semantics (e.g. whether web_search results actually answered the query
+//   and the agent grounded its reply in them).
+// - Runs passively in the background from `home.mjs` without blocking agents.
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { readTranscript } from "./transcripts.mjs";
+import { askBtw } from "./btw.mjs";
+import { writeFileAtomic } from "./utils.mjs";
+
+const MAX_RESULTS = 1500;
+const MAX_JUDGE_QUEUE = 8;
+const OBSERVE_DEBOUNCE_MS = 5000;
+
+export const BUILTIN_EVALS = [
+  {
+    id: "web_search_worked",
+    name: "Web search actually worked",
+    description: "Checks that web search calls return real, non-blocked results with citations, and optionally grades whether the agent grounded its reply in them.",
+    builtin: true,
+    enabled: true,
+    trigger: "tool_call",
+    match: {
+      tools: ["WebSearch", "web_search", "search_web", "google_search", "mcp__*search*"],
+    },
+    rules: [
+      { kind: "not_error", label: "Tool did not error" },
+      { kind: "min_output_chars", value: 120, label: "Non-empty result (>=120 chars)" },
+      {
+        kind: "not_regex",
+        pattern: "captcha|verify you are human|access denied|403 forbidden|429 too many|rate limit|no results found",
+        flags: "i",
+        label: "Not blocked by CAPTCHA / 403 / rate limit",
+      },
+      { kind: "regex", pattern: "https?://[^\\s)]+", label: "Contains citation URL" },
+    ],
+    judge: {
+      enabled: true,
+      sampleRate: 0.35,
+      includeNextAssistantTurn: true,
+      rubric: "Check two things: (1) Did the web search return relevant, factual information for the query? (2) Did the agent's next reply actually ground itself in those results rather than ignoring them or guessing?",
+    },
+  },
+  {
+    id: "no_silent_tool_failure",
+    name: "No silent tool failures",
+    description: "Catches tool calls that reported success (isError=false) while their output shows HTTP 5xx, auth expiry, or permission errors.",
+    builtin: true,
+    enabled: true,
+    trigger: "tool_call",
+    match: { tools: ["*"] },
+    rules: [
+      {
+        kind: "not_regex",
+        pattern: "\\b(?:HTTP\\s+50[0234]|401\\s+Unauthorized|403\\s+Forbidden|ECONNREFUSED|permission denied|token expired)\\b",
+        flags: "i",
+        label: "No hidden HTTP 5xx / auth / permission failure",
+      },
+    ],
+    judge: { enabled: false, sampleRate: 0, includeNextAssistantTurn: false, rubric: "" },
+  },
+  {
+    id: "verified_before_claiming_done",
+    name: "Verified after edits",
+    description: "When an agent edits files and claims tests/build passed, verifies a passing command actually ran after the last edit.",
+    builtin: true,
+    enabled: true,
+    trigger: "turn_end",
+    match: { tools: ["*"] },
+    rules: [{ kind: "command_after_edit", label: "Passing command ran after last file edit" }],
+    judge: { enabled: false, sampleRate: 0, includeNextAssistantTurn: false, rubric: "" },
+  },
+];
+
+function globToRegex(pattern) {
+  const escaped = String(pattern || "").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`, "i");
+}
+
+export function matchesToolName(toolName, patterns) {
+  if (!toolName) return false;
+  if (!Array.isArray(patterns) || !patterns.length) return true;
+  return patterns.some((p) => p === "*" || globToRegex(p).test(toolName));
+}
+
+export function evaluateRule(rule, ctx) {
+  const output = String(ctx.output || "");
+  if (rule.kind === "not_error") {
+    return ctx.isError ? { pass: false, reason: "Tool call returned isError=true" } : { pass: true };
+  }
+  if (rule.kind === "min_output_chars") {
+    const min = Number(rule.value) || 1;
+    return output.length >= min
+      ? { pass: true }
+      : { pass: false, reason: `Output too short (${output.length} < ${min} chars)` };
+  }
+  if (rule.kind === "regex") {
+    try {
+      const re = new RegExp(String(rule.pattern || ""), String(rule.flags || ""));
+      return re.test(output)
+        ? { pass: true }
+        : { pass: false, reason: `Output did not match required pattern (${rule.label || rule.pattern})` };
+    } catch {
+      return { pass: true };
+    }
+  }
+  if (rule.kind === "not_regex") {
+    try {
+      const re = new RegExp(String(rule.pattern || ""), String(rule.flags || ""));
+      const m = re.exec(output);
+      return m
+        ? { pass: false, reason: `Matched failure pattern "${m[0]}" (${rule.label || rule.pattern})` }
+        : { pass: true };
+    } catch {
+      return { pass: true };
+    }
+  }
+  if (rule.kind === "command_after_edit") {
+    const claimed = /\b(?:tests?\s+pass(?:ed)?|all\s+tests?\s+pass|build\s+succeeded|verified\s+clean|0\s+errors)\b/i.test(ctx.assistantText || "");
+    if (!claimed || !ctx.hadEdit) return { pass: true };
+    return ctx.commandAfterEdit
+      ? { pass: true }
+      : { pass: false, reason: "Agent claimed verification/tests passed without a passing command after its last edit" };
+  }
+  return { pass: true };
+}
+
+export function runTier1Rules(spec, ctx) {
+  for (const rule of spec.rules || []) {
+    const res = evaluateRule(rule, ctx);
+    if (!res.pass) {
+      return { pass: false, score: 0, stage: "rule", failedRule: rule.label || rule.kind, reason: res.reason };
+    }
+  }
+  return { pass: true, score: 1, stage: "rule", failedRule: null, reason: "All deterministic rules passed" };
+}
+
+export function parseJudgeJson(text) {
+  const raw = String(text || "").trim();
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) return null;
+  try {
+    const obj = JSON.parse(match[0]);
+    if (typeof obj.pass !== "boolean") return null;
+    const score = typeof obj.score === "number" ? Math.max(0, Math.min(1, obj.score)) : (obj.pass ? 1 : 0);
+    return {
+      pass: obj.pass,
+      score,
+      reason: String(obj.reason || (obj.pass ? "Judge passed" : "Judge failed")).slice(0, 300),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clip(text, max) {
+  const s = String(text || "").trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+export function createEvalsManager({
+  dataDir,
+  home,
+  projects,
+  env = process.env,
+  log = () => {},
+  onAlert = null,
+}) {
+  const specsFile = path.join(dataDir, "specs.json");
+  const resultsFile = path.join(dataDir, "results.jsonl");
+  const watermarksFile = path.join(dataDir, "watermarks.json");
+
+  let observeTimer = null;
+  let pendingSnapshots = null;
+  let observing = false;
+  let judgeRunning = false;
+  const judgeQueue = [];
+
+  function loadSpecs() {
+    let custom = [];
+    try {
+      const parsed = JSON.parse(fs.readFileSync(specsFile, "utf8"));
+      if (Array.isArray(parsed?.specs)) custom = parsed.specs;
+    } catch {
+      custom = [];
+    }
+    const byId = new Map();
+    for (const b of BUILTIN_EVALS) byId.set(b.id, structuredClone(b));
+    for (const c of custom) {
+      if (!c || typeof c !== "object" || !c.id) continue;
+      const base = byId.get(c.id);
+      byId.set(c.id, base ? { ...base, ...c, builtin: true } : { ...c, builtin: false });
+    }
+    return [...byId.values()];
+  }
+
+  function saveSpecs(specs) {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    writeFileAtomic(specsFile, `${JSON.stringify({ version: 1, specs }, null, 2)}\n`, 0o600);
+  }
+
+  function loadWatermarks() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(watermarksFile, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveWatermarks(map) {
+    const entries = Object.entries(map);
+    const trimmed = entries.length > 1000 ? Object.fromEntries(entries.slice(-1000)) : map;
+    writeFileAtomic(watermarksFile, `${JSON.stringify(trimmed, null, 2)}\n`, 0o600);
+  }
+
+  function readResults(limit = 200) {
+    let text = "";
+    try {
+      text = fs.readFileSync(resultsFile, "utf8");
+    } catch {
+      return [];
+    }
+    const lines = text.split("\n").filter(Boolean);
+    const out = [];
+    for (let i = Math.max(0, lines.length - limit); i < lines.length; i += 1) {
+      try {
+        out.push(JSON.parse(lines[i]));
+      } catch { /* skip */ }
+    }
+    return out.reverse();
+  }
+
+  function appendResult(entry) {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const existing = readResults(MAX_RESULTS).reverse();
+    existing.push(entry);
+    const trimmed = existing.slice(-MAX_RESULTS);
+    writeFileAtomic(resultsFile, `${trimmed.map((r) => JSON.stringify(r)).join("\n")}\n`, 0o600);
+
+    // Emit rolling drop alert if pass rate over last 10 runs of this eval falls below 80%.
+    if (!entry.pass && onAlert) {
+      const recent = trimmed.filter((r) => r.evalId === entry.evalId).slice(-10);
+      if (recent.length >= 5) {
+        const passed = recent.filter((r) => r.pass).length;
+        const rate = passed / recent.length;
+        if (rate < 0.8) {
+          onAlert({
+            evalId: entry.evalId,
+            passRate: Math.round(rate * 100),
+            window: recent.length,
+            reason: entry.reason,
+            project: entry.project,
+            runId: entry.runId,
+          });
+        }
+      }
+    }
+  }
+
+  async function drainJudgeQueue() {
+    if (judgeRunning || !judgeQueue.length) return;
+    judgeRunning = true;
+    try {
+      while (judgeQueue.length) {
+        const job = judgeQueue.shift();
+        const started = Date.now();
+        try {
+          const prompt = [
+            "You are a strict, concise eval judge. Grade the tool call / agent turn below against the rubric.",
+            `Rubric: ${job.spec.judge.rubric}`,
+            job.input ? `Tool input:\n${clip(job.input, 600)}` : "",
+            job.output ? `Tool output:\n${clip(job.output, 1400)}` : "",
+            job.assistantText ? `Agent reply:\n${clip(job.assistantText, 1200)}` : "",
+            'Respond with ONLY a single JSON object: {"pass": true|false, "score": 0.0-1.0, "reason": "one short sentence"}',
+          ].filter(Boolean).join("\n\n");
+
+          const res = await askBtw(job.projectDir, job.runId, {
+            question: prompt,
+            history: [],
+            env,
+            home,
+          });
+          const verdict = parseJudgeJson(res?.answer);
+          if (verdict) {
+            appendResult({
+              ...job.baseEntry,
+              id: `evr_${crypto.randomBytes(4).toString("hex")}`,
+              ts: Date.now(),
+              pass: verdict.pass,
+              score: verdict.score,
+              stage: "judge",
+              failedRule: verdict.pass ? null : "llm_judge",
+              reason: verdict.reason,
+              judgeMs: Date.now() - started,
+            });
+          }
+        } catch (error) {
+          log(`evals: judge ${job.spec.id} failed: ${error.message}`);
+        }
+      }
+    } finally {
+      judgeRunning = false;
+    }
+  }
+
+  async function scanSnapshots() {
+    if (observing || !pendingSnapshots) return;
+    observing = true;
+    const snapshots = pendingSnapshots;
+    pendingSnapshots = null;
+    try {
+      const specs = loadSpecs().filter((s) => s.enabled);
+      if (!specs.length) return;
+      const toolSpecs = specs.filter((s) => s.trigger === "tool_call");
+      const turnSpecs = specs.filter((s) => s.trigger === "turn_end");
+      const watermarks = loadWatermarks();
+      let wmDirty = false;
+
+      for (const snap of snapshots) {
+        if (!snap || snap.coordinator || snap.status === "cloning") continue;
+        const project = projects().find((p) => p.workspaceId === snap.workspaceId);
+        if (!project?.dir) continue;
+
+        for (const agent of (snap.agents || []).slice(0, 12)) {
+          if (!agent?.id) continue;
+          const { messages = [] } = readTranscript(project.dir, agent.id, { limit: 30, home });
+          if (!messages.length) continue;
+
+          for (let i = 0; i < messages.length; i += 1) {
+            const msg = messages[i];
+            if (msg.role !== "tool" || !msg.tool?.name) continue;
+            const wmKey = `${snap.workspaceId}/${agent.id}/${msg.id || i}`;
+            if (watermarks[wmKey]) continue;
+
+            const output = typeof msg.tool.output === "string" ? msg.tool.output : JSON.stringify(msg.tool.output || "");
+            const input = typeof msg.tool.input === "string" ? msg.tool.input : JSON.stringify(msg.tool.input || "");
+            const nextAssistant = messages.slice(i + 1).find((m) => m.role === "assistant" && String(m.text || "").trim());
+
+            for (const spec of toolSpecs) {
+              if (!matchesToolName(msg.tool.name, spec.match?.tools)) continue;
+              // For no_silent_tool_failure, skip calls already flagged isError=true (those aren't silent).
+              if (spec.id === "no_silent_tool_failure" && (msg.tool.isError || output.length < 20)) continue;
+
+              const tier1 = runTier1Rules(spec, {
+                isError: Boolean(msg.tool.isError),
+                output,
+                input,
+                assistantText: nextAssistant?.text || "",
+              });
+              const baseEntry = {
+                evalId: spec.id,
+                evalName: spec.name,
+                workspaceId: snap.workspaceId,
+                project: snap.name,
+                runId: agent.id,
+                messageId: msg.id || String(i),
+                toolName: msg.tool.name,
+                backend: agent.backend || "unknown",
+                model: agent.model || null,
+                snippet: { input: clip(input, 200), output: clip(output, 260) },
+              };
+
+              if (!tier1.pass) {
+                appendResult({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ts: Date.now(), ...tier1, judgeMs: 0 });
+              } else if (spec.judge?.enabled && Math.random() <= (Number(spec.judge.sampleRate) || 0) && judgeQueue.length < MAX_JUDGE_QUEUE) {
+                if (!spec.judge.includeNextAssistantTurn || nextAssistant) {
+                  judgeQueue.push({
+                    spec,
+                    projectDir: project.dir,
+                    runId: agent.id,
+                    input,
+                    output,
+                    assistantText: nextAssistant?.text || "",
+                    baseEntry,
+                  });
+                } else {
+                  appendResult({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ts: Date.now(), ...tier1, judgeMs: 0 });
+                }
+              } else {
+                appendResult({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ts: Date.now(), ...tier1, judgeMs: 0 });
+              }
+            }
+
+            watermarks[wmKey] = Date.now();
+            wmDirty = true;
+          }
+
+          // Turn-end checks (e.g. verified_before_claiming_done)
+          if (turnSpecs.length && (agent.status === "done" || agent.status === "review" || agent.status === "waiting")) {
+            const lastAssistant = messages.findLast((m) => m.role === "assistant" && String(m.text || "").trim());
+            if (lastAssistant) {
+              const turnKey = `${snap.workspaceId}/${agent.id}/turn/${lastAssistant.id || lastAssistant.ts || ""}`;
+              if (!watermarks[turnKey]) {
+                let lastEditIdx = -1;
+                let lastPassCmdIdx = -1;
+                messages.forEach((m, idx) => {
+                  if (m.role !== "tool") return;
+                  const n = String(m.tool?.name || "");
+                  if (/^(?:edit|write|replace|multi_replace)/i.test(n)) lastEditIdx = idx;
+                  if (/^(?:bash|run_command|exec|shell)/i.test(n) && !m.tool?.isError) lastPassCmdIdx = idx;
+                });
+                for (const spec of turnSpecs) {
+                  const tier1 = runTier1Rules(spec, {
+                    assistantText: lastAssistant.text,
+                    hadEdit: lastEditIdx >= 0,
+                    commandAfterEdit: lastPassCmdIdx > lastEditIdx,
+                  });
+                  if (!tier1.pass) {
+                    appendResult({
+                      id: `evr_${crypto.randomBytes(4).toString("hex")}`,
+                      ts: Date.now(),
+                      evalId: spec.id,
+                      evalName: spec.name,
+                      workspaceId: snap.workspaceId,
+                      project: snap.name,
+                      runId: agent.id,
+                      messageId: lastAssistant.id || "",
+                      toolName: "turn_end",
+                      backend: agent.backend || "unknown",
+                      model: agent.model || null,
+                      snippet: { input: "", output: clip(lastAssistant.text, 260) },
+                      ...tier1,
+                      judgeMs: 0,
+                    });
+                  }
+                }
+                watermarks[turnKey] = Date.now();
+                wmDirty = true;
+              }
+            }
+          }
+        }
+      }
+
+      if (wmDirty) saveWatermarks(watermarks);
+      if (judgeQueue.length) void drainJudgeQueue();
+    } catch (error) {
+      log(`evals: scan failed: ${error.message}`);
+    } finally {
+      observing = false;
+      if (pendingSnapshots) {
+        observeTimer = setTimeout(() => { void scanSnapshots(); }, OBSERVE_DEBOUNCE_MS);
+        observeTimer.unref?.();
+      }
+    }
+  }
+
+  function observeProjects(projectSnapshots) {
+    pendingSnapshots = projectSnapshots;
+    if (observeTimer) return;
+    observeTimer = setTimeout(() => {
+      observeTimer = null;
+      void scanSnapshots();
+    }, OBSERVE_DEBOUNCE_MS);
+    observeTimer.unref?.();
+  }
+
+  function summary() {
+    const specs = loadSpecs();
+    const results = readResults(400);
+    const statsByEval = {};
+    for (const s of specs) statsByEval[s.id] = { total: 0, passed: 0, failed: 0, passRate: null };
+    for (const r of results) {
+      const st = statsByEval[r.evalId] ?? (statsByEval[r.evalId] = { total: 0, passed: 0, failed: 0, passRate: null });
+      st.total += 1;
+      if (r.pass) st.passed += 1;
+      else st.failed += 1;
+    }
+    for (const st of Object.values(statsByEval)) {
+      st.passRate = st.total ? Math.round((st.passed / st.total) * 100) : null;
+    }
+    return {
+      specs: specs.map((s) => ({ ...s, stats: statsByEval[s.id] })),
+      results: results.slice(0, 80),
+      judgeQueueSize: judgeQueue.length,
+    };
+  }
+
+  async function handle(params = {}) {
+    const op = String(params.op || "summary");
+    if (op === "summary") return summary();
+    if (op === "save") {
+      const raw = params.spec;
+      if (!raw || typeof raw !== "object") throw new Error("spec is required");
+      const id = String(raw.id || "").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "_").slice(0, 64)
+        || `eval_${crypto.randomBytes(3).toString("hex")}`;
+      const specs = loadSpecs();
+      const idx = specs.findIndex((s) => s.id === id);
+      const next = {
+        id,
+        name: String(raw.name || id).trim().slice(0, 100),
+        description: String(raw.description || "").trim().slice(0, 300),
+        builtin: idx >= 0 ? Boolean(specs[idx].builtin) : false,
+        enabled: raw.enabled !== false,
+        trigger: raw.trigger === "turn_end" ? "turn_end" : "tool_call",
+        match: { tools: Array.isArray(raw.match?.tools) && raw.match.tools.length ? raw.match.tools.map(String) : ["*"] },
+        rules: Array.isArray(raw.rules) ? raw.rules : [],
+        judge: {
+          enabled: Boolean(raw.judge?.enabled),
+          sampleRate: Math.max(0, Math.min(1, Number(raw.judge?.sampleRate ?? 0.35))),
+          includeNextAssistantTurn: raw.judge?.includeNextAssistantTurn !== false,
+          rubric: String(raw.judge?.rubric || "").slice(0, 1000),
+        },
+      };
+      if (idx >= 0) specs[idx] = next;
+      else specs.push(next);
+      saveSpecs(specs);
+      return summary();
+    }
+    if (op === "toggle") {
+      const specs = loadSpecs();
+      const hit = specs.find((s) => s.id === params.id);
+      if (!hit) throw new Error("Eval not found");
+      hit.enabled = Boolean(params.enabled);
+      if (params.sampleRate !== undefined && hit.judge) {
+        hit.judge.sampleRate = Math.max(0, Math.min(1, Number(params.sampleRate) || 0));
+      }
+      if (params.judgeEnabled !== undefined && hit.judge) {
+        hit.judge.enabled = Boolean(params.judgeEnabled);
+      }
+      saveSpecs(specs);
+      return summary();
+    }
+    if (op === "delete") {
+      const specs = loadSpecs().filter((s) => s.id !== params.id || s.builtin);
+      saveSpecs(specs);
+      return summary();
+    }
+    throw new Error(`Unknown evals op: ${op}`);
+  }
+
+  return { observeProjects, summary, handle };
+}

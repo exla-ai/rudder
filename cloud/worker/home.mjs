@@ -61,6 +61,8 @@ import { createHostUpdates, hostInfo, offeredHomeUpdate, readHostUpdateFailure, 
 import { createCoordinatorTools, startCoordinatorBroker, writeCoordinatorFiles } from "./coordinator.mjs";
 import { createMonitorManager } from "./monitors.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
+import { createRsiGraphManager } from "./rsi-graph.mjs";
+import { createEvalsManager } from "./evals.mjs";
 import { toMillis } from "./utils.mjs";
 
 // Rudder's own build, which the home loads its shared modules from: the
@@ -461,6 +463,20 @@ void memoryService.start().catch((error) => log(`memory: ${error.message}`));
 startMemoryBroker({
   socketPath: MEMORY_SOCKET,
   tools: createMemoryTools({ memory: memoryService, coordinatorTools, projects: () => [...projects.values()] }),
+  log,
+});
+// Per-project RSI Agent Flow Canvas loop runner and passive Custom Evals engine.
+const rsiGraph = createRsiGraphManager({
+  projects: () => [...projects.values()],
+  rpc: handleRpc,
+  usageFallback,
+  log,
+});
+const evalsManager = createEvalsManager({
+  dataDir: path.join(PERSIST_HOME, ".rudder", "evals"),
+  home: HOME,
+  projects: () => [...projects.values()],
+  env: baseChildEnv,
   log,
 });
 
@@ -1189,6 +1205,9 @@ async function handleRpc(method, params) {
   if (method === "memory") {
     return await memoryService.handle(params);
   }
+  if (method === "evals") {
+    return await evalsManager.handle(params);
+  }
   const project = projects.get(params.workspaceId);
   if (!project) {
     throw new Error("that project is not open on the home machine");
@@ -1210,6 +1229,9 @@ async function handleRpc(method, params) {
   }
   if (method === "vibeprint") {
     return await vibeprint.handle(project, params);
+  }
+  if (method === "rsiCanvas") {
+    return await rsiGraph.handle(project, params);
   }
   if (method === "projectGuide") {
     return (await agentSetupService()).projectGuide(project.dir);
@@ -2048,6 +2070,8 @@ async function publishState() {
   }
   runWatch.watch(watched);
   memoryService.observeProjects(list);
+  rsiGraph.observeProjects(list);
+  evalsManager.observeProjects(list);
   const httpsState = ports.length ? ports.every((entry) => entry.url.startsWith("https:")) : null;
   const state = { type: "state", projects: list, tailnet: { ...tailscale.snapshot(), https: httpsState }, credentials, logins: logins.snapshot(), host: hostInfo(process.env) };
   const json = JSON.stringify(state);

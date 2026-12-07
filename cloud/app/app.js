@@ -51,7 +51,7 @@ import { TailscaleRow, tailscaleState } from "/app/tailscale-step.js";
 import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
-import { monitorBellButton, openMonitorCenter } from "/app/monitor-center.js";
+import { openMonitorCenter } from "/app/monitor-center.js";
 import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications, syncSystemNotifications } from "/app/notifications.js";
 
 function dayLabel(ms) {
@@ -3352,9 +3352,7 @@ function HomeScreen() {
     micBtn.addEventListener("click", () => postNative({ type: "voice" }));
     acts.appendChild(micBtn);
   }
-  const homeBell = monitorBellButton({ store, navigate });
   acts.appendChild(feedbackButton());
-  acts.appendChild(homeBell);
   acts.appendChild(refreshButton(refreshState));
   // Team: what your teammates' agents are doing (team.js), once you have one.
   const teamBtn = h(`<a class="icon-btn" href="/app/team" data-link aria-label="Team" title="Team" hidden>${icon("users")}</a>`);
@@ -3507,7 +3505,6 @@ function HomeScreen() {
 
     // Needs you
     homeTriage.update?.(s);
-    homeBell.update?.(s);
     const needs = needsList();
     needsSec.hidden = needs.length === 0;
     setText(needsSec.querySelector(".count"), needs.length ? String(needs.length) : "");
@@ -3527,7 +3524,7 @@ function HomeScreen() {
   }
 
   const stopMarkdownReady = onMarkdownReady(update);
-  return { el, update, destroy: () => { stopMarkdownReady(); usage?.destroy(); homeTriage.destroy?.(); homeBell.destroy?.(); } };
+  return { el, update, destroy: () => { stopMarkdownReady(); usage?.destroy(); homeTriage.destroy?.(); } };
 }
 
 // A pin tapped on this phone wins until the server's state agrees: a poll
@@ -4163,8 +4160,7 @@ function ProjectScreen(ws) {
       { icon: "refresh", label: "Refresh", run: () => refreshBtn.click() },
     ],
   }));
-  const projBell = monitorBellButton({ store, navigate });
-  bar.append(refreshBtn, previewBtn, diffBtn, canvasBtn, filesBtn, projBell, feedbackButton(), moreBtn);
+  bar.append(refreshBtn, previewBtn, diffBtn, canvasBtn, filesBtn, feedbackButton(), moreBtn);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
@@ -4738,12 +4734,11 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   back.href = backTo;
   back.setAttribute("aria-label", ro ? "Back to team" : allAgents ? "Back to projects" : "Back to project");
   back.addEventListener("click", (e) => { e.preventDefault(); goBack(backTo); });
-  const agentBell = monitorBellButton({ store, navigate });
   if (ro) el.querySelector(".more").hidden = true;
   else if (allAgents) {
     // Its project is hidden and holds no work: no files or canvas.
-    bar.append(h(`<a class="icon-btn" href="${ALL_PATH}/new" data-link aria-label="New chat" title="New chat">${icon("plus")}</a>`), agentBell, feedbackButton({ compact: true }));
-  } else bar.append(canvasButton({ ws, run, findAgent }), filesButton({ ws, run, findAgent }), notesButton({ ws, run, findAgent }), agentBell, feedbackButton({ compact: true }));
+    bar.append(h(`<a class="icon-btn" href="${ALL_PATH}/new" data-link aria-label="New chat" title="New chat">${icon("plus")}</a>`), feedbackButton({ compact: true }));
+  } else bar.append(canvasButton({ ws, run, findAgent }), filesButton({ ws, run, findAgent }), notesButton({ ws, run, findAgent }), feedbackButton({ compact: true }));
   // The right of two panes: history belongs to the left one, so it closes instead.
   if (onClose) {
     back.hidden = true;
@@ -6372,7 +6367,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
 
   return {
     el,
-    update: () => { noteState(); paint(); missionDeck?.update?.(); agentPreviewBtn?.update?.(); agentBell?.update?.(store.state); },
+    update: () => { noteState(); paint(); missionDeck?.update?.(); agentPreviewBtn?.update?.(); },
     wake: () => wakeChat(true),
     // The Cmd+K palette's "Show agent's terminal" (paletteCommands). A teammate's agent has none.
     terminal: ro ? null : { isOpen: () => terminalOpen(ws, run), set: setTerm },
@@ -6413,7 +6408,6 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       find?.destroy();
       missionDeck?.destroy?.();
       agentPreviewBtn?.destroy?.();
-      agentBell?.destroy?.();
       if (screen?.el === el) document.title = "Rudder";
     },
   };

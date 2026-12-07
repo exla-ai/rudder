@@ -264,6 +264,9 @@ RUN npm install --omit=dev --no-audit --no-fund \
 # shipped home.mjs importing a monitors.mjs it lacked and never started).
 COPY cloud/worker/*.mjs ./
 COPY cloud/worker/cache-env.sh ./cache-env.sh
+RUN SUPERMEMORY_INSTALL_DIR=/opt/supermemory SUPERMEMORY_BIN_DIR=/usr/local/bin SUPERMEMORY_NO_START=1 SUPERMEMORY_NO_PROMPT=1 \
+    bash -c 'curl -fsSL https://supermemory.ai/install | bash' \
+  && chmod 0755 /usr/local/bin/supermemory-server /opt/supermemory/bin/supermemory-server
 RUN printf '#!/bin/sh\nexec node /opt/rudder-worker/burst.mjs "$@"\n' > /usr/local/bin/rudder-burst \
   && printf '#!/bin/sh\nexec node /opt/rudder-worker/tailnet-link.mjs "$@"\n' > /usr/local/bin/tailnet-link \
   && chmod 0755 /usr/local/bin/rudder-burst /usr/local/bin/tailnet-link

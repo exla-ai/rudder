@@ -15,7 +15,10 @@ import { buildDiffGuide, classifyFileLayer, detectFileNotes, extractChangedSymbo
 export { buildDiffGuide, classifyFileLayer, computeIntralineRanges, detectFileNotes, extractChangedSymbols, formatReviewPrompt, pairSplitLines };
 
 const CHECKOUT = "checkout";
-const POLL_MS = 3000;
+const POLL_MS = 5000;
+const EAGER_FILES = 4;
+const HL_BUDGET_MS = 8;
+const PLUS_ICON = icon("plus");
 const LAYOUT_KEY = "rudder.diffLayout";
 const NAV_KEY = "rudder.diffNav";
 const VALID_LAYOUTS = new Set(["guide", "unified", "split"]);
@@ -56,6 +59,21 @@ function langForPath(filePath) {
 }
 
 // ---------- Intraline DOM Overlay ----------
+
+function escapeWithRanges(text, ranges) {
+  if (!ranges?.length) return escapeHtml(text);
+  let out = "";
+  let cur = 0;
+  for (const [rawS, rawE] of ranges) {
+    const s = Math.max(cur, Math.min(text.length, rawS));
+    const e = Math.max(s, Math.min(text.length, rawE));
+    if (s > cur) out += escapeHtml(text.slice(cur, s));
+    if (e > s) out += `<mark class="df-chg">${escapeHtml(text.slice(s, e))}</mark>`;
+    cur = e;
+  }
+  if (cur < text.length) out += escapeHtml(text.slice(cur));
+  return out;
+}
 
 /**
  * Overlay `[start, end)` character marks onto `el`'s existing DOM text nodes so
@@ -226,15 +244,58 @@ dropdown(scopeSelect);
 
 const diffFind = paneFind({ wrap: mainEl, scroller: scrollEl, root: scrollEl, placeholder: "Find in changes", insertBefore: scrollEl });
 findBtn.hidden = !diffFind;
-findBtn.addEventListener("click", () => diffFind?.open());
+findBtn.addEventListener("click", () => { hydrateAllCards(); diffFind?.open(); });
+
+// Single delegated click listener for all diff line-comment triggers (instead of 3 listeners per line).
+scrollEl.addEventListener("click", (ev) => {
+  const trigger = ev.target?.closest?.(".df-add-cmt, .df-num[data-line]");
+  if (!trigger) return;
+  const lineNo = Number(trigger.dataset.line);
+  const side = trigger.dataset.side;
+  if (!lineNo || !side) return;
+  const hunkEl = trigger.closest(".df-hunk");
+  const card = trigger.closest(".df-file");
+  if (!card?._file || !hunkEl?._annotated) return;
+  openCommentDraft(card._file, side, lineNo, hunkEl._annotated, ev.shiftKey);
+});
+
+let lazyObserver = null;
+function resetLazyObserver() {
+  lazyObserver?.disconnect();
+  if (typeof IntersectionObserver !== "function") {
+    lazyObserver = null;
+    return;
+  }
+  lazyObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const card = entry.target;
+      lazyObserver?.unobserve(card);
+      card._populate?.();
+    }
+  }, { root: scrollEl, rootMargin: "700px 0px" });
+}
+
+function hydrateAllCards() {
+  for (const card of scrollEl.querySelectorAll(".df-file")) {
+    if (!card.classList.contains("collapsed") && !card._populated) {
+      lazyObserver?.unobserve(card);
+      card._populate?.();
+    }
+  }
+}
 
 const narrowContainer = () => el.clientWidth > 0 && el.clientWidth < 660;
 const effectiveLayout = () => (state.layout === "guide" ? "guide" : narrowContainer() ? "unified" : state.layout);
 
 const panel = {
   el,
-  close: async () => { stopPolling(); diffFind?.close({ restore: false }); return true; },
-  find: () => (state.data?.files?.length ? diffFind : null),
+  close: async () => { stopPolling(); cancelHighlight(); lazyObserver?.disconnect(); diffFind?.close({ restore: false }); return true; },
+  find: () => {
+    if (!state.data?.files?.length) return null;
+    hydrateAllCards();
+    return diffFind;
+  },
 };
 export const diffOpen = () => sideOccupant() === panel;
 
@@ -852,6 +913,10 @@ function jumpToFile(filePath) {
     ? card
     : [...scrollEl.querySelectorAll(".df-file")].find((node) => node.dataset.path === filePath);
   if (targetCard) {
+    if (!targetCard._populated && !targetCard.classList.contains("collapsed")) {
+      lazyObserver?.unobserve(targetCard);
+      targetCard._populate?.();
+    }
     targetCard.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" });
     if (!reducedMotion()) {
       targetCard.classList.remove("df-target-flash");
@@ -878,6 +943,8 @@ function stepFile(delta) {
 }
 
 function paintDiffBody({ animateSwap = false } = {}) {
+  cancelHighlight();
+  resetLazyObserver();
   state.updater?.destroy?.();
   state.updater = null;
   const prevTop = scrollEl.scrollTop;
@@ -1247,6 +1314,7 @@ function buildFileCard(file, layout, comments, badgeLetter, index = 0, fresh = f
     <div class="df-collapse"><div class="df-collapse-in"><div class="df-hunks"></div></div></div>
   </article>`);
   card.dataset.path = file.path;
+  card._file = file;
   if (fresh && index < 6) {
     card.style.setProperty("--df-i", String(index));
     card.classList.add("df-entering");
@@ -1272,13 +1340,23 @@ function buildFileCard(file, layout, comments, badgeLetter, index = 0, fresh = f
   const populateHunks = () => {
     if (card._populated) return;
     card._populated = true;
+    hunksEl.style.minHeight = "";
     if (file.binary) {
       hunksEl.appendChild(h(`<div class="df-binary">Binary file changed</div>`));
       return;
     }
     const curLayout = layout === "split" && effectiveLayout() === "split" ? "split" : "unified";
     const fileComments = currentComments().filter((c) => c.path === file.path);
-    const table = h(`<div class="df-table${curLayout === "split" ? " split" : ""}"></div>`);
+    const activeDraft = state.draft?.path === file.path ? state.draft : null;
+    const anchorKeys = new Set();
+    for (const c of fileComments) {
+      if (activeDraft?.id !== c.id) anchorKeys.add(`${c.side}|${c.endLine}`);
+    }
+    if (activeDraft) anchorKeys.add(`${activeDraft.side}|${activeDraft.endLine}`);
+    const hasAnchor = (side, lineNo) => Boolean(lineNo && anchorKeys.size && anchorKeys.has(`${side}|${lineNo}`));
+
+    const table = document.createElement("div");
+    table.className = curLayout === "split" ? "df-table split" : "df-table";
     table.dataset.path = file.path;
 
     const notesByHunk = new Map();
@@ -1291,48 +1369,57 @@ function buildFileCard(file, layout, comments, badgeLetter, index = 0, fresh = f
     }
 
     (file.hunks || []).forEach((hunk, hIdx) => {
-      const hunkEl = h(`<div class="df-hunk"><div class="df-hunk-head"><span class="df-hunk-range"></span><span class="df-hunk-ctx"></span></div></div>`);
-      setText(hunkEl.querySelector(".df-hunk-range"), `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`);
-      setText(hunkEl.querySelector(".df-hunk-ctx"), hunk.context || "");
+      const hunkEl = document.createElement("div");
+      hunkEl.className = "df-hunk";
+      const headHtml = `<div class="df-hunk-head"><span class="df-hunk-range">${escapeHtml(`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`)}</span><span class="df-hunk-ctx">${escapeHtml(hunk.context || "")}</span></div>`;
+      hunkEl.insertAdjacentHTML("beforeend", headHtml);
 
       for (const note of notesByHunk.get(hIdx) || []) {
         hunkEl.appendChild(buildGuideNoteEl(note));
       }
 
       const annotated = annotateHunkIntraline(hunk.lines || []);
+      hunkEl._annotated = annotated;
+      const lineIndex = new Map();
+      for (let i = 0; i < annotated.length; i += 1) lineIndex.set(annotated[i], i);
+
+      const parts = [];
+      const flushHtml = () => {
+        if (!parts.length) return;
+        hunkEl.insertAdjacentHTML("beforeend", parts.join(""));
+        parts.length = 0;
+      };
+
       if (curLayout === "split") {
         for (const pair of pairSplitLines(annotated)) {
           if (pair.meta) {
-            const row = h(`<div class="df-line k-meta"><span class="df-gutter-act"></span><span class="df-num"></span><span class="df-num"></span><span class="df-sign">\\</span><span class="df-code"></span></div>`);
-            setText(row.querySelector(".df-code"), pair.meta.text);
-            hunkEl.appendChild(row);
+            parts.push(`<div class="df-line k-meta"><span class="df-gutter-act"></span><span class="df-num"></span><span class="df-num"></span><span class="df-sign">\\</span><span class="df-code">${escapeHtml(pair.meta.text)}</span></div>`);
             continue;
           }
-          const splitRow = h(`<div class="df-split-row"></div>`);
-          splitRow.append(
-            buildSplitSide(file, pair.left, "old", annotated),
-            buildSplitSide(file, pair.right, "new", annotated),
-          );
-          hunkEl.appendChild(splitRow);
-          if (pair.left && pair.left === pair.right) {
-            if (pair.left.oldNo) appendLineCommentsAndDraft(hunkEl, file, "old", pair.left.oldNo, fileComments);
-            if (pair.right.newNo) appendLineCommentsAndDraft(hunkEl, file, "new", pair.right.newNo, fileComments);
-          } else {
-            if (pair.left?.oldNo) appendLineCommentsAndDraft(hunkEl, file, "old", pair.left.oldNo, fileComments);
-            if (pair.right?.newNo) appendLineCommentsAndDraft(hunkEl, file, "new", pair.right.newNo, fileComments);
+          const lIdx = pair.left ? lineIndex.get(pair.left) : -1;
+          const rIdx = pair.right ? lineIndex.get(pair.right) : -1;
+          parts.push(`<div class="df-split-row">${renderSplitSideHtml(file, pair.left, "old", lIdx)}${renderSplitSideHtml(file, pair.right, "new", rIdx)}</div>`);
+          const needOld = hasAnchor("old", pair.left?.oldNo);
+          const needNew = hasAnchor("new", pair.right?.newNo);
+          if (needOld || needNew) {
+            flushHtml();
+            if (needOld) appendLineCommentsAndDraft(hunkEl, file, "old", pair.left.oldNo, fileComments);
+            if (needNew) appendLineCommentsAndDraft(hunkEl, file, "new", pair.right.newNo, fileComments);
           }
         }
       } else {
-        for (const ln of annotated) {
-          const row = buildUnifiedLine(file, ln, annotated);
-          hunkEl.appendChild(row);
-          if (ln.kind === "del" && ln.oldNo) {
-            appendLineCommentsAndDraft(hunkEl, file, "old", ln.oldNo, fileComments);
-          } else if (ln.newNo) {
-            appendLineCommentsAndDraft(hunkEl, file, "new", ln.newNo, fileComments);
+        for (let i = 0; i < annotated.length; i += 1) {
+          const ln = annotated[i];
+          parts.push(renderUnifiedLineHtml(file, ln, i));
+          const anchorSide = ln.kind === "del" ? "old" : "new";
+          const anchorLine = anchorSide === "old" ? ln.oldNo : ln.newNo;
+          if (hasAnchor(anchorSide, anchorLine)) {
+            flushHtml();
+            appendLineCommentsAndDraft(hunkEl, file, anchorSide, anchorLine, fileComments);
           }
         }
       }
+      flushHtml();
       table.appendChild(hunkEl);
     });
 
@@ -1342,6 +1429,7 @@ function buildFileCard(file, layout, comments, badgeLetter, index = 0, fresh = f
     }
     highlightVisibleCode(card);
   };
+  card._populate = populateHunks;
 
   const setCollapsed = (nextCollapsed) => {
     if (!nextCollapsed && !card._populated) {
@@ -1385,42 +1473,36 @@ function buildFileCard(file, layout, comments, badgeLetter, index = 0, fresh = f
     paintNav();
   });
 
-  if (!collapsed) populateHunks();
+  if (!collapsed) {
+    const mustEager = index < EAGER_FILES || !lazyObserver || state.draft?.path === file.path || comments.some((c) => c.path === file.path);
+    if (mustEager) {
+      populateHunks();
+    } else {
+      const estLines = (file.hunks || []).reduce((n, hk) => n + (hk.lines?.length || 0) + 1, 0);
+      hunksEl.style.minHeight = `${Math.min(360, Math.max(48, estLines * 20))}px`;
+      lazyObserver.observe(card);
+    }
+  }
   return card;
 }
 
-function buildUnifiedLine(file, ln, hunkLines) {
+function renderUnifiedLineHtml(file, ln, idx) {
   const sign = ln.kind === "add" ? "+" : ln.kind === "del" ? "-" : ln.kind === "meta" ? "\\" : " ";
   const side = ln.kind === "del" ? "old" : "new";
   const lineNo = side === "old" ? ln.oldNo : ln.newNo;
   const selected = isLineInDraft(file.path, side, lineNo);
-  const row = h(`<div class="df-line k-${ln.kind}${selected ? " selected" : ""}">
-    <span class="df-gutter-act"></span>
-    <span class="df-num df-num-old">${ln.oldNo ?? ""}</span>
-    <span class="df-num df-num-new">${ln.newNo ?? ""}</span>
-    <span class="df-sign">${sign}</span>
-    <span class="df-code"></span>
-  </div>`);
-  const codeEl = row.querySelector(".df-code");
-  codeEl.textContent = ln.text;
-  codeEl._rawText = ln.text;
-  codeEl._ranges = ln.ranges;
-  if (ln.ranges?.length) applyIntralineMarks(codeEl, ln.ranges);
-
-  if (ln.kind !== "meta" && lineNo) {
-    const addBtn = h(`<button type="button" class="df-add-cmt" aria-label="Comment on line ${lineNo}" title="Add review comment (Shift+click for range)">${icon("plus")}</button>`);
-    const trigger = (ev) => openCommentDraft(file, side, lineNo, hunkLines, ev.shiftKey);
-    addBtn.addEventListener("click", trigger);
-    row.querySelector(".df-gutter-act").appendChild(addBtn);
-    row.querySelector(".df-num-old").addEventListener("click", trigger);
-    row.querySelector(".df-num-new").addEventListener("click", trigger);
-  }
-  return row;
+  const canComment = ln.kind !== "meta" && Boolean(lineNo);
+  const dataAttrs = canComment ? ` data-side="${side}" data-line="${lineNo}"` : "";
+  const actBtn = canComment
+    ? `<button type="button" class="df-add-cmt"${dataAttrs} aria-label="Comment on line ${lineNo}" title="Add review comment (Shift+click for range)">${PLUS_ICON}</button>`
+    : "";
+  const codeHtml = escapeWithRanges(ln.text, ln.ranges);
+  return `<div class="df-line k-${ln.kind}${selected ? " selected" : ""}"><span class="df-gutter-act">${actBtn}</span><span class="df-num df-num-old"${dataAttrs}>${ln.oldNo ?? ""}</span><span class="df-num df-num-new"${dataAttrs}>${ln.newNo ?? ""}</span><span class="df-sign">${sign}</span><span class="df-code" data-idx="${idx}">${codeHtml}</span></div>`;
 }
 
-function buildSplitSide(file, ln, side, hunkLines) {
+function renderSplitSideHtml(file, ln, side, idx) {
   if (!ln) {
-    return h(`<div class="df-split-side k-empty"><span class="df-gutter-act"></span><span class="df-num"></span><span class="df-sign"></span><span class="df-code"></span></div>`);
+    return `<div class="df-split-side k-empty"><span class="df-gutter-act"></span><span class="df-num"></span><span class="df-sign"></span><span class="df-code"></span></div>`;
   }
   const kind = ln.kind === "ctx" ? "ctx" : side === "old" ? "del" : "add";
   const sign = kind === "add" ? "+" : kind === "del" ? "-" : " ";
@@ -1428,27 +1510,13 @@ function buildSplitSide(file, ln, side, hunkLines) {
   const commentSide = kind === "del" ? "old" : "new";
   const commentLine = commentSide === "old" ? ln.oldNo : ln.newNo;
   const selected = isLineInDraft(file.path, commentSide, commentLine);
-
-  const cell = h(`<div class="df-split-side k-${kind}${selected ? " selected" : ""}">
-    <span class="df-gutter-act"></span>
-    <span class="df-num">${lineNo ?? ""}</span>
-    <span class="df-sign">${sign}</span>
-    <span class="df-code"></span>
-  </div>`);
-  const codeEl = cell.querySelector(".df-code");
-  codeEl.textContent = ln.text;
-  codeEl._rawText = ln.text;
-  codeEl._ranges = kind === "ctx" ? null : ln.ranges;
-  if (codeEl._ranges?.length) applyIntralineMarks(codeEl, codeEl._ranges);
-
-  if (commentLine) {
-    const addBtn = h(`<button type="button" class="df-add-cmt" aria-label="Comment on line ${commentLine}" title="Add review comment">${icon("plus")}</button>`);
-    const trigger = (ev) => openCommentDraft(file, commentSide, commentLine, hunkLines, ev.shiftKey);
-    addBtn.addEventListener("click", trigger);
-    cell.querySelector(".df-gutter-act").appendChild(addBtn);
-    cell.querySelector(".df-num").addEventListener("click", trigger);
-  }
-  return cell;
+  const dataAttrs = commentLine ? ` data-side="${commentSide}" data-line="${commentLine}"` : "";
+  const actBtn = commentLine
+    ? `<button type="button" class="df-add-cmt"${dataAttrs} aria-label="Comment on line ${commentLine}" title="Add review comment">${PLUS_ICON}</button>`
+    : "";
+  const ranges = kind === "ctx" ? null : ln.ranges;
+  const codeHtml = escapeWithRanges(ln.text, ranges);
+  return `<div class="df-split-side k-${kind}${selected ? " selected" : ""}"><span class="df-gutter-act">${actBtn}</span><span class="df-num"${dataAttrs}>${lineNo ?? ""}</span><span class="df-sign">${sign}</span><span class="df-code" data-idx="${idx}" data-split-ctx="${kind === "ctx" ? "1" : ""}">${codeHtml}</span></div>`;
 }
 
 function isLineInDraft(filePath, side, lineNo) {
@@ -1645,22 +1713,68 @@ function appendLineCommentsAndDraft(container, file, side, lineNo, fileComments)
   container.appendChild(slot);
 }
 
-function highlightVisibleCode(root = scrollEl) {
-  if (!hljs) return;
-  for (const table of root.querySelectorAll(".df-table")) {
-    const lang = langForPath(table.dataset.path || "");
-    if (!lang) continue;
-    for (const codeEl of table.querySelectorAll(".df-code")) {
+let hlGen = 0;
+let hlRaf = 0;
+let hlQueue = [];
+
+function cancelHighlight() {
+  hlGen += 1;
+  hlQueue = [];
+  if (hlRaf) {
+    cancelAnimationFrame(hlRaf);
+    hlRaf = 0;
+  }
+}
+
+function drainHighlight(gen) {
+  hlRaf = 0;
+  if (gen !== hlGen || !hljs) return;
+  const deadline = performance.now() + HL_BUDGET_MS;
+  while (hlQueue.length && performance.now() < deadline) {
+    const task = hlQueue[0];
+    if (!task.table.isConnected) {
+      hlQueue.shift();
+      continue;
+    }
+    while (task.cursor < task.nodes.length && performance.now() < deadline) {
+      const codeEl = task.nodes[task.cursor++];
       if (codeEl.dataset.hl === "1") continue;
-      const raw = codeEl._rawText;
+      const idxAttr = codeEl.dataset.idx;
+      const hunkEl = codeEl.closest(".df-hunk");
+      const ln = idxAttr !== undefined && hunkEl?._annotated ? hunkEl._annotated[Number(idxAttr)] : null;
+      const raw = ln ? ln.text : codeEl._rawText;
       if (!raw || raw.length > 800) { codeEl.dataset.hl = "1"; continue; }
       try {
-        codeEl.innerHTML = hljs.highlight(raw, { language: lang, ignoreIllegals: true }).value;
-        if (codeEl._ranges?.length) applyIntralineMarks(codeEl, codeEl._ranges);
+        codeEl.innerHTML = hljs.highlight(raw, { language: task.lang, ignoreIllegals: true }).value;
+        const ranges = codeEl.dataset.splitCtx === "1" ? null : (ln ? ln.ranges : codeEl._ranges);
+        if (ranges?.length) applyIntralineMarks(codeEl, ranges);
         codeEl.dataset.hl = "1";
       } catch {
         codeEl.dataset.hl = "1";
       }
     }
+    if (task.cursor >= task.nodes.length) hlQueue.shift();
+  }
+  if (hlQueue.length && gen === hlGen) {
+    hlRaf = requestAnimationFrame(() => drainHighlight(gen));
+  }
+}
+
+function highlightVisibleCode(root = scrollEl) {
+  if (!hljs) return;
+  const tables = root.querySelectorAll(".df-table");
+  if (!tables.length) return;
+  const gen = hlGen;
+  for (const table of tables) {
+    if (table.dataset.hlQueued === String(gen)) continue;
+    const lang = langForPath(table.dataset.path || "");
+    if (!lang) continue;
+    const nodes = table.querySelectorAll(".df-code:not([data-hl='1'])");
+    if (!nodes.length) continue;
+    table.dataset.hlQueued = String(gen);
+    hlQueue.push({ table, lang, nodes, cursor: 0 });
+  }
+  if (hlQueue.length && !hlRaf) {
+    hlRaf = requestAnimationFrame(() => drainHighlight(gen));
   }
 }

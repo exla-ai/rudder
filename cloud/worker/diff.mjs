@@ -21,6 +21,10 @@ const MAX_LINES_PER_FILE = 2500;
 const MAX_UNTRACKED_FILES = 200;
 const MAX_UNTRACKED_BYTES = 512 * 1024;
 const MAX_TARGETS = 40;
+const UNTRACKED_CONCURRENCY = 8;
+
+// Coalesce concurrent identical diff calls (e.g. overlapping polls or dual panes).
+const inflightDiffs = new Map();
 
 /**
  * Parse `jj diff --git` or `git diff` output into structured files and hunks.
@@ -298,16 +302,21 @@ export async function loadWorkspaceDiff(projectDir, { runId = "", scope = "", et
       && (record.workspace?.path || record.workspace?.workspaceName || record.workspace?.jjChangeId || record.merge?.mergeChangeId || record.merge?.localCommit),
   );
 
-  let resolved;
-  if (isolated && hasJj) {
-    resolved = await diffIsolatedJjRun(projectDir, record, scope, env);
-  } else if (hasJj) {
-    resolved = await diffMainJjCheckout(projectDir, scope, env);
-  } else {
-    resolved = await diffPlainGitCheckout(projectDir, scope, env);
+  const inflightKey = `${projectDir}\0${targetId}\0${scope}`;
+  let resolvedPromise = inflightDiffs.get(inflightKey);
+  if (!resolvedPromise) {
+    resolvedPromise = (async () => {
+      if (isolated && hasJj) return diffIsolatedJjRun(projectDir, record, scope, env);
+      if (hasJj) return diffMainJjCheckout(projectDir, scope, env);
+      return diffPlainGitCheckout(projectDir, scope, env);
+    })();
+    inflightDiffs.set(inflightKey, resolvedPromise);
+    resolvedPromise.finally(() => {
+      if (inflightDiffs.get(inflightKey) === resolvedPromise) inflightDiffs.delete(inflightKey);
+    });
   }
+  const resolved = await resolvedPromise;
 
-  const parsed = parseUnifiedDiff(resolved.raw);
   const digest = crypto
     .createHash("sha256")
     .update(JSON.stringify([
@@ -326,6 +335,8 @@ export async function loadWorkspaceDiff(projectDir, { runId = "", scope = "", et
   if (etag && etag === digest) {
     return { notModified: true, etag: digest };
   }
+
+  const parsed = parseUnifiedDiff(resolved.raw);
 
   return {
     workspace: targetId,
@@ -666,32 +677,41 @@ async function gitWorkingTreeDiff(cwd, env) {
 
   const untrackedRaw = await runGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], env).catch(() => "");
   const untracked = untrackedRaw.split("\0").filter(Boolean).slice(0, MAX_UNTRACKED_FILES);
-  for (const name of untracked) {
-    const full = path.join(cwd, name);
-    let stat;
-    try {
-      stat = fs.statSync(full);
-    } catch {
-      continue;
-    }
-    if (!stat.isFile()) continue;
-    if (stat.size > MAX_UNTRACKED_BYTES) {
-      text += `diff --git a/${name} b/${name}\nnew file mode 100644\nBinary files /dev/null and b/${name} differ\n`;
-      continue;
-    }
-    const patch = await runGit(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", name], env, { allowExit1: true }).catch(() => "");
-    if (!patch.trim()) continue;
-    for (const line of patch.split("\n")) {
-      if (line.startsWith("diff --git ")) {
-        text += `diff --git a/${name} b/${name}\nnew file mode 100644\n`;
-      } else if (line.startsWith("--- ")) {
-        text += "--- /dev/null\n";
-      } else if (line.startsWith("+++ ")) {
-        text += `+++ b/${name}\n`;
-      } else if (line) {
-        text += `${line}\n`;
+  const chunks = new Array(untracked.length).fill("");
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < untracked.length) {
+      const idx = cursor++;
+      const name = untracked[idx];
+      const full = path.join(cwd, name);
+      let stat;
+      try {
+        stat = fs.statSync(full);
+      } catch {
+        continue;
       }
+      if (!stat.isFile()) continue;
+      if (stat.size > MAX_UNTRACKED_BYTES) {
+        chunks[idx] = `diff --git a/${name} b/${name}\nnew file mode 100644\nBinary files /dev/null and b/${name} differ\n`;
+        continue;
+      }
+      const patch = await runGit(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", name], env, { allowExit1: true }).catch(() => "");
+      if (!patch.trim()) continue;
+      let out = "";
+      for (const line of patch.split("\n")) {
+        if (line.startsWith("diff --git ")) {
+          out += `diff --git a/${name} b/${name}\nnew file mode 100644\n`;
+        } else if (line.startsWith("--- ")) {
+          out += "--- /dev/null\n";
+        } else if (line.startsWith("+++ ")) {
+          out += `+++ b/${name}\n`;
+        } else if (line) {
+          out += `${line}\n`;
+        }
+      }
+      chunks[idx] = out;
     }
-  }
-  return text;
+  };
+  await Promise.all(Array.from({ length: Math.min(UNTRACKED_CONCURRENCY, untracked.length) }, worker));
+  return text + chunks.join("");
 }

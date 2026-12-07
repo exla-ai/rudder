@@ -538,7 +538,12 @@ body.desktop .dsk:has(> .dsk-main.split).with-files:has(.df) { --files-w: min(40
   background: var(--surface);
   margin-bottom: 12px;
   overflow: clip;
+  contain: layout style;
   transition: border-color 180ms ease, box-shadow 220ms ease;
+}
+.df-hunk {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
 }
 .df-file.df-entering {
   animation: df-card-in 210ms var(--ease-out, cubic-bezier(.2, .75, .2, 1)) calc(var(--df-i, 0) * 24ms) both;

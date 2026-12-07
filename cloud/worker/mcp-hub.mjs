@@ -38,8 +38,8 @@ export const HARNESSES = [
 ];
 const HARNESS_IDS = new Set(HARNESSES.map((h) => h.id));
 // Servers Rudder itself gives its agents (native agent_mcp.rs, gam_link.rs,
-// coordinator.mjs): never listed, imported or overwritten here.
-const RESERVED = new Set(["rudder_agents", "all_agents", "rudder_gam"]);
+// coordinator.mjs, memory.mjs): never listed, imported or overwritten here.
+const RESERVED = new Set(["rudder_agents", "all_agents", "rudder_gam", "rudder_memory"]);
 export const NAME = /^[A-Za-z0-9_-]{1,48}$/;
 const PROTOCOL = "2025-06-18";
 const SIGNIN_TTL_MS = 15 * 60_000;
@@ -434,7 +434,7 @@ function onPath(bin, env) {
   });
 }
 
-export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = HUB_PORT }) {
+export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = HUB_PORT, builtins = {} }) {
   const binExists = (bin) => onPath(bin, baseEnv);
   const hubUrl = (name) => `http://127.0.0.1:${port}/mcp/${name}`;
   const registryFile = path.join(stateDir, "servers.json");
@@ -458,12 +458,23 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
   const writeAuth = (name, value) => writeFileAtomic(authFile(name), `${JSON.stringify(value, null, 2)}\n`);
   const installed = () => HARNESSES.filter((h) => binExists(h.bin)).map((h) => h.id);
 
-  // Every registry server into every installed harness that should have it,
-  // and out of those that should not (only where the entry is Rudder's).
+  // Every registry server (plus built-in Rudder global servers like rudder_memory)
+  // into every installed harness that should have it, and out of those that
+  // should not (only where the entry is Rudder's).
   async function applyNow() {
-    const servers = registry().servers;
+    const installedIds = installed();
+    const servers = { ...registry().servers };
+    for (const [name, entry] of Object.entries(builtins || {})) {
+      if (!entry) continue;
+      servers[name] = {
+        ...entry,
+        args: entry.args ?? [],
+        env: entry.env ?? {},
+        harnesses: Array.isArray(entry.harnesses) ? entry.harnesses : installedIds,
+      };
+    }
     const failures = [];
-    for (const id of installed()) {
+    for (const id of installedIds) {
       const adapter = harness[id];
       for (const env of await adapter.envs(baseEnv)) {
         for (const [name, entry] of Object.entries(servers)) {

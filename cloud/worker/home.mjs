@@ -60,6 +60,7 @@ import { createVibeprintHosts } from "./vibeprint-host.mjs";
 import { createHostUpdates, hostInfo, offeredHomeUpdate, readHostUpdateFailure, takeHomeUpdateRequest, writeHomeUpdateStatus } from "./home-host.mjs";
 import { createCoordinatorTools, startCoordinatorBroker, writeCoordinatorFiles } from "./coordinator.mjs";
 import { createMonitorManager } from "./monitors.mjs";
+import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
 
 // Rudder's own build, which the home loads its shared modules from: the
 // image's /opt/rudder/dist (RUDDER_DIST in the worker Dockerfile), or a
@@ -127,6 +128,8 @@ const TOOLS_BIN = path.join(TOOLS_DIR, "bin");
 const BURST_SOCKET = process.env.RUDDER_BURST_SOCKET || path.join(os.tmpdir(), "rudder-burst.sock");
 // Where the "All agents" chat's MCP server reaches this supervisor (coordinator.mjs).
 const COORDINATOR_SOCKET = path.join(os.tmpdir(), "rudder-all-agents.sock");
+// Where the global `rudder_memory` MCP server reaches this supervisor (memory.mjs).
+const MEMORY_SOCKET = process.env.RUDDER_MEMORY_SOCKET || path.join(os.tmpdir(), "rudder-memory.sock");
 const PERSIST_HOME = path.join(VOLUME, "home");
 const HOME = os.homedir() || process.env.HOME || "/home/rudder";
 // "Update now" (Alt+r in a dashboard here): status.json and request, home-host.mjs.
@@ -266,6 +269,13 @@ const mcpHub = createMcpHub({
   stateDir: path.join(PERSIST_HOME, ".rudder", "mcp"),
   baseEnv: baseChildEnv,
   accountsOf: async (backend, env) => (await accounts.listAccounts(env))[backend].map(({ id }) => accounts.accountEnv(backend, id, env)),
+  builtins: {
+    [MEMORY_SERVER]: {
+      command: process.execPath,
+      args: [fileURLToPath(new URL("./memory-mcp.mjs", import.meta.url)), "--socket", MEMORY_SOCKET],
+      env: {},
+    },
+  },
   log,
 });
 mcpHub.start();
@@ -433,9 +443,23 @@ createCleanupJob({ env: cleanupEnv, log, onRun: (run) => telemetry.recordCleanup
 // the pool is enabled there.
 startBurstBroker({ socketPath: BURST_SOCKET, cloudUrl, homeId, workerToken, log });
 // The "All agents" chat's tools: every project's agents, through the same RPCs the app uses.
+const coordinatorTools = createCoordinatorTools({ projects: () => [...projects.values()], rpc: handleRpc, home: HOME });
 startCoordinatorBroker({
   socketPath: COORDINATOR_SOCKET,
-  tools: createCoordinatorTools({ projects: () => [...projects.values()], rpc: handleRpc, home: HOME }),
+  tools: coordinatorTools,
+  log,
+});
+// Global shared Supermemory + read-only sibling agent visibility for every agent on this home.
+const memoryService = createMemoryService({
+  home: HOME,
+  dataDir: path.join(PERSIST_HOME, ".rudder", "supermemory"),
+  baseEnv: baseChildEnv,
+  log,
+});
+void memoryService.start().catch((error) => log(`memory: ${error.message}`));
+startMemoryBroker({
+  socketPath: MEMORY_SOCKET,
+  tools: createMemoryTools({ memory: memoryService, coordinatorTools, projects: () => [...projects.values()] }),
   log,
 });
 
@@ -446,6 +470,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     tailscale.dispose();
     vibeprint.stopAll();
     monitors.stop();
+    memoryService.stop();
     void (buck2Cache?.close() ?? Promise.resolve()).finally(() => cacheProxy?.close());
     for (const project of projects.values()) {
       project.stop();
@@ -1159,6 +1184,9 @@ async function handleRpc(method, params) {
   // MCP servers are machine-wide, so the request names no project.
   if (method === "mcp") {
     return await mcpHub.handle(params);
+  }
+  if (method === "memory") {
+    return await memoryService.handle(params);
   }
   const project = projects.get(params.workspaceId);
   if (!project) {
@@ -2018,6 +2046,7 @@ async function publishState() {
     });
   }
   runWatch.watch(watched);
+  memoryService.observeProjects(list);
   const httpsState = ports.length ? ports.every((entry) => entry.url.startsWith("https:")) : null;
   const state = { type: "state", projects: list, tailnet: { ...tailscale.snapshot(), https: httpsState }, credentials, logins: logins.snapshot(), host: hostInfo(process.env) };
   const json = JSON.stringify(state);

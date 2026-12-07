@@ -8014,6 +8014,7 @@ const mcpRoutes = new McpRoutes({
     return (await homeWithControl(accountId)).id;
   },
   rpc: (homeId, params, timeoutMs) => homeRpc(homeId, "mcp", params as JsonRecord, timeoutMs),
+  memoryRpc: (homeId, params, timeoutMs) => homeRpc(homeId, "memory", params as JsonRecord, timeoutMs),
   redirectUri: `${baseURL.replace(/\/+$/, "")}/api/mcp/callback`,
 });
 // What each project's agents published to look at (cloud/worker/artifacts.mjs).

@@ -12,6 +12,7 @@ type Dependencies = {
   /** The account's cloud machine, woken when asleep. Throws when it has none. */
   home(accountId: string): Promise<string>;
   rpc(homeId: string, params: Record<string, unknown>, timeoutMs: number): Promise<unknown>;
+  memoryRpc?: (homeId: string, params: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
   /** The public URL of GET /api/mcp/callback. */
   redirectUri: string;
 };
@@ -22,6 +23,7 @@ class McpRouteError extends Error {
 
 const NAME = /^[A-Za-z0-9_-]{1,48}$/;
 const OPS = new Set(["save", "adopt", "remove", "check", "signout", "signin"]);
+const MEMORY_OPS = new Set(["status", "setKey", "clearKey", "restart", "search", "save", "profile", "list"]);
 const SIGNIN_TTL_MS = 15 * 60_000;
 const BODY_LIMIT = 64 * 1024;
 
@@ -67,6 +69,9 @@ export class McpRoutes {
   constructor(private readonly dependencies: Dependencies) {}
 
   async handle(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<boolean> {
+    if (url.pathname === "/api/app/memory") {
+      return this.#handleMemory(req, res, accountId);
+    }
     if (url.pathname !== "/api/app/mcp") return false;
     const send = (status: number, value: unknown) => {
       res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
@@ -101,6 +106,45 @@ export class McpRoutes {
       let reply: unknown;
       try {
         reply = await this.dependencies.rpc(homeId, params, timeoutMs);
+      } catch (error) {
+        const needsUpdate = Boolean(error && typeof error === "object" && (error as { needsUpdate?: unknown }).needsUpdate === true);
+        throw new McpRouteError(400, error instanceof Error && error.message ? error.message.slice(0, 400) : "The cloud machine could not do that", needsUpdate);
+      }
+      send(200, reply);
+    } catch (error) {
+      if (!(error instanceof McpRouteError)) throw error;
+      send(error.status, error.needsUpdate ? { error: error.message, needsUpdate: true } : { error: error.message });
+    }
+    return true;
+  }
+
+  async #handleMemory(req: IncomingMessage, res: ServerResponse, accountId: string): Promise<boolean> {
+    const send = (status: number, value: unknown) => {
+      res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      res.end(JSON.stringify(value));
+    };
+    try {
+      if (!this.dependencies.memoryRpc) throw new McpRouteError(501, "Shared memory is not enabled on this control plane");
+      let params: Record<string, unknown>;
+      if (req.method === "GET") {
+        params = { op: "status" };
+      } else if (req.method === "POST") {
+        const body = await jsonBody(req);
+        const op = typeof body.op === "string" ? body.op : "";
+        if (!MEMORY_OPS.has(op)) throw new McpRouteError(400, "Unknown memory request");
+        params = { ...body, op };
+      } else {
+        throw new McpRouteError(405, "Use GET or POST");
+      }
+      let homeId: string;
+      try {
+        homeId = await this.dependencies.home(accountId);
+      } catch (error) {
+        throw new McpRouteError(409, error instanceof Error ? error.message : "No cloud machine");
+      }
+      let reply: unknown;
+      try {
+        reply = await this.dependencies.memoryRpc(homeId, params, 30_000);
       } catch (error) {
         const needsUpdate = Boolean(error && typeof error === "object" && (error as { needsUpdate?: unknown }).needsUpdate === true);
         throw new McpRouteError(400, error instanceof Error && error.message ? error.message.slice(0, 400) : "The cloud machine could not do that", needsUpdate);

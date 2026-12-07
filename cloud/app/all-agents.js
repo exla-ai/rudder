@@ -9,7 +9,6 @@ import { UpdateNow } from "/app/home-update.js";
 import { sendAttempts, withAttachments } from "/app/pending.js";
 import { openDiffPanel } from "/app/diff-panel.js";
 import { feedbackButton } from "/app/feedback.js";
-import { monitorBellButton } from "/app/monitor-center.js";
 import { isNeedsYou, needsReasonOf, openNeedsDeck, pendingDeckAsks } from "/app/needs-deck.js";
 
 export const ALL_PATH = "/app/all";
@@ -572,8 +571,7 @@ export function AllAgentsScreen({ fresh, store, createComposer, navigate, goBack
     </div>
   </section>`);
 
-  const allBell = monitorBellButton({ store, navigate });
-  el.querySelector(".topbar").append(allBell, feedbackButton());
+  el.querySelector(".topbar").append(feedbackButton());
   const statusEl = el.querySelector(".all-status");
   const boardSlot = el.querySelector(".all-board-slot");
   const introEl = el.querySelector(".all-intro");

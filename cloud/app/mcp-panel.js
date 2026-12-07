@@ -158,12 +158,103 @@ function harnessToggles(harnesses, chosen, { label, onChange }) {
 export function openMcpPanel() {
   const { dlg, body } = openSheet({ title: "MCP servers", className: "mcp-sheet" });
   const lede = h(`<p class="mcp-lede">Add a server once. Rudder signs it in and gives it to every agent on your cloud machine.</p>`);
+  const memCard = h(`<div class="card mcp-row mcp-memory-card" hidden></div>`);
   const list = h(`<div class="mcp-list" aria-live="polite"><div class="mcp-empty">Loading</div></div>`);
   const add = h(`<button type="button" class="btn block mcp-add-btn" hidden>${icon("plus")}<span>Add a server</span></button>`);
   const foundWrap = h(`<section class="mcp-found-wrap" hidden><h4>Also on this machine</h4>
     <p class="hint">Set up in one agent only. Share one to give it to every agent; servers that sign in do so once more, in Rudder.</p>
     <div class="mcp-found"></div></section>`);
-  body.append(lede, list, add, foundWrap);
+  body.append(lede, memCard, list, add, foundWrap);
+
+  let memState = null;
+  let memEditing = false;
+  const memChip = (m) => {
+    if (!m) return { cls: "wait", text: "Loading" };
+    if (m.state === "ready") return { cls: "ok", text: m.syncCount ? `Ready · ${m.syncCount} synced` : "Ready" };
+    if (m.state === "needs_key") return { cls: "needs", text: "Needs API key" };
+    if (m.state === "starting") return { cls: "wait", text: "Starting" };
+    if (m.state === "not_installed") return { cls: "bad", text: "Not installed" };
+    return { cls: "bad", text: m.state || "Stopped" };
+  };
+
+  function renderMemory() {
+    if (closed || !memState) return;
+    memCard.hidden = false;
+    const chip = memChip(memState);
+    const wrap = h(`<div>
+      <div class="mcp-head">
+        <div class="mcp-id">
+          <div class="mcp-name">Shared Memory (Supermemory)</div>
+          <div class="mcp-where">Global memory + read-only sibling agents on all harnesses</div>
+        </div>
+        <span class="mcp-status ${chip.cls}"></span>
+        <div class="mcp-acts"></div>
+      </div>
+      <div class="mcp-error" hidden></div>
+    </div>`);
+    wrap.querySelector(".mcp-head").prepend(avatar("supermemory"));
+    setText(wrap.querySelector(".mcp-status"), chip.text);
+    if (memState.error && memState.state !== "ready") {
+      const err = wrap.querySelector(".mcp-error");
+      err.hidden = false;
+      setText(err, memState.error);
+    }
+    const acts = wrap.querySelector(".mcp-acts");
+    const keyBtn = h(`<button type="button" class="btn small ${memState.state === "needs_key" ? "accent" : ""}"></button>`);
+    setText(keyBtn, (memState.providers?.length || memState.encryptedEnv) ? "Change key" : "Set API key");
+    keyBtn.addEventListener("click", () => { memEditing = !memEditing; renderMemory(); });
+    acts.appendChild(keyBtn);
+    const refreshBtn = h(`<button type="button" class="icon-btn mcp-icon" aria-label="Restart shared memory" title="Restart">${icon("refresh")}</button>`);
+    refreshBtn.addEventListener("click", async () => {
+      try {
+        memState = await api("/api/app/memory", { method: "POST", body: { op: "restart" } });
+        renderMemory();
+      } catch (error) {
+        showError(error);
+      }
+    });
+    acts.appendChild(refreshBtn);
+
+    if (memEditing || memState.state === "needs_key") {
+      const form = h(`<div class="mcp-form" style="margin-top:10px"></div>`);
+      const sel = h(`<select class="input" aria-label="Model provider">
+        <option value="OPENAI_API_KEY">OpenAI (OPENAI_API_KEY)</option>
+        <option value="ANTHROPIC_API_KEY">Anthropic (ANTHROPIC_API_KEY)</option>
+        <option value="GEMINI_API_KEY">Gemini (GEMINI_API_KEY)</option>
+        <option value="GROQ_API_KEY">Groq (GROQ_API_KEY)</option>
+      </select>`);
+      if (memState.providers?.[0]) sel.value = memState.providers[0];
+      const keyInput = h(`<input type="password" class="input" placeholder="Paste API key (stored locally on your home)" autocomplete="off">`);
+      const saveBtn = h(`<button type="button" class="btn small accent">Save & start</button>`);
+      saveBtn.addEventListener("click", async () => {
+        if (!keyInput.value.trim()) return toast("Paste an API key first");
+        saveBtn.disabled = true;
+        try {
+          memState = await api("/api/app/memory", { method: "POST", body: { op: "setKey", provider: sel.value, apiKey: keyInput.value.trim() } });
+          memEditing = false;
+          toast("Shared memory updated");
+          renderMemory();
+          setTimeout(() => void loadMemory(), 2000);
+        } catch (error) {
+          showError(error);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      form.append(sel, keyInput, saveBtn);
+      wrap.appendChild(form);
+    }
+    memCard.replaceChildren(wrap);
+  }
+
+  async function loadMemory() {
+    try {
+      memState = await api("/api/app/memory");
+      renderMemory();
+    } catch {
+      // Older homes without memory RPC stay hidden.
+    }
+  }
 
   let state = null;
   let updater = null;
@@ -401,6 +492,7 @@ export function openMcpPanel() {
   });
 
   load();
+  void loadMemory();
 }
 
 function openAddSheet({ state, save }) {

@@ -725,26 +725,60 @@ const flowPath = (ws) => `${projectPath(ws)}/flow`;
 const agentPath = (ws, run) => `${projectPath(ws)}/a/${encodeURIComponent(run)}`;
 const digestPath = (id) => (id ? `/app/digest/${encodeURIComponent(id)}` : "/app/digest");
 
+function routeRank(r) {
+  if (!r || r.name === "home") return 0;
+  if (r.name === "agent" || r.name === "all-agent" || r.name === "team-agent" || r.name === "artifact" || r.name === "flow") return 2;
+  return 1;
+}
+
 // The Mac app keeps no page history: it has tabs and a sidebar instead of
 // Back, and one history shared by every tab sent Back to another tab's page.
 // Each screen replaces the last, so a back link goes to its fallback.
 const KEEP_HISTORY = PLATFORM !== "mac";
 let depth = history.state?.depth || 0;
-function navigate(path, { replace = false, revealSidebar = false } = {}) {
+function navigate(path, { replace = false, revealSidebar = false, dir = null } = {}) {
   if (path === location.pathname && !replace) return;
+  const prevRoute = parseRoute(location.pathname);
+  const nextRoute = parseRoute(path);
+  const resolvedDir = dir || (replace ? "fade" : (routeRank(nextRoute) < routeRank(prevRoute) ? "back" : "forward"));
   if (replace || !KEEP_HISTORY) history.replaceState({ depth }, "", path);
   else { depth += 1; history.pushState({ depth }, "", path); }
-  mountScreen("forward", { revealSidebar });
+  mountScreen(resolvedDir, { revealSidebar });
 }
+
+// Detect iOS Safari / WKWebView native left-edge swipe-back so popstate skips
+// our slide-out transition instead of double-animating. Tapping the top-left
+// Back button triggers no horizontal drag or touchcancel, so it still animates.
+let edgeTouch = null;
+let lastEdgeSwipeAt = 0;
+window.addEventListener("touchstart", (e) => {
+  const t = e.touches?.[0];
+  edgeTouch = t && t.clientX <= 28 ? { x: t.clientX, y: t.clientY } : null;
+}, { passive: true });
+window.addEventListener("touchmove", (e) => {
+  if (!edgeTouch) return;
+  const t = e.touches?.[0];
+  if (!t) return;
+  const dx = t.clientX - edgeTouch.x;
+  const dy = Math.abs(t.clientY - edgeTouch.y);
+  if (dx > 18 && dx > dy) { lastEdgeSwipeAt = Date.now(); edgeTouch = null; }
+}, { passive: true });
+window.addEventListener("touchcancel", () => {
+  if (edgeTouch) { lastEdgeSwipeAt = Date.now(); edgeTouch = null; }
+}, { passive: true });
+window.addEventListener("touchend", () => { edgeTouch = null; }, { passive: true });
+
 window.addEventListener("popstate", (e) => {
   const d = e.state?.depth ?? 0;
   const dir = d < depth ? "back" : "forward";
   depth = d;
-  mountScreen(dir, { revealSidebar: true });
+  const nativeSwipe = dir === "back" && (Date.now() - lastEdgeSwipeAt < 1100);
+  lastEdgeSwipeAt = 0;
+  mountScreen(nativeSwipe ? "none" : dir, { revealSidebar: true });
 });
 function goBack(fallback) {
   if (depth > 0) history.back();
-  else navigate(fallback, { replace: true });
+  else navigate(fallback, { replace: true, dir: "back" });
 }
 
 document.addEventListener("click", (e) => {
@@ -903,7 +937,45 @@ function noteScreenViewed(route) {
   return true;
 }
 
-function mountScreen(dir = "forward", { revealSidebar = false } = {}) {
+const REDUCED_MOTION_MQ = matchMedia("(prefers-reduced-motion: reduce)");
+const NAV_CLASSES = [
+  "nav-layer", "nav-leaving", "nav-top", "nav-under", "nav-active",
+  "nav-enter-forward", "nav-leave-forward",
+  "nav-enter-back", "nav-leave-back",
+  "nav-enter-fade", "nav-leave-fade",
+];
+const SCROLL_RESTORE_SKIP = new Set(["agent", "all-agent", "team-agent"]);
+const mobileScrollMemory = new Map();
+let currentMobilePath = null;
+let activeNavTransition = null;
+
+function finishNavTransition() {
+  const active = activeNavTransition;
+  if (!active) return;
+  activeNavTransition = null;
+  active.finish();
+}
+
+function saveMobileScroll() {
+  if (!currentMobilePath || !screen?.el) return;
+  const scroller = screen.el.querySelector(".scroller");
+  if (!scroller) return;
+  mobileScrollMemory.set(currentMobilePath, scroller.scrollTop);
+  if (mobileScrollMemory.size > 30) {
+    const oldest = mobileScrollMemory.keys().next().value;
+    if (oldest !== undefined) mobileScrollMemory.delete(oldest);
+  }
+}
+
+function restoreMobileScroll(route, screenEl) {
+  if (!route || SCROLL_RESTORE_SKIP.has(route.name)) return;
+  const saved = mobileScrollMemory.get(route.path);
+  if (!saved) return;
+  const scroller = screenEl?.querySelector(".scroller");
+  if (scroller) scroller.scrollTop = saved;
+}
+
+function mountScreen(dir = "none", { revealSidebar = false } = {}) {
   let route = null;
   if (!store.signedOut) {
     route = parseRoute(location.pathname);
@@ -917,6 +989,8 @@ function mountScreen(dir = "forward", { revealSidebar = false } = {}) {
     viewEl.textContent = "";
   }
   if (wantDesktop) {
+    finishNavTransition();
+    currentMobilePath = null;
     if (!desktop) {
       screen?.destroy?.();
       viewEl.textContent = "";
@@ -925,14 +999,74 @@ function mountScreen(dir = "forward", { revealSidebar = false } = {}) {
     }
     // Its panes keep their screens while they show the same page.
     screen = desktop.show(route);
+    screen.update?.();
   } else {
+    finishNavTransition();
+    saveMobileScroll();
+    const prevEl = screen?.el && screen.el.parentElement === viewEl ? screen.el : null;
     screen?.destroy?.();
-    viewEl.textContent = "";
     screen = store.signedOut ? SignInScreen() : buildScreen(route);
-    if (dir === "back") screen.el.classList.add("back-nav");
-    viewEl.appendChild(screen.el);
+    currentMobilePath = route?.path || null;
+    const nextEl = screen.el;
+    const mode = dir === "forward" || dir === "back" || dir === "fade" ? dir : "none";
+    const animate = !!prevEl && mode !== "none" && !REDUCED_MOTION_MQ.matches;
+
+    if (!animate) {
+      viewEl.textContent = "";
+      viewEl.appendChild(nextEl);
+      screen.update?.();
+      if (dir === "back") restoreMobileScroll(route, nextEl);
+    } else {
+      viewEl.classList.add("nav-animating");
+      prevEl.setAttribute("aria-hidden", "true");
+      if (mode === "forward") {
+        prevEl.classList.add("nav-layer", "nav-leaving", "nav-under", "nav-leave-forward");
+        nextEl.classList.add("nav-layer", "nav-top", "nav-enter-forward");
+        viewEl.appendChild(nextEl);
+      } else if (mode === "back") {
+        prevEl.classList.add("nav-layer", "nav-leaving", "nav-top", "nav-leave-back");
+        nextEl.classList.add("nav-layer", "nav-under", "nav-enter-back");
+        viewEl.insertBefore(nextEl, prevEl);
+      } else {
+        prevEl.classList.add("nav-layer", "nav-leaving", "nav-under", "nav-leave-fade");
+        nextEl.classList.add("nav-layer", "nav-top", "nav-enter-fade");
+        viewEl.appendChild(nextEl);
+      }
+      screen.update?.();
+      if (mode === "back") restoreMobileScroll(route, nextEl);
+
+      let done = false;
+      let rafId = 0;
+      let timer = 0;
+      const onEnd = (e) => {
+        if (e.target !== nextEl) return;
+        if (e.propertyName !== "transform" && e.propertyName !== "opacity") return;
+        finish();
+      };
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (rafId) cancelAnimationFrame(rafId);
+        if (timer) clearTimeout(timer);
+        nextEl.removeEventListener("transitionend", onEnd);
+        prevEl.remove();
+        nextEl.classList.remove(...NAV_CLASSES);
+        viewEl.classList.remove("nav-animating");
+        if (activeNavTransition?.finish === finish) activeNavTransition = null;
+      };
+      activeNavTransition = { finish };
+      nextEl.addEventListener("transitionend", onEnd);
+      timer = setTimeout(finish, mode === "fade" ? 280 : 400);
+      // Commit frame 0 at the starting offset before activating the GPU slide.
+      void nextEl.offsetWidth;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (done) return;
+        prevEl.classList.add("nav-active");
+        nextEl.classList.add("nav-active");
+      });
+    }
   }
-  screen.update?.();
   desktop?.update(route, { revealSidebar });
   followFiles(route, findAgent);
   followDiff(route, findAgent, screen?.diff?.hooks);
@@ -946,8 +1080,8 @@ function mountScreen(dir = "forward", { revealSidebar = false } = {}) {
   setActiveDropScreen(null);
 }
 function updateScreen() {
-  if (store.signedOut && !(screen?.isSignIn)) return mountScreen();
-  if (!store.signedOut && screen?.isSignIn) return mountScreen();
+  if (store.signedOut && !(screen?.isSignIn)) return mountScreen("fade");
+  if (!store.signedOut && screen?.isSignIn) return mountScreen("fade");
   if (!store.signedOut) noteScreenViewed(parseRoute(location.pathname));
   screen?.update?.();
   desktop?.update(parseRoute(location.pathname));

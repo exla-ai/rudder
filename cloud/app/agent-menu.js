@@ -136,7 +136,7 @@ export async function closeAgent({ ws, run, title, project, repaint }) {
  * branch can compact the copied conversation first, so a source near its
  * context limit still takes a first message.
  */
-export function branchAgent({ ws, run, title, backend, initialText = "" }) {
+export function branchAgent({ ws, run, title, backend, initialText = "", onBranched = null }) {
   const { dlg, body, close } = openSheet({ title: "Branch agent", className: "branch-sheet" });
   const form = h(`<form style="display:flex;flex-direction:column;gap:10px;min-height:0">
     <p class="create-note" style="text-align:left;margin:0 2px"></p>
@@ -185,6 +185,7 @@ export function branchAgent({ ws, run, title, backend, initialText = "" }) {
       close();
       // Making its workspace can outlast the wait for an answer.
       toast(res?.status === "queued" ? "Branching. The new agent shows up in a moment" : "Branched into a new agent");
+      onBranched?.(res, { ws, run, text });
       app.refreshState();
     } catch (err) {
       // Closed while it was sending: the sheet is gone, so say it here.

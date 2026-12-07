@@ -53,6 +53,7 @@ import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
 import { RsiCanvasScreen } from "/app/rsi-canvas.js";
+import { ModeSwitcher, SlackChannelScreen, activeSlackThread, closeSlackThread, isSlackMode, openSlackThread, updateSlackThread } from "/app/slack-mode.js";
 import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications, syncSystemNotifications } from "/app/notifications.js";
 
 function dayLabel(ms) {
@@ -896,8 +897,73 @@ const hasPlanColumn = () => isDesktop() && PLAN_COLUMN_MQ.matches;
 // Full-page screens (no sidebar), on desktop too.
 const FULL_PAGE = new Set(["join", "slack-link"]);
 
+function handleSlackModeSwitch(on) {
+  const curRoute = parseRoute(location.pathname);
+  if (on) {
+    if (curRoute.name === "agent") {
+      const { ws, run } = curRoute;
+      navigate(projectPath(ws), { replace: true, dir: "fade" });
+      void openSlackThread({ ws, run, buildAgentScreen: AgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen });
+      return;
+    }
+    if (isDesktop() && curRoute.name === "home") {
+      const first = sortProjects(store.state?.projects || [])[0];
+      if (first) { navigate(projectPath(first.workspaceId), { replace: true, dir: "fade" }); return; }
+    }
+    mountScreen("fade");
+  } else {
+    const open = activeSlackThread();
+    closeSlackThread();
+    if (open) {
+      navigate(agentPath(open.ws, open.run), { replace: true, dir: "fade" });
+      return;
+    }
+    mountScreen("fade");
+  }
+}
+
 function buildScreen(route, paneOpts = {}) {
-  if (route.name === "project") return ProjectScreen(route.ws);
+  if (route.name === "project") {
+    if (isSlackMode()) {
+      return SlackChannelScreen({
+        ws: route.ws,
+        store,
+        findProject,
+        findAgent,
+        buildAgentScreen: AgentScreen,
+        createComposer,
+        uploadAttachment,
+        withAttachments,
+        modelChip,
+        openModelPicker,
+        refreshState,
+        refreshButton,
+        canvasButton,
+        filesButton,
+        diffButton,
+        previewButton,
+        feedbackButton,
+        flowPath,
+        agentPath,
+        navigate,
+        goBack,
+        showAgentMenu,
+        branchAgent,
+        deleteAgent,
+        pinAgent,
+        updateScreen,
+        statusLabel: (a) => agentStatus(a)?.label || a?.status || "Idle",
+        needsYou,
+        rel,
+        topbarScrollShadow,
+        pullToRefresh,
+        sendAttempts,
+        coarse,
+        projectColor: chosenColor,
+      });
+    }
+    return ProjectScreen(route.ws);
+  }
   if (route.name === "flow") return RsiCanvasScreen({ ws: route.ws, store, navigate, projectPath, agentPath, goBack });
   if (route.name === "agent") return AgentScreen(route.ws, route.run, paneOpts);
   if (route.name === "artifact") {
@@ -1085,6 +1151,7 @@ function updateScreen() {
   if (!store.signedOut) noteScreenViewed(parseRoute(location.pathname));
   screen?.update?.();
   desktop?.update(parseRoute(location.pathname));
+  updateSlackThread();
 }
 DESKTOP_MQ.addEventListener?.("change", () => mountScreen());
 PLAN_COLUMN_MQ.addEventListener?.("change", () => updateScreen());
@@ -1122,10 +1189,12 @@ function DesktopShell() {
   </div>`);
   const main = el.querySelector(".dsk-main");
   const planCol = el.querySelector(".dsk-plan");
+  // View mode switcher (Agents | Slack), right above "All agents" in the sidebar.
+  const modeSwitch = ModeSwitcher({ variant: "ds", onChange: handleSlackModeSwitch });
   // One chat with every agent (all-agents.js), at the top of the sidebar.
   const allBtn = allAgentsButton({ variant: "ds" });
   const sideTriage = triagePill({ store, navigate, variant: "ds" });
-  el.querySelector(".ds-top").after(allBtn.el, sideTriage);
+  el.querySelector(".ds-top").after(modeSwitch.el, allBtn.el, sideTriage);
   // Plan usage of the machine's Claude and Codex sign-ins (agent-stats.js).
   const planUsage = PlanUsage();
   el.querySelector(".ds-foot").prepend(planUsage.el);
@@ -1231,11 +1300,13 @@ function DesktopShell() {
     want[focused] = r;
     panes.forEach((p, i) => {
       const w = want[i];
-      if (p.screen && p.route?.path === w?.path) return;
+      const mode = isSlackMode();
+      if (p.screen && p.route?.path === w?.path && p.slackMode === mode) return;
       p.screen?.destroy?.();
       p.screen?.el.remove();
       p.route = w;
-      const revived = w ? tabs.revive(i, w.path) : null;
+      p.slackMode = mode;
+      const revived = w && (w.name !== "project" || !mode) ? tabs.revive(i, w.path) : null;
       p.screen = w ? revived || buildScreen(w, i === 1 ? { onClose: closeSide } : {}) : null;
       if (p.screen && p.screen.el.parentElement !== p.el) p.el.appendChild(p.screen.el);
       if (revived) { revived.update?.(); revived.wake?.(); }
@@ -1950,6 +2021,7 @@ function DesktopShell() {
       // A row lifted as the layout changes: its stand-in lives on the body.
       if (drag) { clearTimeout(drag.timer); drag.stop.abort(); drag.ghost?.remove(); drag = null; }
       planUsage.destroy();
+      modeSwitch.destroy();
       for (const folder of folders.values()) folder.destroy();
       stopArtifacts();
       tabs.destroy();
@@ -3510,6 +3582,8 @@ function HomeScreen() {
   const needsSec = el.querySelector(".needs-sec");
   const needsListEl = el.querySelector(".needs");
   const projectsSec = el.querySelector(".projects-sec");
+  const mobileModeSwitch = isDesktop() ? null : ModeSwitcher({ variant: "mobile", onChange: handleSlackModeSwitch });
+  if (mobileModeSwitch) scroller.insertBefore(mobileModeSwitch.el, projectsSec);
   const projectsEl = el.querySelector(".projects");
   rowMenu(projectsEl, ".card.project", (card, at) => projectMenu(card.dataset.key, at, card));
   const projectsBody = el.querySelector(".projects-body");
@@ -3662,7 +3736,7 @@ function HomeScreen() {
   }
 
   const stopMarkdownReady = onMarkdownReady(update);
-  return { el, update, destroy: () => { stopMarkdownReady(); usage?.destroy(); homeTriage.destroy?.(); } };
+  return { el, update, destroy: () => { stopMarkdownReady(); usage?.destroy(); mobileModeSwitch?.destroy(); homeTriage.destroy?.(); } };
 }
 
 // A pin tapped on this phone wins until the server's state agrees: a poll

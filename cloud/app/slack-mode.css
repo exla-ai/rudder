@@ -207,33 +207,36 @@ body.slack-mode .card.project .p-name::before {
 .sl-msg {
   position: relative;
   display: flex;
-  gap: 11px;
-  padding: 10px 12px;
-  margin: 0 -8px;
-  border-radius: 12px;
+  gap: 12px;
+  padding: 10px 14px;
+  margin: 0 -6px;
+  border-radius: 10px;
   cursor: pointer;
-  transition: background 120ms ease;
+  transition: background 120ms ease, box-shadow 120ms ease;
 }
 .sl-msg:hover {
-  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+  background: color-mix(in srgb, var(--surface-2) 68%, transparent);
 }
 .sl-msg.active-thread {
   background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 .sl-avatar {
   position: relative;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 9px;
-  background: var(--surface-2);
+  background: var(--surface);
   border: 1px solid var(--line);
   display: grid;
   place-items: center;
   flex: none;
-  font-weight: 700;
-  font-size: 14px;
   color: var(--ink-2);
-  margin-top: 1px;
+  margin-top: 2px;
+}
+.sl-avatar > svg {
+  width: 17px;
+  height: 17px;
 }
 .sl-avatar .sl-st-dot {
   position: absolute;
@@ -288,6 +291,13 @@ body.slack-mode .card.project .p-name::before {
   font-size: 11.5px;
   color: var(--faint);
 }
+.sl-model {
+  font-size: 11px;
+  color: var(--faint);
+  font-family: var(--mono);
+  opacity: 0.85;
+}
+.sl-thread-row[hidden] { display: none; }
 .sl-snippet {
   font-size: 13.5px;
   line-height: 1.45;
@@ -355,11 +365,12 @@ body.slack-mode .card.project .p-name::before {
 }
 .sl-branch-chip svg { width: 12px; height: 12px; flex: none; color: var(--muted); }
 
-/* Floating Slack-style hover actions on desktop */
+/* Floating Slack-style hover actions above the right edge so they never cover text */
 .sl-hover-acts {
   position: absolute;
-  top: 6px;
-  right: 8px;
+  top: -12px;
+  right: 10px;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -367,7 +378,7 @@ body.slack-mode .card.project .p-name::before {
   border-radius: 9px;
   border: 1px solid var(--line-strong);
   background: var(--surface);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--shadow-2);
   opacity: 0;
   pointer-events: none;
   transition: opacity 110ms ease;
@@ -445,6 +456,36 @@ body.slack-mode .card.project .p-name::before {
   height: 100%;
   min-height: 0;
   background: var(--bg);
+  border-left: 1px solid var(--line);
+}
+/* Hide the embedded AgentScreen's duplicate topbar so the Thread panel has one clean header */
+.sl-thread-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sl-thread-host > .screen {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.sl-thread-host > .screen > .topbar {
+  display: none;
+}
+.sl-th-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--ink-2);
+}
+.sl-th-avatar > svg {
+  width: 15px;
+  height: 15px;
 }
 @media (min-width: 760px) {
   .sl-thread-panel { background: var(--bg-elev); }

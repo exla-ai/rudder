@@ -5,6 +5,7 @@
 import { h, icon, setText, escapeHtml } from "/app/render.js";
 import { ls, api, toast, showError } from "/app/core.js";
 import { feel } from "/app/feel.js";
+import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, dragColumn } from "/app/side-panel.js";
 
 const MODE_KEY = "rudder.uiMode";
@@ -299,11 +300,12 @@ export async function openSlackThread({
   const el = h(`<section class="sl-thread-panel" aria-label="Thread">
     <div class="sl-thread-grip" aria-hidden="true"></div>
     <header class="sl-thread-head">
+      <div class="sl-th-avatar"></div>
       <div class="sl-th-titles">
         <div class="sl-th-title">Thread</div>
         <div class="sl-th-sub"></div>
       </div>
-      <button type="button" class="icon-btn sl-th-branch" title="Branch this thread into a new agent" aria-label="Branch thread">${icon("branch")}</button>
+      <button type="button" class="icon-btn sl-th-branch" title="Branch into a new thread" aria-label="Branch thread">${icon("branch")}</button>
       <button type="button" class="icon-btn sl-th-full" title="Open full screen" aria-label="Open full screen">${icon("expand")}</button>
       <button type="button" class="icon-btn sl-th-close" title="Close thread" aria-label="Close thread">${icon("x")}</button>
     </header>
@@ -312,6 +314,7 @@ export async function openSlackThread({
   </section>`);
 
   el.querySelector(".sl-thread-grip").addEventListener("pointerdown", dragColumn);
+  const avEl = el.querySelector(".sl-th-avatar");
   const titleEl = el.querySelector(".sl-th-title");
   const subEl = el.querySelector(".sl-th-sub");
   const branchesEl = el.querySelector(".sl-thread-branches");
@@ -336,12 +339,19 @@ export async function openSlackThread({
   const agentScreen = buildAgentScreen(ws, run, { onClose: handleClose });
   hostEl.appendChild(agentScreen.el);
 
+  let lastAvBackend = null;
   const updateHeader = () => {
     const p = findProject(ws);
     const a = findAgent(ws, run);
     const agents = p?.agents || [];
+    const backend = a?.backend || "claude";
+    if (lastAvBackend !== backend) {
+      lastAvBackend = backend;
+      avEl.innerHTML = harnessLogo(backend);
+    }
     setText(titleEl, a?.title || "Thread");
-    setText(subEl, `#${p?.name || p?.repo || "channel"}`);
+    const modelStr = a?.modelName || a?.model || "";
+    setText(subEl, `#${p?.name || p?.repo || "channel"}${modelStr ? ` · ${modelStr}` : ""}`);
 
     // Show branch switcher if this thread has a parent or child branches.
     const rootId = rootOfThread(ws, run, agents);
@@ -350,7 +360,7 @@ export async function openSlackThread({
     if (children.length && rootAgent) {
       branchesEl.hidden = false;
       const items = [
-        { id: rootAgent.id, label: "Main thread", isRoot: true },
+        { id: rootAgent.id, label: "Main", isRoot: true },
         ...children.map((c, idx) => ({ id: c.id, label: c.title || `Branch ${idx + 1}`, isRoot: false })),
       ];
       branchesEl.replaceChildren(...items.map((item) => {
@@ -358,6 +368,7 @@ export async function openSlackThread({
         b.querySelector("span").textContent = item.label;
         b.addEventListener("click", () => {
           if (item.id === run) return;
+          feel("tap");
           void openSlackThread({ ws, run: item.id, buildAgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen });
         });
         return b;
@@ -511,6 +522,7 @@ export function SlackChannelScreen({
   const filterBtns = [...el.querySelectorAll(".sl-filter")];
   for (const btn of filterBtns) {
     btn.addEventListener("click", () => {
+      feel("tap");
       filter = btn.dataset.f;
       for (const b of filterBtns) {
         const on = b.dataset.f === filter;
@@ -521,23 +533,19 @@ export function SlackChannelScreen({
     });
   }
 
-  const headModel = modelChip(ws, { compact: true });
-  headModel.el.classList.add("head-model");
-  bar.appendChild(headModel.el);
-
   const refreshBtn = refreshButton(refreshState);
   const canvasBtn = canvasButton({ ws, findAgent });
   const previewBtn = previewButton({ ws, run: null, findAgent });
   const diffBtn = diffButton({ ws, run: null, findAgent });
   const filesBtn = filesButton({ ws, findAgent });
   const flowSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="7" r="3"/><circle cx="18" cy="7" r="3"/><circle cx="12" cy="18" r="3"/><path d="M9 7h6M16.5 9.6l-3 5.8M7.5 9.6l3 5.8"/></svg>`;
-  const flowBtn = h(`<button type="button" class="icon-btn" aria-label="Agent Flow (RSI Canvas)" title="Agent Flow (RSI Canvas)">${flowSvg}</button>`);
+  const flowBtn = h(`<button type="button" class="icon-btn" aria-label="Agent Flow" title="Agent Flow">${flowSvg}</button>`);
   flowBtn.addEventListener("click", () => navigate(flowPath(ws)));
   const moreBtn = h(`<button type="button" class="icon-btn pb-more" aria-label="Channel actions" aria-haspopup="menu">${icon("more")}</button>`);
   moreBtn.addEventListener("click", () => showAgentMenu({
     anchor: moreBtn, label: "Channel actions", returnFocus: moreBtn,
     items: [
-      { icon: "agents", label: "Agent Flow (RSI Canvas)", run: () => navigate(flowPath(ws)) },
+      { icon: "agents", label: "Agent Flow", run: () => navigate(flowPath(ws)) },
       { icon: "diff", label: "Changes", run: () => diffBtn.click() },
       { icon: "globe", label: "Live preview", run: () => previewBtn.click() },
       { icon: "folder", label: "Files", run: () => filesBtn.click() },
@@ -592,10 +600,11 @@ export function SlackChannelScreen({
     attachments: true,
     onSubmit: async (text, files = []) => {
       if (/^\/model\s*$/i.test(text) && !files.length) {
-        openModelPicker(ws, { onPicked: () => { headModel.refresh(); taskModel.refresh(); } });
+        openModelPicker(ws, { onPicked: () => { taskModel.refresh(); } });
         return true;
       }
       if (!text) { toast("Write a message to start a thread"); return false; }
+      feel("send");
       const requestId = starts.id([text, ...files.map((f) => `${f.name || f.file?.name}:${f.file?.size || 0}`)].join("\n"));
       try {
         const paths = [];
@@ -703,53 +712,61 @@ export function SlackChannelScreen({
       const st = statusClass(a, needsYou);
       const kids = childBranchesOf(ws, a.id, allAgents);
       const isSelected = openRun === a.id || kids.some((k) => k.id === openRun);
-      const initial = (a.backend || a.title || "A").slice(0, 1).toUpperCase();
       const when = rel(ts) || "";
+      const showBadge = st === "needs" || st === "working" || st === "failed";
+      const modelMeta = a.modelName || a.model || "";
       const row = h(`<article class="sl-msg${isSelected ? " active-thread" : ""}" data-run="${escapeHtml(a.id)}">
         <div class="sl-avatar">
-          <span>${escapeHtml(initial)}</span>
+          ${harnessLogo(a.backend || "claude")}
           <span class="sl-st-dot ${st}" aria-hidden="true"></span>
         </div>
         <div class="sl-body">
           <div class="sl-meta">
             <span class="sl-title"></span>
-            <span class="sl-badge ${st}"></span>
+            ${showBadge ? `<span class="sl-badge ${st}"></span>` : ""}
             <span class="sl-time"></span>
+            ${modelMeta ? `<span class="sl-model"></span>` : ""}
           </div>
           <div class="sl-snippet"></div>
-          <div class="sl-thread-row"></div>
+          <div class="sl-thread-row" hidden></div>
         </div>
         <div class="sl-hover-acts">
-          <button type="button" class="sl-act-btn" data-act="reply" title="Open thread">${THREAD_SVG}<span>Thread</span></button>
+          <button type="button" class="sl-act-btn" data-act="reply" title="Open thread">${THREAD_SVG}<span>Reply</span></button>
           <button type="button" class="sl-act-btn" data-act="branch" title="Branch into a new thread">${icon("branch")}<span>Branch</span></button>
           <button type="button" class="sl-act-btn" data-act="more" title="More actions" aria-label="More actions">${icon("more")}</button>
         </div>
       </article>`);
 
       setText(row.querySelector(".sl-title"), a.title || "Untitled thread");
-      setText(row.querySelector(".sl-badge"), statusLabel(a));
+      if (showBadge) setText(row.querySelector(".sl-badge"), statusLabel(a));
       setText(row.querySelector(".sl-time"), when);
+      if (modelMeta) setText(row.querySelector(".sl-model"), modelMeta);
       setText(row.querySelector(".sl-snippet"), snippetOf(a, statusLabel));
 
+      // Clean Slack-style reply bar: only show inline thread bar when there are
+      // branches or when this thread is currently open in the sidepanel.
       const threadRow = row.querySelector(".sl-thread-row");
-      const openBtn = h(`<button type="button" class="sl-thread-pill">${THREAD_SVG}<span></span><span class="sl-sub"></span></button>`);
-      const countText = kids.length ? `Open thread · ${kids.length} branch${kids.length === 1 ? "" : "es"}` : "Open thread";
-      openBtn.querySelector("span").textContent = countText;
-      openBtn.querySelector(".sl-sub").textContent = a.model ? `${a.backend || ""} ${a.model}`.trim() : (a.backend || "");
-      openBtn.addEventListener("click", (e) => { e.stopPropagation(); openThread(a.id); });
-      threadRow.appendChild(openBtn);
+      if (kids.length || isSelected) {
+        threadRow.hidden = false;
+        const openBtn = h(`<button type="button" class="sl-thread-pill">${THREADS_SVG}<span></span></button>`);
+        openBtn.querySelector("span").textContent = kids.length
+          ? `${kids.length} branch${kids.length === 1 ? "" : "es"} · View thread ›`
+          : "Viewing thread ›";
+        openBtn.addEventListener("click", (e) => { e.stopPropagation(); feel("tap"); openThread(a.id); });
+        threadRow.appendChild(openBtn);
 
-      for (const kid of kids) {
-        const chip = h(`<button type="button" class="sl-branch-chip">${icon("branch")}<span></span></button>`);
-        chip.querySelector("span").textContent = kid.title || "Branched thread";
-        chip.title = `Open branched thread: ${kid.title || kid.id}`;
-        chip.addEventListener("click", (e) => { e.stopPropagation(); openThread(kid.id); });
-        threadRow.appendChild(chip);
+        for (const kid of kids) {
+          const chip = h(`<button type="button" class="sl-branch-chip">${icon("branch")}<span></span></button>`);
+          chip.querySelector("span").textContent = kid.title || "Branched thread";
+          chip.title = `Open branched thread: ${kid.title || kid.id}`;
+          chip.addEventListener("click", (e) => { e.stopPropagation(); feel("tap"); openThread(kid.id); });
+          threadRow.appendChild(chip);
+        }
       }
 
-      row.addEventListener("click", () => openThread(a.id));
-      row.querySelector('[data-act="reply"]').addEventListener("click", (e) => { e.stopPropagation(); openThread(a.id); });
-      row.querySelector('[data-act="branch"]').addEventListener("click", (e) => { e.stopPropagation(); triggerBranch(a); });
+      row.addEventListener("click", () => { feel("tap"); openThread(a.id); });
+      row.querySelector('[data-act="reply"]').addEventListener("click", (e) => { e.stopPropagation(); feel("tap"); openThread(a.id); });
+      row.querySelector('[data-act="branch"]').addEventListener("click", (e) => { e.stopPropagation(); feel("thread"); triggerBranch(a); });
       row.querySelector('[data-act="more"]').addEventListener("click", (e) => {
         e.stopPropagation();
         const anchor = e.currentTarget;

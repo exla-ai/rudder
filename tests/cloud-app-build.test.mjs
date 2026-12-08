@@ -29,7 +29,7 @@ test("the shell loads one hashed script and stylesheet, and the worker precaches
 
   // Only the vendored libraries load lazily, and nothing comes from a CDN.
   const chunks = [...files.keys()].filter((name) => /^assets\/.*\.js$/.test(name)).map((name) => name.replace(/-[A-Z0-9]+\.js$/, ""));
-  assert.deepEqual(chunks.sort(), ["assets/app", "assets/highlight.min", "assets/marked.esm", "assets/purify.es"]);
+  assert.deepEqual(chunks.sort(), ["assets/app", "assets/highlight.min", "assets/katex", "assets/marked.esm", "assets/purify.es"]);
   const entry = files.get(scripts[0].slice("/app/".length)).toString();
   assert.doesNotMatch(entry, /cdn\.jsdelivr|import\("\/app\/home-update\.js"\)/);
   assert.match(entry, /"\/app\/home-update\.js"\]=\{/);

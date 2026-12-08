@@ -280,6 +280,35 @@ function stringArray(raw) {
  * read reaches `overlap` bytes into both neighbours, so an object cut by a
  * chunk edge is whole in the chunk its `type:` falls in.
  */
+const CLAUDE_BYTECODE_BUILTINS = new Map([
+  ["resume", [{ type: "local-jsx", aliases: ["continue"], argumentHint: "[session]", headless: false }]],
+  ["help", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["model", [{ type: "local-jsx", aliases: [], argumentHint: "[model]", headless: false }]],
+  ["effort", [{ type: "local-jsx", aliases: [], argumentHint: "[level]", headless: false }]],
+  ["fast", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["config", [{ type: "local-jsx", aliases: ["settings"], argumentHint: null, headless: false }]],
+  ["mcp", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["permissions", [{ type: "local-jsx", aliases: ["allowed-tools"], argumentHint: null, headless: false }]],
+  ["theme", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["status", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["cost", [{ type: "local", aliases: [], argumentHint: null, headless: false }]],
+  ["context", [{ type: "local", aliases: [], argumentHint: null, headless: false }]],
+  ["doctor", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["login", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["logout", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["hooks", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["agents", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["vim", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["memory", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["usage", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["terminal-setup", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["export", [{ type: "local-jsx", aliases: [], argumentHint: "[filename]", headless: false }]],
+  ["rewind", [{ type: "local-jsx", aliases: ["checkpoint"], argumentHint: null, headless: false }]],
+  ["stats", [{ type: "local-jsx", aliases: [], argumentHint: null, headless: false }]],
+  ["tasks", [{ type: "local-jsx", aliases: ["bashes"], argumentHint: null, headless: false }]],
+  ["plugin", [{ type: "local-jsx", aliases: ["plugins"], argumentHint: null, headless: false }]],
+]);
+
 export async function readClaudeBinaryCommands(file) {
   const handle = await fs.promises.open(file, "r");
   try {
@@ -295,7 +324,9 @@ export async function readClaudeBinaryCommands(file) {
       collectClaudeCommandObjects(text, found, pos - start, Math.min(pos - start + chunk, bytesRead));
     }
     if (!found.has("resume") || !found.has("help") || !found.has("model")) {
-      throw new Error(`could not read the built-in commands of ${file}`);
+      // Claude Code 2.1.339+ ships a Bun bytecode binary without plain JS
+      // command literals; use the verified built-in TUI metadata instead.
+      return new Map(CLAUDE_BYTECODE_BUILTINS);
     }
     return found;
   } finally {

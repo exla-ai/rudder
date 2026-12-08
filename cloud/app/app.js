@@ -1245,15 +1245,20 @@ function DesktopShell() {
     paintSide();
     saveSide();
   };
-  const shortcut = /Mac/.test(navigator.platform) ? " (Ctrl+Cmd+S)" : "";
-  const alt = /Mac/.test(navigator.platform) ? "Option" : "Alt";
+  const isMac = /Mac/.test(navigator.platform);
+  const shortcut = isMac ? " (Cmd+S)" : " (Ctrl+S)";
+  const alt = isMac ? "Option" : "Alt";
   hideBtn.title = `Hide sidebar${shortcut}`;
   showBtn.title = `Show sidebar${shortcut}`;
-  hideBtn.addEventListener("click", () => { setSideClosed(true); showBtn.focus(); });
-  showBtn.addEventListener("click", () => { setSideClosed(false); hideBtn.focus(); });
+  hideBtn.addEventListener("click", () => { feel("tap"); setSideClosed(true); showBtn.focus(); });
+  showBtn.addEventListener("click", () => { feel("tap"); setSideClosed(false); hideBtn.focus(); });
   document.addEventListener("keydown", (e) => {
-    if (!e.metaKey || !e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
+    if (e.defaultPrevented || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
+    const mod = isMac ? e.metaKey : (e.ctrlKey && !e.metaKey);
+    if (!mod) return;
+    if (e.target?.closest?.(".cm-editor")) return;
     e.preventDefault();
+    feel("tap");
     setSideClosed(!sideClosed);
   }, { signal: life.signal });
   // Two agents side by side: drag one from the sidebar onto the right of

@@ -266,6 +266,7 @@ COPY cloud/worker/*.mjs ./
 COPY cloud/worker/cache-env.sh ./cache-env.sh
 RUN SUPERMEMORY_INSTALL_DIR=/opt/supermemory SUPERMEMORY_BIN_DIR=/usr/local/bin SUPERMEMORY_NO_START=1 SUPERMEMORY_NO_PROMPT=1 \
     bash -c 'curl -fsSL https://supermemory.ai/install | bash' \
+  && chmod -R a+rX /opt/supermemory \
   && chmod 0755 /usr/local/bin/supermemory-server /opt/supermemory/bin/supermemory-server
 RUN printf '#!/bin/sh\nexec node /opt/rudder-worker/burst.mjs "$@"\n' > /usr/local/bin/rudder-burst \
   && printf '#!/bin/sh\nexec node /opt/rudder-worker/tailnet-link.mjs "$@"\n' > /usr/local/bin/tailnet-link \

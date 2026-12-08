@@ -538,3 +538,73 @@ body.slack-mode .card.project .p-name::before {
   padding-top: 4px;
   padding-bottom: 4px;
 }
+
+/* Inline Threads controls inside regular conversations */
+.th-toggle {
+  position: relative;
+}
+.th-toggle.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.th-count {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.msg {
+  position: relative;
+}
+.msg-thread-btn {
+  position: absolute;
+  top: -10px;
+  right: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--muted);
+  font: 600 11px/1 var(--font);
+  box-shadow: var(--shadow-1);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+.msg-thread-btn svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.msg:hover > .msg-thread-btn,
+.msg:focus-within > .msg-thread-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.msg-thread-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--surface);
+}
+@media (pointer: coarse) {
+  .msg-thread-btn {
+    display: none;
+  }
+}

@@ -3,7 +3,8 @@
 // desktop or a slide-over sheet on iPhone. In normal Agents mode, every
 // branched agent remains a regular separate agent.
 import { h, icon, setText, escapeHtml } from "/app/render.js";
-import { ls, api, toast } from "/app/core.js";
+import { ls, api, toast, showError } from "/app/core.js";
+import { feel } from "/app/feel.js";
 import { openSide, closeSide, dragColumn } from "/app/side-panel.js";
 
 const MODE_KEY = "rudder.uiMode";
@@ -122,6 +123,7 @@ export function ModeSwitcher({ variant = "ds", onChange } = {}) {
     if (!btn) return;
     const wantSlack = btn.dataset.mode === "slack";
     if (wantSlack === slackMode) return;
+    feel("tap");
     setSlackMode(wantSlack);
     onChange?.(wantSlack);
   });
@@ -147,10 +149,134 @@ export function closeSlackThread() {
   closeSide(t.panel);
 }
 
+let pendingThreadOpenOpts = null;
+
 export function updateSlackThread() {
+  if (pendingThreadOpenOpts) {
+    const { ws, findProject, buildAgentScreen, findAgent, branchAgent, navigate, agentPath, updateScreen } = pendingThreadOpenOpts;
+    const agents = findProject(ws)?.agents || [];
+    resolvePendingBranches(ws, agents, (newRun) => {
+      pendingThreadOpenOpts = null;
+      feel("thread");
+      void openSlackThread({ ws, run: newRun, buildAgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen });
+    });
+  }
   if (!currentThread) return;
   currentThread.screen?.update?.();
   currentThread.updateHeader?.();
+}
+
+/**
+ * Start a side thread from any regular conversation:
+ * - With `directText` (from Cmd+Shift+Enter or `/thread <msg>`): branches
+ *   immediately and opens the new thread in the right-hand sidepanel.
+ * - With `quote` (from highlight -> Thread or hover -> Reply in thread): opens
+ *   the branch composer pre-seeded with the quoted text, and opens the new
+ *   thread in the sidepanel once created.
+ */
+export async function startConversationThread({
+  ws,
+  run,
+  quote = "",
+  directText = "",
+  findProject,
+  findAgent,
+  buildAgentScreen,
+  branchAgent,
+  navigate,
+  agentPath,
+  updateScreen,
+}) {
+  if (!ws || !run) return;
+  const p = findProject(ws);
+  const a = findAgent(ws, run);
+  const agents = p?.agents || [];
+  const knownIds = agents.map((x) => x.id);
+  const rootId = rootOfThread(ws, run, agents);
+  const openOpts = { ws, buildAgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen };
+
+  const handleBranched = (res) => {
+    const newRun = res?.run || res?.runId;
+    if (newRun) {
+      recordThreadBranch(ws, rootId, newRun);
+      feel("thread");
+      void openSlackThread({ ...openOpts, run: newRun });
+    } else {
+      pendingThreadOpenOpts = openOpts;
+      watchPendingBranch(ws, rootId, knownIds, true);
+    }
+  };
+
+  const trimmed = String(directText || "").trim();
+  if (trimmed) {
+    feel("thread");
+    toast("Starting thread…");
+    try {
+      const res = await api("/api/app/agent-branch", {
+        method: "POST",
+        body: { workspace: ws, run, text: trimmed, compact: false },
+      });
+      handleBranched(res);
+    } catch (err) {
+      showError(err);
+    }
+    return;
+  }
+
+  const initialText = quote
+    ? `${String(quote).trim().split("\n").map((l) => `> ${l}`).join("\n")}\n\n`
+    : "";
+  branchAgent({
+    ws,
+    run,
+    title: a?.title || "this chat",
+    backend: a?.backend,
+    initialText,
+    onBranched: handleBranched,
+  });
+}
+
+/**
+ * Topbar "Threads" toggle button for any regular AgentScreen: shows live count
+ * of side threads attached to this conversation and opens/closes the sidepanel.
+ */
+export function threadsButton(opts) {
+  const { ws, run, findProject } = opts;
+  const btn = h(`<button type="button" class="icon-btn th-toggle" aria-label="Threads" title="Threads (Cmd+Shift+Enter to send as a thread)">${THREADS_SVG}<span class="th-count" hidden></span></button>`);
+  const countEl = btn.querySelector(".th-count");
+
+  const getChildren = () => {
+    const agents = findProject(ws)?.agents || [];
+    const rootId = rootOfThread(ws, run, agents);
+    return childBranchesOf(ws, rootId, agents);
+  };
+
+  btn.sync = () => {
+    const kids = getChildren();
+    countEl.hidden = kids.length === 0;
+    if (kids.length) setText(countEl, String(kids.length));
+    const active = activeSlackThread();
+    btn.classList.toggle("on", Boolean(active && active.ws === ws));
+  };
+
+  btn.addEventListener("click", () => {
+    feel("tap");
+    const active = activeSlackThread();
+    if (active && active.ws === ws) {
+      closeSlackThread();
+      btn.sync();
+      return;
+    }
+    const kids = getChildren();
+    if (kids.length) {
+      void openSlackThread({ ...opts, run: kids[0].id });
+    } else {
+      void startConversationThread(opts);
+    }
+  });
+
+  btn.sync();
+  return btn;
 }
 
 export async function openSlackThread({

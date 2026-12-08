@@ -79,6 +79,14 @@ const BUILTIN_BRANCH = {
   opens: "branch",
   aliases: ["fork"],
 };
+const BUILTIN_THREAD = {
+  name: "thread",
+  description: "Start a side thread from this conversation",
+  hint: "[prompt]",
+  args: null,
+  opens: "thread",
+  aliases: ["th"],
+};
 const BUILTIN_MONITORS = {
   name: "monitors",
   description: "Open cross-device Notifications, Monitors, and Webhooks",
@@ -111,12 +119,16 @@ function listFor(workspace, run) {
   return entry;
 }
 
-function withBuiltins(commands, { hasGuide, hasPreview, hasTriage, hasBranch } = {}) {
+function withBuiltins(commands, { hasGuide, hasPreview, hasTriage, hasBranch, hasThread } = {}) {
   let list = Array.isArray(commands) ? [...commands] : [];
   if (hasBranch) {
     // Unify CLI `/fork` with Rudder `/branch` so both copy conversation + jj workspace into a new agent.
     list = list.filter((c) => c.name !== "fork" && c.name !== "branch");
     list.push(BUILTIN_BRANCH);
+  }
+  if (hasThread) {
+    list = list.filter((c) => c.name !== "thread");
+    list.push(BUILTIN_THREAD);
   }
   const idx = list.findIndex((c) => c.name === "btw");
   if (idx >= 0) list[idx] = { ...list[idx], opens: "btw", args: null, hint: list[idx].hint || "[question]" };
@@ -158,7 +170,7 @@ function refresh(workspace, run, entry, model, done, { force = false } = {}) {
  * `openTerminal()` shows the agent's terminal view; `openBtw(question)` opens
  * the Side question (/btw) panel.
  */
-export function mountSlashMenu(composer, { workspace, run, agent, modelControl, openTerminal, openBtw, openDiff, openGuide, openPreview, openTriage, openBranch }) {
+export function mountSlashMenu(composer, { workspace, run, agent, modelControl, openTerminal, openBtw, openDiff, openGuide, openPreview, openTriage, openBranch, openThread }) {
   const ta = composer.textarea;
   const form = composer.el.querySelector("form");
   const input = h(`<div class="slash-input"><div class="slash-mirror" aria-hidden="true" hidden><mark class="slash-pill"></mark><span class="slash-rest"></span></div></div>`);
@@ -211,7 +223,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
   const data = () => {
     const raw = (list.data ??= savedList(`${workspace}|${run}`, agent()?.backend ?? null));
     return raw
-      ? { ...raw, commands: withBuiltins(raw.commands, { hasGuide: !!openGuide, hasPreview: !!openPreview, hasTriage: !!openTriage, hasBranch: !!openBranch }) }
+      ? { ...raw, commands: withBuiltins(raw.commands, { hasGuide: !!openGuide, hasPreview: !!openPreview, hasTriage: !!openTriage, hasBranch: !!openBranch, hasThread: !!openThread }) }
       : null;
   };
 
@@ -229,6 +241,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     if ((n === "preview" || n === "ports") && openPreview) return BUILTIN_PREVIEW;
     if ((n === "triage" || n === "needs") && openTriage) return BUILTIN_TRIAGE;
     if ((n === "branch" || n === "fork") && openBranch) return BUILTIN_BRANCH;
+    if ((n === "thread" || n === "th") && openThread) return BUILTIN_THREAD;
     return data()?.commands.find((c) => c.name.toLowerCase() === n || (c.aliases || []).some((a) => a.toLowerCase() === n)) ?? null;
   };
 
@@ -258,6 +271,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     else if (c.opens === "preview" && openPreview) setText(note, "Opens Preview");
     else if (c.opens === "triage" && openTriage) setText(note, "Opens Triage");
     else if (c.opens === "branch" && openBranch) setText(note, "Branches into a new agent");
+    else if (c.opens === "thread" && openThread) setText(note, "Opens side thread");
     else if (c.opens === "monitors") setText(note, "Opens Monitors");
     else if (c.opens === "feedback") setText(note, "Opens Feedback");
     else if (c.opens === "model" && chipWorks()) setText(note, "Opens the model picker");
@@ -303,6 +317,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
       ...(openPreview ? [BUILTIN_PREVIEW] : []),
       ...(openTriage ? [BUILTIN_TRIAGE] : []),
       ...(openBranch ? [BUILTIN_BRANCH] : []),
+      ...(openThread ? [BUILTIN_THREAD] : []),
     ];
     shown = rank(commands, q, d?.backend ?? null);
     if (d) {
@@ -356,6 +371,10 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     if (c.opens === "branch" && openBranch) {
       if (how === "tab") { setValue(`/${alias || "branch"} `); close(); return; }
       setValue(""); close(); openBranch(""); return;
+    }
+    if (c.opens === "thread" && openThread) {
+      if (how === "tab") { setValue(`/${alias || "thread"} `); close(); return; }
+      setValue(""); close(); openThread(""); return;
     }
     if (c.opens === "monitors") {
       setValue(""); close(); app.openMonitors?.(); return;
@@ -418,6 +437,9 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     if ((m[1].toLowerCase() === "branch" || m[1].toLowerCase() === "fork") && openBranch) {
       e.preventDefault(); e.stopPropagation(); setValue(""); close(); openBranch(rest); return;
     }
+    if ((m[1].toLowerCase() === "thread" || m[1].toLowerCase() === "th") && openThread) {
+      e.preventDefault(); e.stopPropagation(); setValue(""); close(); openThread(rest); return;
+    }
     if ((m[1].toLowerCase() === "monitors" || m[1].toLowerCase() === "notify" || m[1].toLowerCase() === "alerts") && !rest && app.openMonitors) {
       e.preventDefault(); e.stopPropagation(); setValue(""); close(); app.openMonitors(); return;
     }
@@ -464,7 +486,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
         const exact = query()?.toLowerCase() === c.name.toLowerCase();
         const opensPanel = c.opens === "btw" || (c.opens === "diff" && openDiff) || (c.opens === "guide" && openGuide)
           || (c.opens === "preview" && openPreview) || (c.opens === "triage" && openTriage)
-          || (c.opens === "branch" && openBranch) || c.opens === "monitors" || c.opens === "feedback"
+          || (c.opens === "branch" && openBranch) || (c.opens === "thread" && openThread) || c.opens === "monitors" || c.opens === "feedback"
           || (c.opens === "model" && chipWorks());
         if (e.key === "Enter" && exact && c.args !== "required" && !opensPanel) {
           close();

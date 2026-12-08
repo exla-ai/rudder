@@ -16,7 +16,10 @@
 // Sent, the quote shows above your message in the strip's style (paintQuote).
 import { h, icon } from "/app/render.js";
 import { coarse } from "/app/core.js";
+import { feel } from "/app/feel.js";
 import { cleanQuote, parseQuoted, quoteMessage } from "/app/quote-text.js";
+
+const THREAD_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>`;
 
 // A message's text in a chat's list (app.js AgentScreen): not tool cards, not
 // subagent cards, not your message while it is open for editing.
@@ -121,24 +124,35 @@ function textOf(range) {
 
 function ensurePill() {
   if (pill) return pill;
-  pill = h(`<button type="button" class="qr-pill" hidden>${icon("reply")}<span>Reply</span></button>`);
-  pill.title = coarse ? "Reply with this quote" : "Reply with this quote (Enter)";
-  pill.setAttribute("aria-label", "Reply with the selected text");
+  pill = h(`<div class="qr-pill" role="group" aria-label="Selection actions" hidden>
+    <button type="button" class="qr-act qr-reply">${icon("reply")}<span>Reply</span></button>
+    <span class="qr-sep" aria-hidden="true"></span>
+    <button type="button" class="qr-act qr-thread">${THREAD_SVG}<span>Thread</span></button>
+  </div>`);
+  const replyBtn = pill.querySelector(".qr-reply");
+  const threadBtn = pill.querySelector(".qr-thread");
+  replyBtn.title = coarse ? "Reply with this quote" : "Reply with this quote (Enter)";
+  threadBtn.title = coarse ? "Start a thread from this quote" : "Start a thread from this quote (Shift+Enter)";
   // Pressing it must not drop the selection before the click lands.
   pill.addEventListener("pointerdown", (e) => { pressing = true; if (e.pointerType === "mouse") e.preventDefault(); });
   pill.addEventListener("mousedown", (e) => e.preventDefault());
   const release = () => setTimeout(() => { if (pressing) { pressing = false; schedule(); } }, 0);
   pill.addEventListener("pointerup", release);
   pill.addEventListener("pointercancel", release);
-  pill.addEventListener("click", activate);
+  replyBtn.addEventListener("click", () => activate(false));
+  threadBtn.addEventListener("click", () => activate(true));
   document.body.append(pill);
   return pill;
 }
 
 function show(found) {
   shown = found;
-  ensurePill().hidden = false;
-  pill.classList.toggle("docked", coarse);
+  const p = ensurePill();
+  const canThread = Boolean(found.chat.startThread);
+  p.querySelector(".qr-thread").hidden = !canThread;
+  p.querySelector(".qr-sep").hidden = !canThread;
+  p.hidden = false;
+  p.classList.toggle("docked", coarse);
   position();
 }
 
@@ -148,13 +162,19 @@ function hide() {
   if (pill) { pill.hidden = true; pill.classList.remove("show"); }
 }
 
-function activate() {
+function activate(asThread = false) {
   pressing = false;
   if (!shown) return;
   const { chat, text, from } = shown;
   hide();
   getSelection()?.removeAllRanges();
-  chat.reply(text, from);
+  if (asThread && chat.startThread) {
+    feel("thread");
+    chat.startThread(text, from);
+  } else {
+    feel("tap");
+    chat.reply(text, from);
+  }
 }
 
 function onKey(e) {
@@ -165,11 +185,16 @@ function onKey(e) {
     hide();
     return;
   }
-  // Enter takes the reply, unless something else would take that Enter.
-  if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey
+  // Enter takes the reply; Shift+Enter starts a thread when available.
+  if (e.key === "Enter" && !e.altKey && !e.metaKey && !e.ctrlKey
       && !e.target.closest?.("input, textarea, select, button, a, [contenteditable], [role=button], [role=menuitem]")) {
-    e.preventDefault();
-    activate();
+    if (e.shiftKey && shown.chat.startThread) {
+      e.preventDefault();
+      activate(true);
+    } else if (!e.shiftKey) {
+      e.preventDefault();
+      activate(false);
+    }
   }
 }
 
@@ -217,7 +242,7 @@ function position() {
  * (the quoted message while replying, which ends reply mode), `reply` starts
  * replying to `text` ("agent" or "you" wrote it).
  */
-export function mountQuoteReply({ chat, scroller, composer }) {
+export function mountQuoteReply({ chat, scroller, composer, startThread = null }) {
   listen();
   const ta = composer.textarea;
   const strip = h(`<div class="qr-strip" role="group" hidden>
@@ -275,7 +300,7 @@ export function mountQuoteReply({ chat, scroller, composer }) {
     cancel();
   });
 
-  const entry = { root: chat, scroller, reply };
+  const entry = { root: chat, scroller, reply, startThread };
   chats.add(entry);
   return {
     wrap(text) {

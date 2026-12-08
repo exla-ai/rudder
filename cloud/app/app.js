@@ -53,7 +53,8 @@ import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
 import { FlowScreen } from "/app/flow-screen.js";
-import { ModeSwitcher, SlackChannelScreen, activeSlackThread, closeSlackThread, isSlackMode, openSlackThread, updateSlackThread } from "/app/slack-mode.js";
+import { ModeSwitcher, SlackChannelScreen, activeSlackThread, closeSlackThread, isSlackMode, openSlackThread, startConversationThread, threadsButton, updateSlackThread } from "/app/slack-mode.js";
+import { feel } from "/app/feel.js";
 import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications, syncSystemNotifications } from "/app/notifications.js";
 
 function dayLabel(ms) {
@@ -4993,9 +4994,48 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   // Context left and where the backend compacts, at the row's end
   // (context-meter.js). Its Compact now sends /compact like the composer would.
   const contextMeter = ContextMeter(chatTools, { onCompact: () => send("/compact") });
+  const threadOpts = !ro && !allAgents ? {
+    ws,
+    run,
+    findProject,
+    findAgent,
+    buildAgentScreen: AgentScreen,
+    branchAgent,
+    navigate,
+    agentPath,
+    updateScreen,
+  } : null;
+  const startThread = threadOpts
+    ? (quote = "", directText = "") => void startConversationThread({ ...threadOpts, quote, directText })
+    : null;
   // Edit on any prompt: rewinds the conversation to it, in place (chat-edit.js).
-  // Highlight to reply: Reply on text selected in a message quotes it above the prompt (quote-reply.js).
-  const quoteReply = ro ? null : mountQuoteReply({ chat: msgsEl, scroller, composer });
+  // Highlight to reply: Reply quotes above the prompt; Thread starts a side thread (quote-reply.js).
+  const quoteReply = ro ? null : mountQuoteReply({ chat: msgsEl, scroller, composer, startThread });
+  // Cmd/Ctrl+Shift+Enter sends the current draft straight into a new side thread.
+  if (startThread) {
+    composer.textarea.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+        const raw = composer.textarea.value.trim();
+        if (!raw) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const wrapped = quoteReply?.wrap(raw) ?? raw;
+        composer.clear();
+        startThread("", wrapped);
+      }
+    });
+    // Delegated click handler for hover "Reply in thread" pills on messages.
+    msgsEl.addEventListener("click", (e) => {
+      const btn = e.target.closest(".msg-thread-btn");
+      if (!btn) return;
+      e.stopPropagation();
+      const msgEl = btn.closest(".msg");
+      const bodyEl = msgEl?.querySelector(":scope > .md, :scope > .bubble");
+      const snippet = (bodyEl?.innerText || "").trim().slice(0, 320);
+      feel("thread");
+      startThread(snippet);
+    });
+  }
   // File paths in messages open beside the chat (file-link.js); not in a teammate's agent.
   // So do the files its tool cards name (tool-files.js).
   const fileLinks = !ro;
@@ -5291,9 +5331,10 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     onQuotePreview: (text) => composer.restore(composer.textarea.value ? `${composer.textarea.value}\n\n${text}` : text),
   };
   const agentPreviewBtn = !ro && !allAgents ? previewButton(previewTarget) : null;
+  const threadsBtn = threadOpts ? threadsButton(threadOpts) : null;
   if (!ro && !allAgents) {
     bar.querySelector(".cv-toggle")?.before(agentPreviewBtn, diffButton(diffTarget));
-    bar.querySelector(".nt-toggle")?.before(btwButton(btwTarget));
+    bar.querySelector(".nt-toggle")?.before(threadsBtn, btwButton(btwTarget));
   }
 
   // `/`: what the agent's own CLI offers there (slash-menu.js).
@@ -5309,6 +5350,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     openPreview: allAgents ? null : () => void openPreviewPanel(previewTarget),
     openTriage: () => openNeedsDeck({ store, navigate }),
     openBranch: allAgents ? null : (text = "") => branchAgent({ ws, run, title: agentNow()?.title, backend: agentNow()?.backend, initialText: text }),
+    openThread: startThread ? (text = "") => startThread("", text) : null,
   });
 
   // The agent's terminal: the right-hand panel (terminal-panel.js), opened
@@ -5708,6 +5750,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
 
   let seq = 0;
   async function send(text, files = [], retryOf = null, interrupt = false) {
+    if (!retryOf) feel("send");
     suggestion?.sent();
     plainInterrupt = false;
     if (interrupt) interruptedAt = Date.now();
@@ -6273,6 +6316,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       if (m.role === "user") renderTyped(md, text); else renderMarkdown(md, text, chatMarkdown);
       md.dataset.sig = sig;
     }
+    if (startThread && (m.role === "assistant" || m.role === "user") && !node.querySelector(":scope > .msg-thread-btn")) {
+      node.appendChild(h(`<button type="button" class="msg-thread-btn" aria-label="Reply in thread" title="Start a thread from this message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg><span>Thread</span></button>`));
+    }
   }
 
   // A question the agent asked you (worker/transcripts.mjs `tool.ask`): each
@@ -6585,7 +6631,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
 
   return {
     el,
-    update: () => { noteState(); paint(); missionDeck?.update?.(); agentPreviewBtn?.update?.(); },
+    update: () => { noteState(); paint(); missionDeck?.update?.(); agentPreviewBtn?.update?.(); threadsBtn?.sync?.(); },
     wake: () => wakeChat(true),
     // The Cmd+K palette's "Show agent's terminal" (paletteCommands). A teammate's agent has none.
     terminal: ro ? null : { isOpen: () => terminalOpen(ws, run), set: setTerm },

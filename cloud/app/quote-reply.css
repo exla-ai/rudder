@@ -5,25 +5,37 @@
 
 .qr-pill {
   position: fixed; left: 0; top: 0; z-index: 18;
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 32px; padding: 0 13px 0 10px; border-radius: 999px; border: 0;
+  display: inline-flex; align-items: center;
+  height: 32px; padding: 0 3px; border-radius: 999px; border: 0;
   background: var(--ink); color: var(--bg);
   font: inherit; font-size: 13px; font-weight: 600; letter-spacing: 0.01em;
   box-shadow: var(--shadow-2);
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
-  cursor: pointer; opacity: 0; pointer-events: none;
+  opacity: 0; pointer-events: none;
   transition: opacity 120ms;
 }
 .qr-pill[hidden] { display: none; }
 .qr-pill.show { opacity: 1; pointer-events: auto; animation: qr-in 140ms cubic-bezier(.2,.7,.2,1); }
-.qr-pill svg { width: 15px; height: 15px; flex: none; }
-.qr-pill:hover { background: color-mix(in srgb, var(--ink) 86%, var(--accent)); }
-.qr-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.qr-pill:active { filter: brightness(0.92); }
+.qr-pill .qr-act {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 26px; padding: 0 10px 0 8px; border-radius: 999px; border: 0;
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.qr-pill .qr-act[hidden] { display: none; }
+.qr-pill .qr-act:hover { background: color-mix(in srgb, var(--bg) 16%, transparent); }
+.qr-pill .qr-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.qr-pill .qr-act:active { filter: brightness(0.92); }
+.qr-pill .qr-sep {
+  width: 1px; height: 14px; background: color-mix(in srgb, var(--bg) 22%, transparent);
+  flex: none;
+}
+.qr-pill .qr-sep[hidden] { display: none; }
+.qr-pill svg { width: 14px; height: 14px; flex: none; }
 /* A phone: bigger to tap, at the chat's foot. */
-.qr-pill.docked { height: 40px; padding: 0 18px 0 14px; font-size: 14px; }
-.qr-pill.docked svg { width: 17px; height: 17px; }
+.qr-pill.docked { height: 40px; padding: 0 4px; font-size: 14px; }
+.qr-pill.docked .qr-act { height: 32px; padding: 0 13px 0 11px; }
+.qr-pill.docked svg { width: 16px; height: 16px; }
 @keyframes qr-in { from { opacity: 0; scale: 0.94; } to { opacity: 1; scale: 1; } }
 
 /* Measures a selection's text off screen (textOf). */

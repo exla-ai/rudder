@@ -8,6 +8,7 @@
 //   every signed-in device without replaying historical alerts on reload.
 import { h, setText } from "/app/render.js";
 import { api, app, ls, NATIVE, openExternal, PLATFORM, postNative, showError, toMs, toast } from "/app/core.js";
+import { feel } from "/app/feel.js";
 
 const NEEDS_KEY = "rudder.notify.needs";
 const DONE_KEY = "rudder.notify.done";
@@ -150,34 +151,10 @@ function canUseWebNotifications() {
   return !NATIVE && typeof window !== "undefined" && typeof window.Notification === "function";
 }
 
-/** Subtle WebAudio harmonic chime for foreground/background web notifications. */
+/** Soft WebAudio chime + tactile haptic for foreground/background notifications. */
 export function playNotificationChime(urgent = false) {
-  if (NATIVE || !notifySoundEnabled() || typeof window === "undefined") return;
-  const Ctx = window.AudioContext || window.webkitAudioContext;
-  if (!Ctx) return;
-  try {
-    audioCtx ??= new Ctx();
-    if (audioCtx.state === "suspended") {
-      audioCtx.resume().catch(() => {});
-    }
-    const now = audioCtx.currentTime;
-    const notes = urgent ? [587.33, 880] : [523.25, 659.25];
-    notes.forEach((freq, idx) => {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, now + idx * 0.075);
-      gain.gain.setValueAtTime(0.0001, now + idx * 0.075);
-      gain.gain.exponentialRampToValueAtTime(urgent ? 0.055 : 0.035, now + idx * 0.075 + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.075 + 0.16);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start(now + idx * 0.075);
-      osc.stop(now + idx * 0.075 + 0.17);
-    });
-  } catch {
-    // Audio playback may be blocked prior to user gesture; ignore quietly.
-  }
+  if (typeof window === "undefined") return;
+  feel(urgent ? "needs" : "done", { sound: notifySoundEnabled(), haptic: true });
 }
 
 function postWebNotification({ id, title, subtitle, body, path }) {

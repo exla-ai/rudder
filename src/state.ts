@@ -727,18 +727,6 @@ export async function resolveRun(repoRoot: string, runId?: string): Promise<RunR
   return runs[0] ?? null;
 }
 
-export async function loadUndoStack(repoRoot: string): Promise<UndoEntry[]> {
-  const stack = await readJson<UndoEntry[]>(undoStackPath(repoRoot));
-  return Array.isArray(stack) ? stack : [];
-}
-
-export async function pushUndoEntry(repoRoot: string, entry: UndoEntry): Promise<void> {
-  await updateJson<UndoEntry[]>(undoStackPath(repoRoot), (current) => {
-    const stack = Array.isArray(current) ? current : [];
-    return [...stack, entry] as unknown as JsonValue;
-  });
-}
-
 export async function popUndoEntry(repoRoot: string): Promise<UndoEntry | null> {
   let popped: UndoEntry | null = null;
   await updateJson<UndoEntry[]>(undoStackPath(repoRoot), (current) => {

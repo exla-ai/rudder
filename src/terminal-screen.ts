@@ -1,11 +1,5 @@
 import { queryOwnerSurface } from "./project-files/engine.js";
 
-/** Complete parsed state from the exact native App owner. A phone text view may
- * use text; negotiated terminal views use screen. Neither is a byte replay tail. */
-export async function readCanonicalScreen(repo: string, runId: string, signal = AbortSignal.timeout(3000)) {
-  return readOwnedScreen(repo, runId, signal, false);
-}
-
 /** A historical marker grants no terminal stream authority. Only the current
  * owner may authorize reading a retired run's persisted mirror. */
 export async function readOwnedScreen(repo: string, runId: string, signal = AbortSignal.timeout(3000), allowHistory = true) {

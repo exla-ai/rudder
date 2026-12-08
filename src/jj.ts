@@ -135,17 +135,6 @@ export function isJjRepo(cwd: string): boolean {
   return hasLocalJjMarker(cwd);
 }
 
-export function findJjRoot(cwd: string): string {
-  if (commandExists("jj")) {
-    const result = runCommandSync("jj", ["root"], { cwd, allowFailure: true });
-    if (result.code === 0 && result.stdout.trim()) {
-      return result.stdout.trim();
-    }
-  }
-  const marker = findJjMarker(cwd);
-  return marker ? path.dirname(marker) : path.resolve(cwd);
-}
-
 /**
  * jj refuses to operate on a STALE workspace — one whose working-copy commit was
  * moved by a concurrent operation in another workspace (every command in any
@@ -286,10 +275,6 @@ export async function jjDiff(workspacePath: string): Promise<string> {
   ]
     .filter(Boolean)
     .join("\n\n");
-}
-
-export async function describeChange(repoRoot: string, changeId: string, message: string): Promise<void> {
-  await runCommand("jj", ["describe", changeId, "-m", message], { cwd: repoRoot });
 }
 
 /**
@@ -844,17 +829,6 @@ export async function createBookmark(repoRoot: string, name: string, atChangeId:
     await runCommand("jj", ["bookmark", "set", name, "-r", atChangeId, "--allow-backwards"], {
       cwd: repoRoot,
     });
-  }
-}
-
-export async function pushBookmark(repoRoot: string, name: string): Promise<void> {
-  const push = await runCommand("jj", ["git", "push", "--bookmark", name, "--allow-new"], {
-    cwd: repoRoot,
-    allowFailure: true,
-  });
-  if (push.code !== 0) {
-    // jj 0.40 drops `--allow-new`; a plain `--bookmark` push handles new bookmarks.
-    await runCommand("jj", ["git", "push", "--bookmark", name], { cwd: repoRoot });
   }
 }
 

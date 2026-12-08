@@ -68,10 +68,6 @@ export function logsDir(): string {
   return path.join(rudderHome(), "logs");
 }
 
-export function diagnosticLogPath(fileName = "rudder.ndjson"): string {
-  return path.join(logsDir(), fileName);
-}
-
 export function rotateLogFile(filePath: string): void {
   try {
     if (fs.statSync(filePath).size < LOG_MAX_BYTES) {

@@ -52,7 +52,7 @@ import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
-import { RsiCanvasScreen } from "/app/rsi-canvas.js";
+import { FlowScreen } from "/app/flow-screen.js";
 import { ModeSwitcher, SlackChannelScreen, activeSlackThread, closeSlackThread, isSlackMode, openSlackThread, updateSlackThread } from "/app/slack-mode.js";
 import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications, syncSystemNotifications } from "/app/notifications.js";
 
@@ -964,7 +964,7 @@ function buildScreen(route, paneOpts = {}) {
     }
     return ProjectScreen(route.ws);
   }
-  if (route.name === "flow") return RsiCanvasScreen({ ws: route.ws, store, navigate, projectPath, agentPath, goBack });
+  if (route.name === "flow") return FlowScreen({ ws: route.ws, store, navigate, projectPath, agentPath, goBack });
   if (route.name === "agent") return AgentScreen(route.ws, route.run, paneOpts);
   if (route.name === "artifact") {
     return ArtifactScreen({ ws: route.ws, id: route.id, back: projectPath(route.ws), goBack, openChat: (run) => navigate(agentPath(route.ws, run)) });
@@ -4364,13 +4364,13 @@ function ProjectScreen(ws) {
   const filesBtn = filesButton({ ws, findAgent });
   refreshBtn.classList.add("pb-refresh");
   const flowSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="7" r="3"/><circle cx="18" cy="7" r="3"/><circle cx="12" cy="18" r="3"/><path d="M9 7h6M16.5 9.6l-3 5.8M7.5 9.6l3 5.8"/></svg>`;
-  const flowBtn = h(`<button type="button" class="icon-btn" aria-label="Agent Flow (RSI Canvas)" title="Agent Flow (RSI Canvas)">${flowSvg}</button>`);
+  const flowBtn = h(`<button type="button" class="icon-btn" aria-label="Agent Flow" title="Agent Flow">${flowSvg}</button>`);
   flowBtn.addEventListener("click", () => navigate(flowPath(ws)));
   const moreBtn = h(`<button type="button" class="icon-btn pb-more" aria-label="Project actions" aria-haspopup="menu">${icon("more")}</button>`);
   moreBtn.addEventListener("click", () => showAgentMenu({
     anchor: moreBtn, label: "Project actions", returnFocus: moreBtn,
     items: [
-      { icon: "agents", label: "Agent Flow (RSI Canvas)", run: () => navigate(flowPath(ws)) },
+      { icon: "agents", label: "Agent Flow", run: () => navigate(flowPath(ws)) },
       { icon: "diff", label: "Changes", run: () => diffBtn.click() },
       { icon: "globe", label: "Live preview", run: () => previewBtn.click() },
       { icon: "folder", label: "Files", run: () => filesBtn.click() },

@@ -17,7 +17,6 @@ import type Database from "better-sqlite3";
 
 export type OrgRole = "admin" | "member";
 
-export const ORG_ROLES: readonly OrgRole[] = ["admin", "member"];
 export const ORG_NAME_MAX = 60;
 export const INVITE_TTL_MS = 7 * 24 * 3600_000;
 export const LAST_ADMIN_MESSAGE = "an org needs at least one admin";

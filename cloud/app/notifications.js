@@ -400,13 +400,6 @@ export function syncSystemNotifications(notificationsSummary, { navigate } = {})
   return toDeliver;
 }
 
-/** Reset internal seed state (for unit tests). */
-export function resetSystemNotificationStateForTests() {
-  systemSeeded = false;
-  seenSystemIds.clear();
-  deliveredSystemNativeIds.clear();
-}
-
 /**
  * Send a real cross-device test ping via `POST /api/app/notifications/send`
  * so Mac, iPhone, and open browsers all buzz simultaneously.
@@ -604,4 +597,3 @@ export function NotificationsCard() {
   };
 }
 
-export const NotificationsSection = NotificationsCard;

@@ -8748,7 +8748,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, moved);
     return;
   }
-  if (url.pathname === "/api/app/rsi-canvas" && (req.method === "GET" || req.method === "POST")) {
+  if (url.pathname === "/api/app/flow" && (req.method === "GET" || req.method === "POST")) {
     const body = req.method === "POST" ? await readJsonBody(req) : {};
     const ws = req.method === "GET"
       ? (url.searchParams.get("workspace") ?? "")
@@ -8757,7 +8757,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     const params: JsonRecord = req.method === "GET"
       ? { workspaceId: repo.id, op: "get" }
       : { ...(body as JsonRecord), workspaceId: repo.id };
-    const result = await homeRpc(home.id, "rsiCanvas", params, 30_000);
+    const result = await homeRpc(home.id, "flow", params, 30_000);
     sendJson(res, 200, result);
     return;
   }

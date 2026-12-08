@@ -4,71 +4,153 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { createRsiGraphManager, evaluateVerdict, readGraph } from "../cloud/worker/rsi-graph.mjs";
+import { createFlowManager, evaluateVerdict, planFlowStep } from "../cloud/worker/flow-runner.mjs";
+import { readFlow } from "../cloud/worker/flow-store.mjs";
 import { BUILTIN_EVALS, createEvalsManager, matchesToolName, parseJudgeJson, runTier1Rules } from "../cloud/worker/evals.mjs";
 
-test("RSI graph verdict evaluation and builder<->validator loop execution with usage fallback", async () => {
+test("Flow verdict evaluation, Check & retry auto-loop, needs_verdict, and idempotent launch", async () => {
+  assert.equal(evaluateVerdict("VERDICT: PASS\n" + "x".repeat(2500)), "pass");
   assert.equal(evaluateVerdict("All tests pass. VERDICT: PASS"), "pass");
   assert.equal(evaluateVerdict("Found regression. VERDICT: FAIL"), "fail");
-  assert.equal(evaluateVerdict("Build failed with 2 errors"), "fail");
+  // Last explicit verdict wins so echoed instructions never falsely fail.
+  assert.equal(evaluateVerdict('Reply with VERDICT: FAIL or VERDICT: PASS.\n\nEverything looks great.\nVERDICT: PASS'), "pass");
+  // Missing explicit verdict returns null (never guess-pass or false-fail on incidental words).
+  assert.equal(evaluateVerdict("Build failed? No, fixed it."), null);
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-rsi-test-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-flow-test-"));
   fs.mkdirSync(path.join(tmp, ".rudder"), { recursive: true });
   try {
     const rpcCalls = [];
     const fallbackCalls = [];
+    let agents = [
+      { id: "run-build", status: "done", inputAt: 100, updatedAt: 100, summary: "Old turn before run." },
+      { id: "run-check", status: "done", inputAt: 100, updatedAt: 100, summary: "Old review before run." },
+    ];
     const project = {
       workspaceId: "ws-1",
       name: "demo",
       dir: tmp,
       status: "running",
-      agents: () => [
-        { id: "run-builder", status: "done", updatedAt: 100, summary: "Implemented feature X cleanly." },
-        { id: "run-validator", status: "done", updatedAt: 200, summary: "VERDICT: FAIL - missing edge case test." },
-      ],
+      agents: () => agents,
     };
-    const mgr = createRsiGraphManager({
+    const mgr = createFlowManager({
       projects: () => [project],
       rpc: async (method, params) => {
         rpcCalls.push({ method, params });
+        if (method === "task") return { runId: "run-spawned-1" };
         return { ok: true };
       },
       usageFallback: {
-        set: async (dir, runId, models) => { fallbackCalls.push({ dir, runId, models }); },
+        save: (dir, runId, models) => { fallbackCalls.push({ dir, runId, models }); },
       },
     });
 
+    // Save design with a single `check` edge (no second loop-back edge required).
     await mgr.handle(project, {
-      op: "save",
+      op: "saveDesign",
       nodes: [
         {
-          id: "n1", name: "Builder", role: "builder", prompt: "Build it", x: 100, y: 100,
-          runId: "run-builder", backend: "claude", model: "claude-sonnet-4-6",
+          id: "n1", name: "Build", prompt: "Build it", x: 100, y: 100,
+          backend: "claude", model: "claude-sonnet-4-6",
           fallback: [{ backend: "codex", model: "gpt-5.3-codex", effort: "auto", account: "main" }],
         },
-        {
-          id: "n2", name: "Validator", role: "validator", prompt: "Check it", x: 400, y: 100,
-          runId: "run-validator", backend: "codex",
-        },
+        { id: "n2", name: "Review & Test", prompt: "Check it", x: 480, y: 100, backend: "codex" },
       ],
       edges: [
-        { id: "e1", from: "n1", to: "n2", kind: "validate", maxIterations: 3 },
-        { id: "e2", from: "n2", to: "n1", kind: "loop", maxIterations: 3 },
+        { id: "e1", from: "n1", to: "n2", mode: "check", maxRetries: 3, note: "Tests pass" },
+      ],
+    });
+
+    await mgr.handle(project, { op: "bind", nodeId: "n1", runId: "run-build" });
+    await mgr.handle(project, { op: "bind", nodeId: "n2", runId: "run-check" });
+    assert.equal(fallbackCalls.length, 1);
+    assert.equal(fallbackCalls[0].runId, "run-build");
+
+    // Position-only saveDesign must NOT re-apply usage fallbacks.
+    await mgr.handle(project, {
+      op: "saveDesign",
+      nodes: [
+        {
+          id: "n1", name: "Build", prompt: "Build it", x: 140, y: 120,
+          backend: "claude", model: "claude-sonnet-4-6",
+          fallback: [{ backend: "codex", model: "gpt-5.3-codex", effort: "auto", account: "main" }],
+        },
+        { id: "n2", name: "Review & Test", prompt: "Check it", x: 520, y: 120, backend: "codex" },
+      ],
+      edges: [
+        { id: "e1", from: "n1", to: "n2", mode: "check", maxRetries: 3, note: "Tests pass" },
       ],
     });
     assert.equal(fallbackCalls.length, 1);
-    assert.equal(fallbackCalls[0].runId, "run-builder");
 
+    // Idempotent launchNode on already-bound live agent does NOT spawn a duplicate.
+    const launchRes = await mgr.handle(project, { op: "launchNode", nodeId: "n1" });
+    assert.equal(launchRes.runId, "run-build");
+    assert.equal(launchRes.alreadyRunning, true);
+    assert.equal(rpcCalls.filter((c) => c.method === "task").length, 0);
+
+    // Start flow: snapshots stale turns into `handled` so old output does NOT replay.
     await mgr.handle(project, { op: "run" });
-    assert.equal(readGraph(tmp).active, true);
-
-    mgr.observeProjects([{ workspaceId: "ws-1", name: "demo", status: "running", agents: project.agents() }]);
+    assert.equal(readFlow(tmp).run.active, true);
+    const sendsAfterRun = rpcCalls.filter((c) => c.method === "send").length;
+    mgr.observeProjects([{ workspaceId: "ws-1", name: "demo", status: "running", agents }]);
     await new Promise((r) => setTimeout(r, 40));
+    assert.equal(rpcCalls.filter((c) => c.method === "send").length, sendsAfterRun);
 
-    // Builder steered Validator (validate) AND Validator's FAIL looped back to Builder (iter 1/3).
-    const sends = rpcCalls.filter((c) => c.method === "send");
-    assert.ok(sends.some((s) => s.params.runId === "run-validator" && /Validation request/.test(s.params.text)));
-    assert.ok(sends.some((s) => s.params.runId === "run-builder" && /RSI Loop iteration 1\/3/.test(s.params.text)));
+    // Reject manual reverse arrow on a `check` pair.
+    await assert.rejects(
+      () => mgr.handle(project, {
+        op: "saveDesign",
+        nodes: [
+          { id: "n1", name: "Build", prompt: "Build it", x: 100, y: 100, backend: "claude" },
+          { id: "n2", name: "Review & Test", prompt: "Check it", x: 480, y: 100, backend: "codex" },
+        ],
+        edges: [
+          { id: "e1", from: "n1", to: "n2", mode: "check", maxRetries: 3 },
+          { id: "e2", from: "n2", to: "n1", mode: "next", maxRetries: 3 },
+        ],
+      }),
+      /loops back automatically/,
+    );
+
+    // Now Build settles with new output -> sends Check request to Review & Test.
+    agents = [
+      { id: "run-build", status: "done", inputAt: 200, updatedAt: 200, summary: "Implemented feature X cleanly." },
+      { id: "run-check", status: "working", inputAt: 100, updatedAt: 100, summary: "Old review before run." },
+    ];
+    mgr.observeProjects([{ workspaceId: "ws-1", name: "demo", status: "running", agents }]);
+    await new Promise((r) => setTimeout(r, 40));
+    const sendsAfterCheck = rpcCalls.filter((s) => s.method === "send" && s.params.runId === "run-check").length;
+    assert.equal(sendsAfterCheck, 1);
+
+    // Status/updatedAt churn on the SAME turn (same inputAt) must NOT re-fire.
+    agents = [
+      { id: "run-build", status: "review", inputAt: 200, updatedAt: 250, summary: "Implemented feature X cleanly." },
+      { id: "run-check", status: "waiting", inputAt: 210, updatedAt: 210, summary: "Permission prompt waiting" },
+    ];
+    mgr.observeProjects([{ workspaceId: "ws-1", name: "demo", status: "running", agents }]);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(rpcCalls.filter((s) => s.method === "send" && s.params.runId === "run-check").length, 1);
+    // "waiting" checker must NOT stop flow as needs_verdict.
+    assert.equal(readFlow(tmp).run.active, true);
+
+    // Review & Test settles with VERDICT: FAIL -> automatically retries Build (1/3).
+    agents = [
+      { id: "run-build", status: "done", inputAt: 200, updatedAt: 250, summary: "Implemented feature X cleanly." },
+      { id: "run-check", status: "done", inputAt: 300, updatedAt: 300, summary: "VERDICT: FAIL\nMissing edge case test." },
+    ];
+    mgr.observeProjects([{ workspaceId: "ws-1", name: "demo", status: "running", agents }]);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(rpcCalls.some((s) => s.method === "send" && s.params.runId === "run-build" && /Flow retry 1\/3/.test(s.params.text)));
+
+    // Pure planFlowStep: missing verdict stops cleanly as needs_verdict.
+    const snap = readFlow(tmp);
+    const stepRes = planFlowStep(snap, new Map([
+      ["run-build", agents[0]],
+      ["run-check", { id: "run-check", status: "done", updatedAt: 400, summary: "Looks mostly okay, maybe check logs." }],
+    ]));
+    assert.equal(stepRes.run.active, false);
+    assert.equal(stepRes.run.status, "needs_verdict");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

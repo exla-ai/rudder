@@ -12,11 +12,3 @@ export const PLAN_MODE_CONTRACT = [
   "[END RUDDER PLAN MODE]",
 ].join("\n");
 
-export function buildPlanPrompt(task: string): string {
-  return [
-    "Plan this task before implementation:",
-    task,
-    "",
-    "First inspect the repository and relevant external/read-only context. Ask follow-up questions if the plan cannot be made decision-complete from inspection alone.",
-  ].join("\n");
-}

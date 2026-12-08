@@ -187,14 +187,6 @@ export function claudeSessionJsonlPath(cwd: string, sessionId: string): string {
   );
 }
 
-/**
- * Cloud-side absolute workspace path that the supervisor will stage a migrated
- * agent's workspace at. Mirrors the layout in supervisor.mjs.
- */
-export function cloudWorkspacePath(repoName: string): string {
-  return path.posix.join("/workspace", repoName);
-}
-
 export function cloudWorkspaceAbsolutePath(repoName: string, runId: string, task?: string): string {
   // Mirrors src/state.ts workspacePath() but rooted at the cloud workspace.
   return path.posix.join("/workspace", ".rudder-workspaces", repoName, workspaceDirName(runId, task));

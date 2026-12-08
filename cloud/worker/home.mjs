@@ -61,7 +61,7 @@ import { createHostUpdates, hostInfo, offeredHomeUpdate, readHostUpdateFailure, 
 import { createCoordinatorTools, startCoordinatorBroker, writeCoordinatorFiles } from "./coordinator.mjs";
 import { createMonitorManager } from "./monitors.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
-import { createRsiGraphManager } from "./rsi-graph.mjs";
+import { createFlowManager } from "./flow-runner.mjs";
 import { createEvalsManager } from "./evals.mjs";
 import { toMillis } from "./utils.mjs";
 
@@ -465,8 +465,8 @@ startMemoryBroker({
   tools: createMemoryTools({ memory: memoryService, coordinatorTools, projects: () => [...projects.values()] }),
   log,
 });
-// Per-project RSI Agent Flow Canvas loop runner and passive Custom Evals engine.
-const rsiGraph = createRsiGraphManager({
+// Per-project Agent Flow runner and passive Custom Evals engine.
+const flowManager = createFlowManager({
   projects: () => [...projects.values()],
   rpc: handleRpc,
   usageFallback,
@@ -1230,8 +1230,8 @@ async function handleRpc(method, params) {
   if (method === "vibeprint") {
     return await vibeprint.handle(project, params);
   }
-  if (method === "rsiCanvas") {
-    return await rsiGraph.handle(project, params);
+  if (method === "flow") {
+    return await flowManager.handle(project, params);
   }
   if (method === "projectGuide") {
     return (await agentSetupService()).projectGuide(project.dir);
@@ -2053,6 +2053,7 @@ async function publishState() {
       // Chats closed in the last day, for the app's Show closed and Reopen.
       closed: project.status === "cloning" ? [] : readClosedChats(project.dir).map((chat) => ({ ...chat, modelName: nameModel(chat.backend, chat.model) })),
       plan: project.status === "cloning" ? null : planWithModelNames(readProjectPlan(project.dir)),
+      flow: project.status === "cloning" || project.coordinator ? null : flowManager.meta(project.dir),
       warm: project.status === "cloning" || project.coordinator ? null : projectWarmBadge(project.dir),
       // The engine-proven role, PID token and attempt travel with every URL.
       // Control-plane authorization binds these to this authenticated Home.
@@ -2070,7 +2071,7 @@ async function publishState() {
   }
   runWatch.watch(watched);
   memoryService.observeProjects(list);
-  rsiGraph.observeProjects(list);
+  flowManager.observeProjects(list);
   evalsManager.observeProjects(list);
   const httpsState = ports.length ? ports.every((entry) => entry.url.startsWith("https:")) : null;
   const state = { type: "state", projects: list, tailnet: { ...tailscale.snapshot(), https: httpsState }, credentials, logins: logins.snapshot(), host: hostInfo(process.env) };

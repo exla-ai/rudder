@@ -27,7 +27,6 @@ const el = h(`<section class="btw" aria-label="Side question">
   <div class="side-grip" aria-hidden="true"></div>
   <header class="btw-head">
     <div class="btw-title"><span class="btw-badge">/btw</span><span>Side question</span><span class="btw-agent"></span></div>
-    <button type="button" class="icon-btn btw-find" aria-label="Find in side questions" title="Find">${icon("search")}</button>
     <button type="button" class="icon-btn btw-clear" aria-label="Clear side thread" title="Clear" hidden>${icon("trash")}</button>
     <button type="button" class="icon-btn btw-close" aria-label="Close side question" title="Close">${icon("x")}</button>
   </header>
@@ -44,14 +43,11 @@ const bodyEl = el.querySelector(".btw-body");
 const scrollEl = el.querySelector(".btw-scroll");
 const agentEl = el.querySelector(".btw-agent");
 const clearBtn = el.querySelector(".btw-clear");
-const findBtn = el.querySelector(".btw-find");
 const form = el.querySelector(".btw-form");
 const ta = form.querySelector("textarea");
 const sendBtn = form.querySelector(".btw-send");
 
 const find = paneFind({ wrap: bodyEl, scroller: scrollEl, root: scrollEl, placeholder: "Find in /btw", insertBefore: scrollEl });
-findBtn.hidden = !find;
-findBtn.addEventListener("click", () => find?.open());
 
 el.querySelector(".side-grip").addEventListener("pointerdown", dragColumn);
 el.querySelector(".btw-close").addEventListener("click", () => { closePanel(); });
@@ -150,7 +146,6 @@ function paint() {
   setText(agentEl, agent?.title ? `· ${agent.title}` : "");
   const list = currentList();
   clearBtn.hidden = !list.length;
-  findBtn.hidden = !find || !list.length;
   if (!list.length) {
     const intro = h(`<div class="btw-intro">
       <p class="btw-intro-lead">Ask anything about this chat or repository without interrupting or adding to the main agent's conversation.</p>

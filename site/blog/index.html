@@ -103,7 +103,7 @@
               },
               {
                 "@type": "BlogPosting",
-                "headline": "Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine",
+                "headline": "What We Learned Giving Coding Agents Shared Memory",
                 "url": "https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory",
                 "datePublished": "2026-12-08"
               }
@@ -151,7 +151,7 @@
           <li><a href="/blog/remote-burst-builds-sccache-mux">05 · 16-CPU burst build pool</a></li>
           <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">06 · Cross-harness handoffs</a></li>
           <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">07 · Rudder vs Conductor &amp; T3</a></li>
-          <li><a href="/blog/evaluating-supermemory-shared-agent-memory">08 · Git-grounded agent memory</a></li>
+          <li><a href="/blog/evaluating-supermemory-shared-agent-memory">08 · Shared agent memory</a></li>
         </ul>
         <h2>guides &amp; tools</h2>
         <ul>
@@ -343,20 +343,14 @@
                 <div class="blog-row-meta">
                   <span>2026-12-08</span>
                   <span>·</span>
-                  <span>5 min read</span>
+                  <span>4 min read</span>
                   <span>·</span>
-                  <span>memory · sqlite fts5 · git</span>
+                  <span>memory · retrieval · git</span>
                 </div>
-                <a class="blog-row-title" href="/blog/evaluating-supermemory-shared-agent-memory">Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine</a>
+                <a class="blog-row-title" href="/blog/evaluating-supermemory-shared-agent-memory">What We Learned Giving Coding Agents Shared Memory</a>
                 <p class="blog-row-desc">
-                  We ran local Supermemory on a live Rudder Cloud home, measured 1.9 GB RAM and noisy searches, and replaced it in 5.1.35 with plain Markdown, Node SQLite FTS5, and automatic Git-diff staleness checks.
+                  We tried shared memory across four coding agents. A small retrieval test showed why project boundaries, selective saves, and a way to flag stale notes matter.
                 </p>
-                <div class="blog-row-files">
-                  <span class="src-pill">cloud/worker/memory.mjs</span>
-                  <span class="src-pill">cloud/worker/memory-mcp.mjs</span>
-                  <span class="src-pill">cloud/app/mcp-panel.js</span>
-                  <span class="src-pill">cloud/worker/Dockerfile</span>
-                </div>
               </div>
             </li>
           </ol>

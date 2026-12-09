@@ -2,7 +2,6 @@ import manifest from "./registry.json" with { type: "json" };
 
 /** Surface metadata, not an authority grant or a replacement engine protocol. */
 export const COMMAND_REGISTRY = manifest;
-export const SURFACE_VERSION = 1 as const;
 export type OperationDefinition = (typeof manifest.operations)[number];
 
 export function operationDefinition(id: string): OperationDefinition {

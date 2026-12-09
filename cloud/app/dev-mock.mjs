@@ -39,6 +39,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { digestRun } from "../worker/digest.mjs";
 import { readTranscript, showAttachments } from "../worker/transcripts.mjs";
 import { artifactsRpc } from "../worker/artifacts.mjs";
+import { emptyFlow, publicFlow, validateDesign } from "../worker/flow-store.mjs";
 import { buildShell, buildVendor } from "../scripts/build-app.mjs";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -1348,6 +1349,30 @@ function fileRefMock(res, url, body) {
   return json(res, 400, { error: `File not found: ${asked}` });
 }
 
+// Agent Flow (flow-screen.js): each project's design is kept in memory and
+// validated by the real worker/flow-store.mjs. Run and Stop flip the status;
+// nothing runs.
+const flows = new Map();
+function flowMock(res, url, body) {
+  const ws = body ? body.workspace : url.searchParams.get("workspace");
+  if (!flows.has(ws)) flows.set(ws, emptyFlow());
+  const flow = flows.get(ws);
+  if (body?.op === "saveDesign") {
+    try {
+      flow.design = { ...validateDesign(body.nodes, body.edges), rev: flow.design.rev + 1 };
+    } catch (error) {
+      return json(res, 400, { error: error.message });
+    }
+  } else if (body?.op === "run" || body?.op === "stop") {
+    flow.run = { ...flow.run, seq: flow.run.seq + 1, active: body.op === "run", status: body.op === "run" ? "running" : "idle", updatedAt: Date.now() };
+  } else if (body?.op === "reset") {
+    flow.run = { ...emptyFlow().run, seq: flow.run.seq + 1 };
+  } else if (body) {
+    return json(res, 400, { error: `unknown flow op ${body.op}` });
+  }
+  return json(res, 200, publicFlow(flow));
+}
+
 function agentNotesMock(res, url, body) {
   if (homeMode !== "running") return json(res, 503, { error: "the cloud machine is not connected yet; it may still be starting" });
   if (notesMode === "old" && homeVersion !== CLOUD_VERSION) return json(res, 400, { error: `Your cloud machine runs Rudder ${homeVersion}, which does not have this yet.`, needsUpdate: true });
@@ -1657,6 +1682,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/api/app/file-ref") return fileRefMock(res, url, req.method === "POST" ? await readBody(req) : null);
     if (p === "/api/app/agent-notes") return agentNotesMock(res, url, req.method === "POST" ? await readBody(req) : null);
+    if (p === "/api/app/flow") return flowMock(res, url, req.method === "POST" ? await readBody(req) : null);
     if (p === "/api/app/previews" && req.method === "GET") {
       const wsId = url.searchParams.get("workspace") || projects[0]?.workspaceId || "wsp_rudder";
       const proj = projects.find((x) => x.workspaceId === wsId);

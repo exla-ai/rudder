@@ -82,8 +82,9 @@ export function placeSide() {
   col.hidden = false;
   const dsk = col.closest(".dsk");
   dsk?.classList.add("with-files");
-  const width = Number(ls.get(WIDTH_KEY));
+  const width = Number(ls.get(occupant.widthKey || WIDTH_KEY));
   if (width) dsk?.style.setProperty("--files-w", `${width}px`);
+  else dsk?.style.removeProperty("--files-w");
 }
 
 function detach(panel) {
@@ -113,6 +114,6 @@ export function dragColumn(e) {
     drag.abort();
     dsk.classList.remove("resizing");
     const width = parseInt(getComputedStyle(dsk).getPropertyValue("--files-w"), 10);
-    if (width) ls.set(WIDTH_KEY, width);
+    if (width) ls.set(occupant?.widthKey || WIDTH_KEY, width);
   }, { signal: drag.signal });
 }

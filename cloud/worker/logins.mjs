@@ -39,6 +39,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { sleep } from "./utils.mjs";
 
 // Long enough for a sign-in that needs a password reset; the codes expire
 // before this anyway (Codex says 15 minutes).
@@ -492,6 +493,3 @@ function publicStart(session) {
   };
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}

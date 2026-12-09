@@ -17,7 +17,6 @@ import { directoryReferences, validateDirectoryChild } from "./fabric-directory.
 import { snapshotReferences, validateRunnableChild } from "./fabric-snapshot.js";
 import { partialCheckpointDataReferences, validatePartialCheckpointDataChildren } from "./fabric-partial-checkpoint.js";
 
-export const FABRIC_FORMAT_VERSION = 1;
 export type FabricObjectKind = ContentObjectKind;
 export interface FabricObjectRef { kind: FabricObjectKind; algorithm: "sha256"; digest: string; size_bytes: number }
 export interface FabricLease { format_version: 1; lease_id: string; expires_at_ms: number }

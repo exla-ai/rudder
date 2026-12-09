@@ -136,28 +136,54 @@ export async function closeAgent({ ws, run, title, project, repaint }) {
  * branch can compact the copied conversation first, so a source near its
  * context limit still takes a first message.
  */
-export function branchAgent({ ws, run, title, backend, initialText = "", onBranched = null }) {
-  const { dlg, body, close } = openSheet({ title: "Branch agent", className: "branch-sheet" });
+export function branchAgent({
+  ws,
+  run,
+  title,
+  backend,
+  initialText = "",
+  onBranched = null,
+  sheetTitle = "Branch agent",
+  note = null,
+  placeholder = "What should the branch try? Leave it empty to start it waiting for you.",
+  submitLabel = "Branch",
+  queuedToast = "Branching. The new agent shows up in a moment",
+  doneToast = "Branched into a new agent",
+  makeBot = null,
+}) {
+  const { dlg, body, close } = openSheet({ title: sheetTitle, className: "branch-sheet" });
   const form = h(`<form style="display:flex;flex-direction:column;gap:10px;min-height:0">
     <p class="create-note" style="text-align:left;margin:0 2px"></p>
-    <textarea class="ask-other-text" rows="4" aria-label="First message for the branch" placeholder="What should the branch try? Leave it empty to start it waiting for you." style="max-height:50vh"></textarea>
+    <div class="bs-bot" hidden><span class="bs-bot-l">Starts on</span></div>
+    <textarea class="ask-other-text" rows="4" aria-label="First message" style="max-height:50vh"></textarea>
     <button type="button" class="card set-switch" role="switch" aria-checked="true" data-act="compact" hidden>
-      <span class="ss-text"><span class="ss-name">Compact the conversation first</span><span class="ss-sub">Summarizes the copied conversation so the branch starts with room to work.</span></span>
+      <span class="ss-text"><span class="ss-name">Compact the conversation first</span><span class="ss-sub">Summarizes the copied conversation so it starts with room to work.</span></span>
       <span class="ss-track" aria-hidden="true"><span class="ss-knob"></span></span>
     </button>
     <p class="repo-note err" role="alert" hidden style="padding:0 2px;margin:0"></p>
-    <div class="d-actions"><button type="button" class="btn" data-act="cancel">Cancel</button><button type="submit" class="btn accent">Branch</button></div>
+    <div class="d-actions"><button type="button" class="btn" data-act="cancel">Cancel</button><button type="submit" class="btn accent"></button></div>
   </form>`);
   const compactSwitch = form.querySelector('[data-act="compact"]');
   // Only Claude Code runs /compact on a resumed conversation here.
   compactSwitch.hidden = backend !== "claude";
+  // `makeBot(onChange)`: a chip to start the new agent on another model
+  // (model-picker.js threadBotChip). Its choice() is null for the source's own.
+  // Another model reopens or hands off the copy, so there is nothing to compact.
+  const bot = makeBot?.(() => { compactSwitch.hidden = backend !== "claude" || !!bot.choice(); }) ?? null;
+  if (bot) {
+    const row = form.querySelector(".bs-bot");
+    row.appendChild(bot.el);
+    row.hidden = false;
+  }
   compactSwitch.addEventListener("click", () => {
     compactSwitch.setAttribute("aria-checked", String(compactSwitch.getAttribute("aria-checked") !== "true"));
   });
-  form.querySelector(".create-note").textContent =
-    `A new agent starts with a copy of the conversation and files of "${title || "this agent"}", which keeps going as it is.`;
-  body.appendChild(form);
+  form.querySelector(".create-note").textContent = note
+    ?? `A new agent starts with a copy of the conversation and files of "${title || "this agent"}", which keeps going as it is.`;
   const textarea = form.querySelector("textarea");
+  textarea.placeholder = placeholder;
+  form.querySelector('[type="submit"]').textContent = submitLabel;
+  body.appendChild(form);
   if (initialText) {
     textarea.value = initialText;
     textarea.setSelectionRange(initialText.length, initialText.length);
@@ -180,12 +206,15 @@ export function branchAgent({ ws, run, title, backend, initialText = "", onBranc
     error.hidden = true;
     const text = textarea.value.trim();
     const compact = !compactSwitch.hidden && compactSwitch.getAttribute("aria-checked") === "true";
+    // Another model: the copy starts waiting, and the caller's onBranched
+    // puts it on that model with `text` once it is up.
+    const to = bot?.choice() ?? null;
     try {
-      const res = await api("/api/app/agent-branch", { method: "POST", body: { workspace: ws, run, text, compact } });
+      const res = await api("/api/app/agent-branch", { method: "POST", body: { workspace: ws, run, text: to ? "" : text, compact } });
       close();
       // Making its workspace can outlast the wait for an answer.
-      toast(res?.status === "queued" ? "Branching. The new agent shows up in a moment" : "Branched into a new agent");
-      onBranched?.(res, { ws, run, text });
+      toast(res?.status === "queued" ? queuedToast : doneToast);
+      onBranched?.(res, { ws, run, text, to });
       app.refreshState();
     } catch (err) {
       // Closed while it was sending: the sheet is gone, so say it here.

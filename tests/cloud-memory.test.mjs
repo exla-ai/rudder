@@ -1,168 +1,257 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
+  checkGitFreshness,
   createMemoryService,
   createMemoryTools,
+  extractCodeAnchors,
+  formatMemoryList,
+  formatProfile,
+  formatSearchResults,
   MEMORY_SERVER,
   namespaceFor,
-  parseEnvFile,
+  normalizeMemoryText,
+  parseMarkdownEntries,
+  readRepoCommit,
   sanitizeNamespace,
+  serializeMarkdownEntries,
   startMemoryBroker,
+  titleMatchesOutcome,
 } from "../cloud/worker/memory.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MEMORY_MCP_SCRIPT = path.resolve(__dirname, "../cloud/worker/memory-mcp.mjs");
 
-function startMockSupermemory() {
-  const requests = [];
-  const server = http.createServer(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const bodyText = Buffer.concat(chunks).toString("utf8");
-    let body = null;
-    try { body = bodyText ? JSON.parse(bodyText) : null; } catch { body = bodyText; }
-
-    if (req.url === "/v3/health") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ status: "ok" }));
-      return;
-    }
-
-    assert.equal(req.headers.authorization, "Bearer sm_test_token");
-    requests.push({ method: req.method, url: req.url, body });
-
-    if (req.method === "POST" && req.url.endsWith("/search")) {
-      const ns = decodeURIComponent(req.url.split("/")[2]);
-      assert.equal(typeof body.query, "string");
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({
-        results: [
-          { id: `${ns}-1`, memory: `Memory from ${ns} matching ${body.query}`, similarity: ns === "global" ? 0.85 : 0.92 },
-        ],
-      }));
-      return;
-    }
-    if (req.method === "POST" && req.url.endsWith("/document")) {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ id: "doc-1", status: "queued" }));
-      return;
-    }
-    if (req.method === "POST" && req.url.endsWith("/profile")) {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ static: ["Uses jj + Git"], dynamic: ["Working on Supermemory"] }));
-      return;
-    }
-    if (req.method === "POST" && req.url.endsWith("/list/documents")) {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ documents: [{ id: "doc-1" }] }));
-      return;
-    }
-    if (req.method === "DELETE" && req.url.endsWith("/memories/semantic")) {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ deleted: 1 }));
-      return;
-    }
-    res.writeHead(404, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: "not found" }));
-  });
-
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      resolve({ server, port, requests });
-    });
-  });
+function initTempGitRepo(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "test@rudder.local"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Rudder Test"], { cwd: dir });
 }
 
-test("namespaceFor and parseEnvFile handle edge cases cleanly", () => {
+function commitFile(dir, relPath, content, message) {
+  const full = path.join(dir, relPath);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, "utf8");
+  execFileSync("git", ["add", relPath], { cwd: dir });
+  execFileSync("git", ["commit", "-q", "-m", message], { cwd: dir });
+  return readRepoCommit(dir);
+}
+
+test("helpers sanitize namespaces, extract code anchors, detect title drift, and round-trip Markdown", () => {
   assert.equal(sanitizeNamespace("Exla-AI / Rudder!"), "exla-ai_rudder");
   assert.equal(namespaceFor("global", "rudder"), "global");
   assert.equal(namespaceFor("project", "exla-ai/rudder"), "project_exla-ai_rudder");
   assert.equal(namespaceFor("project", ""), "global");
 
-  const parsed = parseEnvFile(`
-    # comment
-    OPENAI_API_KEY="sk-123"
-    GEMINI_API_KEY='gm-456'
-    INVALID_LINE
-  `);
-  assert.deepEqual(parsed, { OPENAI_API_KEY: "sk-123", GEMINI_API_KEY: "gm-456" });
+  assert.equal(
+    normalizeMemoryText("[exla-ai-rudder] Never use em dashes!"),
+    normalizeMemoryText("Never use em dashes"),
+  );
+  assert.equal(titleMatchesOutcome("Fix Gemini usage-limit bugs in Rudder", "Both Gmail accounts are connected"), false);
+  assert.equal(titleMatchesOutcome("Fix deploy health check", "Shipped deploy and verified health ok"), true);
+  assert.equal(titleMatchesOutcome("general", "Anything about general topics"), false);
+
+  const anchors = extractCodeAnchors("Bug in cloud/worker/flow-runner.mjs:299 and cloud/app/render.js");
+  assert.deepEqual(anchors, ["cloud/worker/flow-runner.mjs", "cloud/app/render.js"]);
+
+  const md = serializeMarkdownEntries("Global Preferences", [{
+    id: "mem_abc123",
+    content: "Never use em dashes in product copy.",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+    commitSha: "4f93a0d9",
+    anchors: ["cloud/worker/memory.mjs"],
+    tags: ["style", "copy"],
+    agentId: "run-1",
+  }]);
+  const parsed = parseMarkdownEntries(md, { scope: "global", project: "", kind: "preference", filePath: "preferences.md" });
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].id, "mem_abc123");
+  assert.equal(parsed[0].commitSha, "4f93a0d9");
+  assert.deepEqual(parsed[0].anchors, ["cloud/worker/memory.mjs"]);
+  assert.deepEqual(parsed[0].tags, ["style", "copy"]);
+  assert.equal(parsed[0].content, "Never use em dashes in product copy.");
 });
 
-test("memory service merges project+global search and deduplicates auto-sync", async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-mem-test-"));
-  const { server, port, requests } = await startMockSupermemory();
+test("native memory persists Markdown + SQLite FTS5, checks Git-anchor staleness, and filters helpers/drifted titles", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-native-mem-"));
+  const dataDir = path.join(tmp, "memory");
+  const repoDir = path.join(tmp, "repo");
   try {
-    fs.writeFileSync(path.join(tmp, "api-key"), "sm_test_token\n", { mode: 0o600 });
+    initTempGitRepo(repoDir);
+    const c1 = commitFile(repoDir, "cloud/worker/flow-runner.mjs", "export function run() { usageFallback.set(); }\n", "initial");
+    commitFile(repoDir, "cloud/worker/memory.mjs", "export const v = 1;\n", "add memory");
+
     const memory = createMemoryService({
-      home: tmp,
-      dataDir: tmp,
-      port,
+      dataDir,
+      repoDirForProject: (name) => (name === "exla-ai/rudder" || name === "exla-ai_rudder" ? repoDir : null),
       syncDebounceMs: 10,
     });
     const st = await memory.start();
     assert.equal(st.state, "ready");
+    assert.equal(st.engine, "native-git-fts5");
 
-    // Search defaults to both project + global, ranked by similarity.
-    const found = await memory.search({ query: "deploy", scope: "all", project: "exla-ai/rudder" });
-    assert.deepEqual(found.namespaces, ["project_exla-ai_rudder", "global"]);
+    // 1. Save curated global preference + project landmine anchored to flow-runner.mjs.
+    const pref = await memory.save({
+      content: "Never ask repeatedly before shipping; commit, push, and deploy directly.",
+      scope: "global",
+      kind: "preference",
+      tags: ["shipping"],
+    });
+    assert.equal(pref.namespace, "global");
+    assert.ok(fs.existsSync(path.join(dataDir, "global", "preferences.md")));
+
+    const landmine = await memory.save({
+      content: "applyNodeFallback in cloud/worker/flow-runner.mjs used to call usageFallback.set instead of usageFallback.save.",
+      scope: "project",
+      project: "exla-ai/rudder",
+      kind: "landmine",
+      metadata: { commit: c1 },
+    });
+    assert.deepEqual(landmine.anchors, ["cloud/worker/flow-runner.mjs"]);
+    assert.equal(landmine.commitSha, c1);
+    assert.ok(fs.existsSync(path.join(dataDir, "projects", "exla-ai_rudder", "landmines.md")));
+
+    // Before flow-runner.mjs changes, the anchor is verified against HEAD.
+    assert.equal(checkGitFreshness(repoDir, c1, ["cloud/worker/flow-runner.mjs"]).status, "verified");
+
+    // 2. Modify cloud/worker/flow-runner.mjs in a newer commit -> Git freshness automatically flips to STALE!
+    const c2 = commitFile(repoDir, "cloud/worker/flow-runner.mjs", "export function run() { usageFallback.save(); }\n", "fix usageFallback");
+    assert.notEqual(c2, c1);
+    const freshness = checkGitFreshness(repoDir, c1, ["cloud/worker/flow-runner.mjs"]);
+    assert.equal(freshness.status, "stale");
+    assert.deepEqual(freshness.changed, ["cloud/worker/flow-runner.mjs"]);
+
+    // Save a fresh verified decision at c2.
+    await memory.save({
+      content: "cloud/worker/flow-runner.mjs now calls usageFallback.save cleanly on fallback.",
+      scope: "project",
+      project: "exla-ai/rudder",
+      kind: "decision",
+    });
+
+    const found = await memory.search({ query: "usageFallback flow-runner.mjs", scope: "all", project: "exla-ai/rudder" });
     assert.equal(found.results.length, 2);
-    assert.equal(found.results[0]._namespace, "project_exla-ai_rudder");
-    assert.equal(found.results[1]._namespace, "global");
+    // Verified memory at HEAD must outrank stale memory!
+    assert.equal(found.results[0].freshness.status, "verified");
+    assert.equal(found.results[1].freshness.status, "stale");
+    const formatted = formatSearchResults(found.namespaces, found.results);
+    assert.match(formatted, /verified/);
+    assert.match(formatted, /STALE: cloud\/worker\/flow-runner\.mjs changed/);
 
-    // Auto-sync settled agent turns once, and also write done/review to global.
-    const snapshots = [{
-      workspaceId: "ws-1",
-      name: "exla-ai/rudder",
-      status: "running",
-      agents: [{
-        id: "agent-1",
-        title: "Fix deploy",
-        status: "done",
-        backend: "antigravity",
-        model: "gemini-4",
-        summary: "Shipped 5.1.30 and verified https://rudder.exla.ai/health is ok.",
-      }],
-    }];
-    memory.observeProjects(snapshots);
-    await new Promise((r) => setTimeout(r, 50));
+    // 3. Episodic auto-sync: skips helper subagents (parentRunId), omits drifted title & raw slug, never leaks into global or other projects.
+    memory.observeProjects([
+      {
+        workspaceId: "ws-1",
+        name: "exla-ai/rudder",
+        path: repoDir,
+        dashboard: "running",
+        agents: [
+          {
+            id: "agent-release",
+            title: "Ship 5.1.35 bytecode slash commands",
+            status: "done",
+            backend: "antigravity",
+            model: "gemini-4",
+            summary: "Shipped Rudder 5.1.35 with Claude Code 2.1.339 bytecode slash-command fix and verified health ok.",
+          },
+          {
+            id: "look-how-gemini-models-asbgd",
+            title: "Fix Gemini usage-limit bugs in Rudder",
+            status: "review",
+            backend: "claude",
+            summary: "Verified both Gmail MCP accounts (gmail-1 and gmail-2) return valid profiles and messages.",
+          },
+          {
+            id: "helper-review-1",
+            parentRunId: "agent-release",
+            title: "Review PR",
+            status: "review",
+            backend: "claude",
+            summary: "Not ready to ship: applyNodeFallback calls usageFallback.set instead of save.",
+          },
+        ],
+      },
+      {
+        workspaceId: "ws-smol",
+        name: "smol",
+        path: repoDir,
+        dashboard: "running",
+        agents: [
+          {
+            id: "rtl-bench-1",
+            title: "RTL eval",
+            status: "review",
+            backend: "codex",
+            summary: "Repaired vec_decoder.sv opcode[3:0] masking across 16 Verilog RTL files.",
+          },
+        ],
+      },
+    ]);
+    await new Promise((r) => setTimeout(r, 30));
     await memory.flushObserved();
 
-    const docWrites = requests.filter((r) => r.method === "POST" && r.url.endsWith("/document"));
-    assert.equal(docWrites.length, 2);
-    assert.equal(docWrites[0].url, "/ns/project_exla-ai_rudder/document");
-    assert.equal(docWrites[1].url, "/ns/global/document");
+    // Searching exla-ai/rudder for Claude bytecode finds the exact run and NEVER leaks smol Verilog runs.
+    const q2 = await memory.search({ query: "Claude Code 2.1.339 bytecode slash commands", scope: "all", project: "exla-ai/rudder" });
+    assert.equal(q2.results.length, 1);
+    assert.equal(q2.results[0].agentId, "agent-release");
 
-    // Observing the same unchanged snapshot does not re-ingest.
-    memory.observeProjects(snapshots);
-    await new Promise((r) => setTimeout(r, 50));
-    await memory.flushObserved();
-    assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/document")).length, 2);
+    // Searching exla-ai/rudder for Gemini usage limit bugs never matches the drifted Gmail chat,
+    // and only surfaces the genuine usageFallback curated decisions (never helper pre-fix review notes).
+    const q3 = await memory.search({ query: "Gemini usage limit fallback bugs", scope: "all", project: "exla-ai/rudder" });
+    assert.ok(q3.results.every((r) => r.agentId !== "look-how-gemini-models-asbgd"));
+    assert.ok(q3.results.every((r) => r.agentId !== "helper-review-1"));
+    const qNone = await memory.search({ query: "Kubernetes ingress TLS cert rotation", scope: "all", project: "exla-ai/rudder" });
+    assert.equal(qNone.results.length, 0);
 
+    // Searching for Gmail accounts finds the clean Gmail outcome!
+    const q4 = await memory.search({ query: "Gmail MCP accounts valid profiles", scope: "all", project: "exla-ai/rudder" });
+    assert.equal(q4.results.length, 1);
+    assert.equal(q4.results[0].agentId, "look-how-gemini-models-asbgd");
+
+    // Profile pairs curated global + project digest with optional focus query.
+    const prof = await memory.profile({ scope: "all", project: "exla-ai/rudder", query: "bytecode" });
+    const profText = formatProfile(prof);
+    assert.match(profText, /Global \(1\):/);
+    assert.match(profText, /Project \(2\):/);
+    assert.match(profText, /Matching memories:/);
+
+    // List and forget cleanly remove from both SQLite and Markdown on disk.
+    const listed = await memory.list({ scope: "global", tier: "curated" });
+    assert.equal(listed.items.length, 1);
+    assert.match(formatMemoryList(listed), /mem_/);
+
+    const del = await memory.forget({ id: pref.id });
+    assert.equal(del.deleted, 1);
+    assert.equal(fs.existsSync(path.join(dataDir, "global", "preferences.md")), false);
+
+    // Reopening from disk preserves curated Markdown memories cleanly.
     memory.stop();
+    const memory2 = createMemoryService({ dataDir, repoDirForProject: () => repoDir });
+    await memory2.start();
+    const afterReopen = await memory2.list({ scope: "project", project: "exla-ai/rudder", tier: "curated" });
+    assert.equal(afterReopen.items.length, 2);
+    memory2.stop();
   } finally {
-    server.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test("memory-mcp.mjs stdio proxy exposes global Supermemory + read-only sibling agent tools", async () => {
+test("memory-mcp.mjs stdio proxy exposes native Git-grounded memory + read-only sibling agent tools", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-mem-mcp-"));
   const socketPath = path.join(tmp, "memory.sock");
-  const { server, port } = await startMockSupermemory();
   let broker = null;
   let child = null;
   try {
-    fs.writeFileSync(path.join(tmp, "api-key"), "sm_test_token\n", { mode: 0o600 });
-    const memory = createMemoryService({ home: tmp, dataDir: tmp, port });
+    const memory = createMemoryService({ dataDir: path.join(tmp, "mem") });
     await memory.start();
+    await memory.save({ content: "Use gh auth git-credential for git push on this machine.", scope: "global", kind: "environment" });
 
     const coordinatorCalls = [];
     const coordinatorTools = {
@@ -177,7 +266,7 @@ test("memory-mcp.mjs stdio proxy exposes global Supermemory + read-only sibling 
       projects: () => [{ name: "exla-ai/rudder", dir: tmp, status: "running", agents: () => [{ id: "run-42" }] }],
     });
     broker = startMemoryBroker({ socketPath, tools, log: () => {} });
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 40));
 
     child = spawn(process.execPath, [MEMORY_MCP_SCRIPT, "--socket", socketPath], {
       cwd: tmp,
@@ -185,7 +274,6 @@ test("memory-mcp.mjs stdio proxy exposes global Supermemory + read-only sibling 
       stdio: ["pipe", "pipe", "pipe"],
     });
 
-    const lines = [];
     let pendingResolve = null;
     let buf = "";
     child.stdout.on("data", (chunk) => {
@@ -194,15 +282,10 @@ test("memory-mcp.mjs stdio proxy exposes global Supermemory + read-only sibling 
         const idx = buf.indexOf("\n");
         const line = buf.slice(0, idx);
         buf = buf.slice(idx + 1);
-        if (line.trim()) {
-          const parsed = JSON.parse(line);
-          if (pendingResolve) {
-            const fn = pendingResolve;
-            pendingResolve = null;
-            fn(parsed);
-          } else {
-            lines.push(parsed);
-          }
+        if (line.trim() && pendingResolve) {
+          const fn = pendingResolve;
+          pendingResolve = null;
+          fn(JSON.parse(line));
         }
       }
     });
@@ -213,23 +296,23 @@ test("memory-mcp.mjs stdio proxy exposes global Supermemory + read-only sibling 
 
     const init = await rpc({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
     assert.equal(init.result.serverInfo.name, "rudder-memory");
-    assert.match(init.result.instructions, /Supermemory/);
+    assert.match(init.result.instructions, /Git-grounded/i);
 
     const listed = await rpc({ id: 2, method: "tools/list" });
     const names = listed.result.tools.map((t) => t.name);
-    assert.ok(names.includes("memory_search"));
-    assert.ok(names.includes("memory_save"));
-    assert.ok(names.includes("list_agents"));
-    assert.ok(names.includes("read_agent"));
-    // Write coordinator tools must NOT be exposed on global rudder_memory.
+    assert.deepEqual(names, ["memory_search", "memory_save", "memory_profile", "memory_list", "memory_forget", "list_agents", "read_agent"]);
     assert.ok(!names.includes("send_message"));
     assert.ok(!names.includes("interrupt_agent"));
 
-    const searched = await rpc({ id: 3, method: "tools/call", params: { name: "memory_search", arguments: { query: "mcp" } } });
+    const searched = await rpc({ id: 3, method: "tools/call", params: { name: "memory_search", arguments: { query: "git push credential" } } });
     assert.equal(searched.result.isError, false);
-    assert.match(searched.result.content[0].text, /project_exla-ai_rudder/);
+    assert.match(searched.result.content[0].text, /gh auth git-credential/);
 
-    const siblings = await rpc({ id: 4, method: "tools/call", params: { name: "list_agents", arguments: {} } });
+    const saved = await rpc({ id: 4, method: "tools/call", params: { name: "memory_save", arguments: { content: "Always build cloud with npm --prefix cloud run build", scope: "project", kind: "landmine" } } });
+    assert.equal(saved.result.isError, false);
+    assert.match(saved.result.content[0].text, /Saved mem_/);
+
+    const siblings = await rpc({ id: 5, method: "tools/call", params: { name: "list_agents", arguments: {} } });
     assert.equal(siblings.result.isError, false);
     assert.equal(siblings.result.content[0].text, "list_agents: 1 sibling agent running");
     assert.equal(coordinatorCalls[0].name, "list_agents");
@@ -239,7 +322,6 @@ test("memory-mcp.mjs stdio proxy exposes global Supermemory + read-only sibling 
   } finally {
     child?.kill("SIGTERM");
     broker?.close();
-    server.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

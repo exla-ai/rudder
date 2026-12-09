@@ -202,8 +202,6 @@ export function anonymousDistinctId(key: string): string {
 type Env = Record<string, string | undefined>;
 type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<{ ok: boolean }>;
 
-export type ProductAnalytics = ReturnType<typeof createProductAnalytics>;
-
 export function createProductAnalytics(options: { env?: Env; fetch?: FetchLike; internal: (accountId: string) => boolean }) {
   const env = options.env ?? process.env;
   const doFetch: FetchLike | undefined = options.fetch ?? (globalThis.fetch as unknown as FetchLike | undefined);

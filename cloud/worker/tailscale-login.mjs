@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { runTailnetCommand, tailnetStatus } from "./tailscale-previews.mjs";
+import { sleep } from "./utils.mjs";
 
 // How long a sign-in link waits for the user (`tailscale up --timeout`).
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
@@ -333,6 +334,3 @@ function publicStart(current) {
   return { ...publicView(current), url: current.url };
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}

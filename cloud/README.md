@@ -105,8 +105,7 @@ it via `flyctl secrets set`. **Back it up out-of-band**: losing it makes all
 stored vault ciphertext unreadable (recovery = re-run `rudder cloud secrets
 sync` from a laptop that still has the credentials). When unset, the vault
 endpoints return 503 and clients fall back to carrying credentials inside
-workspace snapshots (the legacy behavior, also forceable with
-`RUDDER_CLOUD_LEGACY_SNAPSHOT_SECRETS=1` on the client).
+workspace snapshots.
 
 Current hosted control plane:
 

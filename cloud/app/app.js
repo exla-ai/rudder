@@ -46,14 +46,14 @@ import { SettingsScreen, JoinScreen, SlackLinkScreen, rememberPendingLink, takeP
 import { openTour, tourDue } from "/app/tutorial.js";
 import { canOpenOnMac, openCopyOnMac, MAC_ICON } from "/app/mac-local.js";
 import { TeamScreen, loadTeamFor, teamAgent, teamPath, hasTeam, memberName, firstName } from "/app/team.js";
-import { ALL_PATH, AllAgentsScreen, MissionControlDeck, allAgentPath, allAgentsButton, coordinatorTool } from "/app/all-agents.js";
-import { TailscaleRow, tailscaleState } from "/app/tailscale-step.js";
+import { ALL_PATH, AllAgentsScreen, MissionControlDeck, allAgentsButton, coordinatorTool } from "/app/all-agents.js";
+import { TailscaleRow } from "/app/tailscale-step.js";
 import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
 import { FlowScreen } from "/app/flow-screen.js";
-import { ModeSwitcher, SlackChannelScreen, activeSlackThread, closeSlackThread, isSlackMode, openSlackThread, startConversationThread, threadsButton, updateSlackThread } from "/app/slack-mode.js";
+import { ModeSwitcher, SlackChannelScreen, configureThreads, activeSlackThread, closeSlackThread, isSlackMode, openSlackThread, startConversationThread, threadsButton, updateSlackThread } from "/app/slack-mode.js";
 import { feel } from "/app/feel.js";
 import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications, syncSystemNotifications } from "/app/notifications.js";
 
@@ -184,6 +184,8 @@ const agentStatus = (a) => {
   if (a?.status === "working" && a.background) return { label: backgroundLabel(a.background), cls: "s-working", live: true };
   return statusOf(a?.status);
 };
+// Threads mode reads the same labels and "needs you" as every other screen (slack-mode.js).
+configureThreads({ statusLabel: (a) => agentStatus(a)?.label || a?.status || "Idle", needsYou });
 const backendLabel = (a) => agentModelLabel(a);
 
 // The "All agents" chat's hidden project (all-agents.js) is found too, never listed.
@@ -928,7 +930,6 @@ function buildScreen(route, paneOpts = {}) {
     if (isSlackMode()) {
       return SlackChannelScreen({
         ws: route.ws,
-        store,
         findProject,
         findAgent,
         buildAgentScreen: AgentScreen,
@@ -953,14 +954,11 @@ function buildScreen(route, paneOpts = {}) {
         deleteAgent,
         pinAgent,
         updateScreen,
-        statusLabel: (a) => agentStatus(a)?.label || a?.status || "Idle",
-        needsYou,
         rel,
         topbarScrollShadow,
         pullToRefresh,
         sendAttempts,
         coarse,
-        projectColor: chosenColor,
       });
     }
     return ProjectScreen(route.ws);
@@ -3435,29 +3433,6 @@ function SetupCard() {
   return { el, update };
 }
 
-// Claude Code or Codex: whichever the user pays for.
-function openAgentChooser() {
-  const dlg = h(`<dialog class="sheet" aria-label="Sign in an agent"><div class="dialog">
-    <div class="sheet-grab"></div>
-    <div class="add-head"><h3>Which agent do you use?</h3><button type="button" class="icon-btn" data-act="close" aria-label="Close">${icon("x")}</button></div>
-    <div class="ls-actions"></div>
-    <p class="hint">You can sign in the other one later from the machine card.</p>
-  </div></dialog>`);
-  const actions = dlg.querySelector(".ls-actions");
-  for (const agent of AGENTS) {
-    const b = h(`<button type="button" class="btn block">${icon(agent.ic)}<span></span></button>`);
-    setText(b.querySelector("span"), `${agent.label} (${agent.account} account)`);
-    b.addEventListener("click", () => { dlg.close(); openAgentSignIn(agent.id, MAIN); });
-    actions.appendChild(b);
-  }
-  dlg.addEventListener("click", (e) => {
-    if (e.target === dlg || e.target.closest("[data-act=close]")) dlg.close();
-  });
-  dlg.addEventListener("close", () => dlg.remove());
-  document.body.appendChild(dlg);
-  dlg.showModal();
-}
-
 /* ------------------------------------------------------------------ */
 /* Sign in                                                             */
 /* ------------------------------------------------------------------ */
@@ -4899,7 +4874,7 @@ function createAskCard(ask, { onAnswer }) {
 
 const OUT_LIMIT = 2400;
 
-function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false } = {}) {
+function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false, placeholder = null } = {}) {
   loadMarkdown();
   // `member`: a teammate's agent (team.js), read only. No composer, prompts,
   // terminal or actions, and its transcript comes through the team route.
@@ -4975,7 +4950,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   topbarScrollShadow(scroller, bar);
 
   const composer = createComposer({
-    placeholder: allAgents ? "Message all your agents" : "Message the agent",
+    placeholder: placeholder ?? (allAgents ? "Message all your agents" : "Message the agent"),
     draftKey: `msg:${key}`,
     hint: coarse ? "" : "Enter to send · Shift+Enter for a new line",
     attachments: true,
@@ -4984,7 +4959,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   });
   // With the sidebar (DesktopShell), Alt+[ and Alt+] step between agents. The
   // hint says so when the pane has room for it (desktop.css .c-steps).
-  if (!coarse && isDesktop()) {
+  if (!coarse && isDesktop() && !placeholder) {
     const alt = /Mac/.test(navigator.platform) ? "Option" : "Alt";
     composer.el.querySelector(".c-hint").append(h(`<span class="c-steps">· ${alt}+[ and ${alt}+] for other agents</span>`));
   }
@@ -5513,7 +5488,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     // A message that has not gone through yet (Edit in its footer, or actions under problemOf).
     const editPend = e.target.closest(".edit-pending");
     if (editPend) { void editPending(editPend.closest(".msg").dataset.key); return; }
-    const act = e.target.closest(".m-acts [data-act]");
+    const act = e.target.closest(".m-note [data-act]");
     if (act) void onProblem(act.closest(".msg").dataset.key, act.dataset.act);
   });
 
@@ -5522,42 +5497,46 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   // `acts` are [action, label] with the one most likely wanted first.
   function problemOf(p) {
     if (p.state === "stuck") {
-      return { tone: "warn", head: "Not picked up", why: "The agent's dashboard has not taken this message after a minute. It may be busy or restarting.", acts: [["retry", "Retry"], ["edit", "Edit"], ["drop", "Remove"]] };
+      return { tone: "warn", head: "Not picked up", why: "The dashboard has not taken this after a minute; it may be busy or restarting.", acts: [["retry", "Retry"], ["edit", "Edit"]] };
     }
     if (p.state === "lost") {
       return isCommand(p.text)
-        ? { tone: "warn", head: "No sign of this command", why: "The agent's conversation shows nothing from it. Its terminal shows what happened.", acts: [["terminal", "View terminal"], ["retry", "Run again"], ["edit", "Edit"], ["drop", "Remove"]] }
-        : { tone: "warn", head: "Not received", why: "The agent's conversation never showed this message, so the agent may not have it.", acts: [["retry", "Send again"], ["edit", "Edit"], ["drop", "Remove"]] };
+        ? { tone: "warn", head: "No reply from command", why: "Nothing showed up in chat. Check the terminal to see what ran.", acts: [["terminal", "Terminal"], ["retry", "Run again"], ["edit", "Edit"]] }
+        : { tone: "warn", head: "Not received", why: "This never appeared in the conversation, so the agent may not have it.", acts: [["retry", "Send again"], ["edit", "Edit"]] };
     }
     if (p.code === "menu_open") {
-      return { tone: "err", head: "Not sent", why: "A menu is open in the agent's terminal, so your message would have gone into the menu.", acts: [["close-send", "Close menu and send"], ["edit", "Edit"], ["terminal", "View terminal"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Terminal menu open", why: "A menu in the terminal blocked this message. Close it to send now.", acts: [["close-send", "Close menu & send"], ["terminal", "Terminal"], ["edit", "Edit"]] };
     }
     const prompt = p.code === "permission_prompt" || p.code === "rate_limit_prompt";
     const asking = prompt && pendingAsks(agentNow()).length > 0;
     if (asking) p.sawAsk = true;
     if (asking) {
-      return { tone: "err", head: "Not sent", why: "The agent is waiting for your answer to the prompt below. Answer it, then send this again.", acts: [["ask", "Go to prompt"], ["edit", "Edit"], ["retry", "Retry"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Waiting on prompt", why: "Answer the prompt below first, then resend this message.", acts: [["ask", "Go to prompt"], ["retry", "Retry"], ["edit", "Edit"]] };
     }
     if (prompt && p.sawAsk) {
-      return { tone: "err", head: "Not sent", why: "The agent was waiting for your answer to a prompt. That prompt is answered now, so this can go.", acts: [["retry", "Send now"], ["edit", "Edit"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Ready to send", why: "That prompt is answered now, so this message can go through.", acts: [["retry", "Send now"], ["edit", "Edit"]] };
     }
     if (p.code === "permission_prompt") {
-      return { tone: "err", head: "Not sent", why: "The agent is waiting on a permission prompt in its terminal that the app can't show. Decline it to send your message instead, or look at it first.", acts: [["decline-send", "Decline it and send"], ["edit", "Edit"], ["terminal", "View terminal"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Terminal prompt open", why: "A permission prompt is waiting in the terminal. Decline it to send this instead.", acts: [["decline-send", "Decline & send"], ["terminal", "Terminal"], ["edit", "Edit"]] };
     }
     if (p.code === "rate_limit_prompt") {
-      return { tone: "err", head: "Not sent", why: "The agent hit a usage limit, and its terminal asks what to do next. Answer it there, then send this again.", acts: [["terminal", "View terminal"], ["edit", "Edit"], ["retry", "Retry"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Usage limit prompt", why: "The terminal is asking what to do after a usage limit.", acts: [["terminal", "Terminal"], ["retry", "Retry"], ["edit", "Edit"]] };
     }
     if (p.code === "turn_did_not_stop") {
-      return { tone: "err", head: "Not sent", why: "The agent's turn did not stop, so your message did not interrupt it.", acts: [["retry", "Retry"], ["edit", "Edit"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Turn still running", why: "The current turn did not stop, so your message did not interrupt it.", acts: [["retry", "Retry"], ["edit", "Edit"]] };
     }
     if (p.code === "not_submitted") {
-      return { tone: "err", head: "Not sent", why: "The agent's terminal did not take the message.", acts: [["terminal", "View terminal"], ["edit", "Edit"], ["retry", "Retry"], ["drop", "Remove"]] };
+      return { tone: "err", head: "Not accepted", why: "The agent's terminal did not accept this message.", acts: [["terminal", "Terminal"], ["retry", "Retry"], ["edit", "Edit"]] };
     }
     const why = String(p.error || "The dashboard did not take it.").replace(/^not sent:\s*/i, "");
-    return { tone: "err", head: "Not sent", why: `${why.charAt(0).toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}`, acts: [["retry", "Retry"], ["edit", "Edit"], ["drop", "Remove"]] };
+    return { tone: "err", head: "Not sent", why: `${why.charAt(0).toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}`, acts: [["retry", "Retry"], ["edit", "Edit"]] };
   }
   const PROBLEMS = new Set(["failed", "stuck", "lost"]);
-  const noteHtml = (n, acting) => `<div class="m-note"><div class="m-head">${icon("alert")}<span>${escapeHtml(n.head)}</span></div><p class="m-why">${escapeHtml(n.why)}</p><div class="m-acts">${n.acts.map(([action, label], i) => `<button type="button" class="btn small${i === 0 ? " accent" : ""}" data-act="${action}"${acting ? " disabled" : ""}>${escapeHtml(label)}</button>`).join("")}</div></div>`;
+  const noteHtml = (n, acting, actingLabel) => `<div class="m-note">
+    <div class="m-head">${icon("alert")}<span>${escapeHtml(n.head)}</span><button type="button" class="m-dismiss" data-act="drop" aria-label="Dismiss" title="Dismiss"${acting ? " disabled" : ""}>${icon("x")}</button></div>
+    <p class="m-why">${escapeHtml(n.why)}</p>
+    <div class="m-acts">${n.acts.map(([action, label], i) => `<button type="button" class="btn small${i === 0 ? " accent" : " m-sec"}" data-act="${action}"${acting ? " disabled" : ""}>${escapeHtml(i === 0 && acting && actingLabel ? actingLabel : label)}</button>`).join("")}</div>
+  </div>`;
 
   // Take back a message that has not gone through yet and put its text and
   // attachments back into the composer for editing.
@@ -5599,31 +5578,34 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     if (action === "ask") return showAsk();
     if (action === "edit") return editPending(id);
     item.acting = true;
+    item.actingLabel = action === "close-send" ? "Closing menu…" : action === "decline-send" ? "Declining…" : action === "retry" ? "Sending…" : null;
     paint();
     try {
       // A queued message goes back first, so it cannot also arrive late.
       if (item.state === "stuck" && !(await withdraw(item))) return;
       if (action === "drop") return unlist(item);
-      // Esc closes the menu or declines the prompt, as it would in the
-      // terminal. One press a click: a menu that takes more (Claude's /config
-      // goes back a level first) refuses the message again and says so.
+      // Close menu / decline prompt: send Esc once, then auto-step up to 2 extra
+      // levels ONLY when the dashboard explicitly confirms `menu_open` is still active.
+      const closeMenuRetries = action === "close-send" ? 2 : 0;
       if (action === "close-send" || action === "decline-send") await pressEsc();
       unlist(item);
       item.acting = false;
-      void send(item.text, [], item);
+      item.actingLabel = null;
+      void send(item.text, [], item, false, { closeMenuRetries });
     } catch (err) {
       if (err.status !== 401) toast(err.message, { error: true });
     } finally {
       item.acting = false;
+      item.actingLabel = null;
       paint();
     }
   }
 
   const unlist = (item) => store.pending.set(key, (store.pending.get(key) || []).filter((x) => x !== item));
-  // Esc in the agent's terminal, then time for the pane to redraw.
+  // Esc in the agent's terminal, then brief time for the pane to redraw.
   const pressEsc = async () => {
     await api("/api/app/keys", { method: "POST", body: { workspace: ws, run, keys: "esc" } });
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    await new Promise((resolve) => setTimeout(resolve, 450));
   };
 
   // Take back a queued message (worker/steer-inbox.mjs withdrawSteer). True
@@ -5754,7 +5736,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   }
 
   let seq = 0;
-  async function send(text, files = [], retryOf = null, interrupt = false) {
+  async function send(text, files = [], retryOf = null, interrupt = false, { closeMenuRetries = 0 } = {}) {
     if (!retryOf) feel("send");
     suggestion?.sent();
     plainInterrupt = false;
@@ -5773,7 +5755,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     item.seenIds = seenIdsOf(curMsgs);
     const curBackend = agentNow()?.backend || store.transcripts.get(key)?.backend;
     if (leavesRecord(curBackend, item.text)) lastSentAt = Date.now();
-    store.pending.set(key, [...(store.pending.get(key) || []), item]);
+    const prevPending = (store.pending.get(key) || []).filter((x) => {
+      if (x === item) return false;
+      // Re-sending the exact same command/message clears an older lost/failed copy.
+      if (!retryOf && (x.state === "lost" || x.state === "failed") && x.text.trim() === item.text.trim()) return false;
+      return true;
+    });
+    store.pending.set(key, [...prevPending, item]);
     atBottom = true;
     paint();
     toBottom(true);
@@ -5787,7 +5775,19 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       item.state = "sending";
       paint();
       const wasWorking = isRunning(agentNow()?.status || store.transcripts.get(key)?.status);
-      const res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: withAttachments(item.text, (item.files || []).map((f) => f.path)), interrupt: !!item.interrupt, requestId } });
+      const sendPayload = withAttachments(item.text, (item.files || []).map((f) => f.path));
+      let res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: sendPayload, interrupt: !!item.interrupt, requestId } });
+      // Multi-level terminal menus (e.g. /config sub-menus): only step Esc again
+      // when the dashboard explicitly confirms a menu is still open.
+      let left = closeMenuRetries;
+      while (!item.canceled && res.status === "refused" && res.code === "menu_open" && left > 0) {
+        left -= 1;
+        await pressEsc();
+        if (item.canceled) break;
+        const nextReqId = crypto.randomUUID();
+        item.requestId = nextReqId;
+        res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: sendPayload, interrupt: !!item.interrupt, requestId: nextReqId } });
+      }
       if (item.canceled) {
         lastSentAt = 0;
         if (res.status === "queued" && (res.requestId || item.requestId)) {
@@ -6270,7 +6270,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       const foot = node.querySelector(".m-foot");
       const canEditPending = !p.acting && !p.editRequest && p.state !== "sent";
       const html = problem
-        ? noteHtml(problem, p.acting)
+        ? noteHtml(problem, p.acting, p.actingLabel)
         : `<span>${escapeHtml(label)}</span>${canEditPending ? `<button type="button" class="edit-pending" aria-label="Edit pending message">Edit</button>` : ""}`;
       foot.setAttribute("role", problem ? "alert" : "status");
       if (foot.dataset.h !== html) { foot.innerHTML = html; foot.dataset.h = html; }
@@ -6322,7 +6322,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       md.dataset.sig = sig;
     }
     if (startThread && (m.role === "assistant" || m.role === "user") && !node.querySelector(":scope > .msg-thread-btn")) {
-      node.appendChild(h(`<button type="button" class="msg-thread-btn" aria-label="Reply in thread" title="Start a thread from this message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg><span>Thread</span></button>`));
+      node.appendChild(h(`<button type="button" class="msg-thread-btn" aria-label="New side thread from this message" title="New side thread from this message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg></button>`));
     }
   }
 

@@ -608,3 +608,27 @@
   justify-content: center;
   gap: 8px;
 }
+
+/* Inspector fields: one height and type for every input and select. The
+   shared .input grows along a row (flex: 1), which in these column fields
+   squeezed a single-line input to a sliver. */
+.fl-inspector .input {
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font: 400 13.5px/1.3 var(--font);
+}
+.fl-inspector textarea.input { height: auto; min-height: 78px; padding: 8px 10px; line-height: 1.45; resize: vertical; }
+.fl-inspector select.input { padding-right: 24px; text-overflow: ellipsis; }
+.fl-inspector .fl-row > .input { flex: 1 1 0; width: auto; }
+.fl-inspector .fl-row:not(.fl-insp-foot) > .btn { flex: none; height: 36px; }
+.fl-insp-head, .fl-title { font-weight: 600; }
+/* Templates: a compact picker beside the buttons, the same height as them. */
+.fl-tpl { flex: none; width: 132px; height: 32px; padding: 0 8px; border-radius: 9px; font: 500 13px/1 var(--font); }
+@media (max-width: 720px) {
+  .fl-title-group { flex: 1 0 calc(100% - 64px); }
+  .fl-tpl { width: 116px; }
+}

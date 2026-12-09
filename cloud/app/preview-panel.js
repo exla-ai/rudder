@@ -1,7 +1,7 @@
 // Live Preview side panel: shows live localhost dev servers exposed over private
 // Tailscale HTTPS beside the project, conversation, or diff. Shares the right
 // column / sheet slot with Files, Changes, Canvas, Terminal, and Notes (side-panel.js).
-import { app, coarse, ls, openExternal, toast, track } from "/app/core.js";
+import { app, ls, openExternal, toast, track } from "/app/core.js";
 import { copyText, h, icon, reconcile, setText } from "/app/render.js";
 import { closeSide, dragColumn, openSide, placeSide, sideOccupant } from "/app/side-panel.js";
 import { openTailscaleConnect, tailscaleState } from "/app/tailscale-step.js";

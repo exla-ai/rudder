@@ -16,6 +16,7 @@
 //                     - Missing explicit verdict -> stop cleanly as "needs_verdict".
 
 import crypto from "node:crypto";
+import { clip } from "./utils.mjs";
 import {
   publicFlow,
   readFlow,
@@ -48,11 +49,6 @@ export function evaluateVerdict(text) {
     last = m[1].toLowerCase();
   }
   return last;
-}
-
-function clip(text, max) {
-  const s = String(text || "").trim();
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
 /**

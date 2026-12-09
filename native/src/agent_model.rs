@@ -326,6 +326,15 @@ impl App {
         run.wait_signal = None;
         run.last_error = None;
         run.worker_exit_note = None;
+        // What the old harness's screen and rollout showed. Only a row on
+        // that harness is read again, so left set they would stay for good:
+        // a Codex menu refuses a later model switch, and the record would
+        // still say the chat is compacting.
+        run.codex_plan_menu = false;
+        run.codex_goal_menu = None;
+        run.codex_rate_limit_menu = None;
+        run.compacting_since = None;
+        self.codex_waits.remove(&run.id);
         // A new conversation: until the new harness writes it, the chat shows
         // the prompts recorded here, and the old harness's are not in it.
         run.turns.clear();

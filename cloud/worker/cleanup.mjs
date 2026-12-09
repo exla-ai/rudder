@@ -35,6 +35,7 @@ import { transcriptFile, userTask } from "./transcripts.mjs";
 import { opencodeUpdatedAt } from "./opencode.mjs";
 import { queueSteer, waitSteerReceipt } from "./steer-inbox.mjs";
 import { jjProgram } from "./jj-bin.mjs";
+import { readText, toMillis } from "./utils.mjs";
 
 export const CLI_PATH = fileURLToPath(import.meta.url);
 const MINUTE = 60_000;
@@ -924,22 +925,6 @@ export function createCleanupJob({
 }
 
 // ---------------------------------------------------------------------------
-
-function readText(file) {
-  try {
-    return fs.readFileSync(file, "utf8");
-  } catch {
-    return "";
-  }
-}
-
-function toMillis(value) {
-  if (value === null || value === undefined || value === "") return null;
-  const number = Number(value);
-  if (Number.isFinite(number) && number > 0) return number;
-  const parsed = Date.parse(String(value));
-  return Number.isFinite(parsed) ? parsed : null;
-}
 
 function safe(fn) {
   try {

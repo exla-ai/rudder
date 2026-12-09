@@ -23,7 +23,7 @@ class McpRouteError extends Error {
 
 const NAME = /^[A-Za-z0-9_-]{1,48}$/;
 const OPS = new Set(["save", "adopt", "remove", "check", "signout", "signin"]);
-const MEMORY_OPS = new Set(["status", "setKey", "clearKey", "restart", "search", "save", "profile", "list"]);
+const MEMORY_OPS = new Set(["status", "search", "save", "profile", "list", "forget"]);
 const SIGNIN_TTL_MS = 15 * 60_000;
 const BODY_LIMIT = 64 * 1024;
 

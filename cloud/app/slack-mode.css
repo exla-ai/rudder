@@ -78,226 +78,138 @@
   opacity: 0.95;
 }
 
-/* Desktop sidebar transforms Projects into clean Slack #channels in Slack mode */
+
+/* Threads mode ------------------------------------------------------- */
+.slack-screen, .sl-thread-panel {
+  --sl-hover: color-mix(in srgb, var(--surface-2) 60%, transparent);
+  --sl-on: var(--surface-2);
+  --sl-rail: var(--line-strong);
+}
+/* One status dot everywhere in Threads: its color is its state. */
+.sl-dot { --c: var(--idle); width: 7px; height: 7px; }
+.sl-dot.working { --c: var(--working); }
+.sl-dot.needs { --c: var(--needs); }
+.sl-dot.failed { --c: var(--failed); }
+.sl-dot.done { --c: var(--done); }
+.sl-dot[hidden] { display: none; }
+
+/* Sidebar: projects read as #channels, without their agents under them. */
 body.slack-mode .ds-psec .ds-h > span { font-size: 0; }
 body.slack-mode .ds-psec .ds-h > span::after { content: "Channels"; font-size: 11.5px; }
 body.slack-mode .ds-proj .ds-tw,
 body.slack-mode .ds-proj .ds-agents,
 body.slack-mode .ds-proj .ds-more,
-body.slack-mode .ds-proj .af-wrap {
+body.slack-mode .ds-proj .ds-arts {
   display: none !important;
 }
-body.slack-mode .ds-proj .ds-pn {
-  padding-left: 10px;
-}
+body.slack-mode .ds-proj .ds-pn { padding-left: 10px; }
 body.slack-mode .ds-proj .ds-pcol {
   width: auto;
   height: auto;
   background: transparent !important;
   border-radius: 0;
-  color: var(--tg, var(--muted));
-  font-weight: 700;
+  color: var(--faint);
+  font-weight: 500;
   font-size: 14px;
   line-height: 1;
 }
-body.slack-mode .ds-proj .ds-pcol::before {
-  content: "#";
-}
+body.slack-mode .ds-proj .ds-pcol::before { content: "#"; }
 body.slack-mode .ds-proj.on .ds-pn {
-  background: var(--accent-soft);
+  background: var(--surface-3);
   color: var(--ink);
   font-weight: 600;
 }
 
-/* Mobile Home in Slack mode: Channels label */
+/* Phone home in Threads mode */
 body.slack-mode .projects-sec .section-head h2 { font-size: 0; }
 body.slack-mode .projects-sec .section-head h2::after { content: "Channels"; font-size: 13px; }
-body.slack-mode .card.project .p-name::before {
-  content: "# ";
-  color: var(--muted);
-  font-weight: 700;
-}
+body.slack-mode .card.project .p-name::before { content: "# "; color: var(--faint); font-weight: 500; }
 
-/* Slack Channel Screen */
-.slack-screen .topbar .sl-hash {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--tg, var(--accent)) 16%, transparent);
-  color: var(--tg, var(--accent));
-  font-weight: 800;
-  font-size: 16px;
-  flex: none;
-}
-.slack-screen .sl-head-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.slack-screen .sl-filters {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 16px 8px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg);
-  flex: none;
-  overflow-x: auto;
-}
-@media (min-width: 760px) {
-  .slack-screen .sl-filters { background: var(--bg-elev); }
-}
+/* Channel header: the name, and under it the filters, which are the counts. */
+.slack-screen .sl-bar { min-height: 52px; }
+.slack-screen .sl-head-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.slack-screen .sl-hash { color: var(--faint); font-weight: 500; font-size: 17px; flex: none; }
+.slack-screen .sl-bar .title { font-size: 17px; font-weight: 600; }
+.slack-screen .sl-filters { display: flex; align-items: center; margin-top: 1px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .slack-screen .sl-filter {
-  border: 1px solid var(--line);
-  background: var(--surface);
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  margin-right: 14px;
+  font: 500 12.5px/1.3 var(--font);
   color: var(--muted);
-  font-size: 12.5px;
-  font-weight: 600;
-  padding: 5px 11px;
-  border-radius: 999px;
   white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  cursor: pointer;
+  flex: none;
 }
-.slack-screen .sl-filter.on {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  color: var(--accent);
-}
-.slack-screen .sl-filter-count {
-  font-size: 11px;
-  opacity: 0.85;
+.slack-screen .sl-filter:hover { color: var(--ink-2); }
+.slack-screen .sl-filter.on { color: var(--ink); font-weight: 600; box-shadow: inset 0 -1.5px 0 var(--ink); }
+.slack-screen .sl-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.slack-screen .sl-filter-count { font-variant-numeric: tabular-nums; color: var(--faint); }
+.slack-screen .sl-filter.on .sl-filter-count { color: var(--muted); }
+.slack-screen .sl-filter[data-f="needs"] .sl-filter-count:not(:empty) { color: var(--needs); }
+/* A phone's header keeps More; the rest is in its menu. */
+@media (max-width: 759px) {
+  .slack-screen .sl-bar > :not(.back):not(.titles):not(.pb-more) { display: none; }
 }
 
-.sl-feed {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 0 18px;
-}
+/* Feed */
+.sl-feed { display: flex; flex-direction: column; padding: 4px 8px 16px; }
+.sl-feed.is-empty { min-height: 100%; box-sizing: border-box; justify-content: flex-end; }
 .sl-date-div {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin: 14px 0 8px;
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 600;
+  gap: 10px;
+  margin: 18px 12px 6px;
+  font: 600 11.5px/1 var(--font);
+  color: var(--faint);
 }
-.sl-date-div::before,
-.sl-date-div::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: var(--line);
-}
-.sl-date-div span {
-  padding: 2px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-}
+.sl-date-div::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 
+/* A thread: who runs it on the left, its state and time on the right. */
 .sl-msg {
   position: relative;
   display: flex;
-  gap: 12px;
-  padding: 10px 14px;
-  margin: 0 -6px;
-  border-radius: 10px;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
   cursor: pointer;
-  transition: background 120ms ease, box-shadow 120ms ease;
+  transition: background 120ms ease;
 }
-.sl-msg:hover {
-  background: color-mix(in srgb, var(--surface-2) 68%, transparent);
+@media (hover: hover) {
+  .sl-msg:hover { background: var(--sl-hover); }
+  .sl-kid:hover { background: var(--surface-3); color: var(--ink); }
 }
-.sl-msg.active-thread {
-  background: var(--accent-soft);
-  box-shadow: inset 3px 0 0 var(--accent);
-}
+.sl-msg:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sl-msg.active-thread { background: var(--sl-on); box-shadow: inset 2px 0 0 var(--accent); }
 .sl-avatar {
-  position: relative;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: var(--surface);
-  border: 1px solid var(--line);
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--surface-2);
   display: grid;
   place-items: center;
   flex: none;
   color: var(--ink-2);
-  margin-top: 2px;
+  margin-top: 1px;
 }
-.sl-avatar > svg {
-  width: 17px;
-  height: 17px;
+.sl-msg.active-thread .sl-avatar, .sl-msg:hover .sl-avatar { background: var(--surface-3); }
+.sl-avatar > svg { width: 15px; height: 15px; }
+.sl-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sl-meta { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; align-items: baseline; }
+.sl-title { font-size: 14px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-msg.quiet .sl-title { font-weight: 500; }
+.sl-when { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.sl-when.needs { color: var(--needs); }
+.sl-when.working { color: var(--working); }
+.sl-when.failed { color: var(--failed); }
+.sl-st { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 759px) {
+  .sl-st { max-width: 104px; }
 }
-.sl-avatar .sl-st-dot {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  border: 2px solid var(--bg);
-  background: var(--idle);
-}
-@media (min-width: 760px) {
-  .sl-avatar .sl-st-dot { border-color: var(--bg-elev); }
-}
-.sl-st-dot.working, .sl-st-dot.starting { background: var(--working); }
-.sl-st-dot.needs { background: var(--needs); }
-.sl-st-dot.done { background: var(--done); }
-.sl-st-dot.failed { background: var(--failed); }
-
-.sl-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.sl-meta {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-.sl-title {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-.sl-badge {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--muted);
-}
-.sl-badge.working { background: var(--working-soft); color: var(--working); }
-.sl-badge.needs { background: var(--needs-soft); color: var(--needs); }
-.sl-badge.done { background: var(--done-soft); color: var(--done); }
-.sl-badge.failed { background: var(--failed-soft); color: var(--failed); }
-.sl-time {
-  font-size: 11.5px;
-  color: var(--faint);
-}
-.sl-model {
-  font-size: 11px;
-  color: var(--faint);
-  font-family: var(--mono);
-  opacity: 0.85;
-}
-.sl-thread-row[hidden] { display: none; }
+.sl-st:empty { display: none; }
+.sl-time { font-size: 11.5px; font-weight: 400; color: var(--faint); font-variant-numeric: tabular-nums; }
 .sl-snippet {
   font-size: 13.5px;
   line-height: 1.45;
@@ -308,147 +220,96 @@ body.slack-mode .card.project .p-name::before {
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-.sl-thread-row {
+.sl-msg.quiet .sl-snippet { color: var(--muted); }
+
+/* Its side threads, on a rail under the snippet. */
+.sl-kids { display: flex; flex-direction: column; margin-top: 4px; padding-left: 8px; border-left: 1px solid var(--sl-rail); }
+.sl-kids[hidden] { display: none; }
+.sl-kid {
+  appearance: none;
+  border: 0;
+  background: none;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 4px;
-}
-.sl-thread-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--accent);
-  font-size: 12.5px;
-  font-weight: 600;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-.sl-thread-pill:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  background: var(--accent-soft);
-}
-.sl-thread-pill svg {
-  width: 13px;
-  height: 13px;
-}
-.sl-thread-pill .sl-sub {
-  color: var(--muted);
-  font-weight: 500;
-  font-size: 11.5px;
-}
-.sl-branch-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--surface-2);
+  gap: 7px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font: 500 12.5px/1 var(--font);
   color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 500;
-  max-width: 240px;
+  text-align: left;
+  cursor: pointer;
 }
-.sl-branch-chip span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sl-branch-chip:hover {
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-.sl-branch-chip svg { width: 12px; height: 12px; flex: none; color: var(--muted); }
+.sl-kid.on { color: var(--ink); font-weight: 600; }
+.sl-kid:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sl-kid-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sl-kid-st { margin-left: auto; padding-left: 10px; flex: none; font-size: 12px; color: var(--muted); }
+.sl-kid.needs .sl-kid-st { color: var(--needs); }
+.sl-kid.working .sl-kid-st { color: var(--working); }
+.sl-kid.failed .sl-kid-st { color: var(--failed); }
+.sl-kid-st:empty { display: none; }
+.sl-kid-more { color: var(--muted); }
 
-/* Floating Slack-style hover actions above the right edge so they never cover text */
+/* Hover actions take the place of the state and time. */
 .sl-hover-acts {
   position: absolute;
-  top: -12px;
-  right: 10px;
+  top: 5px;
+  right: 8px;
   z-index: 5;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 9px;
-  border: 1px solid var(--line-strong);
+  padding: 1px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
   background: var(--surface);
-  box-shadow: var(--shadow-2);
   opacity: 0;
   pointer-events: none;
   transition: opacity 110ms ease;
 }
 .sl-msg:hover .sl-hover-acts,
-.sl-msg:focus-within .sl-hover-acts {
-  opacity: 1;
-  pointer-events: auto;
-}
+.sl-msg:focus-within .sl-hover-acts { opacity: 1; pointer-events: auto; }
+.sl-msg:hover .sl-when,
+.sl-msg:focus-within .sl-when { visibility: hidden; }
+/* A touch screen has no hover: a held press opens the same menu. */
 @media (hover: none) {
-  .sl-hover-acts {
-    position: static;
-    opacity: 1;
-    pointer-events: auto;
-    border: 0;
-    background: transparent;
-    box-shadow: none;
-    padding: 0;
-    margin-left: auto;
-  }
+  .sl-hover-acts { display: none; }
+  .sl-msg:hover .sl-when, .sl-msg:focus-within .sl-when { visibility: visible; }
 }
 .sl-act-btn {
+  appearance: none;
   border: 0;
   background: transparent;
   color: var(--muted);
-  height: 28px;
-  padding: 0 7px;
+  width: 26px;
+  height: 26px;
   border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  font-weight: 600;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
 }
 .sl-act-btn svg { width: 14px; height: 14px; }
 .sl-act-btn:hover { background: var(--surface-2); color: var(--ink); }
+.sl-act-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-.sl-empty {
-  text-align: center;
-  padding: 44px 20px;
-  color: var(--muted);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-}
-.sl-empty-hash {
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
-  background: var(--surface-2);
-  color: var(--ink-2);
-  display: grid;
-  place-items: center;
-  font-size: 24px;
-  font-weight: 800;
-}
-.sl-empty h3 {
-  margin: 4px 0 0;
-  font-size: 17px;
-  color: var(--ink);
-}
-.sl-empty p {
-  margin: 0;
-  font-size: 13.5px;
-  max-width: 320px;
-  line-height: 1.45;
-}
+/* Empty channel: where the first thread will land, above the composer. */
+.sl-empty { padding: 24px 12px; color: var(--muted); text-align: left; }
+.sl-empty h3 { margin: 0 0 6px; font-size: 20px; font-weight: 600; color: var(--ink); }
+.sl-empty h3 span { color: var(--faint); font-weight: 500; }
+.sl-empty p { margin: 0; font-size: 13.5px; line-height: 1.5; max-width: 420px; }
+.sl-empty.filtered { padding: 16px 12px; }
+.sl-show-all { appearance: none; border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: var(--accent); cursor: pointer; }
+.sl-show-all:hover { text-decoration: underline; }
 
-/* Slack Thread Sidepanel (hosted inside .dsk-files on desktop or .side-sheet on iPhone) */
+/* Channel composer: its hint shows while typing, and with a thread open
+   beside it the model row waits until it is the one in use. */
+.slack-screen .composer .c-hint { visibility: hidden; }
+.slack-screen .composer:focus-within .c-hint { visibility: visible; }
+.slack-screen.thread-open .composer:not(:focus-within) .c-tools,
+.slack-screen.thread-open .composer:not(:focus-within) .c-hint { display: none; }
+
+/* Thread panel: the right column on desktop, a sheet on a phone. */
+.dsk:has(> .dsk-files > .sl-thread-panel) { --files-w: clamp(400px, 38vw, 600px); }
 .sl-thread-panel {
   position: relative;
   display: flex;
@@ -456,138 +317,86 @@ body.slack-mode .card.project .p-name::before {
   height: 100%;
   min-height: 0;
   background: var(--bg);
-  border-left: 1px solid var(--line);
-}
-/* Hide the embedded AgentScreen's duplicate topbar so the Thread panel has one clean header */
-.sl-thread-host {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.sl-thread-host > .screen {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-.sl-thread-host > .screen > .topbar {
-  display: none;
-}
-.sl-th-avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  display: grid;
-  place-items: center;
-  flex: none;
-  color: var(--ink-2);
-}
-.sl-th-avatar > svg {
-  width: 15px;
-  height: 15px;
 }
 @media (min-width: 760px) {
   .sl-thread-panel { background: var(--bg-elev); }
 }
-.sl-thread-grip {
-  position: absolute;
-  left: -4px;
-  top: 0;
-  bottom: 0;
-  width: 8px;
-  cursor: col-resize;
-  z-index: 12;
-  touch-action: none;
-}
-.sl-thread-panel.side-sheet .sl-thread-grip { display: none; }
 .sl-thread-head {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: calc(var(--sat) + 8px) calc(var(--sar) + 10px) 8px calc(var(--sal) + 12px);
+  gap: 4px;
+  min-height: 52px;
+  box-sizing: border-box;
+  padding: calc(var(--sat) + 6px) calc(var(--sar) + 8px) 6px calc(var(--sal) + 14px);
   border-bottom: 1px solid var(--line);
-  background: var(--surface);
-  min-height: 50px;
+  background: inherit;
 }
-.sl-thread-head .sl-th-titles {
-  flex: 1;
-  min-width: 0;
-}
-.sl-thread-head .sl-th-title {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sl-thread-head .sl-th-sub {
-  font-size: 11.5px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sl-thread-branches {
+.sl-th-logo { display: grid; place-items: center; flex: none; color: var(--ink-2); margin-right: 6px; }
+.sl-th-logo > svg { width: 18px; height: 18px; }
+.sl-th-titles { flex: 1; min-width: 0; }
+.sl-th-title { font-size: 14.5px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-th-sub { display: flex; align-items: center; min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.sl-th-sub > * { flex: none; }
+.sl-th-sub > * + *::before { content: "·"; margin: 0 6px; color: var(--faint); }
+.sl-th-state { display: inline-flex; align-items: center; font-weight: 500; }
+.sl-th-state[hidden], .sl-th-model:empty { display: none; }
+.sl-th-state .dot { margin-right: 5px; }
+.sl-th-state.needs { color: var(--needs); }
+.sl-th-state.working { color: var(--working); }
+.sl-th-state.failed { color: var(--failed); }
+.sl-th-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sl-th-back { display: none; margin-left: -8px; }
+.sl-thread-panel.side-sheet .sl-th-back { display: inline-grid; }
+.sl-thread-panel.side-sheet .sl-th-close,
+.sl-thread-panel.side-sheet .sl-th-full { display: none; }
+
+/* Main and its side threads, as tabs. */
+.sl-tabs {
   flex: none;
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
+  align-items: stretch;
+  gap: 16px;
+  height: 36px;
+  padding: 0 14px;
   border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
+  background: inherit;
   overflow-x: auto;
+  scrollbar-width: none;
 }
-.sl-thread-branches[hidden] { display: none !important; }
-.sl-tb-pill {
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 600;
-  padding: 4px 9px;
-  border-radius: 999px;
+.sl-tabs[hidden] { display: none; }
+.sl-tab {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-  max-width: 200px;
+  gap: 6px;
+  max-width: 160px;
+  flex: none;
+  font: 500 12.5px/1 var(--font);
+  color: var(--muted);
+  cursor: pointer;
 }
-.sl-tb-pill span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sl-tb-pill.on {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  color: var(--accent);
-}
-.sl-thread-host {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.sl-thread-host > .screen {
-  flex: 1;
-  min-height: 0;
-}
-.sl-thread-host > .screen > .topbar {
-  min-height: 40px;
-  padding-top: 4px;
-  padding-bottom: 4px;
-}
+.sl-tab:hover { color: var(--ink-2); }
+.sl-tab[aria-selected="true"] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.sl-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
+.sl-tab-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* Inline Threads controls inside regular conversations */
-.th-toggle {
-  position: relative;
-}
-.th-toggle.on {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
+/* The agent's own screen fills the rest; the panel's header stands in for its topbar. */
+.sl-thread-host { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.sl-thread-host > .screen { flex: 1 1 auto; min-height: 0; }
+.sl-thread-host > .screen > .topbar { display: none; }
+
+/* The model a new side thread starts on (agent-menu.js branchAgent). */
+.bs-bot { display: flex; align-items: center; gap: 8px; margin: 0 2px; }
+.bs-bot[hidden] { display: none; }
+.bs-bot-l { font-size: 12.5px; color: var(--muted); }
+
+/* Side threads from a regular conversation */
+.th-toggle { position: relative; }
+.th-toggle.on { background: var(--accent-soft); color: var(--accent); }
 .th-count {
   position: absolute;
   top: 2px;
@@ -599,53 +408,36 @@ body.slack-mode .card.project .p-name::before {
   background: var(--accent);
   color: var(--accent-ink);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 15px;
   text-align: center;
   pointer-events: none;
 }
 
-.msg {
-  position: relative;
-}
+.msg { position: relative; }
 .msg-thread-btn {
   position: absolute;
   top: -10px;
   right: 8px;
   z-index: 4;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--line);
   background: var(--surface);
   color: var(--muted);
-  font: 600 11px/1 var(--font);
-  box-shadow: var(--shadow-1);
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease, color 120ms ease, border-color 120ms ease, background 120ms ease;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
 }
-.msg-thread-btn svg {
-  width: 12px;
-  height: 12px;
-  flex: none;
-}
+.msg-thread-btn svg { width: 14px; height: 14px; flex: none; }
 .msg:hover > .msg-thread-btn,
-.msg:focus-within > .msg-thread-btn {
-  opacity: 1;
-  pointer-events: auto;
-}
-.msg-thread-btn:hover {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--surface);
-}
+.msg:focus-within > .msg-thread-btn { opacity: 1; pointer-events: auto; }
+.msg-thread-btn:hover { color: var(--ink); background: var(--surface-2); }
 @media (pointer: coarse) {
-  .msg-thread-btn {
-    display: none;
-  }
+  .msg-thread-btn { display: none; }
 }

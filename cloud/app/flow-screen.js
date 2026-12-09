@@ -391,7 +391,8 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
       maxX = Math.max(maxX, b.x + b.w);
       maxY = Math.max(maxY, b.y + b.h + 56);
     }
-    const availW = selected && rect.width > 820 ? rect.width - 360 : rect.width;
+    // The inspector covers the stage's right 372px (a sheet under 720px: flow.css).
+    const availW = selected && rect.width > 720 ? rect.width - 372 : rect.width;
     const pad = 72;
     const w = Math.max(300, maxX - minX + pad * 2);
     const hgt = Math.max(220, maxY - minY + pad * 2);
@@ -574,7 +575,7 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
     }
 
     if (!runId) {
-      toast("Agent is starting — open it once it appears.", { error: true });
+      toast("Agent is starting. Open it once it appears.", { error: true });
       return;
     }
 
@@ -1014,7 +1015,7 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
       refs.lastFbKey = fbKey;
       refs.fbListEl.replaceChildren();
       if (!fallbacks.length) {
-        refs.fbListEl.appendChild(h(`<div class="fl-hint">Off — agent pauses if usage runs out.</div>`));
+        refs.fbListEl.appendChild(h(`<div class="fl-hint">Off. The agent pauses if usage runs out.</div>`));
       } else {
         fallbacks.forEach((fb, idx) => {
           const row = h(`<div class="fl-fb-row">
@@ -1222,7 +1223,7 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
       return;
     }
     if (design.edges.some((e) => e.from === toId && e.to === fromId && e.mode === "check")) {
-      toast("Check & retry already loops back automatically — no reverse arrow needed.");
+      toast("Check & retry already loops back on its own, so no reverse arrow is needed.");
       return;
     }
     const edge = { id: uid("edge"), from: fromId, to: toId, mode, maxRetries: 5, note: "" };

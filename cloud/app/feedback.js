@@ -5,7 +5,7 @@
 // client before upload) and posts to `/api/app/feedback`, where the server
 // applies deterministic + Haiku scrubbing, deduplicates auto-errors, uploads
 // the scrubbed PNG, and creates an anonymous GitHub issue on `exla-ai/rudder`.
-import { h, icon, setText } from "/app/render.js";
+import { h, setText } from "/app/render.js";
 import { api, NATIVE, openExternal, openSheet, PLATFORM, toast, track } from "/app/core.js";
 
 const AUTO_REPORTED_KEY = "rudder.autoReportedErrors";

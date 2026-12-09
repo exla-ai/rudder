@@ -2302,9 +2302,6 @@ async function computeSnapshotFingerprint(
 // snapshots should stop carrying local credentials. Any failure (old server,
 // vault unconfigured, network) degrades to legacy snapshot behavior.
 async function accountHasVaultSecrets(client: CloudClient): Promise<boolean> {
-  if (process.env.RUDDER_CLOUD_LEGACY_SNAPSHOT_SECRETS === "1") {
-    return false;
-  }
   try {
     const result = await client.request<CloudSecretsListResponse>("/api/rudder/secrets", { method: "GET" });
     return (result?.secrets ?? []).length > 0;

@@ -12,8 +12,6 @@ export const MAX_ROUTING_TASK_BYTES = 64 * 1024;
 const MAX_ROUTING_INPUT_BYTES = 512 * 1024;
 const MAX_DECISION_RESPONSE_BYTES = 32 * 1024;
 const DECISION_TIMEOUT_MS = 900;
-export const ROUTING_POLICY_VERSION = 2;
-export const CLASSIFIER_VERSION = "decisions:gpt-6-luna:v1";
 const MAX_CLASSIFIER_INTENT_CHARS = 4096;
 
 // Keep these conservative rules aligned with native/src/task_routing.rs. They

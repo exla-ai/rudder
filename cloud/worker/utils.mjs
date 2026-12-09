@@ -27,6 +27,23 @@ export function statOrNull(file) {
   }
 }
 
+export function readText(file, fallback = "") {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return fallback;
+  }
+}
+
+export function clip(text, max) {
+  const value = String(text ?? "").trim();
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+export function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export function writeFileAtomic(file, text, mode = 0o600) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;

@@ -16,6 +16,7 @@ import path from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 
 import { isAgentCli, readAgentRows, readProcesses } from "./cleanup.mjs";
+import { readText } from "./utils.mjs";
 
 const MB = 1024 * 1024;
 
@@ -272,13 +273,6 @@ export function imageVersion(env = process.env) {
   return tag || env.RUDDER_VERSION || "unknown";
 }
 
-function readText(file) {
-  try {
-    return fs.readFileSync(file, "utf8");
-  } catch {
-    return "";
-  }
-}
 
 function safe(fn) {
   try {

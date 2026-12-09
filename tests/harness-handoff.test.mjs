@@ -79,7 +79,8 @@ test("where it stopped comes from the record, and the step from the latest reque
   const [working, next] = stop({ attention: null }, true);
   assert.equal(working, "It was in the middle of a turn when the chat moved, and it was stopped there. It had not started on the latest request.", "npm test was the turn before");
   assert.match(next, /Then say what it was doing when it stopped, and carry on with that work\.$/);
-  assert.match(stop({ attention: null, codexRateLimitMenu: { opened_at: "1", model: "gpt-mini" } })[0], /^Codex stopped it with its "Approaching rate limits" menu, which offered to switch to gpt-mini\./);
+  assert.equal(stop({ backend: "claude", attention: null, codexRateLimitMenu: { opened_at: "1", model: "gpt-mini" } })[0], "It had finished its last turn and was waiting for the user.", "a menu left on a chat that has since left Codex");
+  assert.match(stop({ backend: "codex", attention: null, codexRateLimitMenu: { opened_at: "1", model: "gpt-mini" } })[0], /^Codex stopped it with its "Approaching rate limits" menu, which offered to switch to gpt-mini\./);
   assert.match(stop({ attention: "error" })[0], /^Its last turn failed\. It had not started/);
   const [permission, ask] = stop({ attention: "permission" });
   assert.match(permission, /^It was waiting for the user to approve a step/);
@@ -289,6 +290,31 @@ test("the files changed are the workspace's work main lacks and the other checko
   const main = await workChanges({ projectDir: repo, record: { id: "run_m" }, messages: [], cwd: repo, home: root });
   assert.deepEqual(main.files, ["A theirs.txt"]);
   await assert.rejects(workChanges({ projectDir: repo, record: { id: "run_y", workspace: { path: workspace } }, messages: [], cwd: workspace, home: root }), /names its workspace .* but not its jj workspace name/);
+
+  // Main moves on while the workspace stays on its old base: it takes the
+  // workspace's a.txt as a commit of its own, and the workspace's files
+  // follow main's newer ones (an overlay fork's do). Neither is the chat's.
+  fs.writeFileSync(path.join(repo, "a.txt"), "2\n");
+  fs.writeFileSync(path.join(repo, "later.txt"), "main's\n");
+  sh(repo, "jj", ["commit", "-m", "main moves on"]);
+  fs.writeFileSync(path.join(workspace, "later.txt"), "main's\n");
+  fs.writeFileSync(path.join(workspace, "theirs.txt"), "the main checkout's own edit\n");
+  const stale = await workChanges({ projectDir: repo, record, messages: [], cwd: workspace, home: root });
+  assert.deepEqual(stale.files, ["A mine.txt"], "only what main never had");
+  fs.writeFileSync(path.join(repo, "mine.txt"), "work\n");
+  sh(repo, "jj", ["commit", "-m", "main takes the rest"]);
+  const clean = await workChanges({ projectDir: repo, record, messages: [], cwd: workspace, home: root });
+  assert.deepEqual(clean.files, []);
+  assert.equal(section(handoffPrompt(prompt({ changes: clean })), "Files its workspace changed that main does not have yet"), "None. Its workspace has no changes of its own.");
+
+  // Another workspace's operation moves this one's commit under it: jj calls
+  // its files stale, and the edits made since are still the chat's.
+  fs.writeFileSync(path.join(workspace, "mine.txt"), "more work\n");
+  fs.writeFileSync(path.join(workspace, "fresh.txt"), "new\n");
+  sh(repo, "jj", ["rebase", "-r", "rudder-run_x@", "-d", "@-"]);
+  const moved = await workChanges({ projectDir: repo, record, messages: [], cwd: workspace, home: root });
+  assert.deepEqual(moved.files, ["A fresh.txt", "M mine.txt"]);
+  assert.equal(fs.readFileSync(path.join(workspace, "mine.txt"), "utf8"), "more work\n");
 });
 
 test("workChanges snapshots a rudder-overlay fork with rudder-jj instead of stock jj on PATH", { skip: !rudderJjPath() ? "rudder-jj is not built" : false }, async (t) => {

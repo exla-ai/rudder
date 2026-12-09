@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// Autonomous RSI dogfood, screenshot, bug-issue, and eval-failure monitor for Rudder.
+// Self-RSI: autonomous dogfood, screenshot, bug-issue, and eval-failure monitor for Rudder.
 //
 // Designed to run periodically via Rudder's built-in `monitor_create` command
 // supervisor on a Cloud home. On every run it:
 //   1. Checks https://rudder.exla.ai/health and live hashed assets.
 //   2. Loads https://rudder.exla.ai/app in headless Chromium (desktop + iPhone),
-//      saves timestamped screenshots under ~/.rudder/rsi-loop/shots/, and checks
+//      saves timestamped screenshots under ~/.rudder/self-rsi/shots/, and checks
 //      for uncaught JS page errors or 5xx responses.
 //   3. Polls open GitHub bug/feedback issues on exla-ai/rudder and detects new ones.
 //   4. Scans ~/.rudder/evals/results.jsonl for new passive eval failures.
-//   5. Writes ~/.rudder/rsi-loop/latest.json (pruning old shots > 24).
-//   6. Optionally dispatches a cooldown-gated fixer task when RSI_AUTO_FIX=1.
+//   5. Writes ~/.rudder/self-rsi/latest.json (pruning old shots > 24).
+//   6. Optionally dispatches a cooldown-gated fixer task when SELF_RSI_AUTO_FIX=1.
 //
 // Exits 0 when healthy with no new issues; exits 1 with a concise alert line
 // when a regression, UI error, or new bug issue is detected.
@@ -22,15 +22,15 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const HOME = os.homedir();
-const STATE_DIR = path.join(HOME, ".rudder", "rsi-loop");
+const STATE_DIR = path.join(HOME, ".rudder", "self-rsi");
 const SHOTS_DIR = path.join(STATE_DIR, "shots");
 const STATE_FILE = path.join(STATE_DIR, "state.json");
 const LATEST_FILE = path.join(STATE_DIR, "latest.json");
 const EVALS_FILE = path.join(HOME, ".rudder", "evals", "results.jsonl");
-const REPO = process.env.RSI_REPO || "exla-ai/rudder";
-const APP_URL = process.env.RSI_APP_URL || "https://rudder.exla.ai/app";
-const HEALTH_URL = process.env.RSI_HEALTH_URL || "https://rudder.exla.ai/health";
-const AUTO_FIX = process.env.RSI_AUTO_FIX === "1" || process.argv.includes("--auto-fix");
+const REPO = process.env.SELF_RSI_REPO || "exla-ai/rudder";
+const APP_URL = process.env.SELF_RSI_APP_URL || "https://rudder.exla.ai/app";
+const HEALTH_URL = process.env.SELF_RSI_HEALTH_URL || "https://rudder.exla.ai/health";
+const AUTO_FIX = process.env.SELF_RSI_AUTO_FIX === "1" || process.argv.includes("--auto-fix");
 const MAX_SHOT_DIRS = 24;
 const COOLDOWN_MS = 2 * 60 * 60 * 1000;
 
@@ -168,7 +168,7 @@ function maybeDispatchFix(state, findings) {
   const repoDir = "/workspace/code/exla-ai-rudder";
   if (!fs.existsSync(repoDir)) return "missing-repo";
   const prompt = [
-    "RSI dogfood loop detected new issues on rudder.exla.ai:",
+    "Self-RSI detected new issues on rudder.exla.ai:",
     ...findings.map((f) => `- ${f}`),
     "Investigate, fix the highest-impact confirmed bug cleanly, run targeted checks, and report what changed.",
   ].join("\n");
@@ -221,13 +221,13 @@ async function main() {
   writeJson(LATEST_FILE, report);
 
   if (findings.length) {
-    console.log(`RSI ALERT: ${findings.join(" | ")} (shots: ${browser.shots.join(", ") || "none"})`);
+    console.log(`self-RSI ALERT: ${findings.join(" | ")} (shots: ${browser.shots.join(", ") || "none"})`);
     process.exit(1);
   }
-  console.log(`RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, openIssues=${issues.total}, evalFailures=${evals.failures.length}`);
+  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, openIssues=${issues.total}, evalFailures=${evals.failures.length}`);
 }
 
 main().catch((err) => {
-  console.error(`RSI ERROR: ${err.message}`);
+  console.error(`self-RSI ERROR: ${err.message}`);
   process.exit(1);
 });

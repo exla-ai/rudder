@@ -6,8 +6,6 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
-export type CredentialType = "api_key" | "oauth" | "token";
-
 export type ApiKeyCredential = {
   type: "api_key";
   provider: string;

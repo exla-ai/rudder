@@ -136,3 +136,46 @@ test("the machine switches a used-up chat and records it for the notice", async 
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("a switch back that fails leaves the chat's preferred model and its notice as they were", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "usage-fallback-"));
+  try {
+    const sonnet = { ...opus, model: "claude-sonnet-5" };
+    const record = { id: "chat-1", backend: "claude", model: "claude-sonnet-5", effort: "high", status: "done", attention: null };
+    let refuse = true;
+    const calls = [];
+    const fallback = createUsageFallback({
+      readRun: () => record,
+      settled: () => true,
+      rollout: () => null,
+      refusal: () => "",
+      name: (_backend, model) => model,
+      switchModel: async (_project, _runId, to) => {
+        calls.push(to.model);
+        if (refuse) throw new Error("this agent keeps the model it was started with");
+      },
+      moveHarness: async () => assert.fail("same harness"),
+      log: () => {},
+    });
+    fallback.save(repo, "chat-1", [sonnet]);
+    const file = path.join(repo, ".rudder", "usage-fallback.json");
+    const stored = () => JSON.parse(fs.readFileSync(file, "utf8"))["chat-1"];
+    const last = { from: "claude-opus-5-5", to: "claude-sonnet-5", at: 1 };
+    fs.writeFileSync(file, JSON.stringify({ "chat-1": { ...stored(), preferred: opus, last } }));
+    const project = { dir: repo, name: "repo" };
+    await fallback.check([project]);
+    await fallback.check([project]);
+    assert.deepEqual(calls, ["claude-opus-5-5"], "not tried again every few seconds");
+    assert.deepEqual(stored().preferred, opus);
+    assert.deepEqual(stored().last, last, "no notice of a switch back that did not happen");
+    // The user's next message lets it try again.
+    refuse = false;
+    fallback.userSent(repo, "chat-1");
+    await fallback.check([project]);
+    assert.equal(calls.length, 2);
+    assert.equal(stored().preferred, undefined);
+    assert.equal(stored().last.restored, true);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

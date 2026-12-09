@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readTranscript } from "./transcripts.mjs";
 import { askBtw } from "./btw.mjs";
-import { writeFileAtomic } from "./utils.mjs";
+import { clip, writeFileAtomic } from "./utils.mjs";
 
 const MAX_RESULTS = 1500;
 const MAX_JUDGE_QUEUE = 8;
@@ -155,11 +155,6 @@ export function parseJudgeJson(text) {
   } catch {
     return null;
   }
-}
-
-function clip(text, max) {
-  const s = String(text || "").trim();
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
 export function createEvalsManager({

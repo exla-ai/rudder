@@ -7836,6 +7836,8 @@ const APP_CONTENT_TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
   ".ico": "image/x-icon",
 };
 
@@ -8713,7 +8715,10 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     if (!AGENT_ACCOUNT_ID.test(agentAccount)) {
       throw badRequest("account must be main or an account id");
     }
-    sendJson(res, 200, await homeRpc(home.id, "agentModel", { workspaceId: repo.id, runId: stringField(body, "run") ?? "", model, effort, account: agentAccount }));
+    // `prompt`, when given, is the reopened session's first message (a side
+    // thread started on another model of its harness).
+    const prompt = (stringField(body, "prompt") ?? "").trim().slice(0, 16_000);
+    sendJson(res, 200, await homeRpc(home.id, "agentModel", { workspaceId: repo.id, runId: stringField(body, "run") ?? "", model, effort, account: agentAccount, prompt }));
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/app/agent-harness") {

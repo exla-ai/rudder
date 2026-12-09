@@ -12,12 +12,6 @@ export interface ProjectFileViewerProps {
   onClose?: () => void;
 }
 
-export function OpenProjectFile({ reference, onOpen, children }: {
-  reference: ProjectFileReference; onOpen(reference: ProjectFileReference): void; children?: string;
-}) {
-  return <button type="button" class="btn" title={`Open ${reference.path || "project files"}`} onClick={() => onOpen(reference)}>{children ?? (reference.path || "Project files")}</button>;
-}
-
 function parentPath(path: string): string { return path.split("/").slice(0, -1).join("/"); }
 function scopeKey(scope: FileScope): string { return JSON.stringify([scope.projectId, scope.workspaceId, scope.attemptId, scope.ownerEpoch]); }
 

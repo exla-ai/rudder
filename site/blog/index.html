@@ -103,7 +103,7 @@
               },
               {
                 "@type": "BlogPosting",
-                "headline": "Evaluating Supermemory on a Live Rudder Cloud Home",
+                "headline": "Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine",
                 "url": "https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory",
                 "datePublished": "2026-12-08"
               }
@@ -151,7 +151,7 @@
           <li><a href="/blog/remote-burst-builds-sccache-mux">05 · 16-CPU burst build pool</a></li>
           <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">06 · Cross-harness handoffs</a></li>
           <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">07 · Rudder vs Conductor &amp; T3</a></li>
-          <li><a href="/blog/evaluating-supermemory-shared-agent-memory">08 · Evaluating Supermemory</a></li>
+          <li><a href="/blog/evaluating-supermemory-shared-agent-memory">08 · Git-grounded agent memory</a></li>
         </ul>
         <h2>guides &amp; tools</h2>
         <ul>
@@ -345,15 +345,16 @@
                   <span>·</span>
                   <span>5 min read</span>
                   <span>·</span>
-                  <span>supermemory · mcp · cloud homes</span>
+                  <span>memory · sqlite fts5 · git</span>
                 </div>
-                <a class="blog-row-title" href="/blog/evaluating-supermemory-shared-agent-memory">Evaluating Supermemory on a Live Rudder Cloud Home</a>
+                <a class="blog-row-title" href="/blog/evaluating-supermemory-shared-agent-memory">Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine</a>
                 <p class="blog-row-desc">
-                  Live spot-check on Rudder 5.1.34: the <code>/opt/supermemory</code> <code>0700</code> permissions fix, 1.7-1.9 GB RSS and 698 MB disk (19 MB data), plus five real defects in duplicate IDs, stale blockers, mislabelled runs, and global noise.
+                  We ran local Supermemory on a live Rudder Cloud home, measured 1.9 GB RAM and noisy searches, and replaced it in 5.1.35 with plain Markdown, Node SQLite FTS5, and automatic Git-diff staleness checks.
                 </p>
                 <div class="blog-row-files">
                   <span class="src-pill">cloud/worker/memory.mjs</span>
                   <span class="src-pill">cloud/worker/memory-mcp.mjs</span>
+                  <span class="src-pill">cloud/app/mcp-panel.js</span>
                   <span class="src-pill">cloud/worker/Dockerfile</span>
                 </div>
               </div>

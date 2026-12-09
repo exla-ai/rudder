@@ -58,8 +58,8 @@ const MATH_EXTENSIONS = [
       if (brk && brk[1].trim()) {
         return { type: "mathInline", raw: brk[0], text: brk[1].trim(), display: true };
       }
-      // Inline \(...\)
-      const paren = /^\\\(([^\n]+?)\\\)/.exec(src);
+      // Inline \(...\) (allows line wraps inside one paragraph, never across blank lines)
+      const paren = /^\\\(((?:(?!\n\n)[\s\S])+?)\\\)/.exec(src);
       if (paren && paren[1].trim()) {
         return { type: "mathInline", raw: paren[0], text: paren[1].trim(), display: false };
       }
@@ -102,7 +102,7 @@ export function loadMarkdown() {
     marked.use({
       tokenizer: {
         del(src) {
-          const match = /^~~(?=\S)([\s\S]*?\S)~~(?!~)/.exec(src);
+          const match = /^~~(?!~)(?=\S)([\s\S]*?\S)~~(?!~)/.exec(src);
           if (match) {
             return {
               type: "del",

@@ -942,27 +942,6 @@ function hasLocalJjMarker(cwd: string): boolean {
   }
 }
 
-function findJjMarker(cwd: string): string | null {
-  let current = path.resolve(cwd);
-  while (true) {
-    const marker = path.join(current, ".jj");
-    if (pathExistsSync(marker)) {
-      try {
-        if (fs.statSync(marker).isDirectory()) {
-          return marker;
-        }
-      } catch {
-        // Keep walking if the marker cannot be inspected.
-      }
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      return null;
-    }
-    current = parent;
-  }
-}
-
 function samePath(left: string, right: string): boolean {
   const normalize = (value: string) => {
     const resolved = path.resolve(value);

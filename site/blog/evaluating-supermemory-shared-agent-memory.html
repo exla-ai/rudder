@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Evaluating Supermemory on a Live Rudder Cloud Home · Rudder Engineering</title>
+    <title>Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine · Rudder</title>
     <meta
       name="description"
-      content="Live production measurements of local Supermemory on Rudder 5.1.34: RAM and disk cost, duplicate project/global hits, stale facts, mislabelled runs, and next fixes."
+      content="We ran local Supermemory on a live Rudder Cloud home, measured 1.9 GB RAM and noisy searches, and replaced it in 5.1.35 with Markdown, Node SQLite FTS5, and Git-anchor freshness checks."
     />
     <link rel="canonical" href="https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory" />
     <link rel="alternate" type="application/rss+xml" title="Rudder Engineering Blog RSS" href="https://rudder.exla.ai/blog/rss.xml" />
@@ -17,20 +17,20 @@
     <meta property="og:type" content="article" />
     <meta property="og:url" content="https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory" />
     <meta property="og:site_name" content="Rudder" />
-    <meta property="og:title" content="Evaluating Supermemory on a Live Rudder Cloud Home" />
+    <meta property="og:title" content="Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine" />
     <meta
       property="og:description"
-      content="Live production measurements of local Supermemory on Rudder 5.1.34: RAM and disk cost, duplicate hits, stale facts, and what we are fixing next."
+      content="Live measurements from running local Supermemory inside Rudder Cloud, why generic vector memory fights coding workflows, and what we built instead in Rudder 5.1.35."
     />
     <meta property="article:published_time" content="2026-12-08T00:00:00Z" />
     <meta property="og:image" content="https://rudder.exla.ai/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Evaluating Supermemory on a Live Rudder Cloud Home · Rudder Engineering" />
+    <meta name="twitter:title" content="Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine" />
     <meta
       name="twitter:description"
-      content="Live measurements from running Supermemory inside a Rudder Cloud home: what works, what leaks noise, and four concrete fixes."
+      content="1.9 GB RAM vs 16 MB, 15-minute extraction lag vs under 1 ms, and automatic Git-diff staleness checks in Rudder 5.1.35."
     />
     <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
     <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
@@ -51,12 +51,12 @@
           {
             "@type": "TechArticle",
             "@id": "https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory#article",
-            "headline": "Evaluating Supermemory on a Live Rudder Cloud Home",
-            "description": "Live production measurements of local Supermemory on Rudder 5.1.34: RAM and disk cost, duplicate project/global hits, stale facts, mislabelled runs, and next fixes.",
+            "headline": "Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine",
+            "description": "We ran local Supermemory on a live Rudder Cloud home, measured 1.9 GB RAM and noisy searches, and replaced it in 5.1.35 with Markdown, Node SQLite FTS5, and Git-anchor freshness checks.",
             "url": "https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory",
             "datePublished": "2026-12-08",
-            "dateModified": "2026-12-08",
-            "proficiencyLevel": "Expert",
+            "dateModified": "2026-12-09",
+            "proficiencyLevel": "Intermediate",
             "author": {
               "@type": "Organization",
               "name": "Exla Engineering",
@@ -76,8 +76,8 @@
             },
             "about": [
               "Agent memory",
-              "Supermemory",
-              "MCP",
+              "SQLite FTS5",
+              "Git invalidation",
               "Coding agents",
               "Cloud homes"
             ]
@@ -100,7 +100,7 @@
               {
                 "@type": "ListItem",
                 "position": 3,
-                "name": "Evaluating Supermemory on a Live Rudder Cloud Home",
+                "name": "Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine",
                 "item": "https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory"
               }
             ]
@@ -111,7 +111,7 @@
     <style>
       .sm-metrics {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
         gap: 10px;
         margin: 18px 0 22px;
       }
@@ -122,7 +122,7 @@
       }
       .sm-metric .v {
         font-family: "JetBrains Mono", monospace;
-        font-size: 20px;
+        font-size: 19px;
         font-weight: 600;
         line-height: 1.2;
       }
@@ -131,7 +131,18 @@
         opacity: 0.72;
         margin-top: 4px;
       }
-      .blog-diagram svg {
+      .sm-fig {
+        margin: 22px 0;
+        padding: 14px 16px;
+        border: 1px solid rgba(128, 128, 128, 0.22);
+        border-radius: 12px;
+      }
+      .sm-fig figcaption {
+        font-size: 12.5px;
+        opacity: 0.78;
+        margin-bottom: 12px;
+      }
+      .sm-fig svg {
         width: 100%;
         height: auto;
         display: block;
@@ -169,7 +180,7 @@
           <li><a href="/blog/remote-burst-builds-sccache-mux">05 · 16-CPU burst build pool</a></li>
           <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">06 · Cross-harness handoffs</a></li>
           <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">07 · Rudder vs Conductor &amp; T3</a></li>
-          <li><a href="/blog/evaluating-supermemory-shared-agent-memory" aria-current="page">08 · Evaluating Supermemory</a></li>
+          <li><a href="/blog/evaluating-supermemory-shared-agent-memory" aria-current="page">08 · Git-grounded agent memory</a></li>
         </ul>
         <h2>guides &amp; tools</h2>
         <ul>
@@ -191,161 +202,173 @@
         <article>
           <div class="blog-meta">
             <span class="kicker">article 08 · shared agent memory</span>
-            <span>2026-12-08</span>
+            <span>2026-12-09</span>
             <span>·</span>
             <span>5 min read</span>
             <span>·</span>
-            <span>supermemory · mcp · cloud homes</span>
+            <span>memory · sqlite fts5 · git</span>
           </div>
-          <h1>Evaluating Supermemory on a Live Rudder Cloud Home</h1>
+          <h1>Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine</h1>
           <p class="docs-lede">
-            Parallel coding agents start fresh on every session. We wired a local Supermemory daemon into Rudder Cloud homes so agents share outcomes through the <code>rudder_memory</code> MCP server. Before making any broad claims, we ran a live spot-check on one production home running Rudder 5.1.34 (5 indexed runs in <code>exla-ai-rudder</code>, ~65 minutes of uptime, 3 test queries). This is not a controlled before/after benchmark; it is a direct look at what worked and five concrete defects we found.
+            An earlier version of this post evaluated local Supermemory on a live Rudder 5.1.34 Cloud home. We went in expecting to tune a few query flags and ship. Instead, measuring it closely convinced us that running a 1.9 GB local vector daemon is the wrong shape for coding agents. In Rudder 5.1.35, we removed Supermemory completely and replaced it with a native Markdown + Node SQLite FTS5 engine that checks code freshness straight against Git.
           </p>
           <div class="blog-sources" aria-label="Source files covered">
             <span class="field-label">source</span>
             <code>cloud/worker/memory.mjs</code>
             <code>cloud/worker/memory-mcp.mjs</code>
+            <code>cloud/app/mcp-panel.js</code>
             <code>cloud/worker/Dockerfile</code>
           </div>
 
-          <h2 id="how-it-is-wired">How Rudder wires Supermemory</h2>
+          <h2 id="what-happened-first">What happened when we ran Supermemory live</h2>
           <p>
-            On a Cloud home, <code>cloud/worker/memory.mjs</code> observes settled agent runs from <code>home.mjs</code>, indexes concise outcome summaries into a local <code>supermemory-server</code> process, and exposes seven MCP tools (<code>memory_search</code>, <code>memory_save</code>, <code>memory_profile</code>, <code>memory_list</code>, <code>memory_forget</code>, <code>list_agents</code>, and <code>read_agent</code>) to every harness automatically.
+            The goal was simple: when you run Claude Code, Codex, Antigravity, and OpenCode side by side on one home, agents should share what they learn instead of repeating the same mistakes. Our first version bundled <code>supermemory-server</code> into the Rudder Cloud worker image and exposed seven MCP tools (<code>memory_search</code>, <code>memory_save</code>, <code>memory_profile</code>, <code>memory_list</code>, <code>memory_forget</code>, <code>list_agents</code>, and <code>read_agent</code>) to every harness.
           </p>
           <p>
-            Every indexed run is written to its project container (such as <code>project_exla-ai-rudder</code>). Runs that finish in <code>done</code> or <code>review</code> state are also copied into a shared <code>global</code> container so cross-repo context is searchable.
+            Day one broke on a one-line permissions bug: the installer created <code>/opt/supermemory</code> with mode <code>0700</code> owned by root, while Rudder workers run as the unprivileged <code>rudder</code> user. Adding <code>chmod -R a+rX /opt/supermemory</code> in 5.1.34 got it booting, and we ran a real check on a live 95 GB AWS home running <code>exla-ai-rudder</code> alongside dozens of runs from other repos.
           </p>
-
-          <h2 id="first-production-bug">The first production bug: 0700 directory permissions</h2>
           <p>
-            Our first live check on Rudder 5.1.33 failed on every MCP call:
+            When we tested three real questions (Q1: Agent Flow &amp; supermemory permissions, Q2: Claude Code 2.1.339 bytecode slash commands, Q3: Gemini usage limit fallback bugs), the numbers forced a rethink:
           </p>
-          <pre><code>Shared memory is error: /usr/local/bin/supermemory-server: line 7:
-/opt/supermemory/bin/supermemory-server: Permission denied</code></pre>
-          <p>
-            The worker Dockerfile ran <code>chmod 0755</code> on the binary itself, but the upstream installer created <code>/opt/supermemory</code> with mode <code>0700</code> owned by root. Because Rudder Cloud workers drop privileges to the unprivileged <code>rudder</code> user, the process could not traverse <code>/opt/supermemory</code>. Adding <code>chmod -R a+rX /opt/supermemory</code> in Rudder 5.1.34 resolved startup, and the server indexed the 5 recent runs after boot.
-          </p>
-
-          <h2 id="live-measurements">Live resource and search measurements</h2>
-          <p>
-            After ~65 minutes of uptime on a live 94.7 GB host (default Fly Cloud homes provision 16 GB RAM), we measured process RSS, disk usage, and top-8 search results across three real queries.
-          </p>
+          <ul>
+            <li><strong>Only 4 of 24 returned hits were useful and current.</strong> Part of that was our own 5.1.34 glue: we mirrored runs into <code>global</code> (creating exact duplicates and letting dozens of Verilog runs from another repo flood Rudder queries), auto-indexed temporary code-review helpers, and pasted old chat slugs into the embedded text.</li>
+            <li><strong>Even after fixing our glue, four structural problems remained.</strong> Local <code>supermemory-server</code> (Bun + PGlite WASM Postgres + Rivet + local ONNX embeddings) sat at <strong>1.6 to 1.94 GB RAM</strong> plus roughly <strong>1 GB of disk</strong> (including a second binary copy in the data dir), took <strong>15 to 17 minutes</strong> to extract atomic memories asynchronously, stored everything inside an opaque encrypted snapshot you could not inspect or edit, and refused to boot without a separate paid LLM API key even though Rudder users run on their Claude, ChatGPT, and Gemini subscriptions.</li>
+          </ul>
 
           <div class="sm-metrics">
             <div class="sm-metric">
-              <div class="v">1.7-1.9 GB</div>
-              <div class="l">Live RAM (1,535-1,700 MB server + 187 MB rivet)</div>
+              <div class="v">1.94 GB -&gt; 16 MB</div>
+              <div class="l">Measured memory footprint (daemon RSS vs in-process delta)</div>
             </div>
             <div class="sm-metric">
-              <div class="v">698 MB</div>
-              <div class="l">Total disk (19 MB data, 679 MB runtime/model)</div>
+              <div class="v">~1 GB -&gt; 3 MB</div>
+              <div class="l">On-disk footprint (worker binary + runtime vs Markdown + SQLite)</div>
             </div>
             <div class="sm-metric">
-              <div class="v">81-84</div>
-              <div class="l">Dynamic profile facts (0 static facts)</div>
+              <div class="v">37-65 ms -&gt; 0.4 ms</div>
+              <div class="l">Live search latency across Q1-Q4</div>
             </div>
             <div class="sm-metric">
-              <div class="v">3 / 24</div>
-              <div class="l">Useful current hits across 3 top-8 queries</div>
+              <div class="v">15 min -&gt; &lt;1 ms</div>
+              <div class="l">Write-to-read visibility after saving a memory</div>
             </div>
           </div>
 
-          <figure class="blog-diagram">
-            <figcaption>Chart 1: Top-8 search hit breakdown across 3 live queries (n = 24 returned hits)</figcaption>
-            <svg viewBox="0 0 480 215" role="img" aria-label="Stacked bar chart of top-8 search results across 3 live queries">
-              <!-- Legend row 1 -->
-              <rect x="0" y="4" width="11" height="11" rx="2" fill="#16a34a" />
-              <text x="16" y="14" fill="currentColor" font-size="12">Useful current</text>
-              <rect x="118" y="4" width="11" height="11" rx="2" fill="#3b82f6" />
-              <text x="134" y="14" fill="currentColor" font-size="12">Exact dup</text>
-              <rect x="212" y="4" width="11" height="11" rx="2" fill="#d97706" />
-              <text x="228" y="14" fill="currentColor" font-size="12">Stale</text>
-              <rect x="278" y="4" width="11" height="11" rx="2" fill="#a855f7" />
-              <text x="294" y="14" fill="currentColor" font-size="12">Mislabelled</text>
-              <rect x="380" y="4" width="11" height="11" rx="2" fill="#94a3b8" />
-              <text x="396" y="14" fill="currentColor" font-size="12">Cross-repo</text>
+          <h2 id="wrong-abstraction">Why generic chat memory fights coding agents</h2>
+          <p>
+            Popular memory benchmarks like LoCoMo and LongMemEval test personal chat recall ("where did Alex move in March?") over static transcripts. Coding repositories are the opposite problem.
+          </p>
+          <p>
+            First, <strong>the codebase is already an exact oracle.</strong> Reading files and running <code>rg</code> beats fuzzy vector recall every time. Empirical studies of repository context files (including ETH Zurich's February 2026 evaluation of <code>AGENTS.md</code>) even show that auto-generated repo summaries can lower coding success rates while inflating token spend by 20% or more. Caching file summaries or bug diagnoses in a vector store only creates stale truths the moment the next commit lands.
+          </p>
+          <p>
+            Second, <strong>code invalidates memory, not wall-clock time.</strong> A temporal graph can tell that message B arrived after message A. It cannot tell that commit <code>f430791</code> rewrote <code>cloud/worker/flow-runner.mjs</code> and deleted <code>usageFallback.set</code>, making every earlier review note about <code>usageFallback.set</code> obsolete.
+          </p>
+          <p>
+            What coding agents need to remember is a much smaller list of things that are <em>not</em> in the current tree: user preferences ("ship directly without asking"), environment and credential quirks ("unset <code>VERCEL_TOKEN</code>"), rejected design paths (git only keeps what survived, never what you threw away), and a short log of recent sibling runs.
+          </p>
 
-              <!-- Q1: 2 useful, 2 dup, 4 stale -->
-              <text x="0" y="46" fill="currentColor" font-size="12.5" font-weight="600">Q1: Agent Flow &amp; supermemory perms</text>
-              <rect x="0" y="54" width="110" height="24" rx="3" fill="#16a34a" />
-              <rect x="112" y="54" width="110" height="24" rx="3" fill="#3b82f6" />
-              <rect x="224" y="54" width="220" height="24" rx="3" fill="#d97706" />
-              <text x="452" y="71" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="12">8</text>
-
-              <!-- Q2: 1 useful, 1 dup, 6 unrelated global -->
-              <text x="0" y="106" fill="currentColor" font-size="12.5" font-weight="600">Q2: Claude 2.1.339 bytecode slash cmds</text>
-              <rect x="0" y="114" width="55" height="24" rx="3" fill="#16a34a" />
-              <rect x="57" y="114" width="55" height="24" rx="3" fill="#3b82f6" />
-              <rect x="114" y="114" width="330" height="24" rx="3" fill="#94a3b8" />
-              <text x="452" y="131" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="12">8</text>
-
-              <!-- Q3: 0 current, 1 stale (usageFallback.set), 4 mislabelled, 3 cross-repo -->
-              <text x="0" y="166" fill="currentColor" font-size="12.5" font-weight="600">Q3: Gemini usage limit fallback bugs</text>
-              <rect x="0" y="174" width="55" height="24" rx="3" fill="#d97706" />
-              <rect x="57" y="174" width="220" height="24" rx="3" fill="#a855f7" />
-              <rect x="279" y="174" width="165" height="24" rx="3" fill="#94a3b8" />
-              <text x="452" y="191" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="12">8</text>
-            </svg>
-          </figure>
-
-          <h2 id="what-worked">What worked in the spot-check</h2>
-          <ul>
-            <li>
-              <strong>Recent release facts ranked #1:</strong> Q1 (<em>"Agent Flow canvas Slack mode supermemory permissions"</em>) returned <code>Rudder 5.1.34 includes a /opt/supermemory permissions fix</code> at rank #1 (0.79), and Q2 (<em>"Claude Code 2.1.339 bytecode slash commands"</em>) returned <code>Rudder 5.1.34 includes Claude 2.1.339 bytecode slash-command fix</code> at rank #1 (0.85).
-            </li>
-            <li>
-              <strong>Specific codebase findings are extracted cleanly:</strong> Q3 surfaced a specific bug note from an earlier Fable 5.2 audit (<code>applyNodeFallback calls usageFallback.set; the correct method is usageFallback.save</code>), even though that bug had already been fixed in 5.1.34.
-            </li>
-            <li>
-              <strong>Low incremental disk growth:</strong> Only 19 MB of the 698 MB directory is indexed data; the remaining 679 MB is the fixed runtime, binary, and local embedding model cost.
-            </li>
-          </ul>
-
-          <h2 id="five-issues">Five concrete defects we found</h2>
+          <h2 id="how-native-works">What we built in Rudder 5.1.35</h2>
+          <p>
+            We deleted the Supermemory install from <code>cloud/worker/Dockerfile</code> (~680 MB out of every worker image), removed the API-key setup flow from MCP settings, and replaced <code>cloud/worker/memory.mjs</code> with a native engine built directly on Node 22's built-in <code>node:sqlite</code> and plain Markdown files:
+          </p>
           <ol>
             <li>
-              <strong>Duplicates eat 12.5% to 25% of top-8 slots:</strong> <code>memory.mjs</code> already deduplicates search hits by document ID, but writing <code>done</code> and <code>review</code> runs into both <code>project_*</code> and <code>global</code> assigns different IDs to the same text. Both copies appear back-to-back at ranks #1 and #2.
+              <strong>Curated memory as plain Markdown.</strong> Saved memories live in <code>~/.rudder/memory/global/</code> (<code>preferences.md</code>, <code>environment.md</code>) and <code>projects/&lt;slug&gt;/</code> (<code>landmines.md</code>, <code>decisions.md</code>, <code>active.md</code>), outside repo checkouts so parallel <code>jj</code> workspaces never conflict. You can open, edit, or delete them directly in the Rudder MCP panel or any text editor.
             </li>
             <li>
-              <strong>Stale pre-fix facts outlive the fixes that closed them:</strong> In Q1, 4 of 8 hits were pre-fix blockers from an earlier review (<em>"new agents cannot start"</em>), and in Q3 the only Rudder-codebase hit (<code>usageFallback.set</code>, rank #8 at 0.69) was already fixed in 5.1.34. Without superseding or commit-aware decay, old blockers look current.
+              <strong>SQLite FTS5 index with instant visibility.</strong> Node 22 ships <code>node:sqlite</code> with FTS5 and Porter stemming in-process. Explicit saves write atomically to Markdown and index into SQLite in under 1 ms. Settled top-level runs (skipping helper subagents with <code>parentRunId</code>, raw agent slugs, and drifted chat titles) land in a capped per-project episodic tier and never leak across repos.
             </li>
             <li>
-              <strong>Unfiltered global fallback floods project queries:</strong> There is no minimum similarity cutoff on global backfill. In Q2, 6 of 8 slots were filled by unrelated RTL Verilog benchmark runs from another repo scoring 0.70 to 0.73.
+              <strong>Automatic Git-anchor staleness checks.</strong> Whenever a project memory mentions a file path like <code>cloud/worker/flow-runner.mjs</code>, Rudder records the anchor and current repo <code>HEAD</code> commit SHA. On search, it checks <code>git diff --name-only &lt;commit&gt;..HEAD</code> (cached per commit pair). Unchanged anchors get tagged <code>verified</code>; modified or deleted files automatically demote the result and stamp <code>STALE: cloud/worker/flow-runner.mjs changed</code> so an agent checks the live file before trusting old advice.
             </li>
             <li>
-              <strong>Mislabelled sessions pollute search:</strong> In Q3, 4 of 8 hits were copies of a single run titled <em>"Fix Gemini usage-limit bugs in Rudder"</em> whose actual outcome was verifying Gmail MCP accounts. Because indexing trusts the initial task title, topic drift turns into noisy hits.
-            </li>
-            <li>
-              <strong>Cross-topic profile leakage and 1.7-1.9 GB RAM:</strong> Hand-labelling the current project profile (81-84 dynamic facts, 0 static) found ~17% cross-topic facts (Trainium article edits and Gmail setup notes from unrelated tasks run in the same checkout). Meanwhile <code>supermemory-server</code> RSS fluctuates between 1,535 MB and 1,700 MB (plus 187 MB for <code>rivet-engine</code>), roughly 11% of a default 16 GB Cloud home.
+              <strong>Zero extra API keys.</strong> Everything runs locally inside the home supervisor with no external daemon and no separate OpenAI or Anthropic API key.
             </li>
           </ol>
 
-          <figure class="blog-diagram">
-            <figcaption>Chart 2: Live RSS memory footprint on a 16 GB default Cloud home</figcaption>
-            <svg viewBox="0 0 480 140" role="img" aria-label="Bar chart showing supermemory-server at 1535 to 1700 MB RSS and rivet-engine at 187 MB RSS">
-              <text x="0" y="24" fill="currentColor" font-size="13" font-weight="600">supermemory-server</text>
-              <rect x="0" y="32" width="340" height="22" rx="4" fill="#ef4444" opacity="0.82" />
-              <text x="348" y="48" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="12">1,535-1,700 MB</text>
+          <figure class="sm-fig">
+            <figcaption>Chart 1: Measured RAM footprint (Supermemory 5.1.34 vs native Markdown + SQLite FTS5 in 5.1.35)</figcaption>
+            <svg viewBox="0 0 480 198" role="img" aria-label="Horizontal bar chart comparing Supermemory RAM at 1940 MB boot and 1635 MB steady state against native Rudder memory at 16 MB">
+              <text x="0" y="20" fill="currentColor" font-size="13" font-weight="600">5.1.34 Supermemory cold boot (server + rivet)</text>
+              <rect x="0" y="28" width="350" height="22" rx="4" fill="#ef4444" opacity="0.82" />
+              <text x="358" y="44" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="12.5">1,940 MB</text>
 
-              <text x="0" y="82" fill="currentColor" font-size="13" font-weight="600">rivet-engine</text>
-              <rect x="0" y="90" width="38" height="22" rx="4" fill="#f59e0b" opacity="0.85" />
-              <text x="46" y="106" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="12">187 MB</text>
+              <text x="0" y="78" fill="currentColor" font-size="13" font-weight="600">5.1.34 Supermemory steady state (tuned env)</text>
+              <rect x="0" y="86" width="295" height="22" rx="4" fill="#f59e0b" opacity="0.85" />
+              <text x="303" y="102" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="12.5">1,635 MB</text>
 
-              <line x1="0" y1="126" x2="480" y2="126" stroke="currentColor" opacity="0.18" />
-              <text x="0" y="138" fill="currentColor" opacity="0.65" font-family="JetBrains Mono, monospace" font-size="11">Total RAM: ~1.7-1.9 GB RSS · Disk: 698 MB (19 MB data)</text>
+              <text x="0" y="136" fill="currentColor" font-size="13" font-weight="600">5.1.35 Native Markdown + SQLite FTS5 delta</text>
+              <rect x="0" y="144" width="6" height="22" rx="3" fill="#16a34a" opacity="0.9" />
+              <text x="14" y="160" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="12.5">16 MB</text>
+
+              <line x1="0" y1="178" x2="480" y2="178" stroke="currentColor" opacity="0.18" />
+              <text x="0" y="192" fill="currentColor" opacity="0.68" font-family="JetBrains Mono, monospace" font-size="11.5">Measured on a 95 GB Linux home · Default Fly Cloud homes have 16 GB RAM</text>
             </svg>
           </figure>
 
-          <h2 id="verdict-and-next-steps">Verdict and next fixes</h2>
+          <h2 id="head-to-head">Head-to-head on the same live runs</h2>
           <p>
-            Early signal is promising on recent release and architecture facts, but on 3 live queries only 3 of 24 returned hits were useful and current once duplicates, stale blockers, mislabelled runs, and cross-repo global hits were separated out. Before relying on Supermemory as a default context source, we are making four targeted fixes in <code>cloud/worker/memory.mjs</code>:
+            We benchmarked the native engine on the exact same six <code>exla-ai-rudder</code> runs from our live home plus 60 Verilog runs in a second <code>smol</code> project, running the same three queries plus a Gmail check (Q4):
           </p>
-          <ul>
-            <li>Deduplicate search results by normalized text content (not only document ID) so project and global copies never occupy two ranks.</li>
-            <li>Scope <code>memory_search</code> to the active project container first and require a similarity floor (0.76+) before backfilling from <code>global</code>.</li>
-            <li>Attach commit SHAs and timestamps to indexed outcomes so agents can tell pre-fix audit notes apart from shipped state.</li>
-            <li>Track <code>supermemory-server</code> RSS in home telemetry and add an idle sleep or memory cap for smaller homes.</li>
-          </ul>
+
+          <figure class="sm-fig">
+            <figcaption>Chart 2: Live query precision across Q1-Q3 (useful / returned hits: 5.1.34 Supermemory vs 5.1.35 native engine)</figcaption>
+            <svg viewBox="0 0 480 268" role="img" aria-label="Stacked bar chart comparing 5.1.34 Supermemory and 5.1.35 native memory hits across Q1, Q2, and Q3">
+              <rect x="0" y="4" width="11" height="11" rx="2" fill="#16a34a" />
+              <text x="16" y="14" fill="currentColor" font-size="12.5">Useful</text>
+              <rect x="78" y="4" width="11" height="11" rx="2" fill="#3b82f6" />
+              <text x="94" y="14" fill="currentColor" font-size="12.5">Duplicate</text>
+              <rect x="174" y="4" width="11" height="11" rx="2" fill="#d97706" />
+              <text x="190" y="14" fill="currentColor" font-size="12.5">Helper / mislabelled</text>
+              <rect x="344" y="4" width="11" height="11" rx="2" fill="#94a3b8" />
+              <text x="360" y="14" fill="currentColor" font-size="12.5">Cross-repo</text>
+
+              <!-- Fixed 44px grid per hit starting at x=64, 8 hits = 352px (ends at 416) -->
+              <text x="0" y="46" fill="currentColor" font-size="13" font-weight="600">Q1: Agent Flow &amp; supermemory permissions</text>
+              <text x="0" y="68" fill="currentColor" opacity="0.72" font-family="JetBrains Mono, monospace" font-size="11.5">5.1.34</text>
+              <rect x="64" y="54" width="131" height="19" rx="3" fill="#16a34a" />
+              <rect x="196" y="54" width="43" height="19" rx="3" fill="#3b82f6" />
+              <rect x="240" y="54" width="176" height="19" rx="3" fill="#d97706" />
+              <text x="424" y="68" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="11.5">3 / 8</text>
+
+              <text x="0" y="92" fill="currentColor" opacity="0.72" font-family="JetBrains Mono, monospace" font-size="11.5">5.1.35</text>
+              <rect x="64" y="78" width="43" height="19" rx="3" fill="#16a34a" />
+              <text x="116" y="92" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="11.5">1 / 1 (0.57 ms)</text>
+
+              <text x="0" y="128" fill="currentColor" font-size="13" font-weight="600">Q2: Claude Code 2.1.339 bytecode slash commands</text>
+              <text x="0" y="150" fill="currentColor" opacity="0.72" font-family="JetBrains Mono, monospace" font-size="11.5">5.1.34</text>
+              <rect x="64" y="136" width="43" height="19" rx="3" fill="#16a34a" />
+              <rect x="108" y="136" width="43" height="19" rx="3" fill="#3b82f6" />
+              <rect x="152" y="136" width="264" height="19" rx="3" fill="#94a3b8" />
+              <text x="424" y="150" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="11.5">1 / 8</text>
+
+              <text x="0" y="174" fill="currentColor" opacity="0.72" font-family="JetBrains Mono, monospace" font-size="11.5">5.1.35</text>
+              <rect x="64" y="160" width="43" height="19" rx="3" fill="#16a34a" />
+              <text x="116" y="174" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="11.5">1 / 1 (0.40 ms)</text>
+
+              <text x="0" y="210" fill="currentColor" font-size="13" font-weight="600">Q3: Gemini usage limit fallback bugs</text>
+              <text x="0" y="232" fill="currentColor" opacity="0.72" font-family="JetBrains Mono, monospace" font-size="11.5">5.1.34</text>
+              <rect x="64" y="218" width="307" height="19" rx="3" fill="#d97706" />
+              <rect x="372" y="218" width="44" height="19" rx="3" fill="#94a3b8" />
+              <text x="424" y="232" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="11.5">0 / 8</text>
+
+              <text x="0" y="256" fill="currentColor" opacity="0.72" font-family="JetBrains Mono, monospace" font-size="11.5">5.1.35</text>
+              <text x="64" y="256" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="11.5">0 / 0 (no false hits · 0.11 ms)</text>
+            </svg>
+          </figure>
+
+          <p>
+            Boot took 21 ms, syncing all 66 runs across both projects took 0.48 ms, and saving two curated notes took 0.89 ms. Q1, Q2, and Q4 each returned 1 exact hit in under 0.6 ms with zero duplicates and zero cross-repo leaks. Q3 returned 0 hits instead of 8 noisy review and mislabelled Gmail results. And when we modified <code>cloud/worker/flow-runner.mjs</code> in a test repo commit, the anchored memory automatically flipped from <code>verified</code> to <code>STALE</code> on the next query.
+          </p>
+
+          <h2 id="honest-tradeoffs">Honest tradeoffs</h2>
+          <p>
+            SQLite FTS5 with Porter stemming is fast, transparent, and sharp on file paths, version numbers, and code identifiers. Its weakness is pure paraphrasing: if a query shares zero stemmed words with a saved note ("deploy 403" vs "plain git push uses bot token"), keyword search will miss it where dense embeddings can still match.
+          </p>
+          <p>
+            For coding agents, that is a trade we are happy to make. Curated preferences and repo landmines stay small enough that <code>memory_profile</code> hands the full compact digest straight to Claude, Codex, or Gemini, where the frontier model does far better semantic matching than a small local embedder ever did. And if you want personal cross-app memory from Notion or Google Drive, you can still add any external memory server through MCP.
+          </p>
 
           <nav class="docs-pager" aria-label="Article navigation">
             <a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">
@@ -361,7 +384,7 @@
           <section class="cta-panel" id="download">
             <h3>Run parallel coding agents on Rudder Cloud.</h3>
             <p>
-              Shared project memory, isolated jj workspaces, live Agent Flow loops, and cross-device notifications run on your Rudder Cloud home.
+              Git-grounded shared memory, isolated jj workspaces, live Agent Flow loops, and cross-device notifications run on your Rudder Cloud home.
             </p>
             <div class="cta-buttons">
               <a class="cta-btn cta-btn--primary" href="/app">Open Rudder Cloud</a>
@@ -385,12 +408,11 @@
       <aside class="docs-toc" aria-label="On this page">
         <h2>on this page</h2>
         <ul>
-          <li><a href="#how-it-is-wired">How Rudder wires Supermemory</a></li>
-          <li><a href="#first-production-bug">The 0700 permissions bug</a></li>
-          <li><a href="#live-measurements">Live measurements</a></li>
-          <li><a href="#what-worked">What worked</a></li>
-          <li><a href="#five-issues">Five concrete defects</a></li>
-          <li><a href="#verdict-and-next-steps">Verdict &amp; next fixes</a></li>
+          <li><a href="#what-happened-first">Running Supermemory live</a></li>
+          <li><a href="#wrong-abstraction">Why chat memory fights code</a></li>
+          <li><a href="#how-native-works">What we built in 5.1.35</a></li>
+          <li><a href="#head-to-head">Head-to-head numbers</a></li>
+          <li><a href="#honest-tradeoffs">Honest tradeoffs</a></li>
         </ul>
       </aside>
     </div>

@@ -901,15 +901,20 @@ body.desktop .screen { background: transparent; }
    not picked up and not received are amber. */
 .msg.problem { --c: var(--failed); --cs: var(--failed-soft); }
 .msg.problem.warn { --c: var(--needs); --cs: var(--needs-soft); }
-.msg.problem .bubble { background: var(--cs); color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--c); }
+.msg.problem .bubble { background: var(--cs); color: var(--ink); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 48%, transparent); }
 .msg.problem .bubble code, .msg.problem .bubble pre { background: var(--surface-2); }
-.msg.problem .m-foot { display: block; width: min(86%, 440px); margin-top: 6px; padding: 0; }
-.m-note { box-sizing: border-box; background: var(--surface); border: 1px solid var(--line-strong); border-left: 3px solid var(--c); border-radius: 12px; padding: 10px 12px; font-size: 13.5px; line-height: 1.45; color: var(--ink-2); }
-.m-note .m-head { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; color: var(--c); }
-.m-note .m-head svg { width: 16px; height: 16px; flex: none; }
-.m-note .m-why { margin: 3px 0 0; }
-.m-note .m-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 10px; }
-.m-note .m-acts .btn.small { min-height: 32px; font-size: 13.5px; }
+.msg.problem .m-foot { display: block; width: min(88%, 392px); margin-top: 6px; padding: 0; }
+.m-note { box-sizing: border-box; background: color-mix(in srgb, var(--cs) 34%, var(--surface)); border: 1px solid color-mix(in srgb, var(--c) 26%, var(--line)); border-radius: 12px; padding: 10px 12px; font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
+.m-note .m-head { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--c); }
+.m-note .m-head svg { width: 15px; height: 15px; flex: none; }
+.m-note .m-dismiss { margin-left: auto; appearance: none; border: 0; background: transparent; color: var(--muted); width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; padding: 0; flex: none; }
+.m-note .m-dismiss:hover { background: var(--surface-2); color: var(--ink); }
+.m-note .m-dismiss svg { width: 14px; height: 14px; }
+.m-note .m-why { margin: 3px 0 0; color: var(--ink-2); }
+.m-note .m-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; }
+.m-note .m-acts .btn.small { min-height: 28px; padding: 0 11px; font-size: 12.5px; border-radius: 8px; }
+.m-note .m-acts .btn.small.m-sec { background: transparent; border-color: var(--line); color: var(--ink-2); }
+.m-note .m-acts .btn.small.m-sec:hover { background: var(--surface); color: var(--ink); border-color: var(--line-strong); }
 /* Edit under a sent message (chat-edit.js) shows on hover or focus, in the
    space under the message rather than adding to it, so a message with Edit
    stands as far from the next as any other. A phone has no hover, so Edit

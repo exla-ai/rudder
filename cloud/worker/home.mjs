@@ -63,7 +63,7 @@ import { createMonitorManager } from "./monitors.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
 import { createFlowManager } from "./flow-runner.mjs";
 import { createEvalsManager } from "./evals.mjs";
-import { toMillis } from "./utils.mjs";
+import { sleep, toMillis } from "./utils.mjs";
 
 // Rudder's own build, which the home loads its shared modules from: the
 // image's /opt/rudder/dist (RUDDER_DIST in the worker Dockerfile), or a
@@ -452,11 +452,15 @@ startCoordinatorBroker({
   tools: coordinatorTools,
   log,
 });
-// Global shared Supermemory + read-only sibling agent visibility for every agent on this home.
+// Native Git-grounded shared memory + read-only sibling agent visibility for every agent on this home.
 const memoryService = createMemoryService({
-  home: HOME,
-  dataDir: path.join(PERSIST_HOME, ".rudder", "supermemory"),
-  baseEnv: baseChildEnv,
+  dataDir: path.join(PERSIST_HOME, ".rudder", "memory"),
+  repoDirForProject: (projectName) => {
+    for (const p of projects.values()) {
+      if (p.name === projectName || p.workspaceId === projectName) return p.dir;
+    }
+    return null;
+  },
   log,
 });
 void memoryService.start().catch((error) => log(`memory: ${error.message}`));
@@ -1303,17 +1307,19 @@ async function handleRpc(method, params) {
     }
     if (interrupt) kind = kind === "opencode-prompt" ? "interrupt-opencode-prompt" : "interrupt-send";
     if (kind === "steer" && !command) {
-      const restoreTo = usageFallback.takeCrossHarnessRestore(project.dir, runId);
-      if (restoreTo) {
+      const restore = usageFallback.crossHarnessRestore(project.dir, runId);
+      if (restore) {
         try {
           const moved = await moveChatHarness(project, {
             runId,
-            backend: restoreTo.backend,
-            model: restoreTo.model,
-            effort: restoreTo.effort || "auto",
-            account: restoreTo.account || "main",
+            backend: restore.to.backend,
+            model: restore.to.model,
+            effort: restore.to.effort || "auto",
+            account: restore.to.account || "main",
             instructions: `The user just sent this new message after your 5-hour usage window reset:\n\n${text}`,
           });
+          // Moved: only now is the preference spent and "Switched back" true.
+          restore.done();
           lastStateJson = "";
           void publishState().catch((error) => log(`state: ${error.message}`));
           return moved;
@@ -1343,13 +1349,17 @@ async function handleRpc(method, params) {
   }
   if (method === "agentModel") {
     const targetRunId = String(params.runId || "");
+    // The user's own pick replaces the model usage fallback would go back to,
+    // once the switch is taken: a refused one leaves that preference alone.
+    const switched = await switchChatModel(project, { runId: targetRunId, model: params.model, effort: params.effort, account: String(params.account || ""), prompt: String(params.prompt || "") });
     usageFallback.clearPreferred(project.dir, targetRunId);
-    return await switchChatModel(project, { runId: targetRunId, model: params.model, effort: params.effort, account: String(params.account || "") });
+    return switched;
   }
   if (method === "agentHarness") {
     const targetRunId = String(params.runId || "");
+    const moved = await moveChatHarness(project, { ...params, runId: targetRunId, account: String(params.account || "") });
     usageFallback.clearPreferred(project.dir, targetRunId);
-    return await moveChatHarness(project, { ...params, runId: targetRunId, account: String(params.account || "") });
+    return moved;
   }
   if (method === "agentFallback") {
     // The models one chat carries on with when its usage runs out (usage-fallback.mjs).
@@ -3408,10 +3418,6 @@ function clamp(value, min, max) {
 
 function firstLine(text) {
   return String(text || "").trim().split("\n").filter(Boolean).pop()?.slice(0, 300) ?? "";
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function log(message) {

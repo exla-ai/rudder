@@ -12,6 +12,10 @@
 //            chat a message (a new request starts a new chain).
 //   last     the latest switch, for the chat's notice: `{ from, to, at, error? }`
 //            (`to` null when no model was left).
+//   preferred   the model the chat ran on before its first switch: it goes
+//            back there once that model's usage resets.
+//   unrestored  a model a switch back failed on ("<backend>/<model>"): not
+//            tried again until the user sends the chat a message.
 //
 // A used-up turn is what Rudder already sees for each harness: the row's
 // failed turn (`attention: "error"`) whose reason reads as a used-up quota
@@ -130,6 +134,8 @@ export function nextStep(entry, record, failure, settled, refusal) {
     for (const target of priorityTargets) {
       const targetKey = modelKey(target);
       if (targetKey === current) break;
+      // A switch back that failed waits for the user's next message.
+      if (targetKey === entry.unrestored) continue;
       if (target.backend === record.backend && !refusal(target)) {
         const clearedPreferred = entry.preferred && modelKey(entry.preferred) === targetKey ? null : entry.preferred ?? null;
         return {
@@ -281,8 +287,13 @@ export function createUsageFallback(deps) {
     }
   }
 
-  /** If a cross-harness preferred model's 5-hour window has reset, return it for the next user turn. */
-  function takeCrossHarnessRestore(repoDir, runId) {
+  /**
+   * If a cross-harness preferred model's 5-hour window has reset: `to`, the
+   * model the next user turn moves back to, and `done()`, to call once the
+   * chat has moved. Until then the preference stays, so a move that fails
+   * leaves it to try again.
+   */
+  function crossHarnessRestore(repoDir, runId) {
     const entry = readAll(repoDir)[runId];
     if (!entry?.preferred) return null;
     const record = deps.readRun(repoDir, runId);
@@ -291,10 +302,12 @@ export function createUsageFallback(deps) {
     const to = entry.preferred;
     const from = deps.name(record.backend, record.model) || record.model || record.backend;
     const toName = deps.name(to.backend, to.model) || to.model;
-    const next = { ...entry, tried: [], last: { from, to: toName, at: Date.now(), restored: true } };
-    delete next.preferred;
-    update(repoDir, runId, next);
-    return to;
+    const done = () => {
+      const next = { ...entry, tried: [], last: { from, to: toName, at: Date.now(), restored: true } };
+      delete next.preferred;
+      update(repoDir, runId, next);
+    };
+    return { to, done };
   }
 
   function failureOf(record) {
@@ -311,19 +324,23 @@ export function createUsageFallback(deps) {
     return m.account && m.account !== "main" ? `${label} (${m.account})` : label;
   }
 
-  async function act(project, runId, record, step, failure) {
+  async function act(project, runId, entry, record, step, failure) {
     const fromBase = deps.name(record.backend, record.model) || record.model || record.backend;
     const from = labelWithAccount(record, fromBase);
     if (step.kind === "restore") {
       const to = labelWithAccount(step.to, deps.name(step.to.backend, step.to.model));
-      update(project.dir, runId, { ...step.entry, last: { from, to, at: Date.now(), restored: true } });
       try {
         await deps.switchModel(project, runId, step.to, "");
-        deps.log(`usage fallback ${runId}: usage reset, restored prioritized model ${to}`);
       } catch (error) {
+        // The chat is still on the model it was on, so its entry stays as it
+        // was, preferred model included, and says nothing of a switch back.
+        update(project.dir, runId, { ...entry, unrestored: modelKey(step.to) });
         const said = error instanceof Error ? error.message : String(error);
         deps.log(`usage fallback ${runId}: could not restore ${to}: ${said}`);
+        return;
       }
+      update(project.dir, runId, { ...step.entry, last: { from, to, at: Date.now(), restored: true } });
+      deps.log(`usage fallback ${runId}: usage reset, restored prioritized model ${to}`);
       return;
     }
     for (const { model, why } of step.skipped) {
@@ -366,7 +383,7 @@ export function createUsageFallback(deps) {
       }
       busy.add(id);
       try {
-        await act(project, runId, record, step, failure);
+        await act(project, runId, entry, record, step, failure);
       } finally {
         busy.delete(id);
       }
@@ -376,7 +393,7 @@ export function createUsageFallback(deps) {
   /** The user sent the chat a message: the next failure starts a new chain. */
   function userSent(repoDir, runId) {
     const entry = readAll(repoDir)[runId];
-    if (entry?.tried?.length) update(repoDir, runId, { ...entry, tried: [] });
+    if (entry?.tried?.length || entry?.unrestored) update(repoDir, runId, { ...entry, tried: [], unrestored: undefined });
   }
 
   /** One pass over the open projects' lists. Overlapping calls skip. */
@@ -396,5 +413,5 @@ export function createUsageFallback(deps) {
     }
   }
 
-  return { check, save, summary, userSent, clearPreferred, takeCrossHarnessRestore };
+  return { check, save, summary, userSent, clearPreferred, crossHarnessRestore };
 }

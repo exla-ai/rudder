@@ -43,6 +43,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { toMillis } from "./utils.mjs";
 
 const CHUNK_BYTES = 256 * 1024;
 // Claude Code's reserve: min(max output tokens, OUTPUT_RESERVE) + SUMMARY_RESERVE.
@@ -444,7 +445,3 @@ function tokens(n) {
   return n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : `${Math.round(n / 1000)}K`;
 }
 
-function toMillis(value) {
-  const parsed = Date.parse(String(value ?? ""));
-  return Number.isFinite(parsed) ? parsed : null;
-}

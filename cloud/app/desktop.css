@@ -324,6 +324,7 @@ body.desktop .dsk-main .settings-screen .set-body { max-width: 680px; }
 body.desktop .dsk-main .topbar { padding-left: 16px; padding-right: 12px; }
 /* The sidebar is the way between projects: the project screen needs no back. */
 body.desktop .dsk-main .project-screen .back,
+body.desktop .dsk-main .slack-screen .back,
 body.desktop .dsk-main .digest-screen .back,
 body.desktop .dsk-main .settings-screen .back { display: none; }
 body.desktop .toasts { left: var(--side); }

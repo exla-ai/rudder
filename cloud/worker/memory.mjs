@@ -1,32 +1,57 @@
-// Global shared memory across every agent, task, and harness on this home,
-// backed by a local `supermemory-server` daemon.
+// Native Git-grounded shared memory across every agent, task, and harness on
+// this home. Zero external daemons, zero extra API keys, <15 MB RAM, instant
+// write-to-read visibility:
 //
-// - Runs `supermemory-server` locally on 127.0.0.1:6767 with data persisted in
-//   `<persistHome>/.rudder/supermemory`.
-// - Exposes global (`global`) and per-project (`project_<slug>`) namespaces so
-//   any agent on any task or harness (Claude, Codex, Antigravity, OpenCode) can
-//   search/save shared facts and read sibling agents (`list_agents`, `read_agent`).
-// - Automatically indexes settled agent turns/completions in the background so
-//   other agents stay up to date without manual ceremony.
+// - Curated memory lives as human-readable Markdown files in
+//   `<dataDir>/global/*.md` and `<dataDir>/projects/<slug>/*.md` (outside repo
+//   working trees so parallel jj workspaces never conflict).
+// - Local SQLite FTS5 (`node:sqlite`) indexes both curated Markdown entries and
+//   settled top-level episodic run outcomes with BM25 + coverage + freshness ranking.
+// - Code-anchored project memories record the repo HEAD commit SHA and check
+//   `git diff --name-only <commit>..HEAD` on read so memories referencing changed
+//   or deleted files are automatically flagged STALE and demoted.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { writeFileAtomic } from "./utils.mjs";
+import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { clip, readText, writeFileAtomic } from "./utils.mjs";
 
 export const MEMORY_SERVER = "rudder_memory";
-export const DEFAULT_MEMORY_PORT = 6767;
 
-export const PROVIDER_ENV_KEYS = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY"];
-const ALLOWED_ENV_KEYS = new Set([...PROVIDER_ENV_KEYS, "OPENAI_BASE_URL", "OPENAI_MODEL", "SUPERMEMORY_EMBEDDING_RAM_LIMIT"]);
 const SETTLED_STATUSES = new Set(["done", "review", "waiting"]);
-const MIN_SYNC_CHARS = 40;
-const HEALTH_TIMEOUT_MS = 2000;
-const API_TIMEOUT_MS = 15_000;
-const SYNC_DEBOUNCE_MS = 4000;
-const RESTART_BACKOFF_MS = [5000, 15_000, 30_000];
+const MIN_SYNC_CHARS = 60;
+const SYNC_DEBOUNCE_MS = 3000;
+const MAX_EPISODIC_PER_PROJECT = 200;
+const MAX_PROFILE_LINES = 40;
+const GIT_DIFF_TIMEOUT_MS = 1500;
+const GIT_DIFF_CACHE_MAX = 128;
+
+export const GLOBAL_KINDS = new Set(["preference", "environment"]);
+export const PROJECT_KINDS = new Set(["landmine", "decision", "active"]);
+export const VALID_KINDS = new Set([...GLOBAL_KINDS, ...PROJECT_KINDS]);
+
+const KIND_TO_FILE = {
+  preference: "preferences.md",
+  environment: "environment.md",
+  landmine: "landmines.md",
+  decision: "decisions.md",
+  active: "active.md",
+};
+
+const GENERIC_TITLES = new Set(["general", "untitled", "chat", "task", "new chat", "new task"]);
+const STOPWORDS = new Set([
+  "the", "and", "for", "with", "this", "that", "from", "into", "your", "our", "not", "are", "was", "were",
+  "has", "have", "had", "but", "can", "all", "new", "fix", "add", "update", "check", "make", "use", "run",
+  "how", "why", "what", "when", "where", "about", "also", "then", "just", "now", "more", "some", "work",
+  "working", "rudder", "project", "agent", "task", "review", "done", "status", "does", "did", "will", "should",
+]);
+
+const FILE_EXTS = new Set([
+  "ts", "tsx", "js", "mjs", "cjs", "jsx", "rs", "py", "go", "sh", "sql", "css", "html", "json", "toml", "yaml", "yml", "md", "swift", "kt", "sv", "v", "c", "cc", "cpp", "h", "hpp",
+]);
 
 export function sanitizeNamespace(raw) {
   const slug = String(raw || "")
@@ -43,343 +68,489 @@ export function namespaceFor(scope, projectName) {
   return "global";
 }
 
-export function parseEnvFile(text) {
-  const out = {};
-  for (const rawLine of String(text || "").split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    let value = line.slice(eq + 1).trim();
-    if ((value.startsWith("\"") && value.endsWith("\"")) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
+export function normalizeMemoryText(text) {
+  return String(text || "")
+    .replace(/^\s*\[[^\]]{1,64}\]\s*/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function significantTokens(text) {
+  const tokens = new Set();
+  for (const match of String(text || "").toLowerCase().matchAll(/[a-z0-9_./-]{2,}/g)) {
+    for (const part of match[0].split(/[./_-]+/)) {
+      if (part.length >= 2 && !STOPWORDS.has(part)) tokens.add(part);
     }
-    if (key && value) out[key] = value;
   }
-  return out;
+  return tokens;
 }
 
-function serializeEnvFile(values) {
-  const lines = [];
-  for (const [key, value] of Object.entries(values)) {
-    if (!ALLOWED_ENV_KEYS.has(key) || !value) continue;
-    const safe = String(value).replace(/[\r\n]/g, "");
-    lines.push(`${key}=${safe}`);
+export function titleMatchesOutcome(title, outcome, { agentId = "" } = {}) {
+  const cleanTitle = String(title || "").trim();
+  if (!cleanTitle) return false;
+  if (agentId && cleanTitle === agentId) return false;
+  if (GENERIC_TITLES.has(cleanTitle.toLowerCase())) return false;
+  const titleTokens = significantTokens(cleanTitle);
+  if (titleTokens.size === 0) return false;
+  const outcomeTokens = significantTokens(outcome);
+  let matched = 0;
+  for (const token of titleTokens) {
+    if (outcomeTokens.has(token)) matched += 1;
   }
-  return lines.length ? `${lines.join("\n")}\n` : "";
+  const minMatches = Math.min(2, titleTokens.size);
+  return matched >= minMatches && matched / titleTokens.size >= 0.4;
 }
 
-function readText(file) {
+export function extractCodeAnchors(text, repoDir = null) {
+  const found = new Set();
+  const re = /(?:^|[\s(`"'\[])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,6})(?::\d+(?:-\d+)?)?(?=$|[\s)`"',;:\].!?])/g;
+  for (const match of String(text || "").matchAll(re)) {
+    const candidate = match[1].replace(/^\.\//, "");
+    if (candidate.startsWith("http") || candidate.includes("..")) continue;
+    const ext = candidate.split(".").pop()?.toLowerCase() || "";
+    if (!FILE_EXTS.has(ext)) continue;
+    if (repoDir) {
+      if (fs.existsSync(path.join(repoDir, candidate))) found.add(candidate);
+    } else {
+      found.add(candidate);
+    }
+    if (found.size >= 8) break;
+  }
+  return [...found];
+}
+
+export function readRepoCommit(repoDir) {
+  if (!repoDir) return null;
   try {
-    return fs.readFileSync(file, "utf8");
+    let gitDir = path.join(repoDir, ".git");
+    const stat = fs.statSync(gitDir);
+    if (stat.isFile()) {
+      const pointer = fs.readFileSync(gitDir, "utf8").trim();
+      const m = /^gitdir:\s*(.+)$/i.exec(pointer);
+      if (!m) return null;
+      gitDir = path.resolve(repoDir, m[1].trim());
+    }
+    const head = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+    if (/^[0-9a-f]{7,40}$/i.test(head)) return head.slice(0, 8).toLowerCase();
+    const refMatch = /^ref:\s*(.+)$/.exec(head);
+    if (!refMatch) return null;
+    const refName = refMatch[1].trim();
+    const dirs = [gitDir];
+    const commonRaw = readText(path.join(gitDir, "commondir"))?.trim();
+    if (commonRaw) dirs.push(path.resolve(gitDir, commonRaw));
+    for (const dir of dirs) {
+      const refVal = readText(path.join(dir, refName))?.trim();
+      if (refVal && /^[0-9a-f]{7,40}$/i.test(refVal)) return refVal.slice(0, 8).toLowerCase();
+      const packed = readText(path.join(dir, "packed-refs"));
+      if (packed) {
+        for (const line of packed.split(/\r?\n/)) {
+          if (!line || line.startsWith("#") || line.startsWith("^")) continue;
+          const [sha, name] = line.trim().split(/\s+/);
+          if (name === refName && /^[0-9a-f]{7,40}$/i.test(sha)) return sha.slice(0, 8).toLowerCase();
+        }
+      }
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-function isExecutable(file) {
-  if (!file) return false;
+const gitDiffCache = new Map(); // `${repoDir}|${from}|${to}` -> Set<string> | null
+
+function changedFilesSince(repoDir, fromCommit, headCommit) {
+  const key = `${repoDir}|${fromCommit}|${headCommit}`;
+  if (gitDiffCache.has(key)) return gitDiffCache.get(key);
+  let changed = null;
   try {
-    fs.accessSync(file, fs.constants.X_OK);
-    return true;
+    const out = execFileSync("git", ["diff", "--name-only", `${fromCommit}..HEAD`], {
+      cwd: repoDir,
+      encoding: "utf8",
+      timeout: GIT_DIFF_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    changed = new Set(out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
   } catch {
-    return false;
+    changed = null;
   }
-}
-
-export function findSupermemoryBinary({ dataDir, home, env = process.env }) {
-  const candidates = [
-    env.SUPERMEMORY_BIN,
-    "/usr/local/bin/supermemory-server",
-    path.join(dataDir, "bin", "supermemory-server"),
-    path.join(home, ".local", "bin", "supermemory-server"),
-    "/opt/supermemory/bin/supermemory-server",
-  ];
-  for (const candidate of candidates) {
-    if (isExecutable(candidate)) return candidate;
+  if (gitDiffCache.size >= GIT_DIFF_CACHE_MAX) {
+    const firstKey = gitDiffCache.keys().next().value;
+    gitDiffCache.delete(firstKey);
   }
-  return null;
+  gitDiffCache.set(key, changed);
+  return changed;
 }
 
-function configuredProviders(env) {
-  return PROVIDER_ENV_KEYS.filter((key) => typeof env[key] === "string" && env[key].trim().length > 0);
+export function checkGitFreshness(repoDir, recordedCommit, anchors = []) {
+  const cleanAnchors = Array.isArray(anchors) ? anchors.filter(Boolean) : [];
+  if (!repoDir || !cleanAnchors.length) return { status: "current", changed: [] };
+  const missing = cleanAnchors.filter((rel) => !fs.existsSync(path.join(repoDir, rel)));
+  if (missing.length) return { status: "stale", changed: missing };
+  const headCommit = readRepoCommit(repoDir);
+  if (!recordedCommit || !headCommit) return { status: "current", changed: [] };
+  if (recordedCommit.toLowerCase() === headCommit.toLowerCase()) {
+    return { status: "verified", changed: [] };
+  }
+  const diffFiles = changedFilesSince(repoDir, recordedCommit, headCommit);
+  if (!diffFiles) return { status: "current", changed: [] };
+  const touched = cleanAnchors.filter((rel) => diffFiles.has(rel));
+  if (touched.length) return { status: "stale", changed: touched };
+  return { status: "verified", changed: [] };
 }
 
-function clip(text, max) {
-  const value = String(text ?? "").trim();
-  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+// ---------------------------------------------------------------------------
+// Curated Markdown file codec (human-editable, deterministic round-trip)
+// ---------------------------------------------------------------------------
+
+export function parseMarkdownEntries(text, { scope, project, kind, filePath }) {
+  const entries = [];
+  const lines = String(text || "").split(/\r?\n/);
+  let current = null;
+
+  const flush = () => {
+    if (!current) return;
+    const content = current.lines.join("\n").trim();
+    if (content) {
+      entries.push({
+        id: current.id,
+        tier: "curated",
+        kind,
+        scope,
+        project: scope === "global" ? "" : project,
+        content,
+        normalized: normalizeMemoryText(content),
+        tags: current.tags,
+        anchors: current.anchors,
+        commitSha: current.commitSha,
+        agentId: current.agentId,
+        status: "curated",
+        createdAt: current.updatedAt,
+        updatedAt: current.updatedAt,
+        filePath,
+      });
+    }
+    current = null;
+  };
+
+  for (const line of lines) {
+    const header = /^##\s+(mem_[a-z0-9_-]+)(?:\s+·\s+(.+))?$/i.exec(line.trim());
+    if (header) {
+      flush();
+      const id = header[1];
+      const metaParts = (header[2] || "").split(/\s+·\s+/).map((s) => s.trim()).filter(Boolean);
+      let updatedAt = new Date().toISOString();
+      let commitSha = null;
+      let anchors = [];
+      let tags = [];
+      let agentId = null;
+      for (const part of metaParts) {
+        if (/^\d{4}-\d{2}-\d{2}/.test(part)) {
+          updatedAt = part.length === 10 ? `${part}T00:00:00.000Z` : part;
+        } else if (part.startsWith("commit:")) {
+          commitSha = part.slice(7).trim() || null;
+        } else if (part.startsWith("anchors:")) {
+          anchors = part.slice(8).split(",").map((s) => s.trim()).filter(Boolean);
+        } else if (part.startsWith("tags:")) {
+          tags = part.slice(5).split(",").map((s) => s.trim()).filter(Boolean);
+        } else if (part.startsWith("agent:")) {
+          agentId = part.slice(6).trim() || null;
+        }
+      }
+      current = { id, updatedAt, commitSha, anchors, tags, agentId, lines: [] };
+      continue;
+    }
+    if (current) {
+      current.lines.push(line);
+    }
+  }
+  flush();
+  return entries;
+}
+
+export function serializeMarkdownEntries(title, entries) {
+  const blocks = [`# ${title}`, ""];
+  for (const entry of entries) {
+    const meta = [entry.id, String(entry.updatedAt || new Date().toISOString()).slice(0, 10)];
+    if (entry.commitSha) meta.push(`commit:${entry.commitSha}`);
+    if (entry.anchors?.length) meta.push(`anchors:${entry.anchors.join(",")}`);
+    if (entry.tags?.length) meta.push(`tags:${entry.tags.join(",")}`);
+    if (entry.agentId) meta.push(`agent:${entry.agentId}`);
+    blocks.push(`## ${meta.join(" · ")}`);
+    blocks.push(entry.content.trim());
+    blocks.push("");
+  }
+  return `${blocks.join("\n").trimEnd()}\n`;
+}
+
+function defaultKindFor(scope, rawKind) {
+  const k = String(rawKind || "").toLowerCase().trim();
+  if (scope === "global") return GLOBAL_KINDS.has(k) ? k : "preference";
+  return PROJECT_KINDS.has(k) ? k : "landmine";
+}
+
+function markdownHeadingTitle(scope, project, kind) {
+  const titles = {
+    preference: "Global Preferences",
+    environment: "Global Environment & Landmines",
+    landmine: `${project} Landmines`,
+    decision: `${project} Decisions`,
+    active: `${project} Active Context`,
+  };
+  return titles[kind] || `${scope === "global" ? "Global" : project} Memory`;
+}
+
+function buildFtsQuery(rawQuery) {
+  const tokens = [...significantTokens(rawQuery)];
+  if (!tokens.length) {
+    const raw = String(rawQuery || "").toLowerCase().match(/[a-z0-9]{2,}/g) || [];
+    for (const w of raw) tokens.push(w);
+  }
+  const unique = [...new Set(tokens)].slice(0, 14);
+  if (!unique.length) return { fts: "", tokens: [] };
+  const fts = unique.map((tok) => `"${tok.replace(/"/g, "")}"`).join(" OR ");
+  return { fts, tokens: unique };
+}
+
+function shortDate(iso) {
+  if (!iso) return null;
+  const s = String(iso);
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
 }
 
 export function createMemoryService({
-  home,
   dataDir,
-  baseEnv = process.env,
-  port = Number(process.env.SUPERMEMORY_PORT) || DEFAULT_MEMORY_PORT,
+  repoDirForProject = () => null,
   log = () => {},
   syncDebounceMs = SYNC_DEBOUNCE_MS,
 }) {
-  const envFile = path.join(dataDir, "env");
-  const encEnvFile = path.join(dataDir, "env.enc");
-  const apiKeyFile = path.join(dataDir, "api-key");
-  const syncStateFile = path.join(dataDir, "rudder-sync-state.json");
-  const baseUrl = `http://127.0.0.1:${port}`;
+  const dbFile = path.join(dataDir, "index.sqlite");
+  const syncStateFile = path.join(dataDir, "sync-state.json");
 
-  let child = null;
-  let stopped = false;
-  let state = "stopped"; // stopped | not_installed | needs_key | starting | ready | error
+  let db = null;
+  let state = "stopped"; // stopped | ready | error
   let lastError = null;
-  let restartAttempts = 0;
-  let restartTimer = null;
-  let healthTimer = null;
   let syncTimer = null;
   let syncing = false;
   let pendingSnapshots = null;
   let syncCount = 0;
   let lastSyncAt = null;
+  const projectDirs = new Map(); // sanitizedSlug -> repoDir
 
-  function loadStoredEnv() {
-    return parseEnvFile(readText(envFile) || "");
+  function resolveRepoDir(projectName) {
+    if (!projectName) return null;
+    const slug = sanitizeNamespace(projectName);
+    const live = repoDirForProject(projectName);
+    if (live) {
+      projectDirs.set(slug, live);
+      return live;
+    }
+    return projectDirs.get(slug) || null;
   }
 
-  function effectiveEnv() {
-    const stored = loadStoredEnv();
-    return {
-      ...baseEnv,
-      ...stored,
-      SUPERMEMORY_DATA_DIR: dataDir,
-      SUPERMEMORY_HOST: "127.0.0.1",
-      SUPERMEMORY_PORT: String(port),
-      SUPERMEMORY_NO_OPEN: "1",
-      SUPERMEMORY_DISABLE_TELEMETRY: "1",
-      SUPERMEMORY_HIDE_API_KEY_IN_LOGS: "1",
+  function markdownPath(scope, projectSlug, kind) {
+    const fileName = KIND_TO_FILE[kind] || "landmines.md";
+    if (scope === "global") return path.join(dataDir, "global", fileName);
+    return path.join(dataDir, "projects", projectSlug, fileName);
+  }
+
+  function openDb() {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const conn = new DatabaseSync(dbFile);
+    conn.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      CREATE TABLE IF NOT EXISTS memories (
+        id TEXT PRIMARY KEY,
+        tier TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        project TEXT NOT NULL,
+        content TEXT NOT NULL,
+        normalized TEXT NOT NULL,
+        tags TEXT NOT NULL DEFAULT '',
+        anchors TEXT NOT NULL DEFAULT '',
+        commit_sha TEXT,
+        agent_id TEXT,
+        status TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        file_path TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_memories_scope_project ON memories(scope, project, tier);
+      CREATE INDEX IF NOT EXISTS idx_memories_norm ON memories(normalized);
+      CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+        id UNINDEXED,
+        project,
+        kind,
+        tags,
+        anchors,
+        content,
+        tokenize='porter unicode61'
+      );
+    `);
+    return conn;
+  }
+
+  function upsertRow(entry) {
+    const tagsStr = Array.isArray(entry.tags) ? entry.tags.join(",") : String(entry.tags || "");
+    const anchorsStr = Array.isArray(entry.anchors) ? entry.anchors.join(",") : String(entry.anchors || "");
+    db.prepare(`
+      INSERT INTO memories (id, tier, kind, scope, project, content, normalized, tags, anchors, commit_sha, agent_id, status, created_at, updated_at, file_path)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        tier=excluded.tier,
+        kind=excluded.kind,
+        scope=excluded.scope,
+        project=excluded.project,
+        content=excluded.content,
+        normalized=excluded.normalized,
+        tags=excluded.tags,
+        anchors=excluded.anchors,
+        commit_sha=excluded.commit_sha,
+        agent_id=excluded.agent_id,
+        status=excluded.status,
+        updated_at=excluded.updated_at,
+        file_path=excluded.file_path
+    `).run(
+      entry.id,
+      entry.tier,
+      entry.kind,
+      entry.scope,
+      entry.project || "",
+      entry.content,
+      entry.normalized || normalizeMemoryText(entry.content),
+      tagsStr,
+      anchorsStr,
+      entry.commitSha || null,
+      entry.agentId || null,
+      entry.status || null,
+      entry.createdAt || entry.updatedAt,
+      entry.updatedAt,
+      entry.filePath || null,
+    );
+    db.prepare("DELETE FROM memories_fts WHERE id = ?").run(entry.id);
+    db.prepare("INSERT INTO memories_fts (id, project, kind, tags, anchors, content) VALUES (?, ?, ?, ?, ?, ?)").run(
+      entry.id,
+      entry.project || "global",
+      entry.kind,
+      tagsStr,
+      anchorsStr,
+      entry.content,
+    );
+  }
+
+  function deleteRow(id) {
+    db.prepare("DELETE FROM memories WHERE id = ?").run(id);
+    db.prepare("DELETE FROM memories_fts WHERE id = ?").run(id);
+  }
+
+  function hydrateMarkdownFiles() {
+    // Re-read canonical Markdown files on boot so manual edits on disk are always respected.
+    const existingCurated = db.prepare("SELECT id FROM memories WHERE tier = 'curated'").all().map((r) => r.id);
+    const seen = new Set();
+
+    const loadFile = (filePath, meta) => {
+      const raw = readText(filePath);
+      if (!raw) return;
+      for (const entry of parseMarkdownEntries(raw, { ...meta, filePath })) {
+        upsertRow(entry);
+        seen.add(entry.id);
+      }
     };
-  }
 
-  function readApiKey() {
-    const token = readText(apiKeyFile)?.trim();
-    return token || null;
-  }
-
-  async function probeHealth() {
-    try {
-      const res = await fetch(`${baseUrl}/v3/health`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
-      if (!res.ok) return false;
-      const body = await res.json().catch(() => null);
-      return body?.status === "ok";
-    } catch {
-      return false;
+    for (const kind of GLOBAL_KINDS) {
+      loadFile(markdownPath("global", "", kind), { scope: "global", project: "", kind });
     }
-  }
-
-  async function api(method, pathname, body) {
-    if (state !== "ready") {
-      if (await probeHealth()) {
-        state = "ready";
-        lastError = null;
-      } else {
-        throw new Error(
-          state === "needs_key"
-            ? "Shared memory needs a model provider API key (OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, or GROQ_API_KEY). Add one in MCP & Memory settings."
-            : state === "not_installed"
-              ? "supermemory-server is not installed on this machine."
-              : `Shared memory is ${state}${lastError ? `: ${lastError}` : ""}`,
-        );
+    const projectsRoot = path.join(dataDir, "projects");
+    if (fs.existsSync(projectsRoot)) {
+      for (const ent of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        for (const kind of PROJECT_KINDS) {
+          loadFile(markdownPath("project", ent.name, kind), { scope: "project", project: ent.name, kind });
+        }
       }
     }
-    const token = readApiKey();
-    if (!token) throw new Error(`Supermemory API key not found at ${apiKeyFile}`);
-    const res = await fetch(`${baseUrl}${pathname}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        ...(body !== undefined ? { "content-type": "application/json" } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(API_TIMEOUT_MS),
-    });
-    const text = await res.text();
-    let parsed = null;
-    try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      parsed = text;
+
+    for (const id of existingCurated) {
+      if (!seen.has(id)) deleteRow(id);
     }
-    if (!res.ok) {
-      const rawErr = parsed && typeof parsed === "object" ? (parsed.error ?? parsed.message ?? parsed) : text;
-      const msg = typeof rawErr === "string" ? rawErr : JSON.stringify(rawErr || `HTTP ${res.status}`);
-      throw new Error(`Supermemory ${method} ${pathname}: ${String(msg).slice(0, 300)}`);
-    }
-    return parsed;
   }
 
-  function clearTimers() {
-    if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
-    if (healthTimer) { clearTimeout(healthTimer); healthTimer = null; }
-    if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+  function rewriteMarkdownBucket(scope, projectSlug, kind) {
+    const filePath = markdownPath(scope, projectSlug, kind);
+    const rows = db.prepare(`
+      SELECT * FROM memories
+      WHERE tier = 'curated' AND scope = ? AND project = ? AND kind = ?
+      ORDER BY updated_at DESC, id ASC
+    `).all(scope, scope === "global" ? "" : projectSlug, kind);
+
+    if (!rows.length) {
+      fs.rmSync(filePath, { force: true });
+      return;
+    }
+    const entries = rows.map((r) => ({
+      id: r.id,
+      content: r.content,
+      updatedAt: r.updated_at,
+      commitSha: r.commit_sha,
+      anchors: r.anchors ? r.anchors.split(",").filter(Boolean) : [],
+      tags: r.tags ? r.tags.split(",").filter(Boolean) : [],
+      agentId: r.agent_id,
+    }));
+    writeFileAtomic(filePath, serializeMarkdownEntries(markdownHeadingTitle(scope, projectSlug, kind), entries), 0o600);
   }
 
-  function waitUntilReady(attempt = 0) {
-    if (stopped || !child) return;
-    probeHealth().then((ok) => {
-      if (stopped || !child) return;
-      if (ok && readApiKey()) {
-        state = "ready";
-        lastError = null;
-        restartAttempts = 0;
-        log(`memory: supermemory ready on ${baseUrl}`);
-        return;
-      }
-      if (attempt < 40) {
-        healthTimer = setTimeout(() => waitUntilReady(attempt + 1), 500);
-        healthTimer.unref?.();
-      } else {
-        state = "error";
-        lastError = "supermemory-server did not become healthy within 20s";
-        log(`memory: ${lastError}`);
-      }
-    }).catch(() => {});
+  function ensureReady() {
+    if (state !== "ready" || !db) {
+      start();
+    }
   }
 
   async function start() {
-    stopped = false;
-    clearTimers();
-    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-
-    if (await probeHealth() && readApiKey()) {
+    try {
+      if (!db) db = openDb();
+      hydrateMarkdownFiles();
       state = "ready";
       lastError = null;
-      log(`memory: connected to running supermemory on ${baseUrl}`);
       return status();
-    }
-
-    const bin = findSupermemoryBinary({ dataDir, home, env: baseEnv });
-    if (!bin) {
-      state = "not_installed";
-      lastError = "supermemory-server binary not found";
-      log(`memory: ${lastError}`);
-      return status();
-    }
-
-    const env = effectiveEnv();
-    const providers = configuredProviders(env);
-    const hasEncryptedEnv = fs.existsSync(encEnvFile);
-    if (!providers.length && !hasEncryptedEnv) {
-      state = "needs_key";
-      lastError = "Add an OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, or GROQ_API_KEY to enable local Supermemory.";
-      log("memory: waiting for model provider API key");
-      return status();
-    }
-
-    if (child) {
-      try { child.kill("SIGTERM"); } catch { /* gone */ }
-      child = null;
-    }
-
-    state = "starting";
-    lastError = null;
-    let stderrTail = "";
-    const spawned = spawn(bin, [], {
-      cwd: dataDir,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    child = spawned;
-    const capture = (chunk) => {
-      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
-    };
-    spawned.stdout.on("data", capture);
-    spawned.stderr.on("data", capture);
-    spawned.on("error", (error) => {
-      if (child !== spawned) return;
-      child = null;
+    } catch (error) {
       state = "error";
-      lastError = error.message;
-      log(`memory: failed to start supermemory-server: ${error.message}`);
-    });
-    spawned.on("exit", (code, signal) => {
-      if (child !== spawned) return;
-      child = null;
-      if (stopped) {
-        state = "stopped";
-        return;
-      }
-      const line = stderrTail.split("\n").map((s) => s.trim()).filter(Boolean).slice(-2).join(" | ");
-      state = "error";
-      lastError = line || `exited (${signal || code})`;
-      log(`memory: supermemory-server stopped (${signal || code}): ${lastError}`);
-      const delay = RESTART_BACKOFF_MS[Math.min(restartAttempts, RESTART_BACKOFF_MS.length - 1)];
-      restartAttempts += 1;
-      restartTimer = setTimeout(() => { void start(); }, delay);
-      restartTimer.unref?.();
-    });
-    waitUntilReady(0);
-    return status();
+      lastError = error?.message || String(error);
+      log(`memory: failed to open native memory store: ${lastError}`);
+      return status();
+    }
   }
 
   function stop() {
-    stopped = true;
-    clearTimers();
-    if (child) {
-      try { child.kill("SIGTERM"); } catch { /* gone */ }
-      child = null;
+    if (syncTimer) {
+      clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+    if (db) {
+      try { db.close(); } catch { /* closing */ }
+      db = null;
     }
     state = "stopped";
   }
 
-  async function restart() {
-    stop();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    return start();
-  }
-
-  async function setKey({ provider, apiKey, baseUrl: customBaseUrl, model }) {
-    const keyName = PROVIDER_ENV_KEYS.includes(provider) ? provider : null;
-    if (!keyName) throw new Error(`Provider must be one of: ${PROVIDER_ENV_KEYS.join(", ")}`);
-    const trimmed = String(apiKey || "").trim();
-    if (!trimmed) throw new Error("API key cannot be empty");
-    const current = loadStoredEnv();
-    current[keyName] = trimmed;
-    if (customBaseUrl !== undefined) {
-      if (String(customBaseUrl).trim()) current.OPENAI_BASE_URL = String(customBaseUrl).trim();
-      else delete current.OPENAI_BASE_URL;
-    }
-    if (model !== undefined) {
-      if (String(model).trim()) current.OPENAI_MODEL = String(model).trim();
-      else delete current.OPENAI_MODEL;
-    }
-    writeFileAtomic(envFile, serializeEnvFile(current), 0o600);
-    return restart();
-  }
-
-  async function clearKey({ provider } = {}) {
-    const current = loadStoredEnv();
-    if (provider && PROVIDER_ENV_KEYS.includes(provider)) {
-      delete current[provider];
-    } else {
-      for (const key of PROVIDER_ENV_KEYS) delete current[key];
-      delete current.OPENAI_BASE_URL;
-      delete current.OPENAI_MODEL;
-    }
-    const serialized = serializeEnvFile(current);
-    if (serialized) writeFileAtomic(envFile, serialized, 0o600);
-    else {
-      fs.rmSync(envFile, { force: true });
-      fs.rmSync(encEnvFile, { force: true });
-    }
-    return restart();
+  function counts() {
+    if (!db) return { curated: 0, episodic: 0, projects: 0 };
+    const curated = Number(db.prepare("SELECT COUNT(*) AS n FROM memories WHERE tier = 'curated'").get()?.n || 0);
+    const episodic = Number(db.prepare("SELECT COUNT(*) AS n FROM memories WHERE tier = 'episodic'").get()?.n || 0);
+    const projects = Number(db.prepare("SELECT COUNT(DISTINCT project) AS n FROM memories WHERE scope = 'project' AND project != ''").get()?.n || 0);
+    return { curated, episodic, projects };
   }
 
   function status() {
-    const env = effectiveEnv();
-    const bin = findSupermemoryBinary({ dataDir, home, env: baseEnv });
-    const encryptedEnv = fs.existsSync(encEnvFile);
+    const c = counts();
     return {
       state,
-      url: baseUrl,
-      installed: Boolean(bin),
-      providers: configuredProviders(env),
-      encryptedEnv,
+      engine: "native-git-fts5",
+      dataDir,
+      curatedCount: c.curated,
+      episodicCount: c.episodic,
+      projectCount: c.projects,
       syncCount,
       lastSyncAt,
       ...(lastError ? { error: lastError } : {}),
@@ -387,98 +558,343 @@ export function createMemoryService({
   }
 
   // -------------------------------------------------------------------------
-  // Supermemory REST operations
+  // Core operations: save, search, profile, list, forget
   // -------------------------------------------------------------------------
 
-  async function search({ query, scope = "all", project, limit = 8 }) {
+  async function save({
+    content,
+    scope = "project",
+    project,
+    kind,
+    tags = [],
+    anchors,
+    customId,
+    metadata = {},
+    repoDir,
+  }) {
+    ensureReady();
+    const text = String(content || "").trim();
+    if (!text) throw new Error("content is required");
+
+    const effectiveScope = scope === "global" || !project ? "global" : "project";
+    const projectSlug = effectiveScope === "project" ? sanitizeNamespace(project) : "";
+    const effectiveKind = defaultKindFor(effectiveScope, kind);
+    const resolvedRepo = effectiveScope === "project" ? (repoDir || resolveRepoDir(project)) : null;
+    const commitSha = metadata.commit || (resolvedRepo ? readRepoCommit(resolvedRepo) : null);
+    const effectiveAnchors = Array.isArray(anchors) && anchors.length
+      ? anchors.map((a) => String(a).trim()).filter(Boolean).slice(0, 8)
+      : (effectiveScope === "project" ? extractCodeAnchors(text, resolvedRepo) : []);
+    const cleanTags = (Array.isArray(tags) ? tags : [])
+      .map((t) => String(t).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-"))
+      .filter(Boolean)
+      .slice(0, 12);
+    const norm = normalizeMemoryText(text);
+    const now = new Date().toISOString();
+
+    // Deduplicate identical curated memories in the same bucket by updating in place.
+    const existing = customId
+      ? db.prepare("SELECT id, created_at FROM memories WHERE id = ?").get(String(customId))
+      : db.prepare("SELECT id, created_at FROM memories WHERE tier = 'curated' AND scope = ? AND project = ? AND normalized = ? LIMIT 1")
+          .get(effectiveScope, projectSlug, norm);
+
+    const id = existing?.id || (customId ? String(customId) : `mem_${crypto.randomBytes(5).toString("hex")}`);
+    const filePath = markdownPath(effectiveScope, projectSlug, effectiveKind);
+    const entry = {
+      id,
+      tier: "curated",
+      kind: effectiveKind,
+      scope: effectiveScope,
+      project: projectSlug,
+      content: text,
+      normalized: norm,
+      tags: cleanTags,
+      anchors: effectiveAnchors,
+      commitSha,
+      agentId: metadata.agentId ? String(metadata.agentId) : null,
+      status: "curated",
+      createdAt: existing?.created_at || now,
+      updatedAt: now,
+      filePath,
+    };
+
+    upsertRow(entry);
+    rewriteMarkdownBucket(effectiveScope, projectSlug, effectiveKind);
+    return {
+      id,
+      namespace: namespaceFor(effectiveScope, project),
+      kind: effectiveKind,
+      commitSha,
+      anchors: effectiveAnchors,
+      updated: Boolean(existing),
+    };
+  }
+
+  async function search({
+    query,
+    scope = "all",
+    project,
+    limit = 8,
+    includeEpisodic = true,
+    repoDir,
+  }) {
+    ensureReady();
     const q = String(query || "").trim();
     if (!q) throw new Error("query is required");
     const cappedLimit = Math.max(1, Math.min(25, Math.round(Number(limit) || 8)));
+    const { fts, tokens } = buildFtsQuery(q);
+    const projectSlug = project ? sanitizeNamespace(project) : "";
     const namespaces = [];
-    if (scope === "global") {
-      namespaces.push("global");
-    } else if (scope === "project") {
-      namespaces.push(namespaceFor("project", project));
-    } else {
-      if (project) namespaces.push(namespaceFor("project", project));
+    if (scope === "global") namespaces.push("global");
+    else if (scope === "project") namespaces.push(namespaceFor("project", project));
+    else {
+      if (projectSlug) namespaces.push(namespaceFor("project", project));
       if (!namespaces.includes("global")) namespaces.push("global");
     }
+    if (!fts) return { namespaces, results: [] };
 
-    const responses = await Promise.all(
-      namespaces.map(async (ns) => {
-        try {
-          const data = await api("POST", `/ns/${encodeURIComponent(ns)}/search`, {
-            query: q,
-            limit: cappedLimit,
-            searchMode: "hybrid",
-          });
-          const items = Array.isArray(data?.results) ? data.results : Array.isArray(data) ? data : [];
-          return items.map((item) => ({ ...item, _namespace: ns }));
-        } catch (error) {
-          if (namespaces.length === 1) throw error;
-          log(`memory: search ${ns} failed: ${error.message}`);
-          return [];
-        }
-      }),
-    );
+    const where = [];
+    const bind = [fts];
+    if (scope === "global") {
+      where.push("m.scope = 'global'");
+    } else if (scope === "project") {
+      if (projectSlug) {
+        where.push("m.scope = 'project' AND m.project = ?");
+        bind.push(projectSlug);
+      } else {
+        where.push("m.scope = 'global'");
+      }
+    } else if (projectSlug) {
+      where.push("(m.scope = 'global' OR (m.scope = 'project' AND m.project = ?))");
+      bind.push(projectSlug);
+    }
+    if (!includeEpisodic) {
+      where.push("m.tier = 'curated'");
+    }
 
-    const seen = new Set();
-    const merged = [];
-    for (const group of responses) {
-      for (const item of group) {
-        const key = item.id || item.memory || item.chunk || JSON.stringify(item);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        merged.push(item);
+    const sql = `
+      SELECT m.*, bm25(memories_fts, 0.0, 1.5, 1.2, 2.0, 2.5, 1.0) AS bm25_rank
+      FROM memories_fts
+      JOIN memories m ON m.id = memories_fts.id
+      WHERE memories_fts MATCH ?
+      ${where.length ? `AND ${where.join(" AND ")}` : ""}
+      LIMIT 80
+    `;
+
+    let rows = [];
+    try {
+      rows = db.prepare(sql).all(...bind);
+    } catch (error) {
+      log(`memory: fts search failed: ${error.message}`);
+      return { namespaces, results: [] };
+    }
+
+    const nowMs = Date.now();
+    const scored = [];
+    for (const row of rows) {
+      const hayTokens = significantTokens(`${row.content} ${row.tags} ${row.anchors} ${row.kind}`);
+      let matchedTokens = 0;
+      for (const tok of tokens) {
+        if (hayTokens.has(tok) || row.content.toLowerCase().includes(tok)) matchedTokens += 1;
+      }
+      const coverage = tokens.length ? matchedTokens / tokens.length : 0;
+      // Require meaningful coverage on multi-word queries to avoid incidental single-word noise.
+      const minCoverage = tokens.length >= 4 ? 0.34 : tokens.length >= 2 ? 0.5 : 1.0;
+      if (coverage < minCoverage) continue;
+
+      const bm25Pos = Math.max(0, -Number(row.bm25_rank || 0));
+      const bm25Norm = bm25Pos / (bm25Pos + 3); // 0..1
+      const ageDays = Math.max(0, (nowMs - (Date.parse(row.updated_at) || nowMs)) / 86_400_000);
+      const recency = row.tier === "curated"
+        ? 1 / (1 + ageDays / 90)
+        : 1 / (1 + ageDays / 14);
+
+      const anchors = row.anchors ? row.anchors.split(",").filter(Boolean) : [];
+      const rowRepo = row.scope === "project" ? (repoDir || resolveRepoDir(row.project)) : null;
+      const freshness = row.scope === "project"
+        ? checkGitFreshness(rowRepo, row.commit_sha, anchors)
+        : { status: "current", changed: [] };
+
+      let score = 0.50 * coverage + 0.32 * bm25Norm + 0.18 * recency;
+      if (row.tier === "curated") score += 0.16;
+      if (projectSlug && row.scope === "project" && row.project === projectSlug) score += 0.08;
+      if (freshness.status === "verified") score += 0.04;
+      if (freshness.status === "stale") score -= 0.25;
+
+      scored.push({
+        id: row.id,
+        tier: row.tier,
+        kind: row.kind,
+        scope: row.scope,
+        project: row.project,
+        _namespace: row.scope === "global" ? "global" : `project_${row.project}`,
+        content: row.content,
+        normalized: row.normalized,
+        tags: row.tags ? row.tags.split(",").filter(Boolean) : [],
+        anchors,
+        commitSha: row.commit_sha,
+        agentId: row.agent_id,
+        updatedAt: row.updated_at,
+        freshness,
+        coverage: Number(coverage.toFixed(2)),
+        score: Number(Math.max(0.01, Math.min(1, score)).toFixed(3)),
+      });
+    }
+
+    // Content deduplication: prefer curated over episodic, project over global, higher score.
+    const byNorm = new Map();
+    for (const item of scored) {
+      const key = item.normalized || item.id;
+      const prev = byNorm.get(key);
+      if (!prev) {
+        byNorm.set(key, item);
+        continue;
+      }
+      const prevCurated = prev.tier === "curated";
+      const currCurated = item.tier === "curated";
+      if ((currCurated && !prevCurated) || (currCurated === prevCurated && item.score > prev.score)) {
+        byNorm.set(key, item);
       }
     }
-    merged.sort((a, b) => (Number(b.similarity ?? b.score ?? 0) - Number(a.similarity ?? a.score ?? 0)));
+
+    const merged = [...byNorm.values()];
+    merged.sort((a, b) => {
+      const bucketDiff = Math.round(b.score * 100) - Math.round(a.score * 100);
+      if (bucketDiff !== 0) return bucketDiff;
+      return (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0);
+    });
+
     return { namespaces, results: merged.slice(0, cappedLimit) };
   }
 
-  async function save({ content, scope = "project", project, tags, customId, metadata = {} }) {
-    const text = String(content || "").trim();
-    if (!text) throw new Error("content is required");
-    const ns = namespaceFor(scope, project);
-    const meta = {
-      source: "rudder",
-      ...(project ? { project: String(project) } : {}),
-      ...(Array.isArray(tags) && tags.length ? { tags: tags.map(String).slice(0, 12).join(",") } : {}),
-      updatedAt: new Date().toISOString(),
-      ...metadata,
+  async function profile({ scope = "all", project, query, repoDir } = {}) {
+    ensureReady();
+    const projectSlug = project ? sanitizeNamespace(project) : "";
+    const includeGlobal = scope !== "project" || !projectSlug;
+    const includeProject = scope !== "global" && Boolean(projectSlug);
+
+    const readRows = (s, p) => db.prepare(`
+      SELECT * FROM memories
+      WHERE tier = 'curated' AND scope = ? AND project = ?
+      ORDER BY CASE kind WHEN 'preference' THEN 1 WHEN 'environment' THEN 2 WHEN 'landmine' THEN 3 WHEN 'decision' THEN 4 ELSE 5 END,
+               updated_at DESC
+      LIMIT ?
+    `).all(s, p, MAX_PROFILE_LINES);
+
+    const globalRows = includeGlobal ? readRows("global", "") : [];
+    const projectRows = includeProject ? readRows("project", projectSlug) : [];
+    const resolvedRepo = includeProject ? (repoDir || resolveRepoDir(project)) : null;
+
+    const enrich = (r) => {
+      const anchors = r.anchors ? r.anchors.split(",").filter(Boolean) : [];
+      const freshness = r.scope === "project"
+        ? checkGitFreshness(resolvedRepo, r.commit_sha, anchors)
+        : { status: "current", changed: [] };
+      return {
+        id: r.id,
+        kind: r.kind,
+        scope: r.scope,
+        project: r.project,
+        content: r.content,
+        commitSha: r.commit_sha,
+        updatedAt: r.updated_at,
+        freshness,
+      };
     };
-    const payload = {
-      content: text,
-      metadata: meta,
-      ...(customId ? { id: String(customId) } : {}),
+
+    const matches = String(query || "").trim()
+      ? await search({ query, scope: scope === "global" ? "global" : "all", project, limit: 6, repoDir })
+      : null;
+
+    return {
+      namespace: includeProject ? `project_${projectSlug}` : "global",
+      global: globalRows.map(enrich),
+      project: projectRows.map(enrich),
+      ...(matches ? { matches } : {}),
     };
-    const result = await api("POST", `/ns/${encodeURIComponent(ns)}/document`, payload);
-    return { namespace: ns, result };
   }
 
-  async function profile({ scope = "project", project } = {}) {
-    const ns = namespaceFor(scope, project);
-    const result = await api("POST", `/ns/${encodeURIComponent(ns)}/profile`, {});
-    return { namespace: ns, result };
+  async function list({ scope = "all", project, tier = "all", limit = 30 } = {}) {
+    ensureReady();
+    const capped = Math.max(1, Math.min(100, Math.round(Number(limit) || 30)));
+    const projectSlug = project ? sanitizeNamespace(project) : "";
+    const where = [];
+    const bind = [];
+
+    if (scope === "global") {
+      where.push("scope = 'global'");
+    } else if (scope === "project" && projectSlug) {
+      where.push("scope = 'project' AND project = ?");
+      bind.push(projectSlug);
+    } else if (projectSlug) {
+      where.push("(scope = 'global' OR (scope = 'project' AND project = ?))");
+      bind.push(projectSlug);
+    }
+    if (tier === "curated" || tier === "episodic") {
+      where.push("tier = ?");
+      bind.push(tier);
+    }
+    bind.push(capped);
+
+    const rows = db.prepare(`
+      SELECT * FROM memories
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+      ORDER BY CASE tier WHEN 'curated' THEN 0 ELSE 1 END, updated_at DESC
+      LIMIT ?
+    `).all(...bind);
+
+    return {
+      namespace: scope === "global" ? "global" : projectSlug ? `project_${projectSlug}` : "all",
+      items: rows.map((r) => ({
+        id: r.id,
+        tier: r.tier,
+        kind: r.kind,
+        scope: r.scope,
+        project: r.project,
+        content: r.content,
+        tags: r.tags ? r.tags.split(",").filter(Boolean) : [],
+        anchors: r.anchors ? r.anchors.split(",").filter(Boolean) : [],
+        commitSha: r.commit_sha,
+        agentId: r.agent_id,
+        updatedAt: r.updated_at,
+      })),
+    };
   }
 
-  async function list({ scope = "project", project, limit = 20 } = {}) {
-    const ns = namespaceFor(scope, project);
-    const capped = Math.max(1, Math.min(50, Math.round(Number(limit) || 20)));
-    const result = await api("POST", `/ns/${encodeURIComponent(ns)}/list/documents?limit=${capped}`, {});
-    return { namespace: ns, result };
-  }
+  async function forget({ id, ids, query, scope = "all", project } = {}) {
+    ensureReady();
+    const targetIds = new Set();
+    if (id) targetIds.add(String(id).trim());
+    if (Array.isArray(ids)) {
+      for (const x of ids) if (String(x || "").trim()) targetIds.add(String(x).trim());
+    }
+    if (!targetIds.size && String(query || "").trim()) {
+      const found = await search({ query, scope, project, limit: 10 });
+      for (const item of found.results) targetIds.add(item.id);
+    }
+    if (!targetIds.size) {
+      return { deleted: 0, ids: [] };
+    }
 
-  async function forget({ query, scope = "project", project }) {
-    const q = String(query || "").trim();
-    if (!q) throw new Error("query is required");
-    const ns = namespaceFor(scope, project);
-    const result = await api("DELETE", `/ns/${encodeURIComponent(ns)}/memories/semantic`, { query: q, dryRun: false });
-    return { namespace: ns, result };
+    const touchedBuckets = new Set();
+    const deletedIds = [];
+    for (const delId of targetIds) {
+      const row = db.prepare("SELECT id, tier, scope, project, kind FROM memories WHERE id = ?").get(delId);
+      if (!row) continue;
+      deleteRow(delId);
+      deletedIds.push(delId);
+      if (row.tier === "curated") {
+        touchedBuckets.add(`${row.scope}|${row.project}|${row.kind}`);
+      }
+    }
+    for (const bucket of touchedBuckets) {
+      const [bScope, bProject, bKind] = bucket.split("|");
+      rewriteMarkdownBucket(bScope, bProject, bKind);
+    }
+    return { deleted: deletedIds.length, ids: deletedIds };
   }
 
   // -------------------------------------------------------------------------
-  // Automatic background sync of settled agent turns/completions
+  // Automatic episodic indexing of settled top-level agent runs
   // -------------------------------------------------------------------------
 
   function loadSyncState() {
@@ -496,6 +912,16 @@ export function createMemoryService({
     writeFileAtomic(syncStateFile, `${JSON.stringify(trimmed, null, 2)}\n`, 0o600);
   }
 
+  function pruneEpisodic(projectSlug) {
+    const excess = db.prepare(`
+      SELECT id FROM memories
+      WHERE tier = 'episodic' AND scope = 'project' AND project = ?
+      ORDER BY updated_at DESC
+      LIMIT -1 OFFSET ?
+    `).all(projectSlug, MAX_EPISODIC_PER_PROJECT);
+    for (const row of excess) deleteRow(row.id);
+  }
+
   async function flushObserved() {
     if (syncing || !pendingSnapshots || state !== "ready") return;
     syncing = true;
@@ -505,58 +931,66 @@ export function createMemoryService({
       const watermarks = loadSyncState();
       let dirty = false;
       for (const proj of snapshots) {
-        if (!proj || proj.coordinator || proj.status === "cloning") continue;
+        if (!proj || proj.coordinator || proj.dashboard === "cloning") continue;
         const projectName = proj.name || proj.workspaceId;
+        const projectSlug = sanitizeNamespace(projectName);
+        if (proj.path) projectDirs.set(projectSlug, proj.path);
+        const commitSha = readRepoCommit(proj.path);
+        let projectTouched = false;
+
         for (const agent of proj.agents || []) {
-          if (!agent?.id || !SETTLED_STATUSES.has(agent.status)) continue;
+          // Skip helper/review/batch subagents so pre-fix review notes never pollute recall.
+          if (!agent?.id || agent.parentRunId || !SETTLED_STATUSES.has(agent.status)) continue;
           const outcome = String(agent.summary || agent.lastMessage || "").trim();
           if (outcome.length < MIN_SYNC_CHARS) continue;
+
+          const useTitle = titleMatchesOutcome(agent.title, outcome, { agentId: agent.id });
           const digestInput = JSON.stringify({
             id: agent.id,
             status: agent.status,
-            title: agent.title || "",
+            title: useTitle ? agent.title : "",
             outcome: outcome.slice(0, 1800),
           });
           const hash = crypto.createHash("sha256").update(digestInput).digest("hex").slice(0, 16);
-          const key = `${proj.workspaceId || projectName}/${agent.id}`;
-          if (watermarks[key] === hash) continue;
+          const wmKey = `${proj.workspaceId || projectSlug}/${agent.id}`;
+          if (watermarks[wmKey] === hash) continue;
 
-          const body = [
-            `Project: ${projectName}`,
-            `Agent: ${agent.id} (${agent.backend || "agent"}${agent.model ? ` / ${agent.model}` : ""})`,
-            `Task: ${clip(agent.title || agent.task || agent.id, 200)}`,
-            `Status: ${agent.status}`,
-            `Outcome: ${clip(outcome, 1800)}`,
-          ].join("\n");
+          // Keep embedded text clean: no raw agent slug, no drifted initial title.
+          const text = [
+            ...(useTitle ? [`${clip(agent.title, 180)}:`] : []),
+            clip(outcome, 1800),
+          ].join(" ");
+          const anchors = extractCodeAnchors(text, proj.path);
+          const now = new Date().toISOString();
 
-          try {
-            await save({
-              content: body,
-              scope: "project",
-              project: projectName,
-              customId: `rudder-agent-${agent.id}`,
-              tags: ["agent-outcome", agent.status, agent.backend || "agent"],
-              metadata: { agentId: agent.id, taskTitle: clip(agent.title || "", 120), status: agent.status },
-            });
-            if (agent.status === "done" || agent.status === "review") {
-              await save({
-                content: `[${projectName}] ${clip(agent.title || agent.id, 140)} (${agent.status}): ${clip(outcome, 600)}`,
-                scope: "global",
-                customId: `rudder-global-${agent.id}`,
-                tags: ["cross-project", projectName, agent.status],
-                metadata: { agentId: agent.id, project: projectName, status: agent.status },
-              });
-            }
-            watermarks[key] = hash;
-            dirty = true;
-            syncCount += 1;
-            lastSyncAt = new Date().toISOString();
-          } catch (error) {
-            log(`memory: auto-sync ${key} failed: ${error.message}`);
-          }
+          upsertRow({
+            id: `ep_${projectSlug}_${agent.id}`,
+            tier: "episodic",
+            kind: "run",
+            scope: "project",
+            project: projectSlug,
+            content: text,
+            normalized: normalizeMemoryText(text),
+            tags: ["run", agent.status, agent.backend || "agent"],
+            anchors,
+            commitSha,
+            agentId: agent.id,
+            status: agent.status,
+            createdAt: now,
+            updatedAt: now,
+            filePath: null,
+          });
+          watermarks[wmKey] = hash;
+          dirty = true;
+          projectTouched = true;
+          syncCount += 1;
+          lastSyncAt = now;
         }
+        if (projectTouched) pruneEpisodic(projectSlug);
       }
       if (dirty) saveSyncState(watermarks);
+    } catch (error) {
+      log(`memory: episodic sync failed: ${error.message}`);
     } finally {
       syncing = false;
       if (pendingSnapshots) {
@@ -580,23 +1014,18 @@ export function createMemoryService({
   async function handle(params) {
     const op = params?.op;
     if (op === "status") return status();
-    if (op === "setKey") return setKey(params);
-    if (op === "clearKey") return clearKey(params);
-    if (op === "restart") return restart();
     if (op === "search") return search(params);
     if (op === "save") return save(params);
     if (op === "profile") return profile(params);
     if (op === "list") return list(params);
+    if (op === "forget") return forget(params);
     throw new Error(`Unknown memory op: ${op}`);
   }
 
   return {
     start,
     stop,
-    restart,
     status,
-    setKey,
-    clearKey,
     search,
     save,
     profile,
@@ -610,21 +1039,22 @@ export function createMemoryService({
 
 // ---------------------------------------------------------------------------
 // Global MCP tools for every agent on every harness:
-//   - Shared Supermemory tools (search, save, profile, list, forget)
+//   - Native Git-grounded memory (search, save, profile, list, forget)
 //   - Read-only sibling agent visibility (list_agents, read_agent)
 // ---------------------------------------------------------------------------
 
 export const MEMORY_TOOLS = [
   {
     name: "memory_search",
-    description: "Search Rudder's global shared Supermemory across tasks, projects, and harnesses. Defaults to searching both the current project and global memory.",
+    description: "Search Rudder's native Git-grounded shared memory (curated preferences/landmines + recent settled runs) with automatic staleness checks against Git HEAD.",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "What to search for (natural language or keywords)." },
-        scope: { type: "string", enum: ["all", "project", "global"], description: "Where to search: all (current project + global, default), project, or global." },
-        project: { type: "string", description: "Optional project name when searching a specific project's memory." },
-        limit: { type: "integer", minimum: 1, maximum: 25, description: "Maximum number of memories to return (default 8)." },
+        query: { type: "string", description: "Keywords, symbols, file paths, or a natural-language question." },
+        scope: { type: "string", enum: ["all", "project", "global"], description: "all (current project + global, default), project, or global." },
+        project: { type: "string", description: "Optional project name when searching a specific project." },
+        limit: { type: "integer", minimum: 1, maximum: 25, description: "Max memories to return (default 8)." },
+        include_episodic: { type: "boolean", description: "Include recent top-level agent runs alongside curated notes (default true)." },
       },
       required: ["query"],
       additionalProperties: false,
@@ -632,14 +1062,16 @@ export const MEMORY_TOOLS = [
   },
   {
     name: "memory_save",
-    description: "Save a durable fact, decision, user preference, or discovery to Rudder's global shared Supermemory so future agents and sibling tasks inherit it.",
+    description: "Save a durable non-code fact (user preference, environment quirk, repo landmine, or rejected design decision) to Rudder's Markdown + SQLite shared memory.",
     inputSchema: {
       type: "object",
       properties: {
-        content: { type: "string", description: "Concise, self-contained fact, decision, preference, or outcome to remember." },
-        scope: { type: "string", enum: ["project", "global"], description: "project (default, for repo/task knowledge) or global (user preferences, cross-project facts)." },
-        project: { type: "string", description: "Optional project name (defaults to the caller's project)." },
+        content: { type: "string", description: "Concise, self-contained fact, preference, or landmine to remember." },
+        scope: { type: "string", enum: ["project", "global"], description: "project (default, for repo landmines/decisions) or global (user preferences, machine quirks)." },
+        kind: { type: "string", enum: ["preference", "environment", "landmine", "decision", "active"], description: "Optional memory type." },
+        project: { type: "string", description: "Optional project name (defaults to caller's project)." },
         tags: { type: "array", items: { type: "string" }, description: "Optional short tags." },
+        anchors: { type: "array", items: { type: "string" }, description: "Optional repo-relative file paths this memory depends on for automatic Git staleness checks." },
       },
       required: ["content"],
       additionalProperties: false,
@@ -647,41 +1079,43 @@ export const MEMORY_TOOLS = [
   },
   {
     name: "memory_profile",
-    description: "Get the compiled Supermemory profile (stable facts + recent context) for the current project or global workspace.",
+    description: "Get the compact curated memory digest (global preferences/environment + current project landmines/decisions), optionally paired with a focused search query.",
     inputSchema: {
       type: "object",
       properties: {
-        scope: { type: "string", enum: ["project", "global"], description: "project (default) or global." },
+        scope: { type: "string", enum: ["all", "project", "global"], description: "all (default), project, or global." },
         project: { type: "string", description: "Optional project name." },
-        query: { type: "string", description: "Optional focus query to retrieve relevant memories alongside the profile." },
+        query: { type: "string", description: "Optional focus query to attach matching memories." },
       },
       additionalProperties: false,
     },
   },
   {
     name: "memory_list",
-    description: "List recent documents stored in Rudder's shared Supermemory.",
+    description: "List stored curated memories and recent episodic run entries with IDs, dates, and Git commits.",
     inputSchema: {
       type: "object",
       properties: {
-        scope: { type: "string", enum: ["project", "global"], description: "project (default) or global." },
+        scope: { type: "string", enum: ["all", "project", "global"], description: "all (default), project, or global." },
         project: { type: "string", description: "Optional project name." },
-        limit: { type: "integer", minimum: 1, maximum: 50, description: "Max documents to list (default 20)." },
+        tier: { type: "string", enum: ["all", "curated", "episodic"], description: "Filter by tier (default all)." },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Max entries to list (default 30)." },
       },
       additionalProperties: false,
     },
   },
   {
     name: "memory_forget",
-    description: "Forget outdated or incorrect memories matching a query in Supermemory.",
+    description: "Delete outdated or incorrect memories by exact ID(s) or matching search query.",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Description of the outdated/incorrect memory to forget." },
-        scope: { type: "string", enum: ["project", "global"], description: "project (default) or global." },
+        id: { type: "string", description: "Single memory ID to delete." },
+        ids: { type: "array", items: { type: "string" }, description: "Exact memory IDs to delete." },
+        query: { type: "string", description: "Search query matching memories to remove when IDs are not given." },
+        scope: { type: "string", enum: ["all", "project", "global"], description: "Scope for query-based deletion (default all)." },
         project: { type: "string", description: "Optional project name." },
       },
-      required: ["query"],
       additionalProperties: false,
     },
   },
@@ -713,29 +1147,69 @@ export const MEMORY_TOOLS = [
   },
 ];
 
-function formatSearchResults(namespaces, results) {
+export function formatSearchResults(namespaces, results) {
   if (!results.length) return `No memories found in ${namespaces.join(", ")}.`;
   return results.map((item, idx) => {
-    const ns = item._namespace || "memory";
-    const score = typeof item.similarity === "number" ? ` (${item.similarity.toFixed(2)})`
-      : typeof item.score === "number" ? ` (${item.score.toFixed(2)})` : "";
-    const body = item.memory || item.chunk || item.content || item.title || JSON.stringify(item);
-    return `${idx + 1}. [${ns}${score}] ${String(body).trim()}`;
+    const parts = [item._namespace || item.scope || "memory", item.kind || item.tier];
+    const date = shortDate(item.updatedAt);
+    if (date) parts.push(date);
+    if (item.commitSha) parts.push(String(item.commitSha).slice(0, 8));
+    if (item.freshness?.status === "verified") parts.push("verified");
+    if (item.freshness?.status === "stale") {
+      parts.push(`STALE: ${item.freshness.changed.slice(0, 3).join(", ")} changed`);
+    }
+    const body = item.tier === "episodic" ? clip(item.content.replace(/\s+/g, " "), 420) : item.content;
+    return `${idx + 1}. [${parts.join(" · ")}] (${item.id})\n${body}`;
   }).join("\n\n");
+}
+
+export function formatProfile(data) {
+  const sections = [`Memory profile (${data.namespace})`];
+  const renderLine = (item) => {
+    const tags = [item.kind];
+    if (item.commitSha) tags.push(item.commitSha.slice(0, 8));
+    if (item.freshness?.status === "stale") tags.push(`STALE: ${item.freshness.changed.join(", ")}`);
+    return `- [${tags.join(" · ")}] ${clip(item.content.replace(/\s+/g, " "), 220)} (${item.id})`;
+  };
+  if (data.global?.length) {
+    sections.push(`Global (${data.global.length}):\n${data.global.map(renderLine).join("\n")}`);
+  }
+  if (data.project?.length) {
+    sections.push(`Project (${data.project.length}):\n${data.project.map(renderLine).join("\n")}`);
+  }
+  if (!data.global?.length && !data.project?.length) {
+    sections.push("No curated memories saved yet. Use memory_save to record preferences, environment quirks, or repo landmines.");
+  }
+  if (data.matches?.results?.length) {
+    sections.push(`Matching memories:\n${formatSearchResults(data.matches.namespaces, data.matches.results)}`);
+  }
+  return sections.join("\n\n");
+}
+
+export function formatMemoryList(data) {
+  const items = data.items || [];
+  if (!items.length) return `Memories (${data.namespace}): none.`;
+  const lines = items.map((item, idx) => {
+    const date = shortDate(item.updatedAt) || "-";
+    const commit = item.commitSha ? ` · ${item.commitSha.slice(0, 8)}` : "";
+    const where = item.scope === "global" ? "global" : item.project;
+    return `${idx + 1}. ${item.id} [${where} · ${item.tier}/${item.kind} · ${date}${commit}] ${clip(item.content.replace(/\s+/g, " "), 110)}`;
+  });
+  return `Memories (${data.namespace}, ${items.length}):\n${lines.join("\n")}`;
 }
 
 function resolveCallerProject(projects, { caller, cwd }) {
   const list = projects().filter((p) => !p.coordinator && p.status !== "cloning");
   if (caller) {
     for (const p of list) {
-      if (p.agents().some((a) => a.id === caller)) return p.name;
+      if (p.agents().some((a) => a.id === caller)) return p;
     }
   }
   if (cwd) {
     const resolved = path.resolve(cwd);
     for (const p of list) {
       if (p.dir && (resolved === p.dir || resolved.startsWith(`${p.dir}${path.sep}`))) {
-        return p.name;
+        return p;
       }
     }
   }
@@ -750,49 +1224,67 @@ export function createMemoryTools({ memory, coordinatorTools, projects }) {
         if (!coordinatorTools) throw new Error("Agent directory is not available.");
         return coordinatorTools.call(name, args, context);
       }
-      const project = args.project || resolveCallerProject(projects, context);
+      const callerProj = resolveCallerProject(projects, context);
+      const project = args.project || callerProj?.name || null;
+      const repoDir = project
+        ? (projects().find((p) => p.name === project || sanitizeNamespace(p.name) === sanitizeNamespace(project))?.dir || null)
+        : null;
+
       if (name === "memory_search") {
         const { namespaces, results } = await memory.search({
           query: args.query,
           scope: args.scope || "all",
           project,
           limit: args.limit,
+          includeEpisodic: args.include_episodic !== false,
+          repoDir,
         });
         return formatSearchResults(namespaces, results);
       }
       if (name === "memory_save") {
-        const { namespace } = await memory.save({
+        const res = await memory.save({
           content: args.content,
           scope: args.scope || "project",
+          kind: args.kind,
           project,
           tags: args.tags,
+          anchors: args.anchors,
           metadata: context.caller ? { agentId: context.caller } : {},
+          repoDir,
         });
-        return `Saved to Supermemory (${namespace}).`;
+        const anchorNote = res.anchors.length ? ` · anchors: ${res.anchors.join(", ")}` : "";
+        const commitNote = res.commitSha ? ` @ ${res.commitSha}` : "";
+        return `${res.updated ? "Updated" : "Saved"} ${res.id} in ${res.namespace} (${res.kind}${commitNote}${anchorNote}).`;
       }
       if (name === "memory_profile") {
-        const { namespace, result } = await memory.profile({
-          scope: args.scope || "project",
+        const data = await memory.profile({
+          scope: args.scope || "all",
           project,
           query: args.query,
+          repoDir,
         });
-        return `Profile (${namespace}):\n${JSON.stringify(result, null, 2)}`;
+        return formatProfile(data);
       }
       if (name === "memory_list") {
-        const { namespace, result } = await memory.list({
-          scope: args.scope || "project",
+        const data = await memory.list({
+          scope: args.scope || "all",
           project,
+          tier: args.tier || "all",
           limit: args.limit,
         });
-        return `Documents (${namespace}):\n${JSON.stringify(result, null, 2)}`;
+        return formatMemoryList(data);
       }
       if (name === "memory_forget") {
-        const { namespace } = await memory.forget({
+        const res = await memory.forget({
+          id: args.id,
+          ids: args.ids,
           query: args.query,
-          scope: args.scope || "project",
+          scope: args.scope || "all",
           project,
         });
-        return `Forgot matching memories in ${namespace}.`;
+        return res.deleted
+          ? `Deleted ${res.deleted} memory item(s): ${res.ids.join(", ")}.`
+          : "No matching memories found to delete.";
       }
       throw new Error(`unknown tool: ${name}`);
     },

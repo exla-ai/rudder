@@ -1,12 +1,14 @@
-// Slack mode: Projects as #channels, top-level posts as agents, and threads
-// (including Rudder-branched agents) opening in the right-hand sidepanel on
-// desktop or a slide-over sheet on iPhone. In normal Agents mode, every
-// branched agent remains a regular separate agent.
-import { h, icon, setText, escapeHtml } from "/app/render.js";
-import { ls, api, toast, showError } from "/app/core.js";
+// Threads mode: a project is a #channel, each top-level agent in it is a
+// thread, and an agent branched from one is a side thread of it. A thread
+// opens in the right-hand panel on desktop or a sheet on a phone. In Chat
+// mode every agent, branched or not, is a regular separate agent.
+import { h, icon, setText, escapeHtml, reconcile } from "/app/render.js";
+import { ls, api, toast, showError, toMs, app } from "/app/core.js";
 import { feel } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, dragColumn } from "/app/side-panel.js";
+import { rowMenu } from "/app/agent-menu.js";
+import { threadBotChip, agentModelLabel } from "/app/model-picker.js";
 
 const MODE_KEY = "rudder.uiMode";
 const BRANCHES_KEY = "rudder.slackBranches"; // { [ws]: { [childRun]: parentRun } }
@@ -80,10 +82,11 @@ export function childBranchesOf(ws, parentRun, agents) {
 
 // Pending branch watches: when /api/app/agent-branch queues a branch without
 // immediately returning its new run ID, match the next new agent in that project.
-const pendingBranches = new Map(); // ws -> { parentRun, knownIds: Set<string>, at: number, open: boolean }
+const pendingBranches = new Map(); // ws -> { parentRun, knownIds: Set<string>, at: number, open: boolean, then }
 
-export function watchPendingBranch(ws, parentRun, knownIds, open = true) {
-  pendingBranches.set(ws, { parentRun, knownIds: new Set(knownIds), at: Date.now(), open });
+// `then(run)` runs once the branch shows up, whether or not it opens.
+export function watchPendingBranch(ws, parentRun, knownIds, open = true, then = null) {
+  pendingBranches.set(ws, { parentRun, knownIds: new Set(knownIds), at: Date.now(), open, then });
 }
 
 function resolvePendingBranches(ws, agents, onResolved) {
@@ -97,6 +100,7 @@ function resolvePendingBranches(ws, agents, onResolved) {
   if (!added) return;
   pendingBranches.delete(ws);
   recordThreadBranch(ws, pending.parentRun, added.id);
+  pending.then?.(added.id);
   if (pending.open && onResolved) onResolved(added.id);
 }
 
@@ -104,7 +108,6 @@ function resolvePendingBranches(ws, agents, onResolved) {
 /* Mode switcher (Chat | Threads)                                     */
 /* ------------------------------------------------------------------ */
 
-const HASH_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>`;
 const THREAD_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
 const THREADS_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>`;
 
@@ -133,7 +136,36 @@ export function ModeSwitcher({ variant = "ds", onChange } = {}) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Slack Thread Sidepanel (uses side-panel.js)                        */
+/* Shared by every Threads surface                                    */
+/* ------------------------------------------------------------------ */
+
+// How an agent's state reads and whether it waits on the user: app.js owns
+// both and hands them over once (configureThreads).
+let statusLabelOf = (a) => a?.status || "";
+let needsYouOf = () => false;
+export function configureThreads({ statusLabel, needsYou }) {
+  statusLabelOf = statusLabel;
+  needsYouOf = needsYou;
+}
+
+function statusClass(a) {
+  if (!a) return "idle";
+  if (needsYouOf(a)) return "needs";
+  if (a.status === "working" || a.status === "starting") return "working";
+  if (a.status === "failed" || a.status === "error") return "failed";
+  if (a.status === "done") return "done";
+  return "idle";
+}
+// Only a state that asks for a look is said in words; the rest is the dot.
+const LOUD = new Set(["needs", "working", "failed"]);
+
+/** Paint a status dot: its color class, and the pulse while working. */
+function paintDot(dot, st) {
+  dot.className = `dot sl-dot ${st}${st === "working" ? " live" : ""}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Thread panel (side-panel.js)                                       */
 /* ------------------------------------------------------------------ */
 
 let currentThread = null; // { ws, run, panel, screen, updateHeader }
@@ -154,12 +186,12 @@ let pendingThreadOpenOpts = null;
 
 export function updateSlackThread() {
   if (pendingThreadOpenOpts) {
-    const { ws, findProject, buildAgentScreen, findAgent, branchAgent, navigate, agentPath, updateScreen } = pendingThreadOpenOpts;
-    const agents = findProject(ws)?.agents || [];
-    resolvePendingBranches(ws, agents, (newRun) => {
+    const opts = pendingThreadOpenOpts;
+    const agents = opts.findProject(opts.ws)?.agents || [];
+    resolvePendingBranches(opts.ws, agents, (newRun) => {
       pendingThreadOpenOpts = null;
       feel("thread");
-      void openSlackThread({ ws, run: newRun, buildAgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen });
+      void openSlackThread({ ...opts, run: newRun });
     });
   }
   if (!currentThread) return;
@@ -168,88 +200,118 @@ export function updateSlackThread() {
 }
 
 /**
- * Start a side thread from any regular conversation:
- * - With `directText` (from Cmd+Shift+Enter or `/thread <msg>`): branches
- *   immediately and opens the new thread in the right-hand sidepanel.
- * - With `quote` (from highlight -> Thread or hover -> Reply in thread): opens
- *   the branch composer pre-seeded with the quoted text, and opens the new
- *   thread in the sidepanel once created.
+ * Put a new side thread on the model picked for it (the sheet's chip,
+ * model-picker.js threadBotChip), once its agent is up. A model of its own
+ * harness reopens the copied conversation on it, with `text` as its first
+ * message. Another harness takes it over from a summary of the conversation,
+ * with `text` as the user's instructions for it.
  */
-export async function startConversationThread({
-  ws,
-  run,
-  quote = "",
-  directText = "",
-  findProject,
-  findAgent,
-  buildAgentScreen,
-  branchAgent,
-  navigate,
-  agentPath,
-  updateScreen,
-}) {
-  if (!ws || !run) return;
-  const p = findProject(ws);
-  const a = findAgent(ws, run);
-  const agents = p?.agents || [];
-  const knownIds = agents.map((x) => x.id);
-  const rootId = rootOfThread(ws, run, agents);
-  const openOpts = { ws, buildAgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen };
-
-  const handleBranched = (res) => {
-    const newRun = res?.run || res?.runId;
-    if (newRun) {
-      recordThreadBranch(ws, rootId, newRun);
-      feel("thread");
-      void openSlackThread({ ...openOpts, run: newRun });
-    } else {
-      pendingThreadOpenOpts = openOpts;
-      watchPendingBranch(ws, rootId, knownIds, true);
-    }
-  };
-
-  const trimmed = String(directText || "").trim();
-  if (trimmed) {
-    feel("thread");
-    toast("Starting thread…");
-    try {
-      const res = await api("/api/app/agent-branch", {
-        method: "POST",
-        body: { workspace: ws, run, text: trimmed, compact: false },
-      });
-      handleBranched(res);
-    } catch (err) {
-      showError(err);
-    }
-    return;
+async function startOnBot({ ws, run, to, text, findAgent }) {
+  const deadline = Date.now() + 90_000;
+  let a = findAgent(ws, run);
+  while (!a || a.pending || a.status === "starting") {
+    if (Date.now() > deadline) throw new Error("it did not start in time. Pick its model in the thread.");
+    await new Promise((done) => setTimeout(done, 600));
+    a = findAgent(ws, run);
   }
+  const body = { workspace: ws, run, model: to.model, effort: to.effort || "auto", account: to.account };
+  if (to.backend === a.backend) {
+    await api("/api/app/agent-model", { method: "POST", body: { ...body, prompt: text } });
+  } else {
+    await api("/api/app/agent-harness", { method: "POST", body: { ...body, backend: to.backend, instructions: text.slice(0, 4000) } });
+  }
+  app.refreshState();
+}
 
-  const initialText = quote
-    ? `${String(quote).trim().split("\n").map((l) => `> ${l}`).join("\n")}\n\n`
-    : "";
+// A side thread was asked for: open it now, or when its agent shows up.
+// `to` is the model picked for it, when it is not the source's own.
+function sideThreadStarted(opts, { rootId, knownIds, res, to = null, text = "" }) {
+  const { ws, findAgent } = opts;
+  const settle = (newRun) => {
+    if (!to) return;
+    startOnBot({ ws, run: newRun, to, text, findAgent }).catch((err) => {
+      if (err.status !== 401) toast(`Couldn't start it on ${to.name}: ${err.message}`, { error: true });
+    });
+  };
+  const newRun = res?.run || res?.runId;
+  if (newRun) {
+    recordThreadBranch(ws, rootId, newRun);
+    feel("thread");
+    settle(newRun);
+    void openSlackThread({ ...opts, run: newRun });
+  } else {
+    pendingThreadOpenOpts = opts;
+    watchPendingBranch(ws, rootId, knownIds, true, settle);
+  }
+}
+
+/**
+ * The "New side thread" sheet for the agent `run`: what it should try and
+ * the model it starts on. It starts from a copy of that agent's conversation
+ * and files, and opens in the thread panel.
+ */
+function newSideThread(opts, { run, initialText = "" }) {
+  const { ws, findProject, findAgent, branchAgent } = opts;
+  const agents = findProject(ws)?.agents || [];
+  const a = findAgent(ws, run);
+  const rootId = rootOfThread(ws, run, agents);
+  const knownIds = agents.map((x) => x.id);
   branchAgent({
     ws,
     run,
-    title: a?.title || "this chat",
+    title: a?.title,
     backend: a?.backend,
     initialText,
-    onBranched: handleBranched,
+    sheetTitle: "New side thread",
+    note: "Starts from a copy of this conversation and its files. The original keeps going.",
+    placeholder: "What should this side thread try?",
+    submitLabel: "Start side thread",
+    queuedToast: "Starting the side thread. It opens in a moment",
+    doneToast: "Side thread started",
+    makeBot: a ? (onChange) => threadBotChip({ agent: () => findAgent(ws, run), onChange }) : null,
+    onBranched: (res, sent) => sideThreadStarted(opts, { rootId, knownIds, res, to: sent.to, text: sent.text }),
   });
 }
 
 /**
- * Topbar "Threads" toggle button for any regular AgentScreen: shows live count
- * of side threads attached to this conversation and opens/closes the sidepanel.
+ * Start a side thread from a regular conversation:
+ * - `directText` (Cmd+Shift+Enter or `/thread <msg>`): starts at once on the
+ *   chat's own model and opens in the thread panel.
+ * - otherwise the "New side thread" sheet, seeded with `quote` when given
+ *   (highlight, then Thread; or a message's Thread button).
+ */
+export async function startConversationThread({ quote = "", directText = "", ...opts }) {
+  const { ws, run, findProject } = opts;
+  if (!ws || !run) return;
+  const trimmed = String(directText || "").trim();
+  if (!trimmed) {
+    const initialText = quote ? `${String(quote).trim().split("\n").map((l) => `> ${l}`).join("\n")}\n\n` : "";
+    newSideThread(opts, { run, initialText });
+    return;
+  }
+  const agents = findProject(ws)?.agents || [];
+  feel("thread");
+  toast("Starting side thread…");
+  try {
+    const res = await api("/api/app/agent-branch", { method: "POST", body: { workspace: ws, run, text: trimmed, compact: false } });
+    sideThreadStarted(opts, { rootId: rootOfThread(ws, run, agents), knownIds: agents.map((x) => x.id), res });
+  } catch (err) {
+    showError(err);
+  }
+}
+
+/**
+ * The topbar button of a regular conversation: how many side threads it has,
+ * and the way to them. With none yet it opens the "New side thread" sheet.
  */
 export function threadsButton(opts) {
   const { ws, run, findProject } = opts;
-  const btn = h(`<button type="button" class="icon-btn th-toggle" aria-label="Threads" title="Threads (Cmd+Shift+Enter to send as a thread)">${THREADS_SVG}<span class="th-count" hidden></span></button>`);
+  const btn = h(`<button type="button" class="icon-btn th-toggle" aria-label="Side threads" title="Side threads (Cmd+Shift+Enter sends as one)">${THREADS_SVG}<span class="th-count" hidden></span></button>`);
   const countEl = btn.querySelector(".th-count");
 
   const getChildren = () => {
     const agents = findProject(ws)?.agents || [];
-    const rootId = rootOfThread(ws, run, agents);
-    return childBranchesOf(ws, rootId, agents);
+    return childBranchesOf(ws, rootOfThread(ws, run, agents), agents);
   };
 
   btn.sync = () => {
@@ -269,28 +331,16 @@ export function threadsButton(opts) {
       return;
     }
     const kids = getChildren();
-    if (kids.length) {
-      void openSlackThread({ ...opts, run: kids[0].id });
-    } else {
-      void startConversationThread(opts);
-    }
+    if (kids.length) void openSlackThread({ ...opts, run: kids[0].id });
+    else newSideThread(opts, { run });
   });
 
   btn.sync();
   return btn;
 }
 
-export async function openSlackThread({
-  ws,
-  run,
-  buildAgentScreen,
-  findProject,
-  findAgent,
-  branchAgent,
-  navigate,
-  agentPath,
-  updateScreen,
-}) {
+export async function openSlackThread(opts) {
+  const { ws, run, buildAgentScreen, findProject, findAgent, navigate, agentPath, updateScreen } = opts;
   if (!ws || !run) return false;
   if (currentThread && currentThread.ws === ws && currentThread.run === run) {
     currentThread.updateHeader?.();
@@ -298,30 +348,37 @@ export async function openSlackThread({
   }
 
   const el = h(`<section class="sl-thread-panel" aria-label="Thread">
-    <div class="sl-thread-grip" aria-hidden="true"></div>
+    <div class="side-grip" aria-hidden="true"></div>
     <header class="sl-thread-head">
-      <div class="sl-th-avatar"></div>
+      <button type="button" class="icon-btn sl-th-back" aria-label="Back to channel">${icon("back")}</button>
+      <span class="sl-th-logo" aria-hidden="true"></span>
       <div class="sl-th-titles">
-        <div class="sl-th-title">Thread</div>
-        <div class="sl-th-sub"></div>
+        <div class="sl-th-title"></div>
+        <div class="sl-th-sub"><span class="sl-th-ch"></span><span class="sl-th-state"><span class="dot sl-dot"></span><span class="sl-th-st"></span></span><span class="sl-th-model"></span></div>
       </div>
-      <button type="button" class="icon-btn sl-th-branch" title="Branch into a new thread" aria-label="Branch thread">${icon("branch")}</button>
+      <button type="button" class="icon-btn sl-th-new" title="New side thread" aria-label="New side thread">${icon("branch")}</button>
+      <button type="button" class="icon-btn sl-th-more" title="Thread actions" aria-label="Thread actions" aria-haspopup="menu">${icon("more")}</button>
       <button type="button" class="icon-btn sl-th-full" title="Open full screen" aria-label="Open full screen">${icon("expand")}</button>
       <button type="button" class="icon-btn sl-th-close" title="Close thread" aria-label="Close thread">${icon("x")}</button>
     </header>
-    <div class="sl-thread-branches" hidden></div>
+    <div class="sl-tabs" role="tablist" aria-label="Side threads" hidden></div>
     <div class="sl-thread-host"></div>
   </section>`);
 
-  el.querySelector(".sl-thread-grip").addEventListener("pointerdown", dragColumn);
-  const avEl = el.querySelector(".sl-th-avatar");
+  el.querySelector(".side-grip").addEventListener("pointerdown", dragColumn);
+  const logoEl = el.querySelector(".sl-th-logo");
   const titleEl = el.querySelector(".sl-th-title");
-  const subEl = el.querySelector(".sl-th-sub");
-  const branchesEl = el.querySelector(".sl-thread-branches");
+  const chEl = el.querySelector(".sl-th-ch");
+  const stateEl = el.querySelector(".sl-th-state");
+  const stEl = el.querySelector(".sl-th-st");
+  const modelEl = el.querySelector(".sl-th-model");
+  const tabsEl = el.querySelector(".sl-tabs");
   const hostEl = el.querySelector(".sl-thread-host");
 
   const panel = {
     el,
+    // The thread column keeps a width of its own, apart from Files and Changes.
+    widthKey: "rudder.threadWidth",
     async close() {
       if (currentThread?.panel === panel) {
         currentThread.screen?.destroy?.();
@@ -336,74 +393,63 @@ export async function openSlackThread({
     updateScreen?.();
   };
 
-  const agentScreen = buildAgentScreen(ws, run, { onClose: handleClose });
+  const agentScreen = buildAgentScreen(ws, run, { onClose: handleClose, placeholder: "Reply in thread" });
   hostEl.appendChild(agentScreen.el);
 
-  let lastAvBackend = null;
+  let lastBackend = null;
   const updateHeader = () => {
     const p = findProject(ws);
     const a = findAgent(ws, run);
     const agents = p?.agents || [];
     const backend = a?.backend || "claude";
-    if (lastAvBackend !== backend) {
-      lastAvBackend = backend;
-      avEl.innerHTML = harnessLogo(backend);
+    if (lastBackend !== backend) {
+      lastBackend = backend;
+      logoEl.innerHTML = harnessLogo(backend);
     }
     setText(titleEl, a?.title || "Thread");
-    const modelStr = a?.modelName || a?.model || "";
-    setText(subEl, `#${p?.name || p?.repo || "channel"}${modelStr ? ` · ${modelStr}` : ""}`);
+    setText(chEl, `#${p?.name || p?.repo || "channel"}`);
+    const st = statusClass(a);
+    stateEl.hidden = !LOUD.has(st);
+    stateEl.className = `sl-th-state ${st}`;
+    paintDot(stateEl.querySelector(".dot"), st);
+    setText(stEl, a ? statusLabelOf(a) : "");
+    setText(modelEl, a?.modelName || "");
 
-    // Show branch switcher if this thread has a parent or child branches.
+    // Main and its side threads, as tabs. None without a side thread.
     const rootId = rootOfThread(ws, run, agents);
     const rootAgent = agents.find((x) => x.id === rootId);
     const children = childBranchesOf(ws, rootId, agents);
-    if (children.length && rootAgent) {
-      branchesEl.hidden = false;
-      const items = [
-        { id: rootAgent.id, label: "Main", isRoot: true },
-        ...children.map((c, idx) => ({ id: c.id, label: c.title || `Branch ${idx + 1}`, isRoot: false })),
-      ];
-      branchesEl.replaceChildren(...items.map((item) => {
-        const b = h(`<button type="button" class="sl-tb-pill${item.id === run ? " on" : ""}">${item.isRoot ? THREAD_SVG : icon("branch")}<span></span></button>`);
-        b.querySelector("span").textContent = item.label;
+    tabsEl.hidden = !(children.length && rootAgent);
+    if (tabsEl.hidden) return;
+    const tabs = [{ id: rootAgent.id, label: "Main", agent: rootAgent }, ...children.map((c) => ({ id: c.id, label: c.title || "Side thread", agent: c }))];
+    reconcile(tabsEl, tabs, (t) => t.id,
+      (t) => {
+        const b = h(`<button type="button" class="sl-tab" role="tab"><span class="dot sl-dot"></span><span class="sl-tab-l"></span></button>`);
         b.addEventListener("click", () => {
-          if (item.id === run) return;
+          if (b.getAttribute("aria-selected") === "true") return;
           feel("tap");
-          void openSlackThread({ ws, run: item.id, buildAgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen });
+          void openSlackThread({ ...opts, run: t.id });
         });
         return b;
-      }));
-    } else {
-      branchesEl.hidden = true;
-    }
+      },
+      (b, t) => {
+        b.setAttribute("aria-selected", String(t.id === run));
+        paintDot(b.querySelector(".dot"), statusClass(t.agent));
+        setText(b.querySelector(".sl-tab-l"), t.label);
+        b.title = t.agent.title || t.label;
+      });
   };
 
   el.querySelector(".sl-th-close").addEventListener("click", handleClose);
+  el.querySelector(".sl-th-back").addEventListener("click", handleClose);
   el.querySelector(".sl-th-full").addEventListener("click", () => {
     closeSlackThread();
     navigate(agentPath(ws, run));
   });
-  el.querySelector(".sl-th-branch").addEventListener("click", () => {
-    const p = findProject(ws);
-    const a = findAgent(ws, run);
-    const knownIds = (p?.agents || []).map((x) => x.id);
-    const rootId = rootOfThread(ws, run, p?.agents || []);
-    branchAgent({
-      ws,
-      run,
-      title: a?.title || "this thread",
-      backend: a?.backend,
-      onBranched: (res) => {
-        const newRun = res?.run || res?.runId;
-        if (newRun) {
-          recordThreadBranch(ws, rootId, newRun);
-          void openSlackThread({ ws, run: newRun, buildAgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen });
-        } else {
-          watchPendingBranch(ws, rootId, knownIds, true);
-        }
-      },
-    });
-  });
+  el.querySelector(".sl-th-new").addEventListener("click", () => { feel("thread"); newSideThread(opts, { run }); });
+  // The agent screen's own actions (stop, rename, terminal, changes, notes):
+  // its topbar is hidden in here, and its menu opens over the thread.
+  el.querySelector(".sl-th-more").addEventListener("click", () => agentScreen.el.querySelector(".topbar .more")?.click());
 
   if (currentThread) {
     currentThread.screen?.destroy?.();
@@ -422,39 +468,27 @@ export async function openSlackThread({
 }
 
 /* ------------------------------------------------------------------ */
-/* Slack Channel Screen (Project = #channel)                          */
+/* Channel screen (project = #channel)                                */
 /* ------------------------------------------------------------------ */
 
-function dayBucket(ts) {
-  if (!ts) return "Earlier";
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return "Earlier";
+function dayBucket(ms) {
+  if (!ms) return "Earlier";
   const now = new Date();
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const t = d.getTime();
-  if (t >= startToday) return "Today";
-  if (t >= startToday - 86_400_000) return "Yesterday";
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (ms >= startToday) return "Today";
+  if (ms >= startToday - 86_400_000) return "Yesterday";
+  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function statusClass(a, needsYou) {
-  if (needsYou(a)) return "needs";
-  if (a.status === "working" || a.status === "starting") return "working";
-  if (a.status === "failed" || a.status === "error") return "failed";
-  if (a.status === "done") return "done";
-  return "idle";
+function snippetOf(a) {
+  const raw = a.lastMessage || a.summary || a.lastOutput || a.task || a.prompt || "";
+  return String(raw).replace(/\s+/g, " ").trim() || statusLabelOf(a);
 }
 
-function snippetOf(a, statusLabel) {
-  const raw = a.lastMessage || a.summary || a.lastOutput || a.prompt || "";
-  const clean = String(raw).replace(/\s+/g, " ").trim();
-  if (clean) return clean;
-  return statusLabel(a);
-}
+const KIDS_SHOWN = 3;
 
 export function SlackChannelScreen({
   ws,
-  store,
   findProject,
   findAgent,
   buildAgentScreen,
@@ -479,31 +513,27 @@ export function SlackChannelScreen({
   deleteAgent,
   pinAgent,
   updateScreen,
-  statusLabel,
-  needsYou,
   rel,
   topbarScrollShadow,
   pullToRefresh,
   sendAttempts,
   coarse,
-  projectColor,
 }) {
+  // A thread of another channel does not stay open beside this one.
+  if (activeSlackThread() && activeSlackThread().ws !== ws) closeSlackThread();
+
   const el = h(`<section class="screen slack-screen">
-    <header class="topbar">
+    <header class="topbar sl-bar">
       <a class="icon-btn back" href="/app" aria-label="Back to channels">${icon("back")}</a>
       <div class="titles">
-        <div class="sl-head-row">
-          <span class="sl-hash" aria-hidden="true">#</span>
-          <div class="title"></div>
+        <div class="sl-head-row"><span class="sl-hash" aria-hidden="true">#</span><div class="title"></div></div>
+        <div class="sl-filters" role="group" aria-label="Filter threads">
+          <button type="button" class="sl-filter on" data-f="all" aria-pressed="true">All <span class="sl-filter-count"></span></button>
+          <button type="button" class="sl-filter" data-f="active" aria-pressed="false">Active <span class="sl-filter-count"></span></button>
+          <button type="button" class="sl-filter" data-f="needs" aria-pressed="false">Needs you <span class="sl-filter-count"></span></button>
         </div>
-        <div class="subtitle"></div>
       </div>
     </header>
-    <div class="sl-filters" role="tablist" aria-label="Filter threads">
-      <button type="button" class="sl-filter on" data-f="all" role="tab" aria-selected="true">All <span class="sl-filter-count"></span></button>
-      <button type="button" class="sl-filter" data-f="active" role="tab" aria-selected="false">Active <span class="sl-filter-count"></span></button>
-      <button type="button" class="sl-filter" data-f="needs" role="tab" aria-selected="false">Needs you <span class="sl-filter-count"></span></button>
-    </div>
     <div class="scroller has-composer">
       <div class="ptr">${icon("down")}</div>
       <div class="sl-feed"></div>
@@ -511,27 +541,23 @@ export function SlackChannelScreen({
   </section>`);
 
   const bar = el.querySelector(".topbar");
-  const hashEl = el.querySelector(".sl-hash");
   const titleEl = el.querySelector(".title");
-  const subEl = el.querySelector(".subtitle");
   const scroller = el.querySelector(".scroller");
   const feedEl = el.querySelector(".sl-feed");
   el.querySelector(".back").addEventListener("click", (e) => { e.preventDefault(); goBack("/app"); });
 
   let filter = "all";
   const filterBtns = [...el.querySelectorAll(".sl-filter")];
-  for (const btn of filterBtns) {
-    btn.addEventListener("click", () => {
-      feel("tap");
-      filter = btn.dataset.f;
-      for (const b of filterBtns) {
-        const on = b.dataset.f === filter;
-        b.classList.toggle("on", on);
-        b.setAttribute("aria-selected", String(on));
-      }
-      update();
-    });
-  }
+  const setFilter = (next) => {
+    filter = next;
+    for (const b of filterBtns) {
+      const on = b.dataset.f === filter;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+    update();
+  };
+  for (const btn of filterBtns) btn.addEventListener("click", () => { feel("tap"); setFilter(btn.dataset.f); });
 
   const refreshBtn = refreshButton(refreshState);
   const canvasBtn = canvasButton({ ws, findAgent });
@@ -553,50 +579,65 @@ export function SlackChannelScreen({
       { icon: "refresh", label: "Refresh", run: () => refreshBtn.click() },
     ],
   }));
-  bar.append(refreshBtn, flowBtn, diffBtn, filesBtn, feedbackButton(), moreBtn);
+  // Refresh lives in More. A phone shows More alone (slack-mode.css).
+  bar.append(flowBtn, diffBtn, filesBtn, feedbackButton(), moreBtn);
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
-  const openThread = (runId) => {
-    void openSlackThread({
-      ws,
-      run: runId,
-      buildAgentScreen,
-      findProject,
-      findAgent,
-      branchAgent,
-      navigate,
-      agentPath,
-      updateScreen,
-    });
-  };
+  const threadOpts = { ws, buildAgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen };
+  const openThread = (runId) => void openSlackThread({ ...threadOpts, run: runId });
+  const sideThread = (a) => { feel("thread"); newSideThread(threadOpts, { run: a.id }); };
+  const threadMenu = (a) => [
+    { icon: "branch", label: "New side thread", run: () => sideThread(a) },
+    { icon: "expand", label: "Open full screen", run: () => navigate(agentPath(ws, a.id)) },
+    { icon: "pin", label: a.pinned ? "Unpin" : "Pin", run: () => pinAgent({ ws, run: a.id, find: () => findAgent(ws, a.id), pinned: !a.pinned, repaint: updateScreen }) },
+    { icon: "trash", label: "Close thread", danger: true, run: () => deleteAgent(ws, a) },
+  ];
 
-  const triggerBranch = (a) => {
-    const p = findProject(ws);
-    const knownIds = (p?.agents || []).map((x) => x.id);
-    const rootId = rootOfThread(ws, a.id, p?.agents || []);
-    branchAgent({
-      ws,
-      run: a.id,
-      title: a.title || "this thread",
-      backend: a.backend,
-      onBranched: (res) => {
-        const newRun = res?.run || res?.runId;
-        if (newRun) {
-          recordThreadBranch(ws, rootId, newRun);
-          openThread(newRun);
-        } else {
-          watchPendingBranch(ws, rootId, knownIds, true);
-        }
-      },
-    });
-  };
+  // One listener for every row: the row opens its thread, a side thread row
+  // opens that one, and the hover buttons act on the row's thread.
+  const rowAgent = (node) => findAgent(ws, node.closest(".sl-msg")?.dataset.key);
+  feedEl.addEventListener("click", (e) => {
+    const showAll = e.target.closest(".sl-show-all");
+    if (showAll) { setFilter("all"); return; }
+    const row = e.target.closest(".sl-msg");
+    if (!row) return;
+    const kid = e.target.closest("[data-kid]");
+    if (kid) { feel("tap"); openThread(kid.dataset.kid); return; }
+    if (e.target.closest(".sl-kid-more")) { feel("tap"); openThread(row.dataset.key); return; }
+    const a = rowAgent(row);
+    if (!a) return;
+    const act = e.target.closest("[data-act]");
+    if (!act) { feel("tap"); openThread(a.id); return; }
+    if (act.dataset.act === "side") sideThread(a);
+    else if (act.dataset.act === "full") navigate(agentPath(ws, a.id));
+    else showAgentMenu({ anchor: act, label: a.title || "Thread actions", returnFocus: act, items: threadMenu(a) });
+  });
+  // Right click, the menu key, or a held press on a phone.
+  rowMenu(feedEl, ".sl-msg", (row, at) => {
+    const a = rowAgent(row);
+    if (a) showAgentMenu({ ...at, label: a.title || "Thread actions", returnFocus: row, items: threadMenu(a) });
+  });
+  // Enter opens the focused row. Up and Down move between rows, and with a
+  // thread open they swap it, like a reading pane.
+  feedEl.addEventListener("keydown", (e) => {
+    const row = e.target instanceof Element && e.target.matches(".sl-msg") ? e.target : null;
+    if (!row) return;
+    if (e.key === "Enter") { e.preventDefault(); openThread(row.dataset.key); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const rows = [...feedEl.querySelectorAll(".sl-msg")];
+    const next = rows[rows.indexOf(row) + (e.key === "ArrowDown" ? 1 : -1)];
+    if (!next) return;
+    e.preventDefault();
+    next.focus();
+    if (activeSlackThread()?.ws === ws) openThread(next.dataset.key);
+  });
 
   const starts = sendAttempts();
   const composer = createComposer({
-    placeholder: "Message channel to start a thread",
+    placeholder: "New thread",
     draftKey: `slack:${ws}`,
-    hint: coarse ? "" : "Enter to start a new thread · Shift+Enter for a new line",
+    hint: coarse ? "" : "Enter starts a thread · Shift+Enter for a new line",
     attachments: true,
     onSubmit: async (text, files = []) => {
       if (/^\/model\s*$/i.test(text) && !files.length) {
@@ -615,10 +656,10 @@ export function SlackChannelScreen({
         }
         const res = await api("/api/app/task", { method: "POST", body: { workspace: ws, text: withAttachments(text, paths), requestId, files: files.length } });
         starts.settle();
-        toast("Thread started");
         await refreshState();
         const run = res?.run || res?.runId;
         if (run) openThread(run);
+        scroller.scrollTop = scroller.scrollHeight;
         return true;
       } catch (err) {
         starts.settle(err);
@@ -629,165 +670,138 @@ export function SlackChannelScreen({
   });
   el._composerDrop = composer;
   el.appendChild(composer.el);
+  // The model the next thread starts on, beside the box it is typed in.
   const tools = h(`<div class="c-tools"></div>`);
   const taskModel = modelChip(ws);
   tools.appendChild(taskModel.el);
   composer.el.prepend(tools);
 
+  const createRow = (item) => {
+    if (item.day) return h(`<div class="sl-date-div"><span></span></div>`);
+    if (item.empty) return h(`<div class="sl-empty"></div>`);
+    return h(`<article class="sl-msg" tabindex="0">
+      <div class="sl-avatar" aria-hidden="true"></div>
+      <div class="sl-body">
+        <div class="sl-meta">
+          <span class="sl-title"></span>
+          <span class="sl-when"><span class="dot sl-dot"></span><span class="sl-st"></span><span class="sl-time"></span></span>
+        </div>
+        <div class="sl-snippet"></div>
+        <div class="sl-kids" hidden></div>
+      </div>
+      <div class="sl-hover-acts">
+        <button type="button" class="sl-act-btn" data-act="side" title="New side thread" aria-label="New side thread">${icon("branch")}</button>
+        <button type="button" class="sl-act-btn" data-act="full" title="Open full screen" aria-label="Open full screen">${icon("expand")}</button>
+        <button type="button" class="sl-act-btn" data-act="more" title="More" aria-label="More actions" aria-haspopup="menu">${icon("more")}</button>
+      </div>
+    </article>`);
+  };
+
+  const paintRow = (row, item) => {
+    if (item.day) { setText(row.querySelector("span"), item.day); return; }
+    if (item.empty) {
+      if (row.dataset.sig === item.key) return;
+      row.dataset.sig = item.key;
+      row.classList.toggle("filtered", item.filter !== "all");
+      if (item.filter === "all") {
+        row.innerHTML = `<h3><span aria-hidden="true">#</span> ${escapeHtml(item.name)}</h3>
+          <p>This is the start of #${escapeHtml(item.name)}. Each message starts a thread: an agent with its own workspace.</p>`;
+      } else {
+        row.innerHTML = `<p>${item.filter === "needs" ? "Nothing needs you" : "No agents are working"} in #${escapeHtml(item.name)}. <button type="button" class="sl-show-all">Show all</button></p>`;
+      }
+      return;
+    }
+    const { a, kids, open } = item;
+    const st = statusClass(a);
+    row.classList.toggle("active-thread", open === a.id || kids.some((k) => k.id === open));
+    row.classList.toggle("quiet", !LOUD.has(st));
+    const avatar = row.querySelector(".sl-avatar");
+    const backend = a.backend || "claude";
+    if (avatar.dataset.backend !== backend) {
+      avatar.dataset.backend = backend;
+      avatar.innerHTML = harnessLogo(backend);
+    }
+    const title = a.title || "Untitled thread";
+    setText(row.querySelector(".sl-title"), title);
+    row.title = [title, agentModelLabel(a)].filter(Boolean).join(" · ");
+    const when = row.querySelector(".sl-when");
+    when.className = `sl-when ${st}`;
+    const dot = when.querySelector(".dot");
+    dot.hidden = !LOUD.has(st);
+    paintDot(dot, st);
+    setText(when.querySelector(".sl-st"), LOUD.has(st) ? statusLabelOf(a) : "");
+    setText(when.querySelector(".sl-time"), rel(a.updatedAt || a.createdAt) || "");
+    setText(row.querySelector(".sl-snippet"), snippetOf(a));
+
+    // Its side threads, each a row of its own under the snippet.
+    const kidsEl = row.querySelector(".sl-kids");
+    kidsEl.hidden = !kids.length;
+    const shown = kids.slice(0, KIDS_SHOWN);
+    const rest = kids.length - shown.length;
+    reconcile(kidsEl, [...shown, ...(rest > 0 ? [{ id: "more", rest }] : [])], (k) => k.id,
+      (k) => (k.rest
+        ? h(`<button type="button" class="sl-kid sl-kid-more"><span class="sl-kid-t"></span></button>`)
+        : h(`<button type="button" class="sl-kid"><span class="dot sl-dot"></span><span class="sl-kid-t"></span><span class="sl-kid-st"></span></button>`)),
+      (b, k) => {
+        if (k.rest) { setText(b.querySelector(".sl-kid-t"), `${k.rest} more`); return; }
+        b.dataset.kid = k.id;
+        const kst = statusClass(k);
+        b.className = `sl-kid ${kst}${open === k.id ? " on" : ""}`;
+        paintDot(b.querySelector(".dot"), kst);
+        setText(b.querySelector(".sl-kid-t"), k.title || "Side thread");
+        setText(b.querySelector(".sl-kid-st"), LOUD.has(kst) ? statusLabelOf(k) : "");
+        b.title = [k.title, agentModelLabel(k)].filter(Boolean).join(" · ");
+      });
+  };
+
   let scrolledOnce = false;
-  let lastSig = "";
 
   function update() {
     const p = findProject(ws);
     const name = p?.name || p?.repo || "channel";
     setText(titleEl, name);
-    composer.textarea.placeholder = `Message #${name} (starts a new thread)`;
-    if (projectColor) hashEl.dataset.color = projectColor(ws);
+    composer.textarea.placeholder = `New thread in #${name}`;
 
     const allAgents = (p?.agents || []).filter((a) => !a.closedAt);
     resolvePendingBranches(ws, allAgents, (newRunId) => openThread(newRunId));
 
     const byId = new Map(allAgents.map((a) => [a.id, a]));
-    // Top-level posts are agents whose parent is not in this channel's active list.
+    // A thread is an agent whose parent is not in this channel.
     const topLevel = allAgents.filter((a) => {
       const parent = parentOfThread(ws, a);
       return !parent || !byId.has(parent);
     });
-    const activeCount = allAgents.filter((a) => a.status === "working" || a.status === "starting").length;
-    const needsCount = allAgents.filter(needsYou).length;
+    const working = (a) => a.status === "working" || a.status === "starting";
+    const groups = topLevel.map((a) => ({ a, kids: childBranchesOf(ws, a.id, allAgents) }));
+    const count = (test) => groups.filter(({ a, kids }) => [a, ...kids].some(test)).length;
+    const counts = { all: groups.length, active: count(working), needs: count(needsYouOf) };
+    for (const b of filterBtns) setText(b.querySelector(".sl-filter-count"), counts[b.dataset.f] ? String(counts[b.dataset.f]) : "");
 
-    setText(subEl, `${topLevel.length} thread${topLevel.length === 1 ? "" : "s"}${activeCount ? ` · ${activeCount} active` : ""}${needsCount ? ` · ${needsCount} need you` : ""}`);
-    filterBtns[0].querySelector(".sl-filter-count").textContent = topLevel.length ? String(topLevel.length) : "";
-    filterBtns[1].querySelector(".sl-filter-count").textContent = activeCount ? String(activeCount) : "";
-    filterBtns[2].querySelector(".sl-filter-count").textContent = needsCount ? String(needsCount) : "";
+    const open = activeSlackThread()?.ws === ws ? activeSlackThread().run : null;
+    el.classList.toggle("thread-open", Boolean(open));
 
-    const filtered = topLevel.filter((a) => {
-      const children = childBranchesOf(ws, a.id, allAgents);
-      const group = [a, ...children];
-      if (filter === "active") return group.some((x) => x.status === "working" || x.status === "starting");
-      if (filter === "needs") return group.some(needsYou);
-      return true;
-    });
+    // Oldest first, by when each started: a thread never moves, its
+    // activity shows in its row.
+    const started = (a) => toMs(a.createdAt) ?? toMs(a.updatedAt) ?? 0;
+    const ordered = groups
+      .filter(({ a, kids }) => filter === "all" || [a, ...kids].some(filter === "active" ? working : needsYouOf))
+      .sort((x, y) => started(x.a) - started(y.a));
 
-    // Chronological order (oldest -> newest at bottom, like Slack).
-    const ordered = [...filtered].sort((a, b) => {
-      const ta = Date.parse(a.updatedAt || a.createdAt || 0) || 0;
-      const tb = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
-      return ta - tb;
-    });
-
-    const openRun = activeSlackThread()?.ws === ws ? activeSlackThread().run : null;
-    const sig = JSON.stringify([
-      filter,
-      openRun,
-      ordered.map((a) => {
-        const kids = childBranchesOf(ws, a.id, allAgents);
-        return [a.id, a.title, a.status, needsYou(a), a.updatedAt, a.summary, a.lastMessage, a.backend, a.model, kids.map((k) => [k.id, k.title, k.status])];
-      }),
-    ]);
-    if (sig === lastSig) return;
-    lastSig = sig;
-
-    if (!ordered.length) {
-      feedEl.replaceChildren(h(`<div class="sl-empty">
-        <div class="sl-empty-hash">#</div>
-        <h3>Welcome to #${escapeHtml(name)}</h3>
-        <p>${filter === "all" ? "Send a message below to start your first thread, or switch to Agents mode anytime." : "No threads match this filter right now."}</p>
-      </div>`));
-      return;
-    }
-
-    const frag = document.createDocumentFragment();
+    const items = [];
     let lastDay = "";
-    for (const a of ordered) {
-      const ts = a.updatedAt || a.createdAt;
-      const day = dayBucket(ts);
+    for (const g of ordered) {
+      const day = dayBucket(started(g.a));
       if (day !== lastDay) {
         lastDay = day;
-        const div = h(`<div class="sl-date-div"><span></span></div>`);
-        div.querySelector("span").textContent = day;
-        frag.appendChild(div);
+        items.push({ key: `day:${day}`, day });
       }
-
-      const st = statusClass(a, needsYou);
-      const kids = childBranchesOf(ws, a.id, allAgents);
-      const isSelected = openRun === a.id || kids.some((k) => k.id === openRun);
-      const when = rel(ts) || "";
-      const showBadge = st === "needs" || st === "working" || st === "failed";
-      const modelMeta = a.modelName || a.model || "";
-      const row = h(`<article class="sl-msg${isSelected ? " active-thread" : ""}" data-run="${escapeHtml(a.id)}">
-        <div class="sl-avatar">
-          ${harnessLogo(a.backend || "claude")}
-          <span class="sl-st-dot ${st}" aria-hidden="true"></span>
-        </div>
-        <div class="sl-body">
-          <div class="sl-meta">
-            <span class="sl-title"></span>
-            ${showBadge ? `<span class="sl-badge ${st}"></span>` : ""}
-            <span class="sl-time"></span>
-            ${modelMeta ? `<span class="sl-model"></span>` : ""}
-          </div>
-          <div class="sl-snippet"></div>
-          <div class="sl-thread-row" hidden></div>
-        </div>
-        <div class="sl-hover-acts">
-          <button type="button" class="sl-act-btn" data-act="reply" title="Open thread">${THREAD_SVG}<span>Reply</span></button>
-          <button type="button" class="sl-act-btn" data-act="branch" title="Branch into a new thread">${icon("branch")}<span>Branch</span></button>
-          <button type="button" class="sl-act-btn" data-act="more" title="More actions" aria-label="More actions">${icon("more")}</button>
-        </div>
-      </article>`);
-
-      setText(row.querySelector(".sl-title"), a.title || "Untitled thread");
-      if (showBadge) setText(row.querySelector(".sl-badge"), statusLabel(a));
-      setText(row.querySelector(".sl-time"), when);
-      if (modelMeta) setText(row.querySelector(".sl-model"), modelMeta);
-      setText(row.querySelector(".sl-snippet"), snippetOf(a, statusLabel));
-
-      // Clean Slack-style reply bar: only show inline thread bar when there are
-      // branches or when this thread is currently open in the sidepanel.
-      const threadRow = row.querySelector(".sl-thread-row");
-      if (kids.length || isSelected) {
-        threadRow.hidden = false;
-        const openBtn = h(`<button type="button" class="sl-thread-pill">${THREADS_SVG}<span></span></button>`);
-        openBtn.querySelector("span").textContent = kids.length
-          ? `${kids.length} branch${kids.length === 1 ? "" : "es"} · View thread ›`
-          : "Viewing thread ›";
-        openBtn.addEventListener("click", (e) => { e.stopPropagation(); feel("tap"); openThread(a.id); });
-        threadRow.appendChild(openBtn);
-
-        for (const kid of kids) {
-          const chip = h(`<button type="button" class="sl-branch-chip">${icon("branch")}<span></span></button>`);
-          chip.querySelector("span").textContent = kid.title || "Branched thread";
-          chip.title = `Open branched thread: ${kid.title || kid.id}`;
-          chip.addEventListener("click", (e) => { e.stopPropagation(); feel("tap"); openThread(kid.id); });
-          threadRow.appendChild(chip);
-        }
-      }
-
-      row.addEventListener("click", () => { feel("tap"); openThread(a.id); });
-      row.querySelector('[data-act="reply"]').addEventListener("click", (e) => { e.stopPropagation(); feel("tap"); openThread(a.id); });
-      row.querySelector('[data-act="branch"]').addEventListener("click", (e) => { e.stopPropagation(); feel("thread"); triggerBranch(a); });
-      row.querySelector('[data-act="more"]').addEventListener("click", (e) => {
-        e.stopPropagation();
-        const anchor = e.currentTarget;
-        showAgentMenu({
-          anchor,
-          label: a.title || "Thread actions",
-          returnFocus: anchor,
-          items: [
-            { icon: "branch", label: "Branch thread", run: () => triggerBranch(a) },
-            { icon: "expand", label: "Open full screen", run: () => navigate(agentPath(ws, a.id)) },
-            { icon: "pin", label: a.pinned ? "Unpin" : "Pin", run: () => pinAgent({ ws, run: a.id, find: () => findAgent(ws, a.id), pinned: !a.pinned, repaint: updateScreen }) },
-            { icon: "trash", label: "Close thread", danger: true, run: () => deleteAgent(ws, a) },
-          ],
-        });
-      });
-
-      frag.appendChild(row);
+      items.push({ key: g.a.id, ...g, open });
     }
+    if (!ordered.length) items.push({ key: `empty:${filter}:${name}`, empty: true, filter, name });
+    feedEl.classList.toggle("is-empty", !ordered.length);
+    reconcile(feedEl, items, (item) => item.key, createRow, paintRow);
 
-    feedEl.replaceChildren(frag);
-    if (!scrolledOnce) {
+    if (!scrolledOnce && ordered.length) {
       scrolledOnce = true;
       scroller.scrollTop = scroller.scrollHeight;
     }

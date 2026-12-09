@@ -10,8 +10,6 @@ import {
   type CanonicalMetadataCodec, type ContentObjectRef,
 } from "./fabric-content.js";
 
-export const DIRECTORY_FORMAT_VERSION = 2;
-export const DIRECTORY_SHARD_FORMAT_VERSION = 1;
 export const DIRECTORY_MAX_PAGE_BYTES = 64 * 1024;
 export const DIRECTORY_MAX_ROOT_BYTES = 4096;
 export const DIRECTORY_LEAF_ENTRIES_BYTES = 60n * 1024n;

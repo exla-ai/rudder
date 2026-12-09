@@ -53,6 +53,8 @@ const LIST_MAX = 3_000; // each of the files, checkouts and conversations lists
 const FILES_MAX = 30;
 const CHECKOUTS_MAX = 5;
 const CHECKOUT_FILES_MAX = 10;
+// Paths in one Git command, well within what a command line holds.
+const PATHS_PER_CALL = 500;
 const SUMMARY_FIRST = "Before you run anything, write the user a short summary, at most 8 lines: the goal, decisions made, the current state, files touched and next steps. Follow the user's instructions above, if any.";
 const HARNESSES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
 const ATTENTIONS = new Set(["error", "permission", "interrupted", "input"]);
@@ -162,9 +164,10 @@ export function handoffRefusal(credentials, backend, account, label, model = nul
 
 /**
  * The files a chat changed, for its handoff. An isolated chat's are its
- * workspace's work that main does not have yet, the way the dashboard counts
- * it (native agent_life.rs has_unmerged_work), after snapshotting the
- * workspace so edits it never committed count. A chat in the main checkout
+ * workspace's work that main does not have yet: the commits the dashboard
+ * counts (native agent_life.rs has_unmerged_work), after snapshotting the
+ * workspace so edits it never committed count, less the files whose content
+ * main has or had (notInMain). A chat in the main checkout
  * has its uncommitted changes. `checkouts` are the other repositories the
  * old conversation `cd`ed into or edited files in, newest first, with a Git
  * checkout's uncommitted changes (a jj-only one is named without them: it is
@@ -177,11 +180,12 @@ export async function workChanges({ projectDir, record, messages, cwd, home, env
     if (!workspace.workspaceName) {
       throw new Error(`${record.id}'s record names its workspace ${workspace.path} but not its jj workspace name`);
     }
-    await vcs("jj", workspace.path, ["util", "snapshot"], env);
+    await snapshot(workspace.path, ["util", "snapshot"], env);
     const name = `"${workspace.workspaceName.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"@`;
-    files = summaryLines(await vcs("jj", projectDir, ["--ignore-working-copy", "diff", "--summary", "-r", `::${name} ~ ::(trunk() | @)`], env));
+    const mine = summaryLines(await vcs("jj", projectDir, ["--ignore-working-copy", "diff", "--summary", "-r", `::${name} ~ ::(trunk() | @)`], env));
+    files = mine.length ? await notInMain(projectDir, name, mine, env) : mine;
   } else {
-    files = summaryLines(await vcs("jj", projectDir, ["diff", "--summary", "-r", "@"], env));
+    files = summaryLines(await snapshot(projectDir, ["diff", "--summary", "-r", "@"], env));
   }
   const checkouts = [];
   for (const dir of checkoutRoots(messages, { cwd, projectDir, home })) {
@@ -193,6 +197,56 @@ export async function workChanges({ projectDir, record, messages, cwd, home, env
     }
   }
   return { workspace: Boolean(workspace), files, checkouts };
+}
+
+// The workspace's changed files without those main has: a file whose content
+// in the workspace is what main holds, or held in a commit the workspace is
+// not built on. A workspace that stays on an old base while its files follow
+// main (an overlay fork reads main's checkout under its own edits), and work
+// that landed on main as other commits, would otherwise list main's changes
+// as the chat's. Content is compared by Git blob id: jj names commits and
+// paths, not file contents.
+async function notInMain(projectDir, name, files, env) {
+  const commits = async (revset) => summaryLines(await vcs("jj", projectDir, ["--ignore-working-copy", "log", "--no-graph", "-r", revset, "-T", 'commit_id ++ "\\n"'], env));
+  const [tip] = await commits(name);
+  const mains = await commits("trunk() | @");
+  const gitDir = (await vcs("jj", projectDir, ["--ignore-working-copy", "git", "root"], env)).trim();
+  const git = (args) => vcs("git", projectDir, ["--git-dir", gitDir, "--literal-pathspecs", ...args], env);
+  // "M src/a.ts": a rename's line names two paths and is kept as it is.
+  const paths = files.map((line) => (/^[MAD] /.test(line) ? line.slice(2) : null));
+  const asked = paths.filter(Boolean);
+  const blobs = new Map();
+  const had = new Set();
+  const blob = (id) => (/^0+$/.test(id) ? "gone" : id);
+  for (let at = 0; at < asked.length; at += PATHS_PER_CALL) {
+    const some = asked.slice(at, at + PATHS_PER_CALL);
+    for (const entry of (await git(["ls-tree", "-r", "-z", tip, "--", ...some])).split("\0").filter(Boolean)) {
+      const tab = entry.indexOf("\t");
+      blobs.set(entry.slice(tab + 1), entry.slice(0, tab).split(" ")[2]);
+    }
+    // ":100644 100644 <before> <after> M", then the path, for every file of
+    // every commit under main that the workspace is not built on.
+    const raw = (await git(["log", "-z", "--raw", "--no-abbrev", "--no-renames", "-m", "--format=", ...mains, "--not", tip, "--", ...some])).split("\0");
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      had.add(`${blob(raw[i].trim().split(" ")[3])} ${raw[i + 1]}`);
+    }
+  }
+  return files.filter((line, i) => !paths[i] || !had.has(`${blobs.get(paths[i]) ?? "gone"} ${paths[i]}`));
+}
+
+// A jj command that reads the checkout's files. jj refuses one in a checkout
+// that another workspace's operation moved ("The working copy is stale");
+// `jj workspace update-stale` is its own answer and keeps the edits on disk
+// (diff.mjs runJj does the same for the app's diff). Without it a chat in a
+// stale workspace could not move at all.
+async function snapshot(cwd, args, env) {
+  try {
+    return await vcs("jj", cwd, args, env);
+  } catch (error) {
+    if (!/working copy is stale/i.test(error.message)) throw error;
+    await vcs("jj", cwd, ["workspace", "update-stale"], env);
+    return await vcs("jj", cwd, args, env);
+  }
 }
 
 async function vcs(program, cwd, args, env = process.env) {
@@ -254,7 +308,8 @@ function changesSections({ workspace, files, checkouts }) {
   });
   const more = files.length > FILES_MAX ? [`- and ${files.length - FILES_MAX} more`] : [];
   const heading = workspace ? "Files its workspace changed that main does not have yet" : "Uncommitted changes in its checkout";
-  sections.push(`## ${heading}\n${files.length ? listWithin([...shown, ...more]) : "None."}`);
+  const none = workspace ? "None. Its workspace has no changes of its own." : "None.";
+  sections.push(`## ${heading}\n${files.length ? listWithin([...shown, ...more]) : none}`);
   if (checkouts.length) {
     const lines = checkouts.map(({ dir, kind, files: changed }) => {
       if (changed === null) return `- \`${dir}\` (a jj workspace)`;
@@ -311,7 +366,7 @@ function stopState(record, working) {
     const detail = String(record.attentionDetail || "").trim();
     return { text: detail ? `Its last turn failed. Its harness said: "${clip(detail, 300)}"` : "Its last turn failed.", steps: true, next: carryOn };
   }
-  if (record.codexRateLimitMenu) {
+  if (record.backend === "codex" && record.codexRateLimitMenu) {
     return { text: `Codex stopped it with its "Approaching rate limits" menu, which offered to switch to ${record.codexRateLimitMenu.model}.`, steps: true, next: carryOn };
   }
   if (attention === "permission") {

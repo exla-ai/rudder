@@ -980,3 +980,140 @@ function openHandoffDialog({ workspace, run, agent, to, onMoved }) {
   dlg.showModal();
   ask.focus();
 }
+
+/* The bot a new side thread starts on ---------------------------------- */
+
+/**
+ * The chip in the "New side thread" sheet: the harness and model the side
+ * thread starts on. Until a pick it is the chat's own, and the side thread
+ * carries the conversation on as it is. A pick of another model or harness
+ * is `choice()`: { backend, model, name, effort, account }; the same as the
+ * chat reads as no pick (null). `onChange()` runs after each pick.
+ */
+export function threadBotChip({ agent, onChange }) {
+  const el = h(CHIP);
+  let choice = null;
+  const paint = () => {
+    const a = agent();
+    const shown = choice || (a && { backend: a.backend, name: rowFor(a.backend, a.model)?.label ?? a.modelName, effort: a.effort });
+    paintChip(el, shown ? { backend: shown.backend, name: shown.name, effort: shown.effort } : { backend: null, name: "Choose model" });
+    const label = shown ? modelText(shown.backend, shown.name, shown.effort) : "no model";
+    el.setAttribute("aria-label", `This side thread starts on ${label}. Change`);
+    el.title = choice ? `Starts on ${label}` : `Same as this chat: ${label}`;
+  };
+  el.addEventListener("click", () => openThreadBotPicker({
+    agent, choice,
+    onPick: (next) => { choice = next; paint(); onChange?.(); },
+  }));
+  paint();
+  if (!modelsFresh) loadModels().then(paint).catch(() => {});
+  return { el, choice: () => choice };
+}
+
+function openThreadBotPicker({ agent, choice, onPick }) {
+  const source = agent();
+  const dlg = h(`<dialog class="sheet add-sheet model-sheet" aria-label="Model for this side thread"><div class="dialog">
+    <div class="sheet-grab"></div>
+    <div class="add-head"><h3>Model for this side thread</h3><button type="button" class="icon-btn" data-act="close" aria-label="Close">${icon("x")}</button></div>
+    <div class="repo-note err mp-error" hidden></div>
+    <div class="seg modes mp-tabs" role="tablist" aria-label="Harness"></div>
+    <div class="mp-account" hidden></div>
+    <label class="search-wrap mp-search" hidden>${icon("search")}<input class="input repo-search" type="search" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off"></label>
+    <div class="mp-models" role="radiogroup" aria-label="Model"><div class="repo-note">Loading models…</div></div>
+    <div class="mp-effort-wrap">
+      <div class="field-label" id="tb-effort-l">Effort</div>
+      <div class="mp-efforts" role="radiogroup" aria-labelledby="tb-effort-l"></div>
+    </div>
+    <button type="button" class="btn accent block mp-use" disabled>Use this model</button>
+    <div class="create-note"></div>
+  </div></dialog>`);
+  const errEl = dlg.querySelector(".mp-error");
+  const tabsEl = dlg.querySelector(".mp-tabs");
+  const accountEl = dlg.querySelector(".mp-account");
+  const modelsEl = dlg.querySelector(".mp-models");
+  const effortWrap = dlg.querySelector(".mp-effort-wrap");
+  const effortsEl = dlg.querySelector(".mp-efforts");
+  const useBtn = dlg.querySelector(".mp-use");
+  const note = dlg.querySelector(".create-note");
+  let data = modelsCache;
+  const own = { backend: source.backend, model: source.model };
+  let pick = choice ? { backend: choice.backend, model: choice.model } : { ...own };
+  let effort = (choice ? choice.effort : source.effort) || null;
+  const picked = choice ? { [choice.backend]: choice.account } : { [source.backend]: source.account ?? MAIN };
+  const accountFor = (b) => picked[b] ?? availableDefault(b);
+  let tab = pick.backend;
+  let revealed = false;
+  const search = modelSearch(dlg, modelsEl, () => render());
+  const showTab = (id) => { tab = id; revealed = false; search.tab(id); render(); };
+  // As the chat's own sheet lists them: its harness is led by the model the
+  // chat runs on when the list does not have it.
+  const sections = () => harnessesOf(data).map((harness) => {
+    if (harness.id !== own.backend || !own.model || harness.models.some((o) => matchesModel(o, own.model))) return { harness, models: harness.models };
+    return { harness, models: [{ value: own.model, label: source.modelName, detail: "", efforts: [] }, ...harness.models] };
+  });
+  const rowOf = (p) => sections().find((x) => x.harness.id === p.backend)?.models.find((o) => matchesModel(o, p.model)) || null;
+  // What the pick asks for, or null when it is the chat's own model, effort and account.
+  const asked = () => {
+    const row = rowOf(pick);
+    if (!row) return null;
+    const eff = effortFor(row, effort, pick.model);
+    const request = modelRequest(row, eff);
+    const account = accountFor(pick.backend);
+    const same = pick.backend === own.backend && request.model === own.model
+      && (request.effort ?? "auto") === (source.effort || "auto") && account === (source.account ?? MAIN);
+    return { same, row, eff, to: { backend: pick.backend, model: request.model, name: request.name, effort: request.effort === "auto" ? null : request.effort ?? null, account } };
+  };
+  function render() {
+    if (!data) return;
+    const all = sections();
+    const section = all.find((x) => x.harness.id === tab) || all[0];
+    const row = rowOf(pick);
+    if (section) {
+      tab = section.harness.id;
+      paintTabs(tabsEl, all.map((x) => x.harness), { tab, onTab: showTab });
+      paintAccounts(accountEl, section.harness, { selected: accountFor(tab), model: pick.backend === section.harness.id ? pick.model : null, onPick: (id) => { picked[section.harness.id] = id; render(); } });
+      search.paint(section.harness, section.models.length);
+      paintModels(modelsEl, section, {
+        selected: { ...pick, model: row?.value }, current: { backend: own.backend, model: rowOf(own)?.value ?? own.model },
+        account: accountOf(section.harness.id, accountFor(tab)),
+        onPick: (backendId, model) => {
+          if (backendId !== pick.backend || model !== row?.value) {
+            const destination = rowOf({ backend: backendId, model });
+            pick = { backend: backendId, model: destination?.variants?.medium?.value ?? model };
+          }
+          render();
+        }, reveal: !revealed, query: search.query(),
+      });
+    } else paintNoModels(tabsEl, accountEl, modelsEl);
+    revealed = true;
+    const want = asked();
+    const dial = paintEfforts(effortWrap, effortsEl, { row, effort: want?.eff, onPick: (v) => { effort = v; render(); } });
+    const acct = want && accountOf(pick.backend, want.to.account);
+    const blocked = want && !want.same
+      ? accountRefusal(pick.backend, want.to.account, want.to.model) || (acct ? poolRefusal(acct, want.to.model) : "")
+      : "";
+    const moving = pick.backend !== own.backend;
+    setText(note, blocked
+      || (!want || want.same ? "The side thread carries this conversation on, on the same model."
+        : moving ? `${harnessLabel(pick.backend)} starts from a summary of this conversation, in a copy of its files.`
+        : "The side thread carries this conversation on, on this model."));
+    note.classList.toggle("mp-blocked", Boolean(blocked));
+    useBtn.disabled = !want || Boolean(blocked);
+    setText(useBtn, !want ? "Use this model" : want.same ? "Same as this chat" : `Start on ${modelText(pick.backend, want.row.label, dial ? want.eff : null)}`);
+  }
+  useBtn.addEventListener("click", () => {
+    const want = asked();
+    if (!want) return;
+    onPick(want.same ? null : want.to);
+    dlg.close();
+  });
+  dlg.addEventListener("click", (e) => {
+    if (e.target === dlg || e.target.closest('[data-act="close"]')) dlg.close();
+  });
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  render();
+  loadModels({ refresh: true }).then((res) => { data = res; errEl.hidden = true; render(); })
+    .catch((err) => showListError(errEl, modelsEl, err, !!data));
+}

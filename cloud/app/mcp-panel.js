@@ -167,15 +167,34 @@ export function openMcpPanel() {
   body.append(lede, memCard, list, add, foundWrap);
 
   let memState = null;
-  let memEditing = false;
+  let memExpanded = false;
+  let memItems = null;
+  let memLoadingItems = false;
+
   const memChip = (m) => {
     if (!m) return { cls: "wait", text: "Loading" };
-    if (m.state === "ready") return { cls: "ok", text: m.syncCount ? `Ready · ${m.syncCount} synced` : "Ready" };
-    if (m.state === "needs_key") return { cls: "needs", text: "Needs API key" };
-    if (m.state === "starting") return { cls: "wait", text: "Starting" };
-    if (m.state === "not_installed") return { cls: "bad", text: "Not installed" };
-    return { cls: "bad", text: m.state || "Stopped" };
+    if (m.state === "ready") {
+      const parts = [];
+      if (m.curatedCount) parts.push(`${m.curatedCount} saved`);
+      if (m.episodicCount) parts.push(`${m.episodicCount} runs`);
+      return { cls: "ok", text: parts.length ? `Ready · ${parts.join(" · ")}` : "Ready" };
+    }
+    return { cls: "bad", text: m.state || "Error" };
   };
+
+  async function loadMemItems() {
+    memLoadingItems = true;
+    renderMemory();
+    try {
+      const res = await api("/api/app/memory", { method: "POST", body: { op: "list", scope: "all", tier: "curated", limit: 40 } });
+      memItems = Array.isArray(res?.items) ? res.items : [];
+    } catch (error) {
+      showError(error);
+    } finally {
+      memLoadingItems = false;
+      renderMemory();
+    }
+  }
 
   function renderMemory() {
     if (closed || !memState) return;
@@ -184,15 +203,15 @@ export function openMcpPanel() {
     const wrap = h(`<div>
       <div class="mcp-head">
         <div class="mcp-id">
-          <div class="mcp-name">Shared Memory (Supermemory)</div>
-          <div class="mcp-where">Global memory + read-only sibling agents on all harnesses</div>
+          <div class="mcp-name">Shared Memory</div>
+          <div class="mcp-where">Git-grounded Markdown + SQLite memory &amp; read-only sibling agents on all harnesses</div>
         </div>
         <span class="mcp-status ${chip.cls}"></span>
         <div class="mcp-acts"></div>
       </div>
       <div class="mcp-error" hidden></div>
     </div>`);
-    wrap.querySelector(".mcp-head").prepend(avatar("supermemory"));
+    wrap.querySelector(".mcp-head").prepend(avatar("memory"));
     setText(wrap.querySelector(".mcp-status"), chip.text);
     if (memState.error && memState.state !== "ready") {
       const err = wrap.querySelector(".mcp-error");
@@ -200,49 +219,76 @@ export function openMcpPanel() {
       setText(err, memState.error);
     }
     const acts = wrap.querySelector(".mcp-acts");
-    const keyBtn = h(`<button type="button" class="btn small ${memState.state === "needs_key" ? "accent" : ""}"></button>`);
-    setText(keyBtn, (memState.providers?.length || memState.encryptedEnv) ? "Change key" : "Set API key");
-    keyBtn.addEventListener("click", () => { memEditing = !memEditing; renderMemory(); });
-    acts.appendChild(keyBtn);
-    const refreshBtn = h(`<button type="button" class="icon-btn mcp-icon" aria-label="Restart shared memory" title="Restart">${icon("refresh")}</button>`);
-    refreshBtn.addEventListener("click", async () => {
-      try {
-        memState = await api("/api/app/memory", { method: "POST", body: { op: "restart" } });
-        renderMemory();
-      } catch (error) {
-        showError(error);
-      }
+    const manageBtn = h(`<button type="button" class="btn small"></button>`);
+    setText(manageBtn, memExpanded ? "Hide" : "Manage");
+    manageBtn.addEventListener("click", () => {
+      memExpanded = !memExpanded;
+      if (memExpanded && memItems === null) void loadMemItems();
+      else renderMemory();
     });
-    acts.appendChild(refreshBtn);
+    acts.appendChild(manageBtn);
 
-    if (memEditing || memState.state === "needs_key") {
-      const form = h(`<div class="mcp-form" style="margin-top:10px"></div>`);
-      const sel = h(`<select class="input" aria-label="Model provider">
-        <option value="OPENAI_API_KEY">OpenAI (OPENAI_API_KEY)</option>
-        <option value="ANTHROPIC_API_KEY">Anthropic (ANTHROPIC_API_KEY)</option>
-        <option value="GEMINI_API_KEY">Gemini (GEMINI_API_KEY)</option>
-        <option value="GROQ_API_KEY">Groq (GROQ_API_KEY)</option>
+    if (memExpanded) {
+      const panel = h(`<div class="mcp-form" style="margin-top:10px;display:flex;flex-direction:column;gap:8px"></div>`);
+      const row = h(`<div style="display:flex;gap:6px;flex-wrap:wrap"></div>`);
+      const scopeSel = h(`<select class="input" style="flex:0 0 auto;width:auto" aria-label="Memory scope">
+        <option value="global:preference">Global preference</option>
+        <option value="global:environment">Global environment</option>
       </select>`);
-      if (memState.providers?.[0]) sel.value = memState.providers[0];
-      const keyInput = h(`<input type="password" class="input" placeholder="Paste API key (stored locally on your home)" autocomplete="off">`);
-      const saveBtn = h(`<button type="button" class="btn small accent">Save & start</button>`);
+      const textInput = h(`<input type="text" class="input" style="flex:1;min-width:180px" placeholder="Add a durable preference or machine quirk…">`);
+      const saveBtn = h(`<button type="button" class="btn small accent">Save</button>`);
       saveBtn.addEventListener("click", async () => {
-        if (!keyInput.value.trim()) return toast("Paste an API key first");
+        const content = textInput.value.trim();
+        if (!content) return toast("Type a memory first");
+        const [scope, kind] = scopeSel.value.split(":");
         saveBtn.disabled = true;
         try {
-          memState = await api("/api/app/memory", { method: "POST", body: { op: "setKey", provider: sel.value, apiKey: keyInput.value.trim() } });
-          memEditing = false;
-          toast("Shared memory updated");
-          renderMemory();
-          setTimeout(() => void loadMemory(), 2000);
+          await api("/api/app/memory", { method: "POST", body: { op: "save", content, scope, kind } });
+          textInput.value = "";
+          toast("Saved to shared memory");
+          await Promise.all([loadMemory(), loadMemItems()]);
         } catch (error) {
           showError(error);
         } finally {
           saveBtn.disabled = false;
         }
       });
-      form.append(sel, keyInput, saveBtn);
-      wrap.appendChild(form);
+      row.append(scopeSel, textInput, saveBtn);
+      panel.appendChild(row);
+
+      const listEl = h(`<div style="display:flex;flex-direction:column;gap:6px"></div>`);
+      if (memLoadingItems) {
+        listEl.appendChild(h(`<div class="hint">Loading memories…</div>`));
+      } else if (!memItems?.length) {
+        listEl.appendChild(h(`<div class="hint">No saved notes yet. Agents also search recent settled runs automatically.</div>`));
+      } else {
+        for (const item of memItems) {
+          const itemEl = h(`<div style="display:flex;align-items:flex-start;gap:8px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;font-size:12.5px">
+            <div style="flex:1;min-width:0">
+              <div style="font-size:11px;color:var(--muted);margin-bottom:2px"></div>
+              <div class="mem-body" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
+            </div>
+            <button type="button" class="icon-btn mcp-icon" aria-label="Delete memory" title="Delete">${icon("x")}</button>
+          </div>`);
+          const where = item.scope === "global" ? "global" : item.project;
+          const date = item.updatedAt ? String(item.updatedAt).slice(0, 10) : "";
+          setText(itemEl.firstElementChild.firstElementChild, `${where} · ${item.kind}${date ? ` · ${date}` : ""}`);
+          setText(itemEl.querySelector(".mem-body"), item.content);
+          itemEl.querySelector("button").addEventListener("click", async () => {
+            try {
+              await api("/api/app/memory", { method: "POST", body: { op: "forget", id: item.id } });
+              memItems = (memItems || []).filter((x) => x.id !== item.id);
+              await loadMemory();
+              renderMemory();
+            } catch (error) {
+              showError(error);
+            }
+          });
+          listEl.appendChild(itemEl);
+        }
+      }
+      panel.appendChild(listEl);
+      wrap.appendChild(panel);
     }
     memCard.replaceChildren(wrap);
   }

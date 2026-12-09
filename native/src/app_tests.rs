@@ -30711,9 +30711,15 @@ fn chat_harness_switch_moves_the_row_to_the_new_harness_with_the_handoff() {
     fs::create_dir_all(stale.parent().unwrap()).unwrap();
     fs::write(&stale, "0d3c9a52-1b9e-4c55-9f43-2d0a8e6c1b10").unwrap();
     let model = crate::models::ANTIGRAVITY_FAST_MODEL;
+    // Codex's rate limit menu is why a chat leaves it. Nothing reads a
+    // Codex screen for an Antigravity row, so the menu goes with the move.
+    app.agents[0].codex_rate_limit_menu = Some(CodexRateLimitMenu { opened_at: now_stamp(), model: "gpt-mini".to_string() });
+    app.agents[0].codex_plan_menu = true;
+    app.codex_waits.insert("chat-run".to_string(), vec![codex_rollout::CodexWait::Plan]);
     assert!(matches!(app.deliver_harness_request("chat-run", &format!("antigravity {model} auto main\n{handoff}")), SteerDelivery::Delivered));
     let run = &app.agents[0];
     assert_eq!((run.backend, run.model.as_str(), run.session_id.as_deref()), (Backend::Antigravity, model, None));
+    assert!(run.codex_rate_limit_menu.is_none() && !run.codex_plan_menu && !app.codex_waits.contains_key("chat-run"), "Codex's open menus stay behind");
     assert!(!stale.exists(), "the earlier stint's conversation is not adopted");
     let args = recorded_args(&agy_args);
     assert!(args.windows(2).any(|pair| pair[0] == "--model" && pair[1] == model), "{args:?}");

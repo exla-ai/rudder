@@ -8745,8 +8745,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     if (!AGENT_ACCOUNT_ID.test(agentAccount)) {
       throw badRequest("account must be main or an account id");
     }
-    // `prompt`, when given, is the reopened session's first message (a side
-    // thread started on another model of its harness).
+    // `prompt`, when given, is the reopened session's first message.
     const prompt = (stringField(body, "prompt") ?? "").trim().slice(0, 16_000);
     sendJson(res, 200, await homeRpc(home.id, "agentModel", { workspaceId: repo.id, runId: stringField(body, "run") ?? "", model, effort, account: agentAccount, prompt }));
     return;
@@ -8854,11 +8853,23 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
     const text = (stringField(body, "text") ?? "").trim();
     const compact = typeof body === "object" && body !== null && !Array.isArray(body) && body.compact === true;
+    const selection = ["model", "effort", "account"].some((key) => stringField(body, key) !== undefined);
+    const model = (stringField(body, "model") ?? "").trim();
+    const effort = (stringField(body, "effort") ?? "").trim();
+    const agentAccount = stringField(body, "account") ?? "";
+    if (selection) {
+      if (!/^[A-Za-z0-9._:/[\]-]{1,120}$/.test(model)) throw badRequest("model is required");
+      if (!["auto", "low", "medium", "high", "xhigh", "max"].includes(effort)) {
+        throw badRequest("effort must be auto, low, medium, high, xhigh or max");
+      }
+      if (!AGENT_ACCOUNT_ID.test(agentAccount)) throw badRequest("account must be main or an account id");
+    }
     const branched = await homeRpc(home.id, "agentBranch", {
       workspaceId: repo.id,
       runId: stringField(body, "run") ?? "",
       text: text.slice(0, 16_000),
       compact,
+      ...(selection ? { model, effort, account: agentAccount } : {}),
     });
     captureProductEvent(account.accountId, "agent_branched", { platform: requestPlatform(req), prompted: !!text, compact });
     sendJson(res, 200, branched);

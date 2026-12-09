@@ -2073,6 +2073,33 @@ const server = http.createServer(async (req, res) => {
       t.msgs.push({ id: `s${now()}`, role: "system", ts: now(), text: body.action === "stop" ? "Agent stopped from the app." : "Merged into main." });
       return json(res, 200, { ok: true });
     }
+    if (p === "/api/app/agent-branch") {
+      const source = transcriptFor(body.workspace, body.run);
+      if (!source) return json(res, 404, { error: "Agent not found" });
+      if (body.model) {
+        const refusal = mockRefusal(source.a.backend, body.account, source.a.backend === "codex" ? "Codex" : "Claude Code");
+        if (refusal) return json(res, 400, { error: refusal });
+      }
+      const project = projects.find((x) => x.workspaceId === body.workspace);
+      const run = `run_${randomUUID()}`;
+      const text = body.text.trim();
+      const createdAt = now();
+      project.agents.push(agent({
+        id: run,
+        title: text.split("\n")[0].slice(0, 60) || `${source.a.title} branch`,
+        task: text || source.a.task,
+        status: text ? "working" : "done",
+        backend: source.a.backend,
+        model: body.model ?? source.a.model,
+        effort: body.model ? (body.effort === "auto" ? null : body.effort) : source.a.effort,
+        account: body.model ? body.account : source.a.account,
+        createdAt, updatedAt: createdAt,
+      }));
+      const messages = [...source.msgs];
+      if (text) messages.push({ id: randomUUID(), role: "user", ts: createdAt, text });
+      transcripts.set(run, messages);
+      return json(res, 200, { ok: true, status: "delivered", run });
+    }
     if (p === "/api/app/agent-model") {
       // Another model or effort of the same harness: the chat carries on.
       const t = transcriptFor(body.workspace, body.run);

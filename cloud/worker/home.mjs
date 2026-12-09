@@ -1256,7 +1256,7 @@ async function handleRpc(method, params) {
     const receipts = [];
     for (const requestId of Array.isArray(params.pending) ? params.pending.slice(0, 40) : []) {
       const receipt = readSteerReceipt(project.dir, requestId);
-      if (receipt) receipts.push({ requestId, status: receipt.status, error: receipt.error, code: receipt.code });
+      if (receipt) receipts.push({ requestId, status: receipt.status, error: receipt.error, code: receipt.code, run: receipt.run });
     }
     const etag = transcriptEtag(poll.etag, receipts);
     if (params.etag === etag) return { notModified: true, etag };
@@ -1373,13 +1373,22 @@ async function handleRpc(method, params) {
     return await steer(project, { kind: "rename", taskId: String(params.runId || ""), instruction: String(params.title || "") });
   }
   if (method === "agentBranch") {
-    // Branch an agent (native branch.rs): a new agent next to it with a copy
-    // of its conversation and files. The instruction is `branch` or
-    // `branch compact` (compact the copied conversation first), then the
-    // branch's first prompt on the next line when there is one.
+    // A selected model launches directly in the copied session. Ordinary
+    // branches inherit the source's model and may compact the copy first.
+    const runId = String(params.runId || "");
     const text = String(params.text || "").trim();
-    const head = params.compact === true ? "branch compact" : "branch";
-    return await steer(project, { kind: "branch", taskId: String(params.runId || ""), instruction: text ? `${head}\n${text}` : head });
+    const compact = params.compact === true;
+    let head = compact ? "branch compact" : "branch";
+    if (params.model) {
+      const record = /^[A-Za-z0-9._-]+$/.test(runId) ? readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json")) : null;
+      if (!record) throw new Error(`no agent ${runId} in this project`);
+      const backend = record.backend ?? "claude";
+      const { model, effort, account } = params;
+      const refusal = handoffRefusal(credentials, backend, account, harnessLabel(backend), model);
+      if (refusal) throw new Error(refusal);
+      head = JSON.stringify({ model, effort, account, compact });
+    }
+    return await steer(project, { kind: "branch", taskId: runId, instruction: text ? `${head}\n${text}` : head });
   }
   if (method === "agentEdit") {
     // Edit a prompt in the chat (native chat_edit.rs): the conversation goes
@@ -2023,7 +2032,7 @@ async function deliver(project, { kind, taskId, instruction, requestId: asked })
     // a closed agent's row back for seconds.
     lastStateJson = "";
     await publishState().catch((error) => log(`state: ${error.message}`));
-    return { ok: true, status: "delivered" };
+    return { ok: true, status: "delivered", ...(receipt.run && { run: receipt.run }) };
   }
   if (receipt?.status === "failed") {
     return { ok: false, status: "failed", error: receipt.error || "the dashboard could not deliver it", code: receipt.code };

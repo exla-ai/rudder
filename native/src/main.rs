@@ -14085,9 +14085,8 @@ impl App {
                         continue;
                     }
                 },
-                // Branch an agent: `branch` or `branch compact`, then the
-                // branch's first prompt on the next lines when there is one. Accepted branches
-                // answer when they start (finish_branch_launch).
+                // A branch's first line sets its options. The optional prompt
+                // follows. Accepted branches return the new run id on launch.
                 "branch" => match self.deliver_branch_request(&task_id, &instruction, &request_id) {
                     Some(result) => result,
                     None => {
@@ -14155,8 +14154,8 @@ impl App {
         }
     }
 
-    /// The answer to one request: delivered, or failed with its code and why.
-    fn write_steer_receipt(&self, request_id: &str, result: Result<(), (FailCode, &str)>) -> io::Result<()> {
+    /// The answer to one request: delivered with any new run id, or a failure.
+    fn write_steer_receipt(&self, request_id: &str, result: Result<Option<&str>, (FailCode, &str)>) -> io::Result<()> {
         if request_id.len() < 8
             || request_id.len() > 128
             || !request_id
@@ -14170,10 +14169,13 @@ impl App {
         let file = dir.join(format!("{request_id}.json"));
         let temp = dir.join(format!("{request_id}.{}.tmp", std::process::id()));
         let value = match result {
-            Ok(()) => serde_json::json!({
-                "requestId": request_id,
-                "status": "delivered",
-            }),
+            Ok(run) => {
+                let mut receipt = serde_json::json!({"requestId": request_id, "status": "delivered"});
+                if let Some(run) = run {
+                    receipt["run"] = serde_json::json!(run);
+                }
+                receipt
+            }
             Err((code, error)) => serde_json::json!({
                 "requestId": request_id,
                 "status": "failed",
@@ -14389,7 +14391,7 @@ impl App {
     fn settle_steer(&mut self, request_id: &str, result: SteerDelivery) {
         match result {
             SteerDelivery::Delivered => {
-                let _ = self.write_steer_receipt(request_id, Ok(()));
+                let _ = self.write_steer_receipt(request_id, Ok(None));
             }
             SteerDelivery::Failed(code, error) => {
                 let _ = self.write_steer_receipt(request_id, Err((code, &error)));
@@ -14777,7 +14779,7 @@ impl App {
                     self.record_user_turn(index, &pending.message.text, pending.message.source);
                 }
                 if let Some(request_id) = &pending.request_id {
-                    let _ = self.write_steer_receipt(request_id, Ok(()));
+                    let _ = self.write_steer_receipt(request_id, Ok(None));
                 }
             }
             Err((code, reason)) => {
@@ -15219,26 +15221,10 @@ impl App {
         if let Some(refusal) = crate::agent_model::model_switch_refusal(run) {
             return SteerDelivery::Failed(FailCode::Refused, refusal.to_string());
         }
-        if let Some(other) = known_model_backend(model).filter(|other| *other != backend) {
-            return SteerDelivery::Failed(FailCode::Refused, format!(
-                "{model} is a {} model and this chat runs on {}",
-                other.as_str(),
-                backend.as_str()
-            ));
-        }
-        if !effort_options_for(backend, model).contains(&effort) {
-            return SteerDelivery::Failed(FailCode::Refused, format!(
-                "{model} has no {} effort",
-                effort.map(EffortLevel::as_str).unwrap_or("auto")
-            ));
-        }
-        if let Some(refusal) = openrouter_key_refusal(backend, model) {
-            return SteerDelivery::Failed(FailCode::Refused, refusal.to_string());
-        }
         // Checked before anything changes, for a row with no process too: it
         // would only fail on its next resume.
-        if let Err(error) = signals::account_env(backend, account.as_deref()) {
-            return SteerDelivery::Failed(FailCode::Refused, error.to_string());
+        if let Err(refusal) = crate::agent_model::validate_model_spec(backend, model, effort, account.as_deref()) {
+            return SteerDelivery::Failed(FailCode::Refused, refusal);
         }
         let live = run.terminal.as_mut().is_some_and(|terminal| terminal.is_alive());
         let mut codex_idle = false;
@@ -18185,7 +18171,7 @@ impl App {
     fn branch_selected_agent(&mut self) {
         self.delete_pending = None;
         self.dirty = true;
-        match self.branch_agent(self.selected_agent, None, false, None) {
+        match self.branch_agent(self.selected_agent, branch::BranchRequest::default(), None) {
             // Gone already when it failed before its workspace was made; the
             // notice says why.
             Ok(run_id) => {

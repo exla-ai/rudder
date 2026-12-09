@@ -199,7 +199,7 @@ async function main() {
     findings.push(`${issues.fresh.length} new GitHub issue(s): ${issues.fresh.map((i) => `#${i.number} ${i.title}`).join("; ")}`);
   }
   if (!isFirstRun && evals.failures.length) {
-    findings.push(`${evals.failures.length} new eval failure(s) (${evals.failures.slice(0, 3).map((f) => f.evalId).join(", ")})`);
+    findings.push(`${evals.failures.length} new eval failure(s) (${evals.failures.slice(0, 3).map((f) => f.tool ? `${f.evalId} via ${f.tool}` : f.evalId).join(", ")})`);
   }
 
   const dispatch = maybeDispatchFix(state, findings);

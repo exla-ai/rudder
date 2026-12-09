@@ -1,8 +1,8 @@
 //! Branch an agent: a new agent that starts where another one is, with a copy
 //! of its conversation and of its files, while the original keeps running
 //! untouched. `b` in the dashboard and the app's Branch (steer kind `branch`,
-//! instruction `branch` or `branch compact`, then the branch's first prompt on
-//! the next lines when there is one) both end in `branch_agent`.
+//! instruction `branch`, `branch compact` or JSON launch options, then the
+//! branch's optional first prompt) both end in `branch_agent`.
 //!
 //! - Files: one jj command in the source's working copy snapshots it and
 //!   duplicates its working-copy commit (`jj duplicate @`). The copy has the
@@ -43,7 +43,7 @@ use std::io::Seek;
 
 pub(crate) const NOTHING_TO_BRANCH: &str = "Nothing to branch yet";
 const BRANCH_SUFFIX: &str = " (branch)";
-const INSTRUCTION_SHAPE: &str = "expected branch or branch compact, then an optional first message";
+const INSTRUCTION_SHAPE: &str = "expected branch, branch compact, or JSON model options, then an optional first message";
 /// How long a branch waits for `/compact` to show as working before it takes
 /// an idle composer to mean the compaction was instant (a short conversation
 /// answers "Not enough messages to compact" at once).
@@ -86,10 +86,27 @@ pub(crate) struct CompactFollowUp {
 }
 
 /// What `branch` asks for.
-#[derive(Debug, PartialEq, Eq)]
-struct BranchRequest {
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct BranchRequest {
     compact: bool,
     prompt: Option<String>,
+    model: Option<BranchModel>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BranchModel {
+    model: String,
+    effort: Option<EffortLevel>,
+    account: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BranchOptions {
+    model: String,
+    effort: String,
+    account: String,
+    compact: bool,
 }
 
 /// A forked conversation, ready to start.
@@ -329,20 +346,32 @@ fn branch_names(source: &AgentRun, prompt: Option<&str>) -> (String, String) {
     (label, title)
 }
 
-/// `branch` or `branch compact`, then optionally the first prompt on the
-/// lines after it.
+/// A branch's first line sets launch options; the following lines are its prompt.
 fn branch_request(instruction: &str) -> Result<BranchRequest, String> {
     let (head, text) = match instruction.split_once('\n') {
         Some((head, text)) => (head, Some(text)),
         None => (instruction, None),
     };
-    let compact = match head {
-        "branch" | "fork" => false,
-        "branch compact" | "fork compact" => true,
+    let (compact, model) = match head {
+        "branch" | "fork" => (false, None),
+        "branch compact" | "fork compact" => (true, None),
+        head if head.starts_with('{') => {
+            let options: BranchOptions = serde_json::from_str(head)
+                .map_err(|error| format!("invalid branch options: {error}"))?;
+            if [&options.model, &options.effort, &options.account]
+                .iter()
+                .any(|field| field.is_empty() || field.chars().any(char::is_whitespace))
+            {
+                return Err("branch model, effort, and account must each be a single value".to_string());
+            }
+            let spec = format!("{} {} {}", options.model, options.effort, options.account);
+            let (model, effort, account) = crate::agent_model::parse_model_spec(&spec)?;
+            (options.compact, Some(BranchModel { model: model.to_string(), effort, account }))
+        }
         _ => return Err(INSTRUCTION_SHAPE.to_string()),
     };
     let prompt = text.map(sanitize_steer_instruction).filter(|text| !text.trim().is_empty());
-    Ok(BranchRequest { compact, prompt })
+    Ok(BranchRequest { compact, prompt, model })
 }
 
 impl App {
@@ -351,10 +380,10 @@ impl App {
     pub(crate) fn branch_agent(
         &mut self,
         index: usize,
-        prompt: Option<String>,
-        compact: bool,
+        request: BranchRequest,
         request_id: Option<String>,
     ) -> Result<String, String> {
+        let BranchRequest { compact, prompt, model } = request;
         let run = self.agents.get(index).ok_or_else(|| "no agent selected".to_string())?;
         if let Some(refusal) = branch_refusal(run) {
             return Err(refusal);
@@ -368,6 +397,13 @@ impl App {
         if self.chat_edits_in_flight.contains(&run.id) {
             return Err("Its chat is going back to an earlier message; branch it when that finishes".to_string());
         }
+        let (model, effort, account) = match model {
+            Some(selection) => {
+                crate::agent_model::validate_model_spec(run.backend, &selection.model, selection.effort, selection.account.as_deref())?;
+                (selection.model, selection.effort, selection.account)
+            }
+            None => (run.model.clone(), run.effort, run.account.clone()),
+        };
         let session = run
             .session_id
             .clone()
@@ -390,9 +426,8 @@ impl App {
             run_id.clone(),
             prompt.clone().unwrap_or_else(|| run.task.clone()),
             name.clone(),
-            (run.backend, run.model.clone(), run.effort),
-            // The branch continues the source's conversation, on its account.
-            run.account.clone(),
+            (run.backend, model, effort),
+            account,
             self.cwd.clone(),
         );
         if let Some(prompt) = &prompt {
@@ -437,11 +472,11 @@ impl App {
         instruction: &str,
         request_id: &str,
     ) -> Option<SteerDelivery> {
-        let started = branch_request(instruction).and_then(|BranchRequest { compact, prompt }| {
+        let started = branch_request(instruction).and_then(|request| {
             let index = self
                 .agent_index_for_token(task_id)
                 .ok_or_else(|| format!("target not found: {task_id}"))?;
-            self.branch_agent(index, prompt, compact, Some(request_id.to_string()))
+            self.branch_agent(index, request, Some(request_id.to_string()))
         });
         match started {
             Ok(_) => None,
@@ -512,7 +547,10 @@ impl App {
             self.push_activity(format!("branch: {reason}"));
         }
         if let Some(request_id) = request_id {
-            let _ = self.write_steer_receipt(&request_id, result.as_ref().map(|_| ()).map_err(|error| (FailCode::Refused, error.as_str())));
+            let _ = self.write_steer_receipt(
+                &request_id,
+                result.as_deref().map(Some).map_err(|error| (FailCode::Refused, error.as_str())),
+            );
         }
         let _ = self.write_rudder_context_timed(None);
         self.dirty = true;
@@ -524,7 +562,7 @@ impl App {
         outcome: WorkspacePrepOutcome,
         branch: PendingBranch,
         typed: &[u8],
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let (workspace, branched) = match (outcome.workspace, outcome.branched, outcome.error) {
             (Some(workspace), Some(branched), None) => (workspace, branched),
             (workspace, _, error) => {
@@ -629,7 +667,7 @@ impl App {
         };
         self.record_activity(notice.clone());
         self.notice = Some(notice);
-        Ok(())
+        Ok(run_id)
     }
 }
 
@@ -645,7 +683,11 @@ mod tests {
 
     #[test]
     fn branch_instruction_carries_an_optional_first_prompt() {
-        let request = |compact, prompt: Option<&str>| BranchRequest { compact, prompt: prompt.map(str::to_string) };
+        let request = |compact, prompt: Option<&str>| BranchRequest {
+            compact,
+            prompt: prompt.map(str::to_string),
+            model: None,
+        };
         assert_eq!(branch_request("branch").unwrap(), request(false, None));
         assert_eq!(branch_request("branch\n  ").unwrap(), request(false, None));
         assert_eq!(
@@ -660,6 +702,41 @@ mod tests {
         assert!(branch_request("branched").is_err());
         assert!(branch_request("branch compacted").is_err());
         assert!(branch_request("try this").is_err());
+    }
+
+    #[test]
+    fn branch_instruction_launches_on_a_model_from_the_source_harness() {
+        let instruction = r#"{"model":"gpt-6.1-sol","effort":"auto","account":"main","compact":false}
+try it on this model
+keep the API"#;
+        let request = branch_request(instruction).unwrap();
+        assert!(!request.compact);
+        assert_eq!(request.prompt.as_deref(), Some("try it on this model\nkeep the API"));
+        let selection = request.model.unwrap();
+        assert_eq!(selection.model, "gpt-6.1-sol");
+        assert_eq!(selection.effort, None);
+        assert_eq!(selection.account, None);
+
+        let root = temp_dir("model");
+        let mut app = App::new();
+        app.cwd = root.clone();
+        app.agents.push(fork_row(
+            "source".to_string(),
+            "general".to_string(),
+            "general".to_string(),
+            (Backend::Claude, "opus".to_string(), None),
+            None,
+            PathBuf::new(),
+        ));
+        assert!(matches!(
+            app.deliver_branch_request("source", instruction, "request-branch"),
+            Some(SteerDelivery::Failed(_, reason)) if reason.contains("codex model")
+        ));
+        assert_eq!(app.agents.len(), 1);
+        assert!(branch_request(instruction.replace("\"auto\"", "\"no-effort\"").as_str()).is_err());
+        assert!(branch_request(instruction.replace("\"main\"", "\"main high\"").as_str()).is_err());
+        assert!(branch_request(instruction.replace(",\"compact\":false", "").as_str()).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

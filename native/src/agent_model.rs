@@ -164,6 +164,25 @@ pub(crate) fn parse_model_spec(spec: &str) -> Result<(&str, Option<EffortLevel>,
     Ok((model, effort, parse_account_arg(account_arg)?))
 }
 
+/// Validate a model selection without changing the row or starting a process.
+pub(crate) fn validate_model_spec(
+    backend: Backend,
+    model: &str,
+    effort: Option<EffortLevel>,
+    account: Option<&str>,
+) -> Result<(), String> {
+    if let Some(other) = known_model_backend(model).filter(|other| *other != backend) {
+        return Err(format!("{model} is a {} model and this chat runs on {}", other.as_str(), backend.as_str()));
+    }
+    if !effort_options_for(backend, model).contains(&effort) {
+        return Err(format!("{model} has no {} effort", effort.map(EffortLevel::as_str).unwrap_or("auto")));
+    }
+    if let Some(refusal) = openrouter_key_refusal(backend, model) {
+        return Err(refusal.to_string());
+    }
+    signals::account_env(backend, account).map(|_| ()).map_err(|error| error.to_string())
+}
+
 /// A handoff (cloud/worker/handoff.mjs) reaches the new harness as its launch
 /// argument, never typed into a terminal, so unlike a steer it keeps its
 /// spacing: the code blocks and nested lists it quotes stay indented. Line

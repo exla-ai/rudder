@@ -1207,7 +1207,7 @@ impl App {
             if let Err(reason) = &result {
                 self.push_activity(format!("edit: {reason}"));
             }
-            let _ = self.write_steer_receipt(&request_id, result.as_ref().map(|_| ()).map_err(|error| (FailCode::Refused, error.as_str())));
+            let _ = self.write_steer_receipt(&request_id, result.as_ref().map(|_| None).map_err(|error| (FailCode::Refused, error.as_str())));
         }
     }
 

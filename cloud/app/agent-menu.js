@@ -129,6 +129,32 @@ export async function closeAgent({ ws, run, title, project, repaint }) {
   }
 }
 
+// Wait for the branch request's own receipt when workspace setup outlasts
+// the first response. Unrelated agents may start in the same project.
+export async function requestAgentBranch({ ws, run, text, compact, launch, onQueued }) {
+  const branch = await api("/api/app/agent-branch", {
+    method: "POST",
+    body: { workspace: ws, run, text, compact, ...launch },
+  });
+  if (branch.run) return branch.run;
+  if (branch.status !== "queued" || !branch.requestId) throw new Error("Rudder did not return the new branch's run ID.");
+  onQueued?.();
+
+  const query = new URLSearchParams({ workspace: ws, run, pending: branch.requestId, limit: "1" });
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline) {
+    const { receipts } = await api(`/api/app/transcript?${query}`);
+    const receipt = receipts?.find(({ requestId }) => requestId === branch.requestId);
+    if (receipt?.status === "failed") throw new Error(receipt.error);
+    if (receipt?.status === "delivered") {
+      if (!receipt.run) throw new Error("Rudder did not return the new branch's run ID.");
+      return receipt.run;
+    }
+    await new Promise((next) => setTimeout(next, 700));
+  }
+  throw new Error("The branch did not report its run ID in time.");
+}
+
 /**
  * Branch an agent: a sheet for an optional first message, then the
  * dashboard starts a new agent with a copy of its conversation and files
@@ -168,7 +194,7 @@ export function branchAgent({
   compactSwitch.hidden = backend !== "claude";
   // `makeBot(onChange)`: a chip to start the new agent on another model
   // (model-picker.js threadBotChip). Its choice() is null for the source's own.
-  // Another model reopens or hands off the copy, so there is nothing to compact.
+  // Hide compaction when the user explicitly picks the branch's model.
   const bot = makeBot?.(() => { compactSwitch.hidden = backend !== "claude" || !!bot.choice(); }) ?? null;
   if (bot) {
     const row = form.querySelector(".bs-bot");
@@ -206,15 +232,19 @@ export function branchAgent({
     error.hidden = true;
     const text = textarea.value.trim();
     const compact = !compactSwitch.hidden && compactSwitch.getAttribute("aria-checked") === "true";
-    // Another model: the copy starts waiting, and the caller's onBranched
-    // puts it on that model with `text` once it is up.
-    const to = bot?.choice() ?? null;
+    const chosen = bot?.choice();
+    const handoff = chosen && chosen.backend !== backend ? chosen : null;
+    const launch = chosen && !handoff
+      ? { model: chosen.model, effort: chosen.effort ?? "auto", account: chosen.account }
+      : undefined;
     try {
-      const res = await api("/api/app/agent-branch", { method: "POST", body: { workspace: ws, run, text: to ? "" : text, compact } });
+      const branchedRun = await requestAgentBranch({
+        ws, run, text: handoff ? "" : text, compact, launch,
+        onQueued: () => { close(); toast(queuedToast); },
+      });
       close();
-      // Making its workspace can outlast the wait for an answer.
-      toast(res?.status === "queued" ? queuedToast : doneToast);
-      onBranched?.(res, { ws, run, text, to });
+      toast(doneToast);
+      onBranched?.(branchedRun, { text, handoff });
       app.refreshState();
     } catch (err) {
       // Closed while it was sending: the sheet is gone, so say it here.

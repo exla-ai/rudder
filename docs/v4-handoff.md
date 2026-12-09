@@ -3,7 +3,7 @@
 Rudder 5.1.36 (2026-12-09):
 - Settled agent replies and prompts are recorded in the cross-device notification inbox from Cloud home snapshots. Reply timestamps catch turns that finish between snapshots.
 - The iPhone shell registers for APNs. The control plane stores the device token against its signed-in session and honors its notification settings. Production delivery requires the APNs provider key described in the iOS shipping skill. Verify a reply with the phone locked and with Rudder closed before submitting the build.
-- Threads show unread replies and keep the selected conversation in the URL. Native model switches keep the active model through the running turn and report when a session cannot be reopened.
+- Threads show unread replies and keep the selected conversation in the URL. Side threads use the dashboard receipt to open the exact new run and launch directly on models of the same harness. Native model switches keep the active model through the running turn and report when a session cannot be reopened.
 - Self-RSI limits the web search check to web search tools and includes the tool name in passive failure summaries.
 
 Rudder 5.1.35 (2026-12-09):

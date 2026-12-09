@@ -7,7 +7,7 @@ import { ls, api, toast, showError, toMs, app } from "/app/core.js";
 import { feel } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, dragColumn, placeSide } from "/app/side-panel.js";
-import { rowMenu } from "/app/agent-menu.js";
+import { requestAgentBranch, rowMenu } from "/app/agent-menu.js";
 import { threadBotChip, agentModelLabel } from "/app/model-picker.js";
 
 const MODE_KEY = "rudder.uiMode";
@@ -78,30 +78,6 @@ export function rootOfThread(ws, runId, agents) {
 
 export function childBranchesOf(ws, parentRun, agents) {
   return (agents || []).filter((a) => a.id !== parentRun && parentOfThread(ws, a) === parentRun);
-}
-
-// Pending branch watches: when /api/app/agent-branch queues a branch without
-// immediately returning its new run ID, match the next new agent in that project.
-const pendingBranches = new Map(); // ws -> { parentRun, knownIds: Set<string>, at: number, open: boolean, then }
-
-// `then(run)` runs once the branch shows up, whether or not it opens.
-export function watchPendingBranch(ws, parentRun, knownIds, open = true, then = null) {
-  pendingBranches.set(ws, { parentRun, knownIds: new Set(knownIds), at: Date.now(), open, then });
-}
-
-function resolvePendingBranches(ws, agents, onResolved) {
-  const pending = pendingBranches.get(ws);
-  if (!pending) return;
-  if (Date.now() - pending.at > 90_000) {
-    pendingBranches.delete(ws);
-    return;
-  }
-  const added = (agents || []).find((a) => !pending.knownIds.has(a.id) && a.id !== pending.parentRun);
-  if (!added) return;
-  pendingBranches.delete(ws);
-  recordThreadBranch(ws, pending.parentRun, added.id);
-  pending.then?.(added.id);
-  if (pending.open && onResolved) onResolved(added.id);
 }
 
 /* ------------------------------------------------------------------ */
@@ -194,67 +170,28 @@ export function closeSlackThread() {
   return true;
 }
 
-let pendingThreadOpenOpts = null;
-
 export function updateSlackThread() {
-  if (pendingThreadOpenOpts) {
-    const opts = pendingThreadOpenOpts;
-    const agents = opts.findProject(opts.ws)?.agents || [];
-    resolvePendingBranches(opts.ws, agents, (newRun) => {
-      pendingThreadOpenOpts = null;
-      feel("thread");
-      selectThread(opts.ws, newRun);
-    });
-  }
   if (!currentThread) return;
   currentThread.screen?.update?.();
   currentThread.updateHeader?.();
 }
 
-/**
- * Put a new side thread on the model picked for it (the sheet's chip,
- * model-picker.js threadBotChip), once its agent is up. A model of its own
- * harness reopens the copied conversation on it, with `text` as its first
- * message. Another harness takes it over from a summary of the conversation,
- * with `text` as the user's instructions for it.
- */
-async function startOnBot({ ws, run, to, text, findAgent }) {
-  const deadline = Date.now() + 90_000;
-  let a = findAgent(ws, run);
-  while (!a || a.pending || a.status === "starting") {
-    if (Date.now() > deadline) throw new Error("it did not start in time. Pick its model in the thread.");
-    await new Promise((done) => setTimeout(done, 600));
-    a = findAgent(ws, run);
+async function sideThreadStarted(ws, rootId, run, { handoff, text } = {}) {
+  recordThreadBranch(ws, rootId, run);
+  if (handoff) {
+    try {
+      await api("/api/app/agent-harness", { method: "POST", body: {
+        workspace: ws, run, backend: handoff.backend, model: handoff.model,
+        effort: handoff.effort ?? "auto", account: handoff.account, instructions: text.slice(0, 4000),
+      } });
+    } catch (err) {
+      if (err.status === 401) return;
+      toast(`Couldn't start it on ${handoff.name}: ${err.message}`, { error: true });
+    }
   }
-  const body = { workspace: ws, run, model: to.model, effort: to.effort || "auto", account: to.account };
-  if (to.backend === a.backend) {
-    await api("/api/app/agent-model", { method: "POST", body: { ...body, prompt: text } });
-  } else {
-    await api("/api/app/agent-harness", { method: "POST", body: { ...body, backend: to.backend, instructions: text.slice(0, 4000) } });
-  }
+  feel("thread");
+  selectThread(ws, run);
   app.refreshState();
-}
-
-// A side thread was asked for: open it now, or when its agent shows up.
-// `to` is the model picked for it, when it is not the source's own.
-function sideThreadStarted(opts, { rootId, knownIds, res, to = null, text = "" }) {
-  const { ws, findAgent } = opts;
-  const settle = (newRun) => {
-    if (!to) return;
-    startOnBot({ ws, run: newRun, to, text, findAgent }).catch((err) => {
-      if (err.status !== 401) toast(`Couldn't start it on ${to.name}: ${err.message}`, { error: true });
-    });
-  };
-  const newRun = res?.run || res?.runId;
-  if (newRun) {
-    recordThreadBranch(ws, rootId, newRun);
-    feel("thread");
-    settle(newRun);
-    selectThread(ws, newRun);
-  } else {
-    pendingThreadOpenOpts = opts;
-    watchPendingBranch(ws, rootId, knownIds, true, settle);
-  }
 }
 
 /**
@@ -267,7 +204,6 @@ function newSideThread(opts, { run, initialText = "" }) {
   const agents = findProject(ws)?.agents || [];
   const a = findAgent(ws, run);
   const rootId = rootOfThread(ws, run, agents);
-  const knownIds = agents.map((x) => x.id);
   branchAgent({
     ws,
     run,
@@ -281,7 +217,7 @@ function newSideThread(opts, { run, initialText = "" }) {
     queuedToast: "Starting the side thread. It opens in a moment",
     doneToast: "Side thread started",
     makeBot: a ? (onChange) => threadBotChip({ agent: () => findAgent(ws, run), onChange }) : null,
-    onBranched: (res, sent) => sideThreadStarted(opts, { rootId, knownIds, res, to: sent.to, text: sent.text }),
+    onBranched: (branchedRun, sent) => void sideThreadStarted(ws, rootId, branchedRun, sent),
   });
 }
 
@@ -305,8 +241,8 @@ export async function startConversationThread({ quote = "", directText = "", ...
   feel("thread");
   toast("Starting side thread…");
   try {
-    const res = await api("/api/app/agent-branch", { method: "POST", body: { workspace: ws, run, text: trimmed, compact: false } });
-    sideThreadStarted(opts, { rootId: rootOfThread(ws, run, agents), knownIds: agents.map((x) => x.id), res });
+    const branchedRun = await requestAgentBranch({ ws, run, text: trimmed, compact: false });
+    await sideThreadStarted(ws, rootOfThread(ws, run, agents), branchedRun);
   } catch (err) {
     showError(err);
   }
@@ -776,7 +712,6 @@ export function SlackChannelScreen({
     composer.textarea.placeholder = `New thread in #${name}`;
 
     const allAgents = (p?.agents || []).filter((a) => !a.closedAt);
-    resolvePendingBranches(ws, allAgents, (newRunId) => openThread(newRunId));
 
     const byId = new Map(allAgents.map((a) => [a.id, a]));
     // A thread is an agent whose parent is not in this channel.

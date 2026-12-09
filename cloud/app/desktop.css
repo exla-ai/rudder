@@ -25,6 +25,9 @@
 .model-chip .mc-n { overflow: hidden; text-overflow: ellipsis; min-width: 0; color: var(--ink); }
 .model-chip .mc-e { flex: none; white-space: pre; color: var(--muted); font-weight: 400; }
 .model-chip .mc-caret { width: 13px; height: 13px; margin-left: -2px; transform: rotate(90deg); }
+/* A chat's switch waiting for its turn to end (model-picker.js chatRunsOn):
+   the model it goes to, "next turn" after it, in a dashed pill. */
+.model-chip.queued { border-style: dashed; }
 /* A chat's effort beside its model (model-picker.js): a dial and the level.
    On a narrow row the model's name ellipsizes first; the effort stays whole. */
 .c-tools > .model-chip:not(.effort-chip, .uf-chip) { flex-shrink: 1; min-width: 96px; }
@@ -76,6 +79,8 @@
 .mp-name { font-weight: 600; font-size: 15.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mp-badge { font-size: 11.5px; font-weight: 600; color: var(--done); background: var(--done-soft); border-radius: 999px; padding: 2px 8px; flex: none; }
 .mp-badge.mp-spent { color: var(--needs); background: var(--needs-soft); }
+/* The model a chat switches to when its turn ends. */
+.mp-badge.mp-next { color: var(--accent); background: var(--accent-soft); }
 .mp-detail { grid-area: d; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .mp-id { font-family: var(--mono); font-size: 12px; }
 .mp-desc:not(:empty)::before { content: " · "; }
@@ -85,6 +90,11 @@
 .mp-radio svg { width: 13px; height: 13px; stroke-width: 3; }
 .mp-model[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .mp-model[aria-checked="true"] .mp-radio { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); transform: scale(1.04); }
+/* The arrow keys walk the tabs, the models and the efforts: each keeps its own
+   shape under the focus ring, and a row's ring stays inside the list's edge. */
+.mp-model:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 14px; }
+.mp-effort:focus-visible, .mp-acct:focus-visible { border-radius: 999px; }
+.seg.mp-tabs button:focus-visible { outline-offset: -2px; border-radius: 10px; }
 /* A phone: four tabs across have no room for a logo beside "Claude Code", so
    the name goes under it, and a model's line says what it is for, in full,
    in place of its id. */
@@ -92,8 +102,12 @@
   .seg.mp-tabs button { flex-direction: column; gap: 3px; min-height: 52px; padding: 6px 2px; font-size: 12px; }
   .seg.mp-tabs button span { max-width: 100%; }
   .mp-detail { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.35; }
-  .mp-id:has(+ .mp-desc:not(:empty)) { display: none; }
-  .mp-id:has(+ .mp-desc:not(:empty)) + .mp-desc::before { content: none; }
+  .mp-model:not([aria-checked="true"]) .mp-id:has(+ .mp-desc:not(:empty)) { display: none; }
+  .mp-model:not([aria-checked="true"]) .mp-id:has(+ .mp-desc:not(:empty)) + .mp-desc::before { content: none; }
+  /* The checked model says exactly which one it is: its id, on a line of its own. */
+  .mp-model[aria-checked="true"] .mp-detail { display: block; }
+  .mp-model[aria-checked="true"] .mp-id { display: block; overflow-wrap: anywhere; }
+  .mp-model[aria-checked="true"] .mp-desc::before { content: none; }
 }
 .mp-efforts { display: flex; flex-wrap: wrap; gap: 6px; }
 .mp-effort { height: 34px; padding: 0 13px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-2); font: 500 14px/1 var(--font); transition: background 140ms ease, color 140ms ease, border-color 140ms ease, transform 110ms ease; }

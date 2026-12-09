@@ -228,7 +228,7 @@ function openFallbackSheet({ workspace, run, agent, picker, onSaved }) {
     }
     const section = all.find((x) => x.harness.id === tab) || all[0];
     tab = section.harness.id;
-    picker.paintTabs(tabsEl, all.map((x) => x.harness), { tab, onTab: (id) => { tab = id; revealed = false; search.tab(id); paintAdd(); } });
+    picker.paintTabs(tabsEl, all.map((x) => x.harness), { tab, onTab: (id) => { tab = id; revealed = false; search.tab(); paintAdd(); } });
     const account = defaultAddAccount(tab);
     if (picker.paintAccounts) {
       picker.paintAccounts(accountEl, section.harness, {
@@ -305,7 +305,7 @@ function openFallbackSheet({ workspace, run, agent, picker, onSaved }) {
     effort = null;
     revealed = false;
     tab = tab ?? (agent() || start).backend;
-    search.tab(tab);
+    search.tab();
     paintAdd();
     if (!data || !picker.fresh()) {
       picker.load().then((res) => { data = res; errEl.hidden = true; paintAdd(); })

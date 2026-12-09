@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { groupAntigravityEfforts, matchesModel, modelRequest, variantEffort } from "../cloud/app/model-effort.js";
+import { arrowIndex, groupAntigravityEfforts, matchesModel, modelRequest, searchModels, variantEffort } from "../cloud/app/model-effort.js";
 
 test("the Antigravity picker groups advertised efforts and submits their actual CLI IDs", () => {
   const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/agy-1.5.0-models.json", import.meta.url), "utf8"));
@@ -38,4 +38,38 @@ test("Gemini 4 Neon exposes the CLI's four selectable thinking levels", () => {
   assert.deepEqual(modelRequest(rows[0], "xhigh"), {
     model: "gemini-4-neon-xhigh", effort: null, name: "Gemini 4 Neon (Extra)",
   });
+});
+
+test("a model search matches every word against the name, id and detail, and nothing looser", () => {
+  const rows = [
+    { label: "Astra 6.2", value: "gpt-6.2-astra", detail: "Our most capable model" },
+    { label: "Sol 6.2", value: "gpt-6.2-sol", detail: "Fast, go-to model" },
+    { label: "Astra 6", value: "gpt-6-astra", detail: "Previous generation model" },
+    { label: "GPT-6 Astra", value: "openrouter/openai/gpt-6-astra", detail: "1M context" },
+  ];
+  const found = (query) => searchModels(rows, query).map((row) => row.value);
+  assert.equal(searchModels(rows, "  "), rows);
+  assert.deepEqual(found("astra 6.2"), ["gpt-6.2-astra"]);
+  assert.deepEqual(found("ASTRA"), ["gpt-6.2-astra", "gpt-6-astra", "openrouter/openai/gpt-6-astra"]);
+  assert.deepEqual(found("openrouter astra"), ["openrouter/openai/gpt-6-astra"]);
+  assert.deepEqual(found("fast"), ["gpt-6.2-sol"]);
+  assert.deepEqual(found("astra 7"), []);
+});
+
+test("arrow keys walk a list to its ends and go round tabs and chips", () => {
+  const list = { axis: "y" };
+  assert.equal(arrowIndex("ArrowDown", 0, 3, list), 1);
+  assert.equal(arrowIndex("ArrowDown", 2, 3, list), 2);
+  assert.equal(arrowIndex("ArrowUp", 0, 3, list), 0);
+  assert.equal(arrowIndex("End", 0, 3, list), 2);
+  assert.equal(arrowIndex("Home", 2, 3, list), 0);
+  assert.equal(arrowIndex("ArrowRight", 1, 3, list), -1);
+  assert.equal(arrowIndex("ArrowDown", -1, 3, list), 0);
+  assert.equal(arrowIndex("ArrowDown", 0, 0, list), -1);
+  const tabs = { axis: "x", wrap: true };
+  assert.equal(arrowIndex("ArrowRight", 2, 3, tabs), 0);
+  assert.equal(arrowIndex("ArrowLeft", 0, 3, tabs), 2);
+  assert.equal(arrowIndex("ArrowDown", 0, 3, tabs), -1);
+  assert.equal(arrowIndex("ArrowDown", 1, 3, { axis: "xy", wrap: true }), 2);
+  assert.equal(arrowIndex("Enter", 1, 3, tabs), -1);
 });

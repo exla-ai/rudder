@@ -6,7 +6,7 @@ import { h, icon, setText } from "/app/render.js";
 import { app, api, coarse, ls, showError, toast, track, accountCanRun, accountUsageLabel } from "/app/core.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { UpdateNow } from "/app/home-update.js";
-import { groupAntigravityEfforts, matchesModel, variantEffort, modelRequest } from "./model-effort.js";
+import { arrowIndex, groupAntigravityEfforts, matchesModel, variantEffort, modelRequest, searchModels } from "./model-effort.js";
 import { mountUsageFallback } from "/app/usage-fallback.js";
 
 const PLAN_LABEL = { max: "Max", pro: "Pro", plus: "Plus", team: "Team", business: "Business", enterprise: "Enterprise", edu: "Edu", free: "Free", API: "API key" };
@@ -230,8 +230,11 @@ function paintAccounts(el, harness, { selected, onPick, model = null, allowAtLim
   el.classList.add("mp-accounts");
   el.setAttribute("role", "radiogroup");
   el.setAttribute("aria-label", `${harness.label} account`);
+  // The chips are made again on each paint: the one in focus keeps it.
+  const focused = el.contains(document.activeElement) ? document.activeElement.dataset.account ?? null : null;
   el.replaceChildren(...list.map((a) => {
     const b = h(`<button type="button" role="radio" class="mp-acct"><span class="mp-acct-n"></span><span class="mp-acct-p"></span></button>`);
+    b.dataset.account = a.id;
     setText(b.querySelector(".mp-acct-n"), accountName(harness.id, a.id));
     const refusal = accountRefusal(harness.id, a.id);
     const label = accountUsageLabel(a) ? "At limit" : refusal ? (a.signedIn ? "Check failed" : "Signed out") : PLAN_LABEL[a.plan] || a.plan || "";
@@ -243,6 +246,36 @@ function paintAccounts(el, harness, { selected, onPick, model = null, allowAtLim
     b.addEventListener("click", () => onPick(a.id));
     return b;
   }), ...(addable ? [addAccountChip(harness)] : []));
+  if (focused !== null) [...el.children].find((b) => b.dataset.account === focused && !b.disabled)?.focus({ preventScroll: true });
+}
+
+/**
+ * Arrow keys, Home and End in a group of choices (the harness tabs, a model
+ * list, the effort chips): they move the focus and pick what it lands on, as
+ * in a group of radio buttons. Tab reaches the group once, at its picked
+ * choice (setRoving). `axis` and `wrap` as arrowIndex takes them.
+ */
+function arrowKeys(groupEl, selector, options) {
+  if (groupEl.dataset.arrows) return;
+  groupEl.dataset.arrows = "1";
+  groupEl.addEventListener("keydown", (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const from = e.target.closest?.(selector);
+    if (!from) return;
+    const items = [...groupEl.querySelectorAll(selector)].filter((b) => !b.disabled);
+    const to = items[arrowIndex(e.key, items.indexOf(from), items.length, options)];
+    if (!to) return;
+    e.preventDefault();
+    if (to === from) return;
+    to.focus();
+    to.click();
+  });
+}
+
+/** One Tab stop for a group: its picked choice, or its first while none is. */
+function setRoving(items, picked) {
+  const stop = items.find(picked) ?? items[0];
+  for (const b of items) b.tabIndex = b === stop ? 0 : -1;
 }
 
 // Claude Code and Codex hold several accounts, each its own sign-in
@@ -275,64 +308,143 @@ function paintTabs(tabsEl, harnesses, { tab, onTab }) {
     }));
   }
   for (const b of tabsEl.children) b.setAttribute("aria-selected", String(b.dataset.harness === tab));
+  arrowKeys(tabsEl, '[role="tab"]', { axis: "x", wrap: true });
+  setRoving([...tabsEl.children], (b) => b.dataset.harness === tab);
 }
 
 /**
  * One harness's models, the aliases last under "Always the newest".
- * `selected` is checked and `current` badged
- * ({ backend, model } each), whichever tab they are on. Keeps the list's
- * scroll while the tab stays; a new tab starts at the top. `reveal` scrolls
- * the checked row into view.
+ * `selected` is checked, `current` badged and `next` badged "Next turn"
+ * ({ backend, model } each), whichever tab they are on. While the tab and the
+ * search show the same models, the rows stay the ones they were: the list
+ * keeps its scroll and the row in focus keeps it. A new tab or a new search
+ * starts at the top. `reveal` brings the checked row into view, and so does
+ * clearing a search.
+ *
+ * Up, Down, Home and End move through the rows and pick the one they land
+ * on; Enter picks the row and presses the sheet's button; a letter goes to
+ * the search when the tab has one, else to the next model named so.
  */
-function paintModels(modelsEl, section, { selected, current, account = null, onPick, reveal, query = "" }) {
+function paintModels(modelsEl, section, { selected, current, next = null, account = null, onPick, reveal, query = "" }) {
   const { harness, models } = section;
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = words.length ? models.filter((o) => words.every((w) => `${o.label} ${o.value} ${o.detail || ""}`.toLowerCase().includes(w))) : models;
-  // A new search starts at the top, like a new tab.
-  const top = modelsEl.dataset.harness === harness.id && modelsEl.dataset.query === query ? modelsEl.scrollTop : 0;
+  const shown = searchModels(models, query);
+  const searching = shown !== models;
+  const sameTab = modelsEl.dataset.harness === harness.id;
+  const cleared = sameTab && !searching && Boolean(modelsEl.dataset.query?.trim());
+  const top = sameTab && modelsEl.dataset.query === query ? modelsEl.scrollTop : 0;
   modelsEl.dataset.harness = harness.id;
   modelsEl.dataset.query = query;
   modelsEl.setAttribute("aria-label", `${harness.label} models`);
-  modelsEl.replaceChildren();
-  let aliases = false;
-  for (const o of shown) {
-    if (o.alias && !aliases) {
-      aliases = true;
-      modelsEl.appendChild(h(`<div class="mp-group" role="presentation">Always the newest</div>`));
+  modelsEl._pick = onPick;
+  const key = JSON.stringify([harness.id, shown.map((o) => [o.value, Boolean(o.alias)])]);
+  if (modelsEl._key !== key || !shown.length) {
+    const focused = modelsEl.contains(document.activeElement) ? document.activeElement.dataset.model ?? null : null;
+    modelsEl._key = key;
+    modelsEl._rows = [];
+    modelsEl.replaceChildren();
+    let aliases = false;
+    for (const o of shown) {
+      if (o.alias && !aliases) {
+        aliases = true;
+        modelsEl.appendChild(h(`<div class="mp-group" role="presentation">Always the newest</div>`));
+      }
+      const b = h(`<button type="button" role="radio" class="mp-model"><span class="mp-mt"><span class="mp-name"></span><span class="mp-badge mp-current" hidden>Current</span><span class="mp-badge mp-next" hidden>Next turn</span><span class="mp-badge mp-spent" hidden>Used up</span></span><span class="mp-detail"><span class="mp-id"></span><span class="mp-desc"></span></span><span class="mp-radio">${icon("check")}</span></button>`);
+      b.dataset.model = o.value;
+      b.addEventListener("click", () => modelsEl._pick(harness.id, o.value));
+      modelsEl.appendChild(b);
+      modelsEl._rows.push({ o, b });
     }
+    if (!shown.length) {
+      const note = h(`<div class="repo-note"></div>`);
+      note.textContent = models.length ? `No ${harness.label} model matches "${query.trim()}".` : `No ${harness.label} models found on the cloud machine.`;
+      modelsEl.appendChild(note);
+    }
+    modelsEl.scrollTop = top;
+    if (focused !== null) modelsEl._rows.find(({ o }) => o.value === focused)?.b.focus({ preventScroll: true });
+  }
+  // The same rows, read from this paint's list: a fresh one can rename a model.
+  modelsEl._rows.forEach((row, i) => { row.o = shown[i]; });
+  const at = (choice, o) => choice?.backend === harness.id && choice.model === o.value;
+  for (const { o, b } of modelsEl._rows) {
     const spent = Boolean(account && poolRefusal(account, o.value));
-    const b = h(`<button type="button" role="radio" class="mp-model"><span class="mp-mt"><span class="mp-name"></span><span class="mp-badge" hidden>Current</span><span class="mp-badge mp-spent" hidden>Used up</span></span><span class="mp-detail"><span class="mp-id"></span><span class="mp-desc"></span></span><span class="mp-radio">${icon("check")}</span></button>`);
     setText(b.querySelector(".mp-name"), o.label);
-    b.querySelector(".mp-badge").hidden = !(current?.backend === harness.id && current.model === o.value);
+    b.querySelector(".mp-current").hidden = !at(current, o);
+    b.querySelector(".mp-next").hidden = !at(next, o);
     b.querySelector(".mp-spent").hidden = !spent;
     setText(b.querySelector(".mp-id"), o.family ?? o.value);
     setText(b.querySelector(".mp-desc"), o.detail || "");
     b.title = [o.family ?? o.value, o.detail].filter(Boolean).join(" · ");
-    b.setAttribute("aria-label", `${harness.label} ${o.label}${spent ? ", used up" : ""}`);
-    b.setAttribute("aria-checked", String(selected?.backend === harness.id && selected.model === o.value));
-    b.addEventListener("click", () => onPick(harness.id, o.value));
-    modelsEl.appendChild(b);
+    b.setAttribute("aria-label", `${harness.label} ${o.label}${at(current, o) ? ", current" : ""}${at(next, o) ? ", next turn" : ""}${spent ? ", used up" : ""}`);
+    b.setAttribute("aria-checked", String(at(selected, o)));
   }
-  if (!shown.length) {
-    const note = h(`<div class="repo-note"></div>`);
-    note.textContent = models.length ? `No ${harness.label} model matches "${query.trim()}".` : `No ${harness.label} models found on the cloud machine.`;
-    modelsEl.appendChild(note);
-  }
-  modelsEl.scrollTop = top;
-  if (reveal && !words.length) modelsEl.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: "nearest" });
+  setRoving(modelsEl._rows.map(({ b }) => b), (b) => b.getAttribute("aria-checked") === "true");
+  arrowKeys(modelsEl, ".mp-model", { axis: "y" });
+  listKeys(modelsEl);
+  // After this paint's layout: the effort chips under the list are painted
+  // after it and take their height from it.
+  if ((reveal || cleared) && !searching) requestAnimationFrame(() => revealChecked(modelsEl));
 }
 
-// OpenCode lists every provider's models (over 400 on a cloud machine), so
-// its tab has a search over them.
-const SEARCHED = new Set(["opencode"]);
+/** Brings the checked row into view, to the middle of the list; one already in view stays put. */
+function revealChecked(modelsEl) {
+  const row = modelsEl.querySelector('.mp-model[aria-checked="true"]');
+  if (!row) return;
+  const list = modelsEl.getBoundingClientRect();
+  const r = row.getBoundingClientRect();
+  if (r.top >= list.top && r.bottom <= list.bottom) return;
+  modelsEl.scrollTop += r.top - list.top - (list.height - r.height) / 2;
+}
+
+/** The button a model sheet's list answers to: Use, Switch, Add. */
+const confirmButton = (modelsEl) => modelsEl.parentElement.querySelector(".mp-use, .uf-use");
+
+// Enter and letters in a model list (paintModels).
+const TYPE_AHEAD_MS = 800;
+function listKeys(modelsEl) {
+  if (modelsEl.dataset.keys) return;
+  modelsEl.dataset.keys = "1";
+  let typed = "";
+  let typedAt = 0;
+  modelsEl.addEventListener("keydown", (e) => {
+    const row = e.target.closest?.(".mp-model");
+    if (!row || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (row.getAttribute("aria-checked") !== "true") row.click();
+      const use = confirmButton(modelsEl);
+      if (use && !use.disabled) use.click();
+      return;
+    }
+    if (e.key.length !== 1 || e.key === " ") return;
+    // The key types into the search, which takes the focus from here.
+    const search = modelsEl.parentElement.querySelector(".mp-search:not([hidden]) input");
+    if (search) { search.focus(); return; }
+    typed = e.timeStamp - typedAt > TYPE_AHEAD_MS ? e.key : typed + e.key;
+    typedAt = e.timeStamp;
+    const word = typed.toLowerCase();
+    const named = (test) => modelsEl._rows.find(({ o, b }) => b !== row && test(o.label.toLowerCase()))
+      ?? modelsEl._rows.find(({ o }) => test(o.label.toLowerCase()));
+    const hit = named((label) => label.startsWith(word)) ?? named((label) => label.includes(word));
+    if (!hit) return;
+    e.preventDefault();
+    if (hit.b === row) return;
+    hit.b.focus();
+    hit.b.click();
+  });
+}
+
+// A long list has a search over it: OpenCode lists every provider's models
+// (over 400 on a cloud machine).
+const SEARCH_OVER = 20;
 
 /**
- * The search between a sheet's accounts and its model list, on a SEARCHED
- * harness's tab. Typing filters the list by name, provider/model id and
- * detail; Escape clears it before it would close the sheet; Enter picks the
- * first match. A new tab clears it. While it has text, the list keeps the
- * height it had with every model, so the sheet does not shrink and move the
- * field under the cursor.
+ * The search between a sheet's accounts and its model list, on the tab of a
+ * harness with more than SEARCH_OVER models. Typing filters the list by name,
+ * provider/model id and detail. Escape clears it before it would close the
+ * sheet. Enter picks the first match, and presses the sheet's button when
+ * that is the pick already; Down goes into the list. A new tab clears it.
+ * While it has text, the list keeps the height it had with every model, so
+ * the sheet does not shrink and move the field under the cursor.
  */
 function modelSearch(dlg, modelsEl, onInput) {
   const wrap = dlg.querySelector(".mp-search");
@@ -350,22 +462,35 @@ function modelSearch(dlg, modelsEl, onInput) {
       onInput();
     } else if (e.key === "Enter") {
       e.preventDefault();
-      modelsEl.querySelector(".mp-model")?.click();
+      const first = modelsEl.querySelector(".mp-model");
+      if (!first) return;
+      if (first.getAttribute("aria-checked") !== "true") { first.click(); return; }
+      const use = confirmButton(modelsEl);
+      if (use && !use.disabled) use.click();
+    } else if (e.key === "ArrowDown") {
+      const row = modelsEl.querySelector('.mp-model[tabindex="0"]');
+      if (!row) return;
+      e.preventDefault();
+      row.focus();
     }
   });
   return {
     query: () => (wrap.hidden ? "" : input.value),
     paint(harness, count) {
-      wrap.hidden = !SEARCHED.has(harness.id);
+      wrap.hidden = count <= SEARCH_OVER;
       input.placeholder = `Search ${count} ${harness.label} models`;
       input.setAttribute("aria-label", `Search ${harness.label} models`);
     },
-    // A tab picked: an empty search, focused on a SEARCHED one (not on a
-    // phone, where it would raise the keyboard over the list).
-    tab(id) {
+    // A tab picked: an empty search, focused when the tab has one. Not on a
+    // phone, where it would raise the keyboard over the list, and not while
+    // the arrow keys walk the tabs, which would leave them.
+    tab() {
       input.value = "";
       hold();
-      if (SEARCHED.has(id) && !coarse) requestAnimationFrame(() => input.focus());
+      if (coarse) return;
+      requestAnimationFrame(() => {
+        if (!wrap.hidden && !document.activeElement?.matches('[role="tab"]:focus-visible')) input.focus();
+      });
     },
   };
 }
@@ -376,21 +501,35 @@ function paintNoModels(tabsEl, accountEl, modelsEl) {
   tabsEl.dataset.key = "";
   accountEl.hidden = true;
   delete modelsEl.dataset.harness;
+  modelsEl._key = null;
+  modelsEl._rows = [];
   modelsEl.replaceChildren(h(`<div class="repo-note">No models found on the cloud machine.</div>`));
 }
 
-/** The effort chips of `row`, `effort` checked. Returns whether it takes an effort. */
+/**
+ * The effort chips of `row`, `effort` checked. Returns whether it takes an
+ * effort. The chips stay the ones they were while the model takes the same
+ * efforts, so the one in focus keeps it; the arrow keys move through them.
+ */
 function paintEfforts(effortWrap, effortsEl, { row, effort, onPick }) {
   const choices = effortsOf(row);
   effortWrap.hidden = !choices.length;
-  effortsEl.replaceChildren(...choices.map((e) => {
-    const b = h(`<button type="button" role="radio" class="mp-effort"><span></span></button>`);
-    setText(b.querySelector("span"), e.label);
-    b.title = e.detail;
-    b.setAttribute("aria-checked", String(e.id === effort));
-    b.addEventListener("click", () => onPick(e.id));
-    return b;
-  }));
+  effortsEl._pick = onPick;
+  const key = choices.map((e) => e.id).join(" ");
+  if (effortsEl.dataset.key !== key) {
+    effortsEl.dataset.key = key;
+    effortsEl.replaceChildren(...choices.map((e) => {
+      const b = h(`<button type="button" role="radio" class="mp-effort"><span></span></button>`);
+      setText(b.querySelector("span"), e.label);
+      b.title = e.detail;
+      b.dataset.effort = e.id;
+      b.addEventListener("click", () => effortsEl._pick(e.id));
+      return b;
+    }));
+  }
+  for (const b of effortsEl.children) b.setAttribute("aria-checked", String(b.dataset.effort === effort));
+  arrowKeys(effortsEl, ".mp-effort", { axis: "xy", wrap: true });
+  setRoving([...effortsEl.children], (b) => b.getAttribute("aria-checked") === "true");
   return choices.length > 0;
 }
 
@@ -401,9 +540,69 @@ function showListError(errEl, modelsEl, err, hasList) {
     errEl.hidden = false;
     errEl.textContent = `Could not refresh the list: ${message}`;
   } else {
+    modelsEl._key = null;
+    modelsEl._rows = [];
     modelsEl.replaceChildren(h(`<div class="repo-note err"></div>`));
     modelsEl.firstChild.textContent = message;
   }
+}
+
+// Each sheet's effort label has an id of its own: one can open over another.
+let sheets = 0;
+
+/**
+ * A model sheet's frame, the same for every picker: the harness tabs, the
+ * account, the search, the model list, the effort chips, the button and the
+ * note under it. `open()` shows it. Each paint with the list in it ends in
+ * `painted()`: the first one moves the focus from Close, where the dialog
+ * put it, to the checked model, so the arrow keys and Enter work at once.
+ */
+function modelSheet({ title, use, note = "" }) {
+  const effortId = `mp-effort-l${++sheets}`;
+  const dlg = h(`<dialog class="sheet add-sheet model-sheet"><div class="dialog">
+    <div class="sheet-grab"></div>
+    <div class="add-head"><h3></h3><button type="button" class="icon-btn" data-act="close" aria-label="Close">${icon("x")}</button></div>
+    <div class="repo-note err mp-error" hidden></div>
+    <div class="seg modes mp-tabs" role="tablist" aria-label="Harness"></div>
+    <div class="mp-account" hidden></div>
+    <label class="search-wrap mp-search" hidden>${icon("search")}<input class="input repo-search" type="search" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off"></label>
+    <div class="mp-models" role="radiogroup" aria-label="Model"><div class="repo-note">Loading models…</div></div>
+    <div class="mp-effort-wrap">
+      <div class="field-label" id="${effortId}">Effort</div>
+      <div class="mp-efforts" role="radiogroup" aria-labelledby="${effortId}"></div>
+    </div>
+    <button type="button" class="btn accent block mp-use" disabled></button>
+    <div class="create-note"></div>
+  </div></dialog>`);
+  dlg.setAttribute("aria-label", title);
+  const part = (selector) => dlg.querySelector(selector);
+  setText(part("h3"), title);
+  setText(part(".mp-use"), use);
+  setText(part(".create-note"), note);
+  const closeBtn = part('[data-act="close"]');
+  const modelsEl = part(".mp-models");
+  let focused = false;
+  return {
+    dlg, modelsEl,
+    errEl: part(".mp-error"), tabsEl: part(".mp-tabs"), accountEl: part(".mp-account"),
+    effortWrap: part(".mp-effort-wrap"), effortsEl: part(".mp-efforts"), useBtn: part(".mp-use"), note: part(".create-note"),
+    open() {
+      dlg.addEventListener("click", (e) => {
+        if (e.target === dlg || e.target.closest('[data-act="close"]')) dlg.close();
+      });
+      dlg.addEventListener("close", () => dlg.remove());
+      document.body.appendChild(dlg);
+      dlg.showModal();
+    },
+    painted() {
+      if (focused) return;
+      const row = modelsEl.querySelector('.mp-model[tabindex="0"]');
+      if (!row) return;
+      focused = true;
+      // Anywhere else, the viewer moved it there.
+      if (document.activeElement === closeBtn || document.activeElement === dlg) row.focus({ preventScroll: true });
+    },
+  };
 }
 
 /**
@@ -428,29 +627,8 @@ export function modelChip(ws, { compact = false } = {}) {
 }
 
 export function openModelPicker(ws, { onPicked } = {}) {
-  const dlg = h(`<dialog class="sheet add-sheet model-sheet" aria-label="Model for new agents"><div class="dialog">
-    <div class="sheet-grab"></div>
-    <div class="add-head"><h3>Model for new agents</h3><button type="button" class="icon-btn" data-act="close" aria-label="Close">${icon("x")}</button></div>
-    <div class="repo-note err mp-error" hidden></div>
-    <div class="seg modes mp-tabs" role="tablist" aria-label="Harness"></div>
-    <div class="mp-account" hidden></div>
-    <label class="search-wrap mp-search" hidden>${icon("search")}<input class="input repo-search" type="search" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off"></label>
-    <div class="mp-models" role="radiogroup" aria-label="Model"><div class="repo-note">Loading models…</div></div>
-    <div class="mp-effort-wrap">
-      <div class="field-label" id="mp-effort-l">Effort</div>
-      <div class="mp-efforts" role="radiogroup" aria-labelledby="mp-effort-l"></div>
-    </div>
-    <button type="button" class="btn accent block mp-use" disabled>Use this model</button>
-    <div class="create-note">Applies to agents you start next. Running agents keep theirs.</div>
-  </div></dialog>`);
-  const errEl = dlg.querySelector(".mp-error");
-  const tabsEl = dlg.querySelector(".mp-tabs");
-  const accountEl = dlg.querySelector(".mp-account");
-  const modelsEl = dlg.querySelector(".mp-models");
-  const effortWrap = dlg.querySelector(".mp-effort-wrap");
-  const effortsEl = dlg.querySelector(".mp-efforts");
-  const useBtn = dlg.querySelector(".mp-use");
-  const note = dlg.querySelector(".create-note");
+  const sheet = modelSheet({ title: "Model for new agents", use: "Use this model", note: "Applies to agents you start next. Running agents keep theirs." });
+  const { dlg, errEl, tabsEl, accountEl, modelsEl, effortWrap, effortsEl, useBtn, note } = sheet;
   let data = modelsCache;
   const start = currentChoice(ws);
   let pick = start && { backend: start.backend, model: start.model };
@@ -462,7 +640,7 @@ export function openModelPicker(ws, { onPicked } = {}) {
   let tab = pick?.backend ?? null;
   let revealed = false;
   const search = modelSearch(dlg, modelsEl, () => render());
-  const showTab = (id) => { tab = id; revealed = false; search.tab(id); render(); };
+  const showTab = (id) => { tab = id; revealed = false; search.tab(); render(); };
 
   const pickedRow = () => (pick ? rowsOf(data, pick.backend).find((o) => matchesModel(o, pick.model)) || null : null);
   function render() {
@@ -492,6 +670,7 @@ export function openModelPicker(ws, { onPicked } = {}) {
       }, reveal: !revealed, query: search.query() });
     } else paintNoModels(tabsEl, accountEl, modelsEl);
     revealed = true;
+    sheet.painted();
     const row = pickedRow();
     const eff = effortFor(row, effort, pick?.model);
     const dial = paintEfforts(effortWrap, effortsEl, { row, effort: eff, onPick: (v) => { effort = v; render(); } });
@@ -530,12 +709,7 @@ export function openModelPicker(ws, { onPicked } = {}) {
     } catch (err) { showError(err); useBtn.disabled = false; }
   });
 
-  dlg.addEventListener("click", (e) => {
-    if (e.target === dlg || e.target.closest('[data-act="close"]')) dlg.close();
-  });
-  dlg.addEventListener("close", () => dlg.remove());
-  document.body.appendChild(dlg);
-  dlg.showModal();
+  sheet.open();
   render();
   loadModels({ refresh: true }).then((res) => {
     data = res;
@@ -580,6 +754,14 @@ const FALLBACK_PICKER = {
 const chatLabel = (a) => modelText(a.backend, a.modelName, a.effort);
 
 /**
+ * The model the home has queued for the next turn. The chips, effort menu
+ * and sheet use the same selection across all devices.
+ */
+function chatRunsOn(a) {
+  return a?.pendingModel ? { ...a, ...a.pendingModel, queued: true } : a;
+}
+
+/**
  * The harness, model and effort one agent's chat runs on, next to its
  * composer, and a sheet to switch the model and effort for that chat only.
  * A model of its own harness: the dashboard reopens the same conversation on
@@ -594,7 +776,8 @@ export function mountChatModelControl(container, { workspace, run, agent }) {
   let fallback = null;
   const refresh = () => {
     fallback?.refresh();
-    const a = agent();
+    const now = agent();
+    const a = chatRunsOn(now);
     // The sheet switches among its harness's models: none for a harness the
     // list lacks. An agent started without a model shows what it runs.
     el.hidden = !a || !harnessOf(modelsCache, a.backend);
@@ -603,8 +786,12 @@ export function mountChatModelControl(container, { workspace, run, agent }) {
     effortEl.hidden = !effortsOf(row).length;
     if (el.hidden) return;
     paintChip(el, { backend: a.backend, name: row?.label ?? a.modelName, effort: null });
-    el.setAttribute("aria-label", `This chat runs on ${chatLabel(a)}. Change`);
-    el.title = a.model ? `This chat runs on ${chatLabel(a)} (${a.model})` : `This chat runs on ${chatLabel(a)}`;
+    // A switch waiting for the turn to end: the model it goes to, marked.
+    el.classList.toggle("queued", Boolean(a.queued));
+    setText(el.querySelector(".mc-e"), a.queued ? " · next turn" : "");
+    const id = a.model ? ` (${a.model})` : "";
+    el.setAttribute("aria-label", a.queued ? `This chat switches to ${chatLabel(a)} on its next turn. Change` : `This chat runs on ${chatLabel(a)}. Change`);
+    el.title = a.queued ? `Switches to ${chatLabel(a)}${id} when this turn ends. Now on ${chatLabel(now)}` : `This chat runs on ${chatLabel(a)}${id}`;
     // As the model sheet reads it: an effort the model does not list is Auto.
     if (!effortEl.hidden) paintEffortChip(effortEl, effortFor(row, a.effort, a.model));
   };
@@ -633,16 +820,14 @@ async function switchChatModel({ workspace, run, agent, backend, row, effort, ac
   const { model } = request;
   const res = await api("/api/app/agent-model", { method: "POST", body: { workspace, run, model, effort: request.effort ?? "auto", account } });
   track("chat_model_switched", { backend, model, effort });
-  // The dashboard took it (or will within seconds): show it now, the next
-  // state refresh carries the real row.
+  await app.refreshState();
   const a = agent();
-  const busy = a?.status === "working";
-  const moved = a && (a.account ?? MAIN) !== account;
-  if (a) { a.model = model; a.modelName = request.name; a.effort = request.effort === "auto" ? null : request.effort; a.account = account; }
-  const as = moved ? ` as ${accountName(backend, account)}` : "";
   const label = modelText(backend, row.label, effort);
-  toast(res?.status === "queued" ? "Switching when the cloud machine picks it up" : busy ? `Next turn uses ${label}${as}` : `This chat now runs on ${label}${as}`);
-  app.refreshState();
+  const as = account === MAIN ? "" : ` as ${accountName(backend, account)}`;
+  if (a?.pendingModel?.model === model) toast(`Next turn uses ${label}${as}`);
+  else if (res?.status === "delivered" && a?.model === model && (a.effort ?? "auto") === (request.effort ?? "auto") && (a.account ?? MAIN) === account) {
+    toast(`This chat now runs on ${label}${as}`);
+  } else toast(`Switch to ${label}${as} requested`);
 }
 
 /* The effort chip beside the model chip -------------------------------- */
@@ -670,7 +855,8 @@ let closeEffortMenu = null;
  * in the composer, like the attach menu, so it rides up with the keyboard.
  */
 function openEffortMenu(chip, { workspace, run, agent, onSwitched }) {
-  const a = agent();
+  // The model a switch on its way goes to keeps it: only the effort changes.
+  const a = chatRunsOn(agent());
   const row = a && rowFor(a.backend, a.model);
   const choices = effortsOf(row);
   if (!choices.length) return;
@@ -740,31 +926,11 @@ function openEffortMenu(chip, { workspace, run, agent, onSwitched }) {
 }
 
 function openChatModelPicker({ workspace, run, agent, onSwitched }) {
-  const start = agent();
+  // It opens on what the chat runs on next: a switch on its way, else its row.
+  const start = chatRunsOn(agent());
   const backend = start.backend;
-  const dlg = h(`<dialog class="sheet add-sheet model-sheet" aria-label="Model for this chat"><div class="dialog">
-    <div class="sheet-grab"></div>
-    <div class="add-head"><h3>Model for this chat</h3><button type="button" class="icon-btn" data-act="close" aria-label="Close">${icon("x")}</button></div>
-    <div class="repo-note err mp-error" hidden></div>
-    <div class="seg modes mp-tabs" role="tablist" aria-label="Harness"></div>
-    <div class="mp-account" hidden></div>
-    <label class="search-wrap mp-search" hidden>${icon("search")}<input class="input repo-search" type="search" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off"></label>
-    <div class="mp-models" role="radiogroup" aria-label="Model"><div class="repo-note">Loading models…</div></div>
-    <div class="mp-effort-wrap">
-      <div class="field-label" id="cm-effort-l">Effort</div>
-      <div class="mp-efforts" role="radiogroup" aria-labelledby="cm-effort-l"></div>
-    </div>
-    <button type="button" class="btn accent block mp-use" disabled>Switch</button>
-    <div class="create-note"></div>
-  </div></dialog>`);
-  const errEl = dlg.querySelector(".mp-error");
-  const tabsEl = dlg.querySelector(".mp-tabs");
-  const accountEl = dlg.querySelector(".mp-account");
-  const modelsEl = dlg.querySelector(".mp-models");
-  const effortWrap = dlg.querySelector(".mp-effort-wrap");
-  const effortsEl = dlg.querySelector(".mp-efforts");
-  const useBtn = dlg.querySelector(".mp-use");
-  const note = dlg.querySelector(".create-note");
+  const sheet = modelSheet({ title: "Model for this chat", use: "Switch" });
+  const { dlg, errEl, tabsEl, accountEl, modelsEl, effortWrap, effortsEl, useBtn, note } = sheet;
   let data = modelsCache;
   // The picked row; until a pick, the row the agent runs on.
   let pick = { backend, model: start.model };
@@ -778,7 +944,7 @@ function openChatModelPicker({ workspace, run, agent, onSwitched }) {
   let tab = backend;
   let revealed = false;
   const search = modelSearch(dlg, modelsEl, () => render());
-  const showTab = (id) => { tab = id; revealed = false; search.tab(id); render(); };
+  const showTab = (id) => { tab = id; revealed = false; search.tab(); render(); };
 
   // Every harness in the list's order. Its own is led by the model the agent
   // runs on when the list does not have it (an id it was started with by
@@ -791,8 +957,10 @@ function openChatModelPicker({ workspace, run, agent, onSwitched }) {
   const rowOf = (p) => sections().find((x) => x.harness.id === p.backend)?.models.find((o) => matchesModel(o, p.model)) || null;
   function render() {
     if (!data) return;
-    const a = agent() || start;
-    const busy = a.status === "working";
+    const now = agent() || start;
+    // What a pick is compared with: a switch on its way, else the agent's row.
+    const a = chatRunsOn(now);
+    const busy = a.queued || now.status === "working";
     const moving = pick.backend !== backend;
     const account = accountFor(pick.backend);
     const reaccount = !moving && account !== (a.account ?? MAIN);
@@ -807,7 +975,8 @@ function openChatModelPicker({ workspace, run, agent, onSwitched }) {
       paintAccounts(accountEl, section.harness, { selected: accountFor(tab), model: pick?.backend === section.harness.id ? pick.model : null, onPick: (id) => { picked[section.harness.id] = id; render(); } });
       search.paint(section.harness, section.models.length);
       paintModels(modelsEl, section, {
-        selected: { ...pick, model: row?.value }, current: { backend, model: rowOf({ backend, model: a.model })?.value ?? a.model },
+        selected: { ...pick, model: row?.value }, current: { backend, model: rowOf({ backend, model: now.model })?.value ?? now.model },
+        next: a.queued ? { backend, model: rowOf({ backend, model: a.model })?.value ?? a.model } : null,
         account: accountOf(section.harness.id, accountFor(tab)),
         onPick: (backendId, model) => {
           if (backendId !== pick.backend || model !== row?.value) {
@@ -819,6 +988,7 @@ function openChatModelPicker({ workspace, run, agent, onSwitched }) {
       });
     } else paintNoModels(tabsEl, accountEl, modelsEl);
     revealed = true;
+    sheet.painted();
     const dial = paintEfforts(effortWrap, effortsEl, { row, effort: eff, onPick: (v) => { effort = v; render(); } });
     const to = harnessLabel(pick.backend);
     // An account the machine is not signed in to can't take the chat: its
@@ -828,19 +998,20 @@ function openChatModelPicker({ workspace, run, agent, onSwitched }) {
     const acct = accountOf(pick.backend, account);
     const blocked = ((moving || reaccount) && accountRefusal(pick.backend, account, asked))
       || (acct && asked ? poolRefusal(acct, asked) : "");
+    const request = row && modelRequest(row, eff);
+    const sameModel = request?.model === a.model;
+    const same = !moving && !reaccount && sameModel && (!dial || (request.effort ?? "auto") === (a.effort || "auto"));
     setText(note, blocked
       ? blocked
+      : same && a.queued ? `This chat switches to ${chatLabel(a)} when this turn ends.`
       : moving ? `Moves this chat to ${to}, which starts in the same files with a summary of this conversation.`
       : busy ? `Takes effect on the next turn${reaccount ? ` as ${accountName(pick.backend, account)}` : ""}.`
       : reaccount ? `The conversation carries on as ${accountName(pick.backend, account)}. Its next reply uses that account.`
       : "The conversation carries on. Its next reply uses the new model.");
     note.classList.toggle("mp-blocked", Boolean(blocked));
-    const request = row && modelRequest(row, eff);
-    const sameModel = request?.model === a.model;
-    const same = !moving && !reaccount && sameModel && (!dial || (request.effort ?? "auto") === (a.effort || "auto"));
     const name = row ? [row.label, dial ? effortWord(eff) : null].filter(Boolean).join(" · ") : "";
     useBtn.disabled = !row || same || Boolean(blocked);
-    setText(useBtn, !row || same ? "Current model" : moving ? `Move to ${to} · ${name}` : busy ? `Use next turn · ${name}` : reaccount && sameModel ? `Switch to ${accountName(pick.backend, account)}` : `Switch to ${name}`);
+    setText(useBtn, !row ? "Current model" : same ? (a.queued ? "Set for next turn" : "Current model") : moving ? `Move to ${to} · ${name}` : busy ? `Use next turn · ${name}` : reaccount && sameModel ? `Switch to ${accountName(pick.backend, account)}` : `Switch to ${name}`);
   }
 
   useBtn.addEventListener("click", async () => {
@@ -864,12 +1035,7 @@ function openChatModelPicker({ workspace, run, agent, onSwitched }) {
     } catch (err) { showError(err); render(); }
   });
 
-  dlg.addEventListener("click", (e) => {
-    if (e.target === dlg || e.target.closest('[data-act="close"]')) dlg.close();
-  });
-  dlg.addEventListener("close", () => dlg.remove());
-  document.body.appendChild(dlg);
-  dlg.showModal();
+  sheet.open();
   render();
   loadModels({ refresh: true }).then((res) => { data = res; errEl.hidden = true; render(); })
     .catch((err) => showListError(errEl, modelsEl, err, !!data));
@@ -1012,29 +1178,8 @@ export function threadBotChip({ agent, onChange }) {
 
 function openThreadBotPicker({ agent, choice, onPick }) {
   const source = agent();
-  const dlg = h(`<dialog class="sheet add-sheet model-sheet" aria-label="Model for this side thread"><div class="dialog">
-    <div class="sheet-grab"></div>
-    <div class="add-head"><h3>Model for this side thread</h3><button type="button" class="icon-btn" data-act="close" aria-label="Close">${icon("x")}</button></div>
-    <div class="repo-note err mp-error" hidden></div>
-    <div class="seg modes mp-tabs" role="tablist" aria-label="Harness"></div>
-    <div class="mp-account" hidden></div>
-    <label class="search-wrap mp-search" hidden>${icon("search")}<input class="input repo-search" type="search" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off"></label>
-    <div class="mp-models" role="radiogroup" aria-label="Model"><div class="repo-note">Loading models…</div></div>
-    <div class="mp-effort-wrap">
-      <div class="field-label" id="tb-effort-l">Effort</div>
-      <div class="mp-efforts" role="radiogroup" aria-labelledby="tb-effort-l"></div>
-    </div>
-    <button type="button" class="btn accent block mp-use" disabled>Use this model</button>
-    <div class="create-note"></div>
-  </div></dialog>`);
-  const errEl = dlg.querySelector(".mp-error");
-  const tabsEl = dlg.querySelector(".mp-tabs");
-  const accountEl = dlg.querySelector(".mp-account");
-  const modelsEl = dlg.querySelector(".mp-models");
-  const effortWrap = dlg.querySelector(".mp-effort-wrap");
-  const effortsEl = dlg.querySelector(".mp-efforts");
-  const useBtn = dlg.querySelector(".mp-use");
-  const note = dlg.querySelector(".create-note");
+  const sheet = modelSheet({ title: "Model for this side thread", use: "Use this model" });
+  const { dlg, errEl, tabsEl, accountEl, modelsEl, effortWrap, effortsEl, useBtn, note } = sheet;
   let data = modelsCache;
   const own = { backend: source.backend, model: source.model };
   let pick = choice ? { backend: choice.backend, model: choice.model } : { ...own };
@@ -1044,7 +1189,7 @@ function openThreadBotPicker({ agent, choice, onPick }) {
   let tab = pick.backend;
   let revealed = false;
   const search = modelSearch(dlg, modelsEl, () => render());
-  const showTab = (id) => { tab = id; revealed = false; search.tab(id); render(); };
+  const showTab = (id) => { tab = id; revealed = false; search.tab(); render(); };
   // As the chat's own sheet lists them: its harness is led by the model the
   // chat runs on when the list does not have it.
   const sections = () => harnessesOf(data).map((harness) => {
@@ -1086,6 +1231,7 @@ function openThreadBotPicker({ agent, choice, onPick }) {
       });
     } else paintNoModels(tabsEl, accountEl, modelsEl);
     revealed = true;
+    sheet.painted();
     const want = asked();
     const dial = paintEfforts(effortWrap, effortsEl, { row, effort: want?.eff, onPick: (v) => { effort = v; render(); } });
     const acct = want && accountOf(pick.backend, want.to.account);
@@ -1107,12 +1253,7 @@ function openThreadBotPicker({ agent, choice, onPick }) {
     onPick(want.same ? null : want.to);
     dlg.close();
   });
-  dlg.addEventListener("click", (e) => {
-    if (e.target === dlg || e.target.closest('[data-act="close"]')) dlg.close();
-  });
-  dlg.addEventListener("close", () => dlg.remove());
-  document.body.appendChild(dlg);
-  dlg.showModal();
+  sheet.open();
   render();
   loadModels({ refresh: true }).then((res) => { data = res; errEl.hidden = true; render(); })
     .catch((err) => showListError(errEl, modelsEl, err, !!data));

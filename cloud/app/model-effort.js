@@ -36,3 +36,30 @@ export function modelRequest(row, effort) {
   const variant = row.variants[effort];
   return { model: variant.value, effort: null, name: variant.label };
 }
+
+/** The rows a search shows: every word of `query` in the row's name, id or detail. */
+export function searchModels(models, query) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return models;
+  return models.filter((row) => {
+    const text = `${row.label} ${row.value} ${row.detail || ""}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
+
+/**
+ * Where a key moves among `count` choices from the one at `at` (-1: none of
+ * them): the index, or -1 for a key that does not move. `axis` is the arrows
+ * that move: "x" (tabs), "y" (a list) or "xy" (chips that wrap). A list stops
+ * at its ends; `wrap` goes round.
+ */
+export function arrowIndex(key, at, count, { axis, wrap = false }) {
+  if (!count) return -1;
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  const step = (axis.includes("y") && { ArrowDown: 1, ArrowUp: -1 }[key]) || (axis.includes("x") && { ArrowRight: 1, ArrowLeft: -1 }[key]) || 0;
+  if (!step) return -1;
+  if (at < 0) return step > 0 ? 0 : count - 1;
+  const to = at + step;
+  return wrap ? (to + count) % count : Math.max(0, Math.min(count - 1, to));
+}

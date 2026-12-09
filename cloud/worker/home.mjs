@@ -2221,6 +2221,17 @@ function readRunJson(file) {
 
 function agentSummary(record, options, repoDir) {
   const updatedAt = toMillis(record.updatedAt) ?? toMillis(record.createdAt);
+  const backend = record.backend ?? "claude";
+  // The dashboard persists a validated <model> <effort|auto> <account> spec.
+  // Publish the next model separately from the model running this turn.
+  let pendingModel = null;
+  if (record.pendingModelSwitch) {
+    const parsed = typeof record.pendingModelSwitch === "string" && /^(\S+)\s+(\S+)\s+(\S+)$/.exec(record.pendingModelSwitch.trim());
+    if (parsed) {
+      const [, model, effort, account] = parsed;
+      pendingModel = { model, modelName: nameModel(backend, model), effort: effort.toLowerCase() === "auto" ? null : effort.toLowerCase(), account };
+    } else log("state: invalid pending model on an agent record");
+  }
   let lastMessage = null;
   let lastMessageAt = null;
   let remoteUrl = null;
@@ -2258,9 +2269,10 @@ function agentSummary(record, options, repoDir) {
     // status, phase, attention, conflict, notInTrunk, pr (agent-status.mjs);
     // the control plane derives needsYou + reason from these and the asks.
     ...statusFields(record, options),
-    backend: record.backend ?? "claude",
+    backend,
     model: record.model ?? null,
-    modelName: nameModel(record.backend ?? "claude", record.model),
+    modelName: nameModel(backend, record.model),
+    pendingModel,
     // null: the agent decides (the dashboard's "auto").
     effort: record.effort ?? null,
     // The sign-in it runs on (src/accounts.ts); a run.json without one ran on

@@ -6,6 +6,7 @@ Rudder 5.1.39 (2026-12-09):
 - The silent tool failure eval detects diagnostic lines so source code and documentation that mention error strings do not trigger alerts.
 - Self-RSI checks all eval rows since the previous run, reports missing coverage, and alerts once per failed tool call. Recent trace findings survive scans and restarts. Desktop and phone observations run independently, and unanswered fixer requests are withdrawn before retry.
 - Eval scan watermarks are retained per run, so a busy agent cannot make another agent's tool calls appear new.
+- Model sheets keep the selected row in view, show exact IDs, and support arrow keys and type-to-search. The home publishes the queued model separately from the active model, so reloads and effort changes keep the same selection.
 - Point the scheduled monitor at `/opt/rudder/scripts/self-rsi.mjs` once the worker image includes the observer. Check `~/.rudder/self-rsi/latest.json` for action, trace, and viewport coverage. A fixer request waits for the owning dashboard receipt and retains explicitly rejected findings for retry.
 
 Rudder 5.1.38 (2026-12-09):

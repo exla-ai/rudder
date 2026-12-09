@@ -182,7 +182,7 @@ const home = () => homeMode === "none" ? null : ({
 // nodes and digest runs carry them as `modelName`.
 const MODEL_NAMES = {
   opus: "Opus 5.5", sonnet: "Sonnet 5.5", "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5",
-  "gpt-6.1-sol": "Sol 6.1", "gpt-5.5": "GPT-5.5", "anthropic/claude-sonnet": "Claude Sonnet",
+  "gpt-6.2-astra": "Astra 6.2", "gpt-6.2-sol": "Sol 6.2", "gpt-6.1-sol": "Sol 6.1", "gpt-5.5": "GPT-5.5", "anthropic/claude-sonnet": "Claude Sonnet",
 };
 const named = (o) => ({ ...o, modelName: MODEL_NAMES[o.model] ?? null });
 const agent = (o) => named({
@@ -1940,7 +1940,7 @@ const server = http.createServer(async (req, res) => {
       }, 5000);
       setTimeout(() => {
         t.msgs.push({ id: `a${now()}`, role: "assistant", ts: now(), text: `On it. I read your note:\n\n> ${String(body.text).slice(0, 200)}\n\nI'll report back when the change is in.` });
-        t.a.status = "review"; t.a.updatedAt = now(); t.a.lastMessage = "On it. I'll report back when the change is in.";
+        Object.assign(t.a, t.a.pendingModel, { status: "review", pendingModel: null, updatedAt: now(), lastMessage: "On it. I'll report back when the change is in." });
       }, 8000);
       return json(res, 200, { ok: true, status: "delivered" });
     }
@@ -2107,7 +2107,10 @@ const server = http.createServer(async (req, res) => {
       const refusal = mockRefusal(t.a.backend, body.account, t.a.backend === "codex" ? "Codex" : "Claude Code");
       if (refusal) return json(res, 400, { error: refusal });
       await delay(250);
-      Object.assign(t.a, { model: body.model, modelName: MODEL_NAMES[body.model] ?? body.model, effort: body.effort === "auto" ? null : body.effort, account: body.account, updatedAt: now() });
+      // Match the dashboard snapshot during a turn and after a switch.
+      const selection = { model: body.model, modelName: MODEL_NAMES[body.model] ?? body.model, effort: body.effort === "auto" ? null : body.effort, account: body.account };
+      if (t.a.status === "working") t.a.pendingModel = selection;
+      else Object.assign(t.a, selection, { pendingModel: null, updatedAt: now() });
       return json(res, 200, { ok: true, status: "delivered" });
     }
     if (p === "/api/app/agent-fallback") {
@@ -2133,13 +2136,13 @@ const server = http.createServer(async (req, res) => {
       if (refusal) return json(res, 400, { error: refusal });
       await delay(250);
       const from = [label(t.a.backend), t.a.modelName].filter(Boolean).join(" · ");
-      Object.assign(t.a, { backend: body.backend, model: body.model, modelName: MODEL_NAMES[body.model] ?? body.model, effort: body.effort === "auto" ? null : body.effort, account: body.account, status: "working", updatedAt: now() });
+      Object.assign(t.a, { backend: body.backend, model: body.model, modelName: MODEL_NAMES[body.model] ?? body.model, effort: body.effort === "auto" ? null : body.effort, account: body.account, status: "working", pendingModel: null, updatedAt: now() });
       const asks = body.instructions ? `## The user's instructions for this handoff\n${body.instructions}\n\n` : "";
       const summary = `## Goal\n${t.a.task}\n\n${asks}## Where it stopped\nIt had finished its last turn and was waiting for the user.`;
       t.msgs.splice(0, t.msgs.length, { id: `h${now()}`, role: "system", kind: "handoff", ts: now(), text: `Moved from ${from}`, handoff: { from, summary } });
       setTimeout(() => {
         t.msgs.push({ id: `r${now()}`, role: "assistant", ts: now(), text: `Picked up from ${from}. ${t.a.task}: done and waiting for review. Tell me what to look at next.` });
-        t.a.status = "review";
+        Object.assign(t.a, t.a.pendingModel, { status: "review", pendingModel: null });
       }, 1800);
       return json(res, 200, { ok: true, status: "delivered" });
     }

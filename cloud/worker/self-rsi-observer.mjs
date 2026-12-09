@@ -21,9 +21,9 @@ export function createSelfRsiObserver({ home, log = () => {} }) {
   let restored = false;
   let scan;
 
-  function addFinding(finding, runId, ts) {
+  function addFinding(finding, runId, ts, firstSeenAt) {
     const key = `${finding}:${runId}:${ts}`;
-    if (!recent.has(key)) recent.set(key, { finding, runId, ts });
+    if (!recent.has(key)) recent.set(key, { finding, runId, ts, firstSeenAt });
   }
 
   // A restarted worker keeps the findings its last report already held.
@@ -36,7 +36,7 @@ export function createSelfRsiObserver({ home, log = () => {} }) {
       if (error.code !== "ENOENT") log(`self-rsi: could not read the last trace report (${error.code || "parse-error"})`);
       return;
     }
-    for (const item of report.evidence) addFinding(item.finding, item.runId, item.ts);
+    for (const item of report.evidence) addFinding(item.finding, item.runId, item.ts, item.firstSeenAt);
   }
 
   function observeTrace({ snapshot, agent, messages }, now = Date.now()) {
@@ -82,7 +82,12 @@ export function createSelfRsiObserver({ home, log = () => {} }) {
     const byFinding = {};
     for (const [key, item] of recent) {
       if (!(item.ts >= now - RECENT_MS)) recent.delete(key);
-      else (byFinding[item.finding] ??= []).push(item);
+      else {
+        // Use the first published scan time so late-arriving trace messages
+        // still reach the monitor after it has checked an earlier scan.
+        item.firstSeenAt ??= now;
+        (byFinding[item.finding] ??= []).push(item);
+      }
     }
     const counts = {};
     const evidence = [];

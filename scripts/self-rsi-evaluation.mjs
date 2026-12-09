@@ -169,7 +169,7 @@ export function readProductEvaluation(dir, since, now = Date.now(), traceSince =
       messages: traces.messages,
       counts: traces.counts,
       newProviderRefusals: traces.evidence.filter((item) =>
-        item.finding === "provider_model_unavailable" && item.ts > traceSince
+        item.finding === "provider_model_unavailable" && item.firstSeenAt > traceSince
       ).length,
     },
   };

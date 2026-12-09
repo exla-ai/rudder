@@ -127,8 +127,10 @@ test("a provider refusal stays in the trace report after later scans and a worke
   const refusal = { role: "system", kind: "notice", level: "error", ts: now - 600_000, text: "model_not_found" };
   const stopped = (ts) => ({ role: "system", kind: "notice", stopped: true, ts, text: "Stopped" });
   let rsi = createSelfRsiObserver({ home });
+  rsi.finishScan(now - 595_000);
   rsi.observeTrace({ snapshot, agent, messages: [refusal] }, now - 590_000);
   rsi.finishScan(now - 590_000);
+  assert.equal(readProductEvaluation(dir, now, now, now - 595_000).traces.newProviderRefusals, 1);
 
   // The refusal has left the agent's newest messages, and a commoner finding fills the scan.
   const later = Array.from({ length: 45 }, (_, index) => stopped(now - 1_000 + index));
@@ -144,6 +146,7 @@ test("a provider refusal stays in the trace report after later scans and a worke
   rsi.finishScan(now + 1);
   traces = readProductEvaluation(dir, now, now + 1, now - 700_000).traces;
   assert.equal(traces.newProviderRefusals, 1);
+  assert.equal(readProductEvaluation(dir, now, now + 1, now - 590_000).traces.newProviderRefusals, 0);
   rsi.finishScan(now + 61 * 60_000);
   assert.deepEqual(readProductEvaluation(dir, now, now + 61 * 60_000).traces.counts, {});
 });

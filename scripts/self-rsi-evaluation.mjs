@@ -117,6 +117,7 @@ export async function dispatchFindings({ state, findings, projectDir, workerDir,
     "Read ~/.rudder/self-rsi/latest.json and identify the highest-impact reproducible Rudder bug.",
     "Distinguish product failures from normal provider limits, missing files, and unconfirmed actions.",
     "Review the pertinent owning code and prompt, add a regression check for a confirmed bug, and report what changed.",
+    "For a coordinator prompt fix, save the previous COORDINATOR_PROMPT to scratch before editing. Add a synthetic case for the observed failure and run scripts/self-rsi-prompt-eval.mjs on both versions using --baseline and the same model. Report each case and any regressions for review before promotion.",
   ].join("\n");
   queueSteer(projectDir, { kind: "task", taskId: "conductor", instruction, requestId: id });
   const receipt = await waitSteerReceipt(projectDir, id, 3_000);

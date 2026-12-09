@@ -207,6 +207,19 @@ async function main() {
     findings.push(`${product.traces.newProviderRefusals} provider model refusal(s) in recent traces`);
   }
 
+  const report = {
+    at: new Date().toISOString(),
+    ok: findings.length === 0,
+    health,
+    browser,
+    issues: { total: issues.total, fresh: issues.fresh },
+    evals: { checked: evals.checked, newFailures: evals.failures.length },
+    product,
+    findings,
+    dispatch: null,
+  };
+  writeJson(LATEST_FILE, report);
+
   const dispatch = !AUTO_FIX ? null : await dispatchFindings({
     state, findings, projectDir: FIX_PROJECT, workerDir: WORKER_DIR,
     saveState: () => writeJson(STATE_FILE, state),
@@ -220,18 +233,8 @@ async function main() {
   if (product.traces.at) state.lastTraceAt = product.traces.at;
   writeJson(STATE_FILE, state);
 
-  const dispatchFailed = dispatch?.startsWith("dispatch-error:") || dispatch?.startsWith("dispatch-rejected:");
-  const report = {
-    at: new Date().toISOString(),
-    ok: findings.length === 0 && !dispatchFailed,
-    health,
-    browser,
-    issues: { total: issues.total, fresh: issues.fresh },
-    evals: { checked: evals.checked, newFailures: evals.failures.length },
-    product,
-    findings,
-    dispatch,
-  };
+  report.dispatch = dispatch;
+  report.ok &&= !dispatch?.startsWith("dispatch-error:") && !dispatch?.startsWith("dispatch-rejected:");
   writeJson(LATEST_FILE, report);
 
   if (!report.ok) {

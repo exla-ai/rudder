@@ -1,7 +1,8 @@
 // Tabs in the desktop shell: several pages open at once, each in its own tab,
 // like a browser. A tab is a page (an agent's chat, a project, the home
 // screen), plus two agents side by side when it has a split. The tab on screen
-// is the URL: moving around in it (the sidebar, links, Back) changes that tab.
+// is the URL: opening a chat that already has a tab selects that tab.
+// Other navigation changes the current tab.
 //
 // Tabs group by project (tab-groups.js): a project's tabs sit together after a
 // chip with its name, and pages of no project come first. A tab that goes to
@@ -39,6 +40,7 @@ import { artifactTitle } from "/app/artifacts.js";
 
 const KEY = "rudder.tabs"; // { tabs: [{ id, path, split }], active, collapsed: [ws] }
 const MAC = PLATFORM === "mac";
+export const isChatRoute = (r) => r.name === "agent" || r.name === "all-agent" || r.name === "team-agent";
 const newId = () => Math.random().toString(36).slice(2, 10);
 const TAB_MOVE = { id: "tab-reorder", duration: 190, easing: "cubic-bezier(.2,.75,.2,1)" };
 
@@ -46,12 +48,13 @@ const TAB_MOVE = { id: "tab-reorder", duration: 190, easing: "cubic-bezier(.2,.7
  * `main`: the shell's main area, whose panes hold the screens. The shell's
  * hooks: `park()` takes the screens off its panes and returns them, per pane
  * ([{ route, screen } | null]); `loadSplit(split)` gives it the split of the
- * tab coming in. `navigate`, `parseRoute`, `projectPath`, `findAgent`,
+ * tab coming in. `canSplit()` says whether the window has room for both panes.
+ * `navigate`, `parseRoute`, `projectPath`, `findAgent`,
  * `findProject` and `agentStatus` are the app's own, as are
  * `chosenColor(ws)` (the color the account chose for a project, or null)
  * and `setColor(ws, color)`.
  */
-export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath, findAgent, findProject, agentStatus, chosenColor, setColor }) {
+export function Tabs({ main, park, loadSplit, canSplit, navigate, parseRoute, projectPath, findAgent, findProject, agentStatus, chosenColor, setColor }) {
   // A tab's group: the project of its page (of a split's left agent), or null
   // for a page of no project of yours.
   const groupOf = (t) => {
@@ -127,7 +130,7 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
 
   // Leaves the tab on screen for tab `id`: its screens park, and the shell
   // opens the other tab's page, taking back any of its screens (revive).
-  function select(id) {
+  function select(id, show) {
     if (id === active) return;
     endDrag(false, false);
     const from = cur();
@@ -142,15 +145,17 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     active = id;
     save();
     const to = cur();
+    const previousPage = parseRoute(to.path).path;
     loadSplit(to.split);
-    navigate(to.path, { replace: true });
+    if (show) show();
+    else navigate(to.path, { replace: true });
     // Screens the page no longer has room for (a split on a narrower window).
     const focus = to.focus;
     drop(to);
     paint();
     if (positions) settle(positions);
     if (stripFocused) list.querySelector(".tab.on > .tab-b")?.focus({ preventScroll: true });
-    else if (focus?.isConnected) focus.focus({ preventScroll: true });
+    else if (focus?.isConnected && parseRoute(to.path).path === previousPage) focus.focus({ preventScroll: true });
   }
   // The shell building pane `i` for `path`: this tab's parked screen, if it has one.
   function revive(i, path) {
@@ -162,10 +167,34 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
     return k.screen;
   }
 
+  function chatTab(route) {
+    if (!isChatRoute(route)) return null;
+    const matches = (t) => {
+      const r = parseRoute(t.path);
+      if (r.path === route.path) return true;
+      if (r.name !== "agent" || route.name !== "agent" || !canSplit() || !t.split) return false;
+      const hasPane = ({ ws, run }) => t.split.panes.some((p) => p.ws === ws && p.run === run);
+      return hasPane(r) && hasPane(route);
+    };
+    const here = cur();
+    return matches(here) ? here : tabs.find(matches);
+  }
+  function focusChat(route, show) {
+    const tab = chatTab(route);
+    if (!tab || tab.id === active) return false;
+    select(tab.id, show);
+    return true;
+  }
+
   // A new tab opens where you start an agent: the project on screen (its task
   // box takes the typing), or the home screen. Every new tab, a link's
   // (`path`) too, goes to the end of its project's group, which opens.
   function open(path = null, { behind = false } = {}) {
+    const existing = path && chatTab(parseRoute(path));
+    if (existing) {
+      if (!behind) select(existing.id);
+      return;
+    }
     endDrag(false, false);
     const r = parseRoute(location.pathname);
     const t = { id: newId(), path: path || (r.name === "agent" || r.name === "project" ? projectPath(r.ws) : "/app"), split: null, kept: null, focus: null };
@@ -608,6 +637,7 @@ export function Tabs({ main, park, loadSplit, navigate, parseRoute, projectPath,
 
   return {
     el,
+    focusChat,
     revive,
     split: () => cur().split,
     // A project's color: its group's while it has one in the strip.

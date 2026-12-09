@@ -1,5 +1,8 @@
 # Rudder v4 handoff (2026-11-04)
 
+Rudder 5.1.38 (2026-12-09):
+- Opening a chat from a link or notification brings its existing tab or split pane forward, preserving the chat and draft.
+
 Rudder 5.1.37 (2026-12-09):
 - Pending chat sends survive a refresh in the same tab. Rudder checks the original request for delivery and keeps Retry available when the response is missing.
 

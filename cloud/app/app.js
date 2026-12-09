@@ -29,7 +29,7 @@ import { sideHasFocus, sideOccupant } from "/app/side-panel.js";
 import { mountCommandPalette } from "/app/command-palette.js";
 import { chatFind, mountChatFindKey } from "/app/chat-find.js";
 import { mountGlobalSearch, openGlobalSearch } from "/app/global-search.js";
-import { Tabs } from "/app/tabs.js";
+import { isChatRoute, Tabs } from "/app/tabs.js";
 import { agentModelLabel, openModelPicker, modelChip, mountChatModelControl } from "/app/model-picker.js";
 import { mountPromptSuggestion } from "/app/prompt-suggest.js";
 import { mountSlashMenu } from "/app/slash-menu.js";
@@ -46,7 +46,7 @@ import { SettingsScreen, JoinScreen, SlackLinkScreen, rememberPendingLink, takeP
 import { openTour, tourDue } from "/app/tutorial.js";
 import { canOpenOnMac, openCopyOnMac, MAC_ICON } from "/app/mac-local.js";
 import { TeamScreen, loadTeamFor, teamAgent, teamPath, hasTeam, memberName, firstName } from "/app/team.js";
-import { ALL_PATH, AllAgentsScreen, MissionControlDeck, allAgentsButton, coordinatorTool } from "/app/all-agents.js";
+import { ALL_PATH, allAgentPath, AllAgentsScreen, MissionControlDeck, allAgentsButton, coordinatorTool } from "/app/all-agents.js";
 import { TailscaleRow } from "/app/tailscale-step.js";
 import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
@@ -768,11 +768,16 @@ function parseRoute(path) {
   if (parts[1] === "team" && parts[2] && parts[3] && parts[4]) {
     // A teammate's agent, read only. Not `ws`: the sidebar and plan column
     // follow `ws`, and this project is not yours.
-    return { name: "team-agent", member: decodeURIComponent(parts[2]), tws: decodeURIComponent(parts[3]), run: decodeURIComponent(parts[4]), path };
+    const [member, tws, run] = parts.slice(2, 5).map(decodeURIComponent);
+    return { name: "team-agent", member, tws, run, path: `/app/team/${[member, tws, run].map(encodeURIComponent).join("/")}` };
   }
   if (parts[1] === "team") return { name: "team", path: `/app/team${location.search}` };
   // "All agents": /app/all (the newest chat), /app/all/new, /app/all/<ws>/<run>.
-  if (parts[1] === "all" && parts[2] && parts[3]) return { name: "all-agent", ws: decodeURIComponent(parts[2]), run: decodeURIComponent(parts[3]), path };
+  if (parts[1] === "all" && parts[2] && parts[3]) {
+    const ws = decodeURIComponent(parts[2]);
+    const run = decodeURIComponent(parts[3]);
+    return { name: "all-agent", ws, run, path: allAgentPath(ws, run) };
+  }
   if (parts[1] === "all") return { name: "all", fresh: parts[2] === "new", path: parts[2] ? `${ALL_PATH}/new` : ALL_PATH };
   if (parts[1] === "join" && parts[2]) return { name: "join", token: decodeURIComponent(parts[2]), path, needsAccount: true };
   if (parts[1] === "link" && parts[2] === "slack" && parts[3]) return { name: "slack-link", code: decodeURIComponent(parts[3]), path, needsAccount: true };
@@ -781,7 +786,7 @@ function parseRoute(path) {
     if (parts[3] === "a" && parts[4]) {
       const run = decodeURIComponent(parts[4]);
       if (parts[5] === "thread" && parts[6]) return { name: "agent", ws, run, path: agentPath(ws, run), thread: decodeURIComponent(parts[6]) };
-      return { name: "agent", ws, run, path };
+      return { name: "agent", ws, run, path: agentPath(ws, run) };
     }
     if (parts[3] === "thread" && parts[4]) return { name: "project", ws, path: projectPath(ws), thread: decodeURIComponent(parts[4]) };
     if (parts[3] === "artifacts" && parts[4]) return { name: "artifact", ws, id: decodeURIComponent(parts[4]), path };
@@ -811,10 +816,11 @@ function navigate(path, { replace = false, revealSidebar = false, dir = null } =
   if (path === location.pathname && !replace) return;
   const prevRoute = parseRoute(location.pathname);
   const nextRoute = parseRoute(path);
+  if (!replace && isChatRoute(nextRoute) && nextRoute.path === prevRoute.path && nextRoute.thread === prevRoute.thread) return;
   const resolvedDir = dir || (replace ? "fade" : (routeRank(nextRoute) < routeRank(prevRoute) ? "back" : "forward"));
   if (replace || !KEEP_HISTORY) history.replaceState({ depth }, "", path);
   else { depth += 1; history.pushState({ depth }, "", path); }
-  mountScreen(resolvedDir, { revealSidebar });
+  mountScreen(resolvedDir, { revealSidebar, reuseChat: !replace });
 }
 
 function selectSlackThread(ws, run) {
@@ -877,7 +883,7 @@ window.addEventListener("popstate", (e) => {
   depth = d;
   const nativeSwipe = dir === "back" && (Date.now() - lastEdgeSwipeAt < 1100);
   lastEdgeSwipeAt = 0;
-  mountScreen(nativeSwipe ? "none" : dir, { revealSidebar: true });
+  mountScreen(nativeSwipe ? "none" : dir, { revealSidebar: true, reuseChat: true });
 });
 function goBack(fallback) {
   if (depth > 0) history.back();
@@ -1136,10 +1142,11 @@ function restoreMobileScroll(route, screenEl) {
   if (scroller) scroller.scrollTop = saved;
 }
 
-function mountScreen(dir = "none", { revealSidebar = false } = {}) {
+function mountScreen(dir = "none", { revealSidebar = false, reuseChat = false } = {}) {
   let route = null;
   if (!store.signedOut) {
     route = parseRoute(location.pathname);
+    if (reuseChat && desktop?.focusChat(route, () => mountScreen(dir, { revealSidebar }))) return;
     if (!route.needsAccount) ls.set("rudder.lastRoute", { path: route.thread ? location.pathname : route.path, at: Date.now() });
     noteScreenViewed(route);
   }
@@ -1369,6 +1376,7 @@ function DesktopShell() {
   // A tab left keeps its screens: parking takes them off the panes.
   const tabs = Tabs({
     main, navigate, parseRoute, projectPath, findAgent, findProject, agentStatus, chosenColor, setColor: setProjectColor,
+    canSplit: () => SPLIT_MQ.matches,
     park: () => panes.map((p) => {
       const kept = p.screen ? { route: p.route, screen: p.screen } : null;
       p.route = null; p.screen = null;
@@ -2129,6 +2137,7 @@ function DesktopShell() {
   return {
     el, update,
     show,
+    focusChat: tabs.focusChat,
     destroy() {
       life.abort();
       // A row lifted as the layout changes: its stand-in lives on the body.

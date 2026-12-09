@@ -41,7 +41,7 @@ import { COMPACTING_HTML, compactHasDetail, compactHtml, paintCompacting, paintC
 import { mountSubagentTray } from "/app/subagent-tray.js";
 import { mountRunningStrip } from "/app/running-strip.js";
 import { applyAgentEdits, branchAgent, closeAgent, editInPlace, isMenuKey, isRenaming, pinAgent, renameAgent, rowMenu, showAgentMenu } from "/app/agent-menu.js";
-import { isCommand, leavesRecord, seenIdsOf, sendAttempts, sentAfter, settlePending, unanswered, withAttachments } from "/app/pending.js";
+import { awaitsReceipt, decodePending, encodePending, isCommand, leavesRecord, seenIdsOf, sendAttempts, sentAfter, settlePending, unanswered, withAttachments } from "/app/pending.js";
 import { SettingsScreen, JoinScreen, SlackLinkScreen, rememberPendingLink, takePendingLink } from "/app/org.js";
 import { openTour, tourDue } from "/app/tutorial.js";
 import { canOpenOnMac, openCopyOnMac, MAC_ICON } from "/app/mac-local.js";
@@ -87,6 +87,46 @@ const store = {
   drafts: ls.get("rudder.drafts", {}),
   badge: -1,
 };
+
+const PENDING_STORAGE_KEY = "rudder.pendingSends";
+let pendingHome = null;
+let savedPending = null;
+let pendingStorageWarned = false;
+
+function pendingStorageError() {
+  if (!pendingStorageWarned) toast("This tab could not save outgoing messages. Check that browser storage is available.", { error: true });
+  pendingStorageWarned = true;
+}
+
+function restorePending(home) {
+  if (home === pendingHome) return;
+  pendingHome = home;
+  store.pending = new Map();
+  savedPending = null;
+  if (!home) return;
+  try {
+    savedPending = sessionStorage.getItem(PENDING_STORAGE_KEY);
+    store.pending = decodePending(home, savedPending);
+  } catch {
+    pendingStorageError();
+  }
+}
+
+function savePending(pending = store.pending) {
+  if (!pendingHome || pending !== store.pending) return false;
+  const next = encodePending(pendingHome, pending);
+  if (savedPending === next) return true;
+  try {
+    if (next === null) sessionStorage.removeItem(PENDING_STORAGE_KEY);
+    else sessionStorage.setItem(PENDING_STORAGE_KEY, next);
+    savedPending = next;
+    pendingStorageWarned = false;
+    return true;
+  } catch {
+    pendingStorageError();
+    return false;
+  }
+}
 
 const STATUS = {
   starting: { label: "Starting", cls: "s-working", live: true },
@@ -318,6 +358,7 @@ async function refreshState({ poll = false } = {}) {
         // Renames and pins made here until the dashboard publishes them (agent-menu.js).
         applyAgentEdits(store.state);
       }
+      restorePending(store.state?.home?.id ?? null);
       store.stateError = null;
       store.signedOut = false;
       noteSignedIn();
@@ -356,6 +397,7 @@ let nativeSignInRequested = false;
 function handleSignedOut() {
   const was = store.signedOut;
   store.signedOut = true;
+  restorePending(null);
   if (NATIVE && !nativeSignInRequested) { nativeSignInRequested = true; postNative({ type: "signIn" }); }
   if (!was) mountScreen();
 }
@@ -666,6 +708,10 @@ app.openMcp = openMcpPanel;
 // (its org scope, last screen, drafts, the tour seen), so a different account
 // signed in next on this device starts clean instead of on the old one's.
 function forgetAccount() {
+  restorePending(null);
+  try {
+    sessionStorage.removeItem(PENDING_STORAGE_KEY);
+  } catch { pendingStorageError(); }
   try {
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith("rudder.")) localStorage.removeItem(key);
@@ -5015,7 +5061,10 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     draftKey: `msg:${key}`,
     hint: coarse ? "" : "Enter to send · Shift+Enter for a new line",
     attachments: true,
-    onSubmit: (text, files, interrupt) => { find?.close({ restore: false }); send(quoteReply?.wrap(text) ?? text, files, null, interrupt); return true; },
+    onSubmit: (text, files, interrupt) => {
+      find?.close({ restore: false });
+      return send(quoteReply?.wrap(text) ?? text, files, null, interrupt);
+    },
     onResize: (grew) => followComposer(grew),
   });
   // With the sidebar (DesktopShell), Alt+[ and Alt+] step between agents. The
@@ -5553,6 +5602,10 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   // user can act on, and the ways on from there: `head` and `why` say it,
   // `acts` are [action, label] with the one most likely wanted first.
   function problemOf(p) {
+    if (p.code === "upload_interrupted") {
+      const missingFiles = (p.files || []).filter((file) => !file.path).map((file) => file.name);
+      return { tone: "err", head: "Upload interrupted", why: `Reattach ${missingFiles.join(", ")} before sending.`, acts: [["edit", "Edit"]] };
+    }
     if (p.state === "stuck") {
       return { tone: "warn", head: "Not picked up", why: "The dashboard has not taken this after a minute; it may be busy or restarting.", acts: [["retry", "Retry"], ["edit", "Edit"]] };
     }
@@ -5604,7 +5657,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     item.canceled = true;
     paint({ hold: true });
     try {
-      if ((item.state === "queued" || item.state === "stuck" || item.state === "sending") && item.requestId) {
+      if (awaitsReceipt(item) || (item.state === "sending" && item.requestId)) {
         const tookBack = await withdraw(item);
         if (!tookBack && item.state !== "waiting") return;
       }
@@ -5618,8 +5671,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       }
       const prevDraft = composer.textarea.value.trim();
       const restoredText = prevDraft && prevDraft !== item.text ? `${item.text}\n${prevDraft}` : item.text;
+      composer.restore(restoredText, item.files?.filter((file) => file.path || file.file));
       unlist(item);
-      composer.restore(restoredText, item.files || []);
     } catch (err) {
       if (err.status !== 401) toast(err.message, { error: true });
     } finally {
@@ -5639,16 +5692,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     paint();
     try {
       // A queued message goes back first, so it cannot also arrive late.
-      if (item.state === "stuck" && !(await withdraw(item))) return;
+      if ((item.state === "stuck" || (action === "drop" && item.unanswered)) && !(await withdraw(item))) return;
       if (action === "drop") return unlist(item);
       // Close menu / decline prompt: send Esc once, then auto-step up to 2 extra
       // levels ONLY when the dashboard explicitly confirms `menu_open` is still active.
       const closeMenuRetries = action === "close-send" ? 2 : 0;
       if (action === "close-send" || action === "decline-send") await pressEsc();
-      unlist(item);
-      item.acting = false;
-      item.actingLabel = null;
-      void send(item.text, [], item, false, { closeMenuRetries });
+      send(item.text, [], item, false, { closeMenuRetries });
     } catch (err) {
       if (err.status !== 401) toast(err.message, { error: true });
     } finally {
@@ -5658,7 +5708,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     }
   }
 
-  const unlist = (item) => store.pending.set(key, (store.pending.get(key) || []).filter((x) => x !== item));
+  function unlist(item) {
+    const list = store.pending.get(key);
+    if (!list?.includes(item)) return;
+    if (list.length === 1) store.pending.delete(key);
+    else store.pending.set(key, list.filter((x) => x !== item));
+    savePending();
+  }
   // Esc in the agent's terminal, then brief time for the pane to redraw.
   const pressEsc = async () => {
     await api("/api/app/keys", { method: "POST", body: { workspace: ws, run, keys: "esc" } });
@@ -5670,9 +5726,14 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   // the message's state now.
   async function withdraw(item) {
     const res = await api("/api/app/withdraw", { method: "POST", body: { workspace: ws, requestId: item.requestId } });
-    if (res.status === "withdrawn") return true;
+    if (res.status === "withdrawn") {
+      Object.assign(item, { state: "failed", error: "Taken back before it reached the agent", unanswered: false });
+      savePending();
+      return true;
+    }
     if (res.status === "processing") Object.assign(item, { state: "queued", ts: Date.now() });
     else applyReceipt(item, res);
+    savePending();
     if (res.status === "delivered") toast("It reached the agent just now");
     return false;
   }
@@ -5680,6 +5741,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   // The dashboard's answer to a queued message: in the agent's terminal now,
   // or refused with what it waited on.
   function applyReceipt(item, receipt) {
+    item.unanswered = false;
     if (receipt.status === "delivered" && !ranCommand(item)) Object.assign(item, { state: item.interrupt ? "sent" : "waiting", ts: Date.now() });
     if (receipt.status === "failed") Object.assign(item, { state: "failed", error: receipt.error, code: receipt.code });
   }
@@ -5717,6 +5779,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     };
     lastSentAt = Date.now();
     store.pending.set(key, [item]);
+    savePending();
     paint();
   }
 
@@ -5793,58 +5856,89 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   }
 
   let seq = 0;
-  async function send(text, files = [], retryOf = null, interrupt = false, { closeMenuRetries = 0 } = {}) {
+  function send(text, files = [], retryOf = null, interrupt = false, { closeMenuRetries = 0 } = {}) {
+    if (ro || store.signedOut || !pendingHome) {
+      toast("Wait for the chat to connect before sending.", { error: true });
+      return false;
+    }
+    const pending = store.pending;
+    const before = pending.get(key);
+    if (retryOf && !before?.includes(retryOf)) return false;
+    const item = retryOf ? { ...retryOf } : { id: `pending-${Date.now()}-${seq++}`, text, files: files.map((f) => ({ ...f })), interrupt };
+    item.canceled = false;
+    item.acting = false;
+    item.actingLabel = null;
+    item.state = item.files?.some((f) => !f.path) ? "uploading" : "sending";
+    // Keep the request and transcript baseline for a retry whose answer was lost.
+    const requestId = item.unanswered ? item.requestId : crypto.randomUUID();
+    if (!item.unanswered) {
+      const curMsgs = store.transcripts.get(key)?.messages;
+      item.after = sentAfter(curMsgs);
+      item.seenIds = seenIdsOf(curMsgs);
+      item.usedIds = undefined;
+    }
+    Object.assign(item, { ts: Date.now(), error: null, code: null, requestId, unanswered: false, busyAt: null });
+    const prevPending = (before || []).filter((x) => {
+      if (x === retryOf) return false;
+      // Supersede a refused message only once its outcome is known.
+      if (!retryOf && x.state === "failed" && !x.unanswered && x.text.trim() === item.text.trim()) return false;
+      return true;
+    });
+    pending.set(key, [...prevPending, item]);
+    if (!savePending(pending)) {
+      if (before) pending.set(key, before); else pending.delete(key);
+      return false;
+    }
     if (!retryOf) feel("send");
     suggestion?.sent();
     plainInterrupt = false;
-    if (interrupt) interruptedAt = Date.now();
-    else interruptedAt = 0;
-    const item = retryOf || { id: `pending-${Date.now()}-${seq++}`, text, ts: Date.now(), files: files.map((f) => ({ ...f })), interrupt };
-    item.canceled = false;
-    item.state = item.files?.some((f) => !f.path) ? "uploading" : "sending";
-    // A send that got no answer may have gone in: its retry is the same
-    // request, which the cloud machine takes once (pending.js unanswered).
-    const requestId = item.unanswered ? item.requestId : crypto.randomUUID();
-    Object.assign(item, { ts: Date.now(), error: null, code: null, requestId, unanswered: false, busyAt: null });
-    // Only a user message the transcript adds after this point can be this one (pending.js).
-    const curMsgs = store.transcripts.get(key)?.messages;
-    item.after = sentAfter(curMsgs);
-    item.seenIds = seenIdsOf(curMsgs);
+    interruptedAt = interrupt ? Date.now() : 0;
     const curBackend = agentNow()?.backend || store.transcripts.get(key)?.backend;
     if (leavesRecord(curBackend, item.text)) lastSentAt = Date.now();
-    const prevPending = (store.pending.get(key) || []).filter((x) => {
-      if (x === item) return false;
-      // Re-sending the exact same command/message clears an older lost/failed copy.
-      if (!retryOf && (x.state === "lost" || x.state === "failed") && x.text.trim() === item.text.trim()) return false;
-      return true;
-    });
-    store.pending.set(key, [...prevPending, item]);
     atBottom = true;
     paint();
     toBottom(true);
+    void deliver(item, pending, closeMenuRetries);
+    return true;
+  }
+
+  async function deliver(item, pending, closeMenuRetries) {
+    const stopped = () => item.canceled || pending !== store.pending;
+    let requestStarted = false;
     try {
       // Files first, each once: a retry after a failed send reuses the paths.
       for (const f of item.files || []) {
-        if (item.canceled) { lastSentAt = 0; return; }
-        if (!f.path) { f.path = await uploadAttachment(ws, f.file); paint(); }
+        if (stopped()) { lastSentAt = 0; return; }
+        if (!f.path) {
+          f.path = await uploadAttachment(ws, f.file);
+          if (stopped()) { lastSentAt = 0; return; }
+          if (!savePending(pending)) throw new Error("The attachment was uploaded, but this tab could not save its path");
+          paint();
+        }
       }
-      if (item.canceled) { lastSentAt = 0; return; }
+      if (stopped()) { lastSentAt = 0; return; }
       item.state = "sending";
+      if (!savePending(pending)) throw new Error("This tab could not save the outgoing message");
       paint();
       const wasWorking = isRunning(agentNow()?.status || store.transcripts.get(key)?.status);
       const sendPayload = withAttachments(item.text, (item.files || []).map((f) => f.path));
-      let res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: sendPayload, interrupt: !!item.interrupt, requestId } });
+      requestStarted = true;
+      let res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: sendPayload, interrupt: !!item.interrupt, requestId: item.requestId } });
       // Multi-level terminal menus (e.g. /config sub-menus): only step Esc again
       // when the dashboard explicitly confirms a menu is still open.
       let left = closeMenuRetries;
-      while (!item.canceled && res.status === "refused" && res.code === "menu_open" && left > 0) {
+      while (!stopped() && res.status === "refused" && res.code === "menu_open" && left > 0) {
         left -= 1;
+        requestStarted = false;
         await pressEsc();
-        if (item.canceled) break;
+        if (stopped()) break;
         const nextReqId = crypto.randomUUID();
         item.requestId = nextReqId;
+        if (!savePending(pending)) throw new Error("This tab could not save the outgoing message");
+        requestStarted = true;
         res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: sendPayload, interrupt: !!item.interrupt, requestId: nextReqId } });
       }
+      if (pending !== store.pending) return;
       if (item.canceled) {
         lastSentAt = 0;
         if (res.status === "queued" && (res.requestId || item.requestId)) {
@@ -5869,14 +5963,17 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       if (res?.answered) {
         lastSentAt = 0;
         localAnswerSubmission = res;
-        store.pending.set(key, (store.pending.get(key) || []).filter((x) => x !== item));
+        unlist(item);
         void refreshState();
       }
       setTimeout(() => loadTranscript({ replace: true }), 1200);
     } catch (err) {
+      if (stopped()) return;
       lastSentAt = 0;
-      Object.assign(item, { state: "failed", error: err.message, code: null, unanswered: unanswered(err) });
+      Object.assign(item, { state: "failed", error: err.message, code: null, unanswered: requestStarted && unanswered(err) });
+      if (item.unanswered) pollSoon();
     }
+    savePending(pending);
     paint();
   }
 
@@ -5902,7 +5999,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       const page = new URLSearchParams();
       if (pin) page.set("after", pin);
       for (const p of store.pending.get(key) || []) {
-        if ((p.state === "queued" || p.state === "stuck") && p.requestId) page.append("pending", p.requestId);
+        if (awaitsReceipt(p)) page.append("pending", p.requestId);
       }
       // Edits the home answered "queued" (chat-edit.js): their receipts too.
       for (const id of editAction.queued()) page.append("pending", id);
@@ -5916,9 +6013,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
         // Unchanged. Sent bubbles still settle with time (pending.js).
         lastErr = null;
         waking = false;
-        const before = store.pending.get(key)?.length;
-        reconcilePending(have);
-        if (store.pending.get(key)?.length === before) unchanged = true;
+        unchanged = !reconcilePending(have);
         return;
       }
       tag = { t, etag };
@@ -5976,15 +6071,24 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   }
 
   function reconcilePending(t) {
-    if (!store.pending.get(key)?.length) return;
+    const prev = store.pending.get(key);
+    if (!t || !prev?.length) return false;
+    const states = prev.map((item) => item.state);
     for (const receipt of t.receipts || []) {
-      const list = store.pending.get(key);
-      const item = list.find((p) => (p.state === "queued" || p.state === "stuck") && p.requestId === receipt.requestId);
+      const list = store.pending.get(key) || [];
+      const item = list.find((p) => awaitsReceipt(p) && p.requestId === receipt.requestId);
       if (item) applyReceipt(item, receipt);
       // chat-edit.js says why the edit failed; its message is as it was.
-      if (receipt.status === "failed") store.pending.set(key, list.filter((p) => p.editRequest !== receipt.requestId));
+      if (receipt.status === "failed") {
+        const edit = list.find((p) => p.editRequest === receipt.requestId);
+        if (edit) unlist(edit);
+      }
     }
-    store.pending.set(key, settlePending(store.pending.get(key), t.messages, Date.now(), isRunning(agentNow()?.status || t.status) || Boolean(t.compacting)));
+    const next = settlePending(store.pending.get(key) || [], t.messages, Date.now(), isRunning(agentNow()?.status || t.status) || Boolean(t.compacting));
+    if (next.length) store.pending.set(key, next);
+    else store.pending.delete(key);
+    savePending();
+    return next.length !== states.length || next.some((item, i) => item.state !== states[i]);
   }
 
   // The chat's transcript request. A teammate's agent is read through the team view.

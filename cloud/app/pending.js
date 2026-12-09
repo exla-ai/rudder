@@ -12,6 +12,52 @@
 // A bubble never leaves on its own: one that waits too long on a step says
 // where it is stuck, and keeps settling if the transcript shows it later.
 
+// Keep what a tab needs to recover after reload. Local File objects and
+// their temporary preview URLs do not survive.
+export function encodePending(home, pending) {
+  const chats = [...pending].filter(([, items]) => items.length).map(([key, items]) => [key, items.map((item) => {
+    const {
+      id, requestId, text, state, ts, after, seenIds, usedIds, interrupt, unanswered,
+      code, error, editRequest, editTarget, editPreTs, files, busyAt,
+    } = item;
+    return {
+      id, requestId, text, state, ts, after, interrupt, unanswered, code, error, editRequest, editTarget, editPreTs,
+      // Busy chats update on each poll. One checkpoint per minute suffices.
+      busyAt: busyAt == null ? undefined : Math.floor(busyAt / 60_000) * 60_000,
+      seenIds: seenIds ? [...seenIds] : undefined,
+      usedIds: usedIds ? [...usedIds] : undefined,
+      files: files?.map(({ name, path }) => ({ name, path })),
+    };
+  })]);
+  return chats.length ? JSON.stringify({ home, chats }) : null;
+}
+
+export function decodePending(home, saved) {
+  const data = JSON.parse(saved);
+  if (data?.home !== home) return new Map();
+  return new Map(data.chats.map(([key, items]) => [key, items.map((item) => {
+    const restored = {
+      ...item,
+      after: item.after ?? -Infinity,
+      seenIds: item.seenIds ? new Set(item.seenIds) : undefined,
+      usedIds: item.usedIds ? new Set(item.usedIds) : undefined,
+    };
+    if (item.files?.some((file) => !file.path)) {
+      restored.state = "failed";
+      restored.code = "upload_interrupted";
+      restored.unanswered = false;
+    } else if (item.state === "sending" || item.state === "uploading") {
+      // Follow the original receipt without initiating another send.
+      restored.state = "queued";
+      restored.unanswered = true;
+    }
+    return restored;
+  })]));
+}
+
+export const awaitsReceipt = (item) => !!item.requestId
+  && (item.state === "queued" || item.state === "stuck" || item.unanswered);
+
 /**
  * How long a message may sit "queued" (the home answered before the
  * dashboard did) before it reads as not picked up. A dashboard takes a
@@ -103,7 +149,7 @@ export function settlePending(list, messages, now, busy) {
   // Pass 1: 1-to-1 exact settlement.
   const exactSettled = new Set();
   list.forEach((p, idx) => {
-    if (p.state === "failed") return;
+    if (p.state === "uploading" || (p.state === "failed" && !p.unanswered)) return;
     const key = matchKey(p.text, (p.files || []).map((f) => f.path));
     const command = commandOf(p.text);
     const hit = shown.find((m) => {

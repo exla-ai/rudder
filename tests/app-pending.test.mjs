@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { QUEUE_LIMIT_MS, SHOW_LIMIT_MS, leavesRecord, seenIdsOf, sentAfter, settlePending } from "../cloud/app/pending.js";
+import { QUEUE_LIMIT_MS, SHOW_LIMIT_MS, awaitsReceipt, decodePending, encodePending, leavesRecord, seenIdsOf, sentAfter, settlePending } from "../cloud/app/pending.js";
 
 // What the composer sent, and what Claude Code recorded after the dashboard
 // typed it in (sanitize_steer_instruction trims each line and collapses runs
@@ -164,4 +164,69 @@ test("an in-place edit settles when the rewound transcript reuses positional ids
   // Rewound transcript replaces u1 with a fresh timestamp (reusing positional id u1) -> settles cleanly.
   const rewound = [...pre, { id: "u1", role: "user", ts: now + skew + 500, text: "second" }];
   assert.deepEqual(settlePending([edit], rewound, now + 2000, true), []);
+});
+
+
+test("a reload follows the original receipt and settles once the transcript confirms it", () => {
+  const oldTurn = { id: "already-seen", role: "user", ts: now - 1000, text: typed };
+  const claimedTurn = { ...oldTurn, id: "already-claimed" };
+  const latestTurn = { ...oldTurn, id: "actual-send" };
+  const chat = "wsp_rudder|run_general";
+  const item = {
+    id: "p-reload",
+    requestId: "original-request",
+    text: typed,
+    state: "sending",
+    ts: now,
+    after: oldTurn.ts,
+    seenIds: new Set([oldTurn.id]),
+    usedIds: new Set([claimedTurn.id]),
+  };
+  const saved = encodePending("my-home", new Map([[chat, [item]]]));
+  assert.equal(decodePending("another-home", saved).size, 0);
+  const pending = decodePending("my-home", saved);
+  const list = pending.get(chat);
+  assert.equal(list[0].state, "queued");
+  assert.equal(list[0].requestId, item.requestId);
+  assert.equal(list[0].unanswered, true);
+  assert.equal(awaitsReceipt(list[0]), true);
+  assert.deepEqual(settlePending(list, [oldTurn, claimedTurn], now, false), list);
+  pending.set(chat, settlePending(list, [oldTurn, claimedTurn, latestTurn], now, false));
+  assert.equal(encodePending("my-home", pending), null);
+});
+
+test("a reload during upload keeps uploaded paths and marks local files for reattachment", () => {
+  const chat = "wsp_rudder|run_general";
+  const item = {
+    id: "p-upload",
+    requestId: "unused-request",
+    text: "See attachments",
+    state: "uploading",
+    ts: now,
+    after: -Infinity,
+    files: [
+      { name: "sent.png", path: "/tmp/rudder/sent.png", file: { raw: "contents" }, url: "blob:sent" },
+      { name: "local.png", file: { raw: "contents" }, url: "blob:local" },
+    ],
+  };
+  const saved = encodePending("my-home", new Map([[chat, [item]]]));
+  assert.doesNotMatch(saved, /contents|blob:/);
+  const [restored] = decodePending("my-home", saved).get(chat);
+  assert.equal(restored.state, "failed");
+  assert.equal(restored.code, "upload_interrupted");
+  assert.equal(restored.after, -Infinity);
+  assert.equal(awaitsReceipt(restored), false);
+  assert.deepEqual(restored.files, [
+    { name: "sent.png", path: "/tmp/rudder/sent.png" },
+    { name: "local.png" },
+  ]);
+});
+
+test("a failure with no response can still settle after reload", () => {
+  const chat = "wsp_rudder|run_general";
+  const item = { id: "p-network", text: "Are you there?", state: "failed", unanswered: true, requestId: "lost-response", ts: now, after: -Infinity };
+  const saved = encodePending("my-home", new Map([[chat, [item]]]));
+  const [restored] = decodePending("my-home", saved).get(chat);
+  assert.equal(awaitsReceipt(restored), true);
+  assert.deepEqual(settlePending([restored], [{ id: "new-turn", role: "user", text: item.text, ts: now }], now, false), []);
 });

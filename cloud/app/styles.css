@@ -366,6 +366,10 @@ body.desktop .screen { background: transparent; }
 }
 .list { display: flex; flex-direction: column; gap: 10px; }
 .list.grouped { gap: 0; overflow: hidden; }
+.list.grouped:has(> [data-pin-moving]) { overflow: visible; }
+[data-pin-moving] { position: relative; z-index: 1; }
+.pin-indicator { color: var(--faint); flex: none; line-height: 0; }
+.pin-indicator svg { width: 13px; height: 13px; }
 .list.grouped > .row + .row { border-top: 1px solid var(--line); }
 .tap { transition: transform 140ms var(--ease-out), background 140ms ease, border-color 140ms ease, box-shadow 160ms ease; text-decoration: none; color: inherit; display: block; }
 @media (hover: hover) {

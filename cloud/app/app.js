@@ -1,6 +1,6 @@
 // Rudder phone app. Plain ES modules, no build step.
 import {
-  icon, toolIcon, h, setText, reconcile, renderMarkdown, renderTyped, loadMarkdown, onMarkdownReady,
+  icon, toolIcon, h, setText, reconcile, animateReorder, renderMarkdown, renderTyped, loadMarkdown, onMarkdownReady,
   markdownReady, markdownPreview, renderMarkdownExcerpt, copyText, escapeHtml,
 } from "/app/render.js";
 
@@ -1595,6 +1595,8 @@ function DesktopShell() {
     const [a] = list.splice(from, 1);
     const at = before === null ? list.length : list.findIndex((x) => x.id === before);
     if (at < 0) return null;
+    const crossed = list[at > from ? at - 1 : at];
+    if (at !== from && !!a.pinned !== !!crossed.pinned) return null;
     list.splice(at, 0, a);
     if (at !== from) setAgentOrder(ws, list.map((x) => x.id));
     return { name: a.title || "Agent", project: p.name || p.repo || "its project", from, at, count: list.length };
@@ -1606,7 +1608,7 @@ function DesktopShell() {
     const from = rows.findIndex((a) => a.id === run);
     if (from < 0) return;
     const to = from + dir;
-    if (to < 0 || to >= rows.length) {
+    if (to < 0 || to >= rows.length || !!rows[from].pinned !== !!rows[to].pinned) {
       announce(`${rows[from].title || "Agent"} is already ${dir < 0 ? "first" : "last"} in ${p.name || p.repo || "its project"}`);
       return;
     }
@@ -1734,6 +1736,7 @@ function DesktopShell() {
       before = row.nextElementSibling === gap ? gap.nextElementSibling : row.nextElementSibling;
     } else {
       const mid = drag.y - drag.dy + drag.h / 2 - list.getBoundingClientRect().top;
+      const pinned = !!row._target.a.pinned;
       // Laid out without the lifted row: the gap before a row at `top` would
       // have its middle at top + h/2, and after it at top + ht + h/2.
       let top = 0;
@@ -1741,7 +1744,13 @@ function DesktopShell() {
         if (c === row || c === gap) continue;
         const ht = c.offsetHeight + 1;
         // A starting agent (no id yet) keeps the top.
-        if (c.dataset.run && mid < top + (ht + drag.h) / 2) { before = c; break; }
+        if (c.dataset.run) {
+          const candidatePinned = !!c._target.a.pinned;
+          if ((pinned && !candidatePinned) || (pinned === candidatePinned && mid < top + (ht + drag.h) / 2)) {
+            before = c;
+            break;
+          }
+        }
         top += ht;
       }
     }
@@ -1873,8 +1882,8 @@ function DesktopShell() {
   // A project's rows: live and recent agents (the project screen has the
   // rest), plus the one on screen even when it is older, in the account's
   // order (orderAgents).
-  const sideAgents = (p) => orderAgents(p, (p.agents || []).filter((a) => groupOf(a) !== "earlier" || (route?.run === a.id))
-    .sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0)).slice(0, 12));
+  const sideAgents = (p) => orderAgents(p, (p.agents || []).filter((a) => groupOf(a) !== "earlier" || route?.run === a.id)
+    .sort((x, y) => comparePins(x, y) || (y.updatedAt || 0) - (x.updatedAt || 0)).slice(0, 12));
 
   // Alt+[ and Alt+] step to the previous and next agent in the sidebar's
   // project lists (folded projects included), wrapping at the ends, as the
@@ -1981,8 +1990,8 @@ function DesktopShell() {
         { label: "Open beside", icon: "split", disabled: !SPLIT_MQ.matches || !agentOf(route) || shownAgents().some((x) => sameAgent(x, t)), run: () => openIn(1, t) },
         ...(place < 0 ? [] : [
           "divider",
-          { label: "Move up", icon: "up", disabled: place === 0, run: () => nudge(-1) },
-          { label: "Move down", icon: "down", disabled: place === rows.length - 1, run: () => nudge(1) },
+          { label: "Move up", icon: "up", disabled: place === 0 || !!rows[place - 1].pinned !== pinned, run: () => nudge(-1) },
+          { label: "Move down", icon: "down", disabled: place === rows.length - 1 || !!rows[place + 1].pinned !== pinned, run: () => nudge(1) },
         ]),
         "divider",
         { label: "Close", icon: "trash", danger: true, run: () => deleteAgent(t.ws, find() || a, { after: () => leaveClosed(t) }) },
@@ -2092,6 +2101,7 @@ function DesktopShell() {
         pEl.classList.toggle("on", onProject);
         if (onProject) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
         const list = pEl.querySelector(".ds-agents");
+        list.dataset.pinAgents = ws;
         let folder = folders.get(ws);
         if (!folder) { folder = ArtifactsFolder(ws); folders.set(ws, folder); pEl.insertBefore(folder.el, list); }
         folder.update({ shown: open, route });
@@ -2542,7 +2552,7 @@ function agentRow({ showProject = false } = {}) {
     const el = h(`<a class="row agent tap" data-link>
       <span class="a-dot"><span class="dot dot-grid" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
       <div class="a-body">
-        <div class="a-top"><span class="a-title"></span><span class="a-time"></span></div>
+        <div class="a-top"><span class="a-title"></span><span class="pin-indicator" hidden aria-hidden="true">${icon("pin")}</span><span class="a-time"></span></div>
         <div class="a-meta"><span class="status-text"></span><span class="chip c-lock" hidden>${icon("lock")}<span>Private</span></span><span class="chip c-proj"></span><span class="chip c-model"></span><span class="chip mono c-phase"></span></div>
         <div class="a-msg"></div>
       </div></a>`);
@@ -2621,6 +2631,7 @@ function updateAgentRow(el, { p, a }) {
   const titleEl = el.querySelector(".a-title");
   if (!isRenaming(titleEl)) setText(titleEl, a.title || a.task || "Untitled agent");
   setText(el.querySelector(".a-time"), rel(a.updatedAt));
+  el.querySelector(".pin-indicator").hidden = !a.pinned;
   setText(el.querySelector(".status-text"), st.label);
   const proj = el.querySelector(".c-proj");
   proj.hidden = !el._showProject; setText(proj, p.name);
@@ -2643,7 +2654,7 @@ function updateAgentRow(el, { p, a }) {
     m.hidden = !m.textContent.trim();
     m.dataset.sig = previewSig;
   }
-  el.setAttribute("aria-label", `${a.title || "Agent"}, ${st.label}, ${p.name}${lock.hidden ? "" : ", private"}`);
+  el.setAttribute("aria-label", `${a.title || "Agent"}, ${st.label}, ${p.name}${a.pinned ? ", pinned" : ""}${lock.hidden ? "" : ", private"}`);
 }
 
 function machineLabel(home) {
@@ -3852,8 +3863,15 @@ function pinnedAt(p) {
 async function setPinned(ws, pinned) {
   const p = findProject(ws);
   if (!p) return;
+  const repaint = () => {
+    const focus = document.activeElement;
+    const lists = [...document.querySelectorAll(".ds-projects, .projects")]
+      .map((list) => [list, ":scope > [data-key]"]);
+    animateReorder(lists, updateScreen);
+    if (focus?.isConnected && document.activeElement === document.body) focus.focus({ preventScroll: true });
+  };
   pinOverrides.set(ws, pinned ? pinnedAt(p) || new Date().toISOString() : null);
-  updateScreen();
+  repaint();
   try {
     const res = await api("/api/app/pin", { method: "POST", body: { workspace: ws, pinned } });
     const cur = findProject(ws);
@@ -3861,6 +3879,8 @@ async function setPinned(ws, pinned) {
   } catch (err) {
     pinOverrides.delete(ws);
     if (err.status !== 401) toast(err.message, { error: true });
+    repaint();
+    return;
   }
   updateScreen();
 }
@@ -3953,11 +3973,13 @@ function setProjectOrder(ids) {
 // move, and each new one after it) sits above the moved ones, newest
 // activity first, as before any move. Moves save through saveOrder.
 const agentOrderOverrides = new Map(); // workspace id -> run ids set here
+const comparePins = (x, y) => Number(!!y.pinned) - Number(!!x.pinned);
 function orderAgents(p, list) {
-  const order = agentOrderOverrides.get(p.workspaceId) || p.agentOrder;
-  if (!order) return list.slice().sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0));
+  const order = agentOrderOverrides.get(p.workspaceId) || p.agentOrder || [];
   const place = new Map(order.map((id, i) => [id, i]));
   return list.slice().sort((x, y) => {
+    const pins = comparePins(x, y);
+    if (pins) return pins;
     const ox = place.get(x.id), oy = place.get(y.id);
     if ((ox === undefined) !== (oy === undefined)) return ox === undefined ? -1 : 1;
     if (ox !== oy) return ox - oy;
@@ -4365,12 +4387,14 @@ function digestRunRow(p, r) {
 /* ------------------------------------------------------------------ */
 
 const GROUPS = [
+  { id: "pinned", label: "Pinned" },
   { id: "working", label: "Working" },
   { id: "needs", label: "Needs you" },
   { id: "done", label: "Done" },
   { id: "earlier", label: "Earlier" },
 ];
 function groupOf(a) {
+  if (a.pinned) return "pinned";
   if (pendingAsks(a).length) return "needs";
   if (a.status === "working" || a.status === "starting") return "working";
   if (needsYou(a)) return "needs";
@@ -4557,6 +4581,7 @@ function ProjectScreen(ws) {
   planSlot.appendChild(planCard.el);
 
   const groupsEl = el.querySelector(".groups");
+  groupsEl.dataset.pinAgents = ws;
   const portsSec = el.querySelector(".ports-sec");
   const portsEl = el.querySelector(".ports");
   const emptySlot = el.querySelector(".p-empty");

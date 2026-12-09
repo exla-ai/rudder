@@ -450,3 +450,43 @@ export function reconcile(container, items, keyOf, create, update) {
   }
   for (const [key, el] of existing) if (!seen.has(key)) el.remove();
 }
+
+const rowMoves = new WeakMap();
+
+// Measure around the synchronous repaint so a pin moves from its old spot.
+// Coordinates are local to each list, including when the list itself moves.
+export function animateReorder(lists, repaint) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return repaint();
+  const measure = (list, selector) => {
+    const top = list.getBoundingClientRect().top;
+    return [...list.querySelectorAll(selector)].flatMap((row) => {
+      const bounds = row.getBoundingClientRect();
+      return bounds.height ? [{ row, y: bounds.top - top }] : [];
+    });
+  };
+  const before = lists.map(([list, selector]) => {
+    const rows = measure(list, selector);
+    for (const { row } of rows) rowMoves.get(row)?.cancel();
+    return new Map(rows.map(({ row, y }) => [row.dataset.key, y]));
+  });
+  repaint();
+  const after = lists.map(([list, selector]) => measure(list, selector));
+  for (const [i, rows] of after.entries()) {
+    for (const { row, y } of rows) {
+      const delta = (before[i].get(row.dataset.key) ?? y) - y;
+      if (Math.abs(delta) < 1) continue;
+      row.setAttribute("data-pin-moving", "");
+      const move = row.animate([{ translate: `0 ${delta}px` }, { translate: "0 0" }], {
+        duration: 300,
+        easing: "cubic-bezier(.2,.75,.25,1)",
+      });
+      rowMoves.set(row, move);
+      const clear = () => {
+        if (rowMoves.get(row) !== move) return;
+        rowMoves.delete(row);
+        row.removeAttribute("data-pin-moving");
+      };
+      move.onfinish = move.oncancel = clear;
+    }
+  }
+}

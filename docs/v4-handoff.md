@@ -1,5 +1,8 @@
 # Rudder v4 handoff (2026-11-04)
 
+Rudder 5.1.40 (2026-12-09):
+- Pinning a project, chat, or thread moves it into the pinned group and animates the rows that change position. Reduced motion updates the order immediately. Unpinned threads stay in start order.
+
 Rudder 5.1.39 (2026-12-09):
 - Homes running Self-RSI record sends, interrupts, manual and automatic model switches, and file opens separately from agent turns. The observer samples recent traces from all agents in the home snapshots, including linked helpers. Reports keep typed outcomes instead of message text or file paths.
 - Native send receipts mark transcript-observed sends. Self-RSI flags an automatic restore that immediately reverses a manual model choice. Run `node scripts/self-rsi-prompt-eval.mjs --model claude-fable-5-2` to check the coordinator on synthetic action cases.

@@ -129,9 +129,9 @@ export function configureThreads({ statusLabel, needsYou, isUnread, select, dism
   dismissThread = dismiss;
 }
 
-function paintUnread(el, label, unread) {
+function paintUnread(el, label, unread, pinned = false) {
   el.classList.toggle("unread", unread);
-  if (unread) el.setAttribute("aria-label", label + ", unread");
+  if (unread || pinned) el.setAttribute("aria-label", label + (unread ? ", unread" : "") + (pinned ? ", pinned" : ""));
   else el.removeAttribute("aria-label");
 }
 
@@ -485,6 +485,7 @@ export function SlackChannelScreen({
   const titleEl = el.querySelector(".title");
   const scroller = el.querySelector(".scroller");
   const feedEl = el.querySelector(".sl-feed");
+  feedEl.dataset.pinAgents = ws;
   el.querySelector(".back").addEventListener("click", (e) => { e.preventDefault(); goBack("/app"); });
 
   let filter = "all";
@@ -625,7 +626,7 @@ export function SlackChannelScreen({
       <div class="sl-body">
         <div class="sl-meta">
           <span class="sl-title"></span>
-          <span class="sl-when"><span class="dot sl-dot"></span><span class="sl-st"></span><span class="sl-time"></span></span>
+          <span class="sl-when"><span class="pin-indicator" hidden aria-hidden="true">${icon("pin")}</span><span class="dot sl-dot"></span><span class="sl-st"></span><span class="sl-time"></span></span>
         </div>
         <div class="sl-snippet"></div>
         <div class="sl-kids" hidden></div>
@@ -663,11 +664,12 @@ export function SlackChannelScreen({
       avatar.innerHTML = harnessLogo(backend);
     }
     const title = a.title || "Untitled thread";
-    paintUnread(row, title, isUnreadOf(ws, a.id));
+    paintUnread(row, title, isUnreadOf(ws, a.id), a.pinned);
     setText(row.querySelector(".sl-title"), title);
     row.title = [title, agentModelLabel(a)].filter(Boolean).join(" · ");
     const when = row.querySelector(".sl-when");
     when.className = `sl-when ${st}`;
+    when.querySelector(".pin-indicator").hidden = !a.pinned;
     const dot = when.querySelector(".dot");
     dot.hidden = !LOUD.has(st);
     paintDot(dot, st);
@@ -677,13 +679,14 @@ export function SlackChannelScreen({
 
     // Its side threads, each a row of its own under the snippet.
     const kidsEl = row.querySelector(".sl-kids");
+    kidsEl.dataset.pinAgents = ws;
     kidsEl.hidden = !kids.length;
     const shown = kids.slice(0, KIDS_SHOWN);
     const rest = kids.length - shown.length;
     reconcile(kidsEl, [...shown, ...(rest > 0 ? [{ id: "more", rest }] : [])], (k) => k.id,
       (k) => (k.rest
         ? h(`<button type="button" class="sl-kid sl-kid-more"><span class="sl-kid-t"></span></button>`)
-        : h(`<button type="button" class="sl-kid"><span class="dot sl-dot"></span><span class="sl-kid-t"></span><span class="sl-kid-st"></span></button>`)),
+        : h(`<button type="button" class="sl-kid"><span class="dot sl-dot"></span><span class="sl-kid-t"></span><span class="pin-indicator" hidden aria-hidden="true">${icon("pin")}</span><span class="sl-kid-st"></span></button>`)),
       (b, k) => {
         if (k.rest) {
           const label = `${k.rest} more`;
@@ -695,7 +698,8 @@ export function SlackChannelScreen({
         const kst = statusClass(k);
         b.className = `sl-kid ${kst}${open === k.id ? " on" : ""}`;
         const label = k.title || "Side thread";
-        paintUnread(b, label, isUnreadOf(ws, k.id));
+        paintUnread(b, label, isUnreadOf(ws, k.id), k.pinned);
+        b.querySelector(".pin-indicator").hidden = !k.pinned;
         paintDot(b.querySelector(".dot"), kst);
         setText(b.querySelector(".sl-kid-t"), label);
         setText(b.querySelector(".sl-kid-st"), LOUD.has(kst) ? statusLabelOf(k) : "");
@@ -720,7 +724,8 @@ export function SlackChannelScreen({
       return !parent || !byId.has(parent);
     });
     const working = (a) => a.status === "working" || a.status === "starting";
-    const groups = topLevel.map((a) => ({ a, kids: childBranchesOf(ws, a.id, allAgents) }));
+    const byPin = (a, b) => Number(!!b.pinned) - Number(!!a.pinned);
+    const groups = topLevel.map((a) => ({ a, kids: childBranchesOf(ws, a.id, allAgents).sort(byPin) }));
     const count = (test) => groups.filter(({ a, kids }) => [a, ...kids].some(test)).length;
     const counts = { all: groups.length, active: count(working), needs: count(needsYouOf) };
     for (const b of filterBtns) setText(b.querySelector(".sl-filter-count"), counts[b.dataset.f] ? String(counts[b.dataset.f]) : "");
@@ -728,17 +733,16 @@ export function SlackChannelScreen({
     const open = activeSlackThread()?.ws === ws ? activeSlackThread().run : null;
     el.classList.toggle("thread-open", Boolean(open));
 
-    // Oldest first, by when each started: a thread never moves, its
-    // activity shows in its row.
+    // Keep the unpinned conversation in start order.
     const started = (a) => toMs(a.createdAt) ?? toMs(a.updatedAt) ?? 0;
     const ordered = groups
       .filter(({ a, kids }) => filter === "all" || [a, ...kids].some(filter === "active" ? working : needsYouOf))
-      .sort((x, y) => started(x.a) - started(y.a));
+      .sort((x, y) => byPin(x.a, y.a) || started(x.a) - started(y.a));
 
     const items = [];
     let lastDay = "";
     for (const g of ordered) {
-      const day = dayBucket(started(g.a));
+      const day = g.a.pinned ? "Pinned" : dayBucket(started(g.a));
       if (day !== lastDay) {
         lastDay = day;
         items.push({ key: `day:${day}`, day });

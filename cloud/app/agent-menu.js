@@ -6,7 +6,7 @@
 // cleanup that deletes agents nobody touched for a day. Close is the app's
 // one delete (closeAgent here, after deleteAgent in app.js asks). Project
 // rows and cards open their menu the same ways (rowMenu, projectMenu in app.js).
-import { h, icon } from "/app/render.js";
+import { animateReorder, h, icon } from "/app/render.js";
 import { app, api, openSheet, toast } from "/app/core.js";
 import { hideClosed } from "/app/closing.js";
 
@@ -84,7 +84,13 @@ export async function renameAgent({ ws, run, find, title, repaint }) {
 
 /** Pin or unpin an agent, shown at once and undone with a toast on failure. */
 export async function pinAgent({ ws, run, find, pinned, repaint }) {
-  const set = (value) => { const a = find(); if (a) a.pinned = value; repaint(); };
+  const set = (value) => {
+    const a = find();
+    if (a) a.pinned = value;
+    const lists = [...document.querySelectorAll(`[data-pin-agents="${CSS.escape(ws)}"]`)]
+      .map((list) => [list, ":scope > [data-key], :scope > .section > .list > [data-key]"]);
+    animateReorder(lists, repaint);
+  };
   remember(ws, run, { pinned });
   set(pinned);
   try {

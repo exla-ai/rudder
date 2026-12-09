@@ -8864,7 +8864,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
       }
       if (!AGENT_ACCOUNT_ID.test(agentAccount)) throw badRequest("account must be main or an account id");
     }
-    const branched = await homeRpc(home.id, "agentBranch", {
+    const branched = await homeRpc(home.id, "branchAgent", {
       workspaceId: repo.id,
       runId: stringField(body, "run") ?? "",
       text: text.slice(0, 16_000),

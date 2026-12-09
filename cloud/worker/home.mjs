@@ -1372,7 +1372,7 @@ async function handleRpc(method, params) {
     // Name an agent (native deliver_rename_request): the instruction is the name.
     return await steer(project, { kind: "rename", taskId: String(params.runId || ""), instruction: String(params.title || "") });
   }
-  if (method === "agentBranch") {
+  if (method === "branchAgent") {
     // A selected model launches directly in the copied session. Ordinary
     // branches inherit the source's model and may compact the copy first.
     const runId = String(params.runId || "");

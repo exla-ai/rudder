@@ -14156,6 +14156,15 @@ impl App {
 
     /// The answer to one request: delivered with any new run id, or a failure.
     fn write_steer_receipt(&self, request_id: &str, result: Result<Option<&str>, (FailCode, &str)>) -> io::Result<()> {
+        self.write_steer_receipt_with_evidence(request_id, result, None)
+    }
+
+    fn write_steer_receipt_with_evidence(
+        &self,
+        request_id: &str,
+        result: Result<Option<&str>, (FailCode, &str)>,
+        evidence: Option<&'static str>,
+    ) -> io::Result<()> {
         if request_id.len() < 8
             || request_id.len() > 128
             || !request_id
@@ -14173,6 +14182,9 @@ impl App {
                 let mut receipt = serde_json::json!({"requestId": request_id, "status": "delivered"});
                 if let Some(run) = run {
                     receipt["run"] = serde_json::json!(run);
+                }
+                if let Some(evidence) = evidence {
+                    receipt["evidence"] = serde_json::json!(evidence);
                 }
                 receipt
             }
@@ -14779,7 +14791,7 @@ impl App {
                     self.record_user_turn(index, &pending.message.text, pending.message.source);
                 }
                 if let Some(request_id) = &pending.request_id {
-                    let _ = self.write_steer_receipt(request_id, Ok(None));
+                    let _ = self.write_steer_receipt_with_evidence(request_id, Ok(None), Some("transcript_observed"));
                 }
             }
             Err((code, reason)) => {

@@ -18,6 +18,9 @@ const REJECTION_CODES = new Set([
 const FILE_CODES = new Set(["denied", "invalid", "missing", "changed", "large", "busy", "unsupported"]);
 const DELIVERY_FAILURE_CODES = new Set(["turn_did_not_stop", "not_submitted", "agent_exited", "dashboard_unavailable"]);
 
+// Keeps dashboard-only evidence off the public app RPC response.
+export const RSI_RECEIPT = Symbol("self-RSI receipt");
+
 export function rsiRunId(workspaceId, runId) {
   if (!workspaceId || !runId || typeof workspaceId !== "string" || typeof runId !== "string") return undefined;
   return createHash("sha256").update(workspaceId).update("\0").update(runId).digest("hex").slice(0, 24);
@@ -41,9 +44,12 @@ function failure(action, code, reason) {
 function receiptResult(action, result) {
   if (result?.answered === true) return { outcome: "accepted", reason: "answer_sent" };
   if (result?.status === "delivered") {
-    // This acknowledges a dashboard operation. Some send paths wait for a
-    // transcript, but the receipt format is also used for keys, slash commands
-    // and send transports that can't prove delivery.
+    const evidence = result[RSI_RECEIPT]?.evidence ?? result.evidence;
+    if (action === "send" && evidence === "transcript_observed") {
+      return { outcome: "confirmed", reason: "transcript_observed" };
+    }
+    // Raw writes, queued model changes and other dashboard operations share
+    // the delivered status without proof of their effect.
     return { outcome: "accepted", reason: action === "interrupt" ? "escape_receipt" : "delivery_receipt" };
   }
   if (result?.status === "failed" || result?.status === "refused" || result?.ok === false) {
@@ -131,7 +137,7 @@ export function createSelfRsiActions({ home, projectDir, log, enabled, maxBytes 
         if (params.request?.knownRevision === undefined) emit(null, event, { outcome: "confirmed", reason: "file_read" });
         return result;
       }
-      const request = result?.requestId || params.requestId;
+      const request = result?.[RSI_RECEIPT]?.requestId || result?.requestId || params.requestId;
       const requestId = typeof request === "string" && REQUEST_ID.test(request) ? request : undefined;
       const key = requestId && `${params.workspaceId}:${action}:${requestId}`;
       const observation = receiptResult(action, result);

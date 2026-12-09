@@ -63,7 +63,7 @@ import { createMonitorManager } from "./monitors.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
 import { createFlowManager } from "./flow-runner.mjs";
 import { createEvalsManager } from "./evals.mjs";
-import { createSelfRsiActions } from "./self-rsi-actions.mjs";
+import { createSelfRsiActions, RSI_RECEIPT } from "./self-rsi-actions.mjs";
 import { createSelfRsiObserver } from "./self-rsi-observer.mjs";
 import { sleep, toMillis } from "./utils.mjs";
 
@@ -2060,7 +2060,12 @@ async function deliver(project, { kind, taskId, instruction, requestId: asked })
     // a closed agent's row back for seconds.
     lastStateJson = "";
     await publishState().catch((error) => log(`state: ${error.message}`));
-    return { ok: true, status: "delivered", ...(receipt.run && { run: receipt.run }) };
+    return {
+      ok: true,
+      status: "delivered",
+      ...(receipt.run && { run: receipt.run }),
+      [RSI_RECEIPT]: { requestId, evidence: receipt.evidence },
+    };
   }
   if (receipt?.status === "failed") {
     return { ok: false, status: "failed", error: receipt.error || "the dashboard could not deliver it", code: receipt.code };

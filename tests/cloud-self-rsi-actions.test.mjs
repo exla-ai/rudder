@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { createSelfRsiActions, rsiRunId } from "../cloud/worker/self-rsi-actions.mjs";
+import { createSelfRsiActions, rsiRunId, RSI_RECEIPT } from "../cloud/worker/self-rsi-actions.mjs";
 
 const workspaceId = "private-workspace-id";
 const runId = "private-run-title";
@@ -85,6 +85,27 @@ test("homes without a Self-RSI run do not record product actions", async (t) => 
   const result = { status: "delivered" };
   assert.equal(await observeRpc("send", { workspaceId, runId, requestId }, () => result), result);
   assert.equal(fs.existsSync(file), false);
+});
+
+test("only a request's own transcript evidence confirms a send", async (t) => {
+  const { observeRpc, pollReceipts, receipt, read } = fixture(t);
+  const params = { workspaceId, runId, text: "private prompt" };
+  const anotherId = "475a0884-d0d3-427a-94a1-c99842188517";
+  const checked = { status: "delivered", [RSI_RECEIPT]: { requestId: anotherId, evidence: "transcript_observed" } };
+  assert.equal(await observeRpc("send", params, () => checked), checked);
+  assert.deepEqual(JSON.parse(JSON.stringify(checked)), { status: "delivered" });
+  await observeRpc("send", { ...params, requestId }, () => ({ status: "queued", requestId }));
+  receipt({ status: "delivered", evidence: "transcript_observed" });
+  pollReceipts();
+  await observeRpc("send", params, () => ({ status: "delivered" }));
+  await observeRpc("keys", { ...params, keys: "esc" }, () => checked);
+  assert.deepEqual(read().trim().split("\n").map(JSON.parse).map(({ action, outcome, reason, requestId }) => [action, outcome, reason, requestId]), [
+    ["send", "confirmed", "transcript_observed", anotherId],
+    ["send", "pending", "receipt_pending", requestId],
+    ["send", "confirmed", "transcript_observed", requestId],
+    ["send", "accepted", "delivery_receipt", undefined],
+    ["interrupt", "accepted", "escape_receipt", anotherId],
+  ]);
 });
 
 test("retention preserves recent complete rows within the byte limit", async (t) => {

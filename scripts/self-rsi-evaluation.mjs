@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 
 const MAX_AGE_MS = 60 * 60_000;
 const PENDING_MS = 60_000;
+const QUICK_RESTORE_MS = 15_000;
 const ACTIONS = new Set(["send", "interrupt", "model_switch", "file_open"]);
 const OUTCOMES = new Set(["pending", "accepted", "confirmed", "rejected", "failed"]);
 const ID = /^[a-z0-9][a-z0-9_.-]{0,79}$/i;
@@ -25,6 +26,7 @@ export function evaluateActions(lines, since, now = Date.now()) {
   const anomalies = {};
   const automaticModelSwitches = {};
   const latest = new Map();
+  const lastModelSwitch = new Map();
   let observed = false;
   for (const line of (lines ?? "").split("\n")) {
     if (!line.trim()) continue;
@@ -50,6 +52,16 @@ export function evaluateActions(lines, since, now = Date.now()) {
     if (action === "send" && REQUEST_ID.test(requestId || "")) {
       const key = `${event.runId || ""}:${requestId}`;
       if (!latest.has(key) || ts >= latest.get(key).ts) latest.set(key, event);
+    }
+    if (action === "model_switch" && event.runId && ID.test(event.model || "") &&
+        (outcome === "accepted" || outcome === "confirmed")) {
+      const earlier = lastModelSwitch.get(event.runId);
+      if (ts > since && earlier?.source === "app" && event.source === "usage_restore" &&
+          event.model !== earlier.model && ts >= earlier.ts && ts - earlier.ts <= QUICK_RESTORE_MS) {
+        const key = "model_switch:manual_selection_quickly_reverted";
+        anomalies[key] = (anomalies[key] || 0) + 1;
+      }
+      lastModelSwitch.set(event.runId, event);
     }
   }
   for (const event of latest.values()) {

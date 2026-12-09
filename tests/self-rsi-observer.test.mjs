@@ -95,3 +95,21 @@ test("fixer waits for the owning dashboard receipt and retries an explicit rejec
   assert.equal(await dispatchFindings({ ...options, findings: ["new signal"] }), "cooldown");
   assert.equal(ids.length, 2);
 });
+
+test("self-RSI detects a quick usage restore after a manual model selection", () => {
+  const now = 10_000_000;
+  const switchTo = (runId, ts, source, model, outcome = "accepted") =>
+    ({ action: "model_switch", runId, ts, source, model, outcome });
+  const lines = [
+    switchTo("run-a", now - 16_000, "app", "gpt-6.2-astra"),
+    switchTo("run-b", now - 14_000, "app", "gpt-6.2-astra"),
+    switchTo("run-c", now - 9_000, "app", "gpt-6.2-astra", "pending"),
+    switchTo("run-b", now - 8_000, "usage_fallback", "gpt-6.2-sol"),
+    switchTo("run-a", now - 7_000, "usage_restore", "gpt-6.2-sol"),
+    switchTo("run-b", now - 6_000, "usage_restore", "gpt-6.2-astra"),
+    switchTo("run-c", now - 3_000, "usage_restore", "gpt-6.2-sol"),
+  ].map(JSON.stringify).join("\n");
+  assert.deepEqual(evaluateActions(lines, now - 10_000, now).anomalies, {
+    "model_switch:manual_selection_quickly_reverted": 1,
+  });
+});

@@ -6,7 +6,7 @@
     <title>Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine · Rudder</title>
     <meta
       name="description"
-      content="We ran local Supermemory on a live Rudder Cloud home, measured 1.9 GB RAM and noisy searches, and replaced it in 5.1.35 with Markdown, Node SQLite FTS5, and Git-anchor freshness checks."
+      content="Local Supermemory gave us 4 useful results out of 24 on a Rudder Cloud home. We replaced it with project-scoped Markdown and SQLite in Rudder 5.1.35."
     />
     <link rel="canonical" href="https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory" />
     <link rel="alternate" type="application/rss+xml" title="Rudder Engineering Blog RSS" href="https://rudder.exla.ai/blog/rss.xml" />
@@ -20,7 +20,7 @@
     <meta property="og:title" content="Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine" />
     <meta
       property="og:description"
-      content="Live measurements from running local Supermemory inside Rudder Cloud, why generic vector memory fights coding workflows, and what we built instead in Rudder 5.1.35."
+      content="Why local Supermemory did not work well for Rudder, what we changed in 5.1.35, and what a small retrieval test tells us about the replacement."
     />
     <meta property="article:published_time" content="2026-12-08T00:00:00Z" />
     <meta property="og:image" content="https://rudder.exla.ai/og.png" />
@@ -30,7 +30,7 @@
     <meta name="twitter:title" content="Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine" />
     <meta
       name="twitter:description"
-      content="1.9 GB RAM vs 16 MB, 15-minute extraction lag vs under 1 ms, and automatic Git-diff staleness checks in Rudder 5.1.35."
+      content="Local Supermemory surfaced too much irrelevant material in our test. The simpler replacement returned useful notes for two of the three original questions."
     />
     <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
     <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
@@ -52,7 +52,7 @@
             "@type": "TechArticle",
             "@id": "https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory#article",
             "headline": "Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine",
-            "description": "We ran local Supermemory on a live Rudder Cloud home, measured 1.9 GB RAM and noisy searches, and replaced it in 5.1.35 with Markdown, Node SQLite FTS5, and Git-anchor freshness checks.",
+            "description": "Local Supermemory gave us 4 useful results out of 24 on a Rudder Cloud home. We replaced it with project-scoped Markdown and SQLite in Rudder 5.1.35.",
             "url": "https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory",
             "datePublished": "2026-12-08",
             "dateModified": "2026-12-09",
@@ -210,7 +210,7 @@
           </div>
           <h1>Why We Replaced Local Supermemory With a 16 MB Git-Grounded Engine</h1>
           <p class="docs-lede">
-            An earlier version of this post evaluated local Supermemory on a live Rudder 5.1.34 Cloud home. We went in expecting to tune a few query flags and ship. Instead, measuring it closely convinced us that running a 1.9 GB local vector daemon is the wrong shape for coding agents. In Rudder 5.1.35, we removed Supermemory completely and replaced it with a native Markdown + Node SQLite FTS5 engine that checks code freshness straight against Git.
+            Local Supermemory didn’t work well for Rudder. We wanted coding agents to remember the decisions and quirks that would save the next agent time. On our test home, only 4 of 24 search results were useful and current. Some of that was our fault. We sent it too much from unrelated projects and short-lived helper agents. In Rudder 5.1.35, we replaced it with a smaller memory store that keeps notes in Markdown, searches them with SQLite, and checks code references against Git.
           </p>
           <div class="blog-sources" aria-label="Source files covered">
             <span class="field-label">source</span>
@@ -222,17 +222,17 @@
 
           <h2 id="what-happened-first">What happened when we ran Supermemory live</h2>
           <p>
-            The goal was simple: when you run Claude Code, Codex, Antigravity, and OpenCode side by side on one home, agents should share what they learn instead of repeating the same mistakes. Our first version bundled <code>supermemory-server</code> into the Rudder Cloud worker image and exposed seven MCP tools (<code>memory_search</code>, <code>memory_save</code>, <code>memory_profile</code>, <code>memory_list</code>, <code>memory_forget</code>, <code>list_agents</code>, and <code>read_agent</code>) to every harness.
+            We wanted Claude Code, Codex, Antigravity, and OpenCode to share what they learned on a Rudder Cloud home. Our first version bundled <code>supermemory-server</code> into the worker image and gave each harness the same MCP tools for searching and saving notes.
           </p>
           <p>
-            Day one broke on a one-line permissions bug: the installer created <code>/opt/supermemory</code> with mode <code>0700</code> owned by root, while Rudder workers run as the unprivileged <code>rudder</code> user. Adding <code>chmod -R a+rX /opt/supermemory</code> in 5.1.34 got it booting, and we ran a real check on a live 95 GB AWS home running <code>exla-ai-rudder</code> alongside dozens of runs from other repos.
+            Our installer made <code>/opt/supermemory</code> readable only by root, so it couldn’t start as the worker user. After fixing the permissions in 5.1.34, we tried it on a live 95 GB Linux home that was running Rudder development and dozens of runs from other repositories.
           </p>
           <p>
-            When we tested three real questions (Q1: Agent Flow &amp; supermemory permissions, Q2: Claude Code 2.1.339 bytecode slash commands, Q3: Gemini usage limit fallback bugs), the numbers forced a rethink:
+            We asked about the Agent Flow permissions fix, Claude Code slash commands, and a Gemini usage-limit bug.
           </p>
           <ul>
-            <li><strong>Only 4 of 24 returned hits were useful and current.</strong> Part of that was our own 5.1.34 glue: we mirrored runs into <code>global</code> (creating exact duplicates and letting dozens of Verilog runs from another repo flood Rudder queries), auto-indexed temporary code-review helpers, and pasted old chat slugs into the embedded text.</li>
-            <li><strong>Even after fixing our glue, four structural problems remained.</strong> Local <code>supermemory-server</code> (Bun + PGlite WASM Postgres + Rivet + local ONNX embeddings) sat at <strong>1.6 to 1.94 GB RAM</strong> plus roughly <strong>1 GB of disk</strong> (including a second binary copy in the data dir), took <strong>15 to 17 minutes</strong> to extract atomic memories asynchronously, stored everything inside an opaque encrypted snapshot you could not inspect or edit, and refused to boot without a separate paid LLM API key even though Rudder users run on their Claude, ChatGPT, and Gemini subscriptions.</li>
+            <li><strong>Only 4 of 24 results were useful and current.</strong> We indexed runs twice by mirroring them into the global scope. Unrelated Verilog runs, temporary code reviews, and old conversation labels then crowded out relevant work.</li>
+            <li><strong>The local service cost more to run than we wanted.</strong> It used 1.6 GB of RAM after startup and peaked at 1.94 GB during startup. The installation and runtime files took up roughly 1 GB of disk. In this setup, extracting new notes took 15 to 17 minutes, the data lived in an encrypted snapshot, and the service needed a separate paid model API key.</li>
           </ul>
 
           <div class="sm-metrics">
@@ -246,26 +246,23 @@
             </div>
             <div class="sm-metric">
               <div class="v">37-65 ms -&gt; 0.4 ms</div>
-              <div class="l">Live search latency across Q1-Q4</div>
+              <div class="l">Observed search times in our small test</div>
             </div>
             <div class="sm-metric">
               <div class="v">15 min -&gt; &lt;1 ms</div>
-              <div class="l">Write-to-read visibility after saving a memory</div>
+              <div class="l">Asynchronous extraction compared with a direct save</div>
             </div>
           </div>
 
-          <h2 id="wrong-abstraction">Why generic chat memory fights coding agents</h2>
+          <h2 id="wrong-abstraction">What coding agents need to remember</h2>
           <p>
-            Popular memory benchmarks like LoCoMo and LongMemEval test personal chat recall ("where did Alex move in March?") over static transcripts. Coding repositories are the opposite problem.
+            A coding agent can read the current code whenever it needs to check a function, a file path, or the behavior of a test. A memory of what the code did last week can quickly become misleading.
           </p>
           <p>
-            First, <strong>the codebase is already an exact oracle.</strong> Reading files and running <code>rg</code> beats fuzzy vector recall every time. Empirical studies of repository context files (including ETH Zurich's February 2026 evaluation of <code>AGENTS.md</code>) even show that auto-generated repo summaries can lower coding success rates while inflating token spend by 20% or more. Caching file summaries or bug diagnoses in a vector store only creates stale truths the moment the next commit lands.
+            We do want an agent to remember why a team ruled out a design, which local credential causes a deploy to fail, and what the user expects before shipping. Those facts are harder to reconstruct from a checkout.
           </p>
           <p>
-            Second, <strong>code invalidates memory, not wall-clock time.</strong> A temporal graph can tell that message B arrived after message A. It cannot tell that commit <code>f430791</code> rewrote <code>cloud/worker/flow-runner.mjs</code> and deleted <code>usageFallback.set</code>, making every earlier review note about <code>usageFallback.set</code> obsolete.
-          </p>
-          <p>
-            What coding agents need to remember is a much smaller list of things that are <em>not</em> in the current tree: user preferences ("ship directly without asking"), environment and credential quirks ("unset <code>VERCEL_TOKEN</code>"), rejected design paths (git only keeps what survived, never what you threw away), and a short log of recent sibling runs.
+            When a note depends on a file, we can check whether that file has changed. A note about <code>usageFallback.set</code>, for example, can be marked stale as soon as the file it refers to is rewritten.
           </p>
 
           <h2 id="how-native-works">What we built in Rudder 5.1.35</h2>
@@ -309,11 +306,11 @@
 
           <h2 id="head-to-head">Head-to-head on the same live runs</h2>
           <p>
-            We benchmarked the native engine on the exact same six <code>exla-ai-rudder</code> runs from our live home plus 60 Verilog runs in a second <code>smol</code> project, running the same three queries plus a Gmail check (Q4):
+            We set up the native engine with two curated notes and the same six Rudder runs, plus 60 Verilog runs in a separate project. We repeated the three original queries and added a Gmail query to check a fourth case. Useful results were judged by hand.
           </p>
 
           <figure class="sm-fig">
-            <figcaption>Chart 2: Live query precision across Q1-Q3 (useful / returned hits: 5.1.34 Supermemory vs 5.1.35 native engine)</figcaption>
+            <figcaption>Chart 2. Useful search results out of all results for the three original questions</figcaption>
             <svg viewBox="0 0 480 268" role="img" aria-label="Stacked bar chart comparing 5.1.34 Supermemory and 5.1.35 native memory hits across Q1, Q2, and Q3">
               <rect x="0" y="4" width="11" height="11" rx="2" fill="#16a34a" />
               <text x="16" y="14" fill="currentColor" font-size="12.5">Useful</text>
@@ -354,20 +351,25 @@
               <text x="424" y="232" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="11.5">0 / 8</text>
 
               <text x="0" y="256" fill="currentColor" opacity="0.72" font-family="JetBrains Mono, monospace" font-size="11.5">5.1.35</text>
-              <text x="64" y="256" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="11.5">0 / 0 (no false hits · 0.11 ms)</text>
+              <text x="64" y="256" fill="currentColor" font-family="JetBrains Mono, monospace" font-size="11.5">No results (0.11 ms)</text>
             </svg>
           </figure>
 
           <p>
-            Boot took 21 ms, syncing all 66 runs across both projects took 0.48 ms, and saving two curated notes took 0.89 ms. Q1, Q2, and Q4 each returned 1 exact hit in under 0.6 ms with zero duplicates and zero cross-repo leaks. Q3 returned 0 hits instead of 8 noisy review and mislabelled Gmail results. And when we modified <code>cloud/worker/flow-runner.mjs</code> in a test repo commit, the anchored memory automatically flipped from <code>verified</code> to <code>STALE</code> on the next query.
+            Native memory returned one useful result for each of the first two questions. The Gemini question still went unanswered. The extra Gmail query returned one useful result. We saw no duplicates or results from other projects in this test. When we edited <code>cloud/worker/flow-runner.mjs</code> in a test commit, the next query marked its anchored note <code>STALE</code>.
           </p>
 
-          <h2 id="honest-tradeoffs">Honest tradeoffs</h2>
+          <h2 id="how-its-doing">How native memory is doing</h2>
+          <p>
+            The follow-up checks passed for saving and retrieving notes, keeping project results separate, marking changed code references stale, and calling memory through MCP. These checks and the numbers above cover retrieval on a small sample. We haven’t measured whether agents complete more tasks, spend fewer tokens, or make fewer mistakes over time.
+          </p>
+
+          <h2 id="honest-tradeoffs">Where search still falls short</h2>
           <p>
             SQLite FTS5 with Porter stemming is fast, transparent, and sharp on file paths, version numbers, and code identifiers. Its weakness is pure paraphrasing: if a query shares zero stemmed words with a saved note ("deploy 403" vs "plain git push uses bot token"), keyword search will miss it where dense embeddings can still match.
           </p>
           <p>
-            For coding agents, that is a trade we are happy to make. Curated preferences and repo landmines stay small enough that <code>memory_profile</code> hands the full compact digest straight to Claude, Codex, or Gemini, where the frontier model does far better semantic matching than a small local embedder ever did. And if you want personal cross-app memory from Notion or Google Drive, you can still add any external memory server through MCP.
+            For preferences and recurring project gotchas, an agent can request a short digest with <code>memory_profile</code> and read the notes directly. Search quality still depends on what we save and the words an agent uses to look for it.
           </p>
 
           <nav class="docs-pager" aria-label="Article navigation">
@@ -409,10 +411,11 @@
         <h2>on this page</h2>
         <ul>
           <li><a href="#what-happened-first">Running Supermemory live</a></li>
-          <li><a href="#wrong-abstraction">Why chat memory fights code</a></li>
+          <li><a href="#wrong-abstraction">What agents need to remember</a></li>
           <li><a href="#how-native-works">What we built in 5.1.35</a></li>
           <li><a href="#head-to-head">Head-to-head numbers</a></li>
-          <li><a href="#honest-tradeoffs">Honest tradeoffs</a></li>
+          <li><a href="#how-its-doing">How native memory is doing</a></li>
+          <li><a href="#honest-tradeoffs">Where search falls short</a></li>
         </ul>
       </aside>
     </div>

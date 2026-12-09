@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Self-RSI observer (2026-12-09):
+- Homes running Self-RSI record sends, interrupts, manual and automatic model switches, and file opens separately from agent turns. The observer samples recent traces from all agents in the home snapshots, including linked helpers. Reports keep typed outcomes instead of message text or file paths.
+- Point the scheduled monitor at `/opt/rudder/scripts/self-rsi.mjs` once the worker image includes the observer. Check `~/.rudder/self-rsi/latest.json` for action, trace, and viewport coverage. A fixer request waits for the owning dashboard receipt and retains explicitly rejected findings for retry.
+
 Rudder 5.1.38 (2026-12-09):
 - Opening a chat from a link or notification brings its existing tab or split pane forward, preserving the chat and draft.
 

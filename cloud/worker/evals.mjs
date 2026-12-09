@@ -8,6 +8,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { readTranscript } from "./transcripts.mjs";
 import { askBtw } from "./btw.mjs";
 import { clip, writeFileAtomic } from "./utils.mjs";
@@ -15,6 +16,7 @@ import { clip, writeFileAtomic } from "./utils.mjs";
 const MAX_RESULTS = 1500;
 const MAX_JUDGE_QUEUE = 8;
 const OBSERVE_DEBOUNCE_MS = 5000;
+const TRACE_SCAN_INTERVAL_MS = 5 * 60_000;
 
 export const BUILTIN_EVALS = [
   {
@@ -164,6 +166,9 @@ export function createEvalsManager({
   env = process.env,
   log = () => {},
   onAlert = null,
+  traceEnabled = null,
+  onTrace = null,
+  onTraceScan = null,
 }) {
   const specsFile = path.join(dataDir, "specs.json");
   const resultsFile = path.join(dataDir, "results.jsonl");
@@ -172,6 +177,7 @@ export function createEvalsManager({
   let observeTimer = null;
   let pendingSnapshots = null;
   let observing = false;
+  let nextTraceScan = 0;
   let judgeRunning = false;
   const judgeQueue = [];
 
@@ -308,23 +314,38 @@ export function createEvalsManager({
     observing = true;
     const snapshots = pendingSnapshots;
     pendingSnapshots = null;
+    const traceDue = onTrace && Date.now() >= nextTraceScan;
+    const scanTrace = traceDue && traceEnabled?.();
+    if (traceDue) nextTraceScan = Date.now() + TRACE_SCAN_INTERVAL_MS;
     try {
       const specs = loadSpecs().filter((s) => s.enabled);
-      if (!specs.length) return;
+      if (!specs.length && !scanTrace) return;
       const toolSpecs = specs.filter((s) => s.trigger === "tool_call");
       const turnSpecs = specs.filter((s) => s.trigger === "turn_end");
       const watermarks = loadWatermarks();
       let wmDirty = false;
 
       for (const snap of snapshots) {
-        if (!snap || snap.coordinator || snap.status === "cloning") continue;
+        if (!snap || snap.status === "cloning" || (snap.coordinator && !scanTrace)) continue;
         const project = projects().find((p) => p.workspaceId === snap.workspaceId);
         if (!project?.dir) continue;
 
-        for (const agent of (snap.agents || []).slice(0, 12)) {
+        const agents = snap.agents || [];
+        const limit = scanTrace ? agents.length : Math.min(agents.length, 12);
+        for (let index = 0; index < limit; index += 1) {
+          const agent = agents[index];
           if (!agent?.id) continue;
-          const { messages = [] } = readTranscript(project.dir, agent.id, { limit: 30, home });
-          if (!messages.length) continue;
+          await setImmediate();
+          let messages;
+          try {
+            ({ messages } = readTranscript(project.dir, agent.id, { limit: 30, home }));
+          } catch {
+            // A run can close or change while its project snapshot is in flight.
+            if (scanTrace) onTrace({ snapshot: snap, agent, messages: null });
+            continue;
+          }
+          if (scanTrace) onTrace({ snapshot: snap, agent, messages });
+          if (snap.coordinator || index >= 12 || !messages?.length) continue;
 
           for (let i = 0; i < messages.length; i += 1) {
             const msg = messages[i];
@@ -338,8 +359,10 @@ export function createEvalsManager({
 
             for (const spec of toolSpecs) {
               if (!matchesToolName(msg.tool.name, spec.match?.tools)) continue;
-              // For no_silent_tool_failure, skip calls already flagged isError=true (those aren't silent).
-              if (spec.id === "no_silent_tool_failure" && (msg.tool.isError || output.length < 20)) continue;
+              // A confirmed tool error is already visible. File reads carry
+              // file contents, where error words do not describe the tool.
+              if (spec.id === "no_silent_tool_failure" && (msg.tool.isError || output.length < 20 ||
+                  /^(?:read|read_file|readfile|view_file|viewfile)$/i.test(msg.tool.name))) continue;
 
               const tier1 = runTier1Rules(spec, {
                 isError: Boolean(msg.tool.isError),
@@ -432,6 +455,9 @@ export function createEvalsManager({
         }
       }
 
+      if (scanTrace) {
+        onTraceScan?.();
+      }
       if (wmDirty) saveWatermarks(watermarks);
       if (judgeQueue.length) void drainJudgeQueue();
     } catch (error) {

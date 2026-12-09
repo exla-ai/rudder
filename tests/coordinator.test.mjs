@@ -6,7 +6,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { agentEvents, createCoordinatorTools, snapshot, startCoordinatorBroker } from "../cloud/worker/coordinator.mjs";
+import { agentEvents, createCoordinatorTools, snapshot, startCoordinatorBroker, writeCoordinatorFiles } from "../cloud/worker/coordinator.mjs";
 
 const dirs = [];
 after(() => {
@@ -29,6 +29,39 @@ function said(home, dir, id, text, ts = 0) {
   fs.mkdirSync(transcripts, { recursive: true });
   fs.writeFileSync(path.join(transcripts, `${session}.jsonl`), `${JSON.stringify({ type: "assistant", uuid: "a1", timestamp: new Date(ts).toISOString(), message: { role: "assistant", content: [{ type: "text", text }] } })}\n`);
 }
+
+test("the generated coordinator instructions require evidence for product action reports", () => {
+  const root = tmpdir();
+  writeCoordinatorFiles(root, { node: process.execPath, mcpScript: "/tools/coordinator-mcp.mjs", socketPath: "/tools/coordinator.sock" });
+  const instructions = fs.readFileSync(path.join(root, "CLAUDE.md"), "utf8");
+  assert.equal(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8"), instructions);
+  assert.match(instructions, /Confirm delivery from the matching user turn or an explicit delivery receipt/);
+  assert.match(instructions, /Confirm an interrupt from an explicit stop result or a status change/);
+  assert.match(instructions, /Separate a queued switch from a model confirmed on the next turn/);
+  assert.match(instructions, /Explain availability, sign-in, and usage limits only when the error or the current backend's model list supports the explanation/);
+  assert.match(instructions, /unavailable file link as an open failure until the owning workspace confirms/);
+});
+
+test("message and interrupt receipts distinguish acceptance, waiting and refusal", async () => {
+  let receipt = { status: "delivered" };
+  const tools = createCoordinatorTools({
+    projects: () => [project("web", [agent("a", "working")])],
+    rpc: async () => receipt,
+    home: tmpdir(),
+  });
+  const send = () => tools.call("send_message", { agent: "a", text: "Reply when ready." });
+  const interrupt = () => tools.call("interrupt_agent", { agent: "a" });
+
+  assert.equal(await send(), "The dashboard accepted the message for web / Task a.");
+  assert.equal(await interrupt(), "The interrupt request reached web / Task a. Check its status to see whether the turn ended.");
+  receipt = { status: "queued" };
+  assert.equal(await send(), "The message for web / Task a is queued.");
+  assert.equal(await interrupt(), "The interrupt request for web / Task a is queued.");
+  receipt = { status: "refused", error: "Close the menu" };
+  await assert.rejects(send(), /not sent to web \/ Task a: Close the menu/);
+  receipt = undefined;
+  await assert.rejects(interrupt(), /did not return an action receipt/);
+});
 
 test("events: started, finished, failed and a new prompt; nothing for what did not change", () => {
   const before = snapshot([project("web", [
@@ -157,7 +190,7 @@ test("the MCP server lists and calls the tools over the supervisor's socket", as
     assert.equal(listed.isError, false);
     assert.match(listed.content[0].text, /^web \[wsp_web\]\n- a · working · claude opus/);
     const sentReply = (await call(4, "tools/call", { name: "send_message", arguments: { agent: "a", text: "add a test" } })).result;
-    assert.equal(sentReply.content[0].text, "Sent to web / Task a.");
+    assert.equal(sentReply.content[0].text, "The dashboard accepted the message for web / Task a.");
     assert.deepEqual(sent, [{ method: "send", params: { workspaceId: "wsp_web", runId: "a", text: "add a test" } }]);
     const missing = (await call(5, "tools/call", { name: "read_agent", arguments: { agent: "zz" } })).result;
     assert.equal(missing.isError, true);

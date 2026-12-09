@@ -63,6 +63,8 @@ import { createMonitorManager } from "./monitors.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
 import { createFlowManager } from "./flow-runner.mjs";
 import { createEvalsManager } from "./evals.mjs";
+import { createSelfRsiActions } from "./self-rsi-actions.mjs";
+import { createSelfRsiObserver } from "./self-rsi-observer.mjs";
 import { sleep, toMillis } from "./utils.mjs";
 
 // Rudder's own build, which the home loads its shared modules from: the
@@ -157,8 +159,12 @@ const usageFallback = createUsageFallback({
   rollout: (record) => transcriptFile(record, HOME),
   refusal: (to) => handoffRefusal(credentials, to.backend, to.account, harnessLabel(to.backend), to.model) ?? "",
   name: (backend, model) => nameModel(backend, model),
-  switchModel: (project, runId, to, message) => switchChatModel(project, { runId, model: to.model, effort: to.effort, account: to.account, prompt: message }),
-  moveHarness: (project, runId, to, message) => moveChatHarness(project, { runId, backend: to.backend, model: to.model, effort: to.effort, account: to.account, instructions: message }),
+  switchModel: (project, runId, to, message) => observeUsageSwitch(project, "agentModel", {
+    runId, ...to, prompt: message,
+  }, message ? "usage_fallback" : "usage_restore", switchChatModel),
+  moveHarness: (project, runId, to, message) => observeUsageSwitch(project, "agentHarness", {
+    runId, ...to, instructions: message,
+  }, "usage_fallback", moveChatHarness),
   log,
 });
 
@@ -383,6 +389,12 @@ let controlEverConnected = false;
 let telemetry = { recordReconnect() {}, recordCleanupRun() {}, async shutdown() {} };
 let lastStateJson = "";
 let ports = []; // [{ port, pid, label, workspaceId|null }]
+function selfRsiEnabled() {
+  return fs.existsSync(path.join(HOME, ".rudder", "self-rsi", "state.json"));
+}
+const selfRsiActions = createSelfRsiActions({
+  home: HOME, projectDir: (workspaceId) => projects.get(workspaceId)?.dir, enabled: selfRsiEnabled, log,
+});
 const monitors = createMonitorManager({
   homeDir: HOME,
   rudderDir: path.join(HOME, ".rudder"),
@@ -404,6 +416,7 @@ void ensureRustToolchain().then(() => ensureGoToolchain());
 void ensureAwsTooling().then(() => checkCredentials());
 setInterval(() => void checkCredentials(), 30 * 60 * 1000);
 setInterval(() => void publishState().catch((error) => log(`state: ${error.message}`)), STATE_INTERVAL_MS);
+setInterval(() => selfRsiActions.pollReceipts(), 5000).unref();
 setInterval(() => void usageFallback.check([...projects.values()].filter((project) => project.status === "running" && project.term)), USAGE_FALLBACK_MS);
 setInterval(() => {
   try {
@@ -476,11 +489,15 @@ const flowManager = createFlowManager({
   usageFallback,
   log,
 });
+const rsiObserver = createSelfRsiObserver({ home: HOME, log });
 const evalsManager = createEvalsManager({
   dataDir: path.join(PERSIST_HOME, ".rudder", "evals"),
   home: HOME,
   projects: () => [...projects.values()],
   env: baseChildEnv,
+  traceEnabled: selfRsiEnabled,
+  onTrace: rsiObserver.observeTrace,
+  onTraceScan: rsiObserver.finishScan,
   log,
 });
 
@@ -986,7 +1003,16 @@ function transcriptPage(params) {
   };
 }
 
-async function handleRpc(method, params) {
+function handleRpc(method, params) {
+  return selfRsiActions.observeRpc(method, params, () => dispatchRpc(method, params));
+}
+
+function observeUsageSwitch(project, method, params, source, dispatch) {
+  return selfRsiActions.observeRpc(method, { workspaceId: project.workspaceId, ...params },
+    () => dispatch(project, params), source);
+}
+
+async function dispatchRpc(method, params) {
   if (method === "shell-open") {
     return machineShell.open(params);
   }
@@ -1214,7 +1240,7 @@ async function handleRpc(method, params) {
   }
   const project = projects.get(params.workspaceId);
   if (!project) {
-    throw new Error("that project is not open on the home machine");
+    throw Object.assign(new Error("that project is not open on the home machine"), { code: "project_unavailable" });
   }
   if (method === "projectFileScopes") {
     return (await fileService()).scopes(project.dir);
@@ -1292,7 +1318,9 @@ async function handleRpc(method, params) {
     const asks = record && (record.backend === "codex" || record.backend === "antigravity" || interrupt) ? agentAsks(record) : [];
     const canInterrupt = record?.executionProfile === "native" || record?.executionProfile === "claude-sdk";
     if (interrupt && (!canInterrupt || asks.length)) {
-      throw new Error(asks.length ? "Answer the agent's open prompt before interrupting." : "Interrupt and send requires a live interactive terminal.");
+      throw Object.assign(new Error(asks.length ? "Answer the agent's open prompt before interrupting." : "Interrupt and send requires a live interactive terminal."), {
+        code: asks.length ? "interrupt_prompt_open" : "interrupt_terminal_required",
+      });
     }
     const question = (record?.backend === "codex" || record?.backend === "antigravity") ? asks.find((ask) => ask.kind === "question") : null;
     if (question) {
@@ -1310,14 +1338,14 @@ async function handleRpc(method, params) {
       const restore = usageFallback.crossHarnessRestore(project.dir, runId);
       if (restore) {
         try {
-          const moved = await moveChatHarness(project, {
+          const moved = await observeUsageSwitch(project, "agentHarness", {
             runId,
             backend: restore.to.backend,
             model: restore.to.model,
             effort: restore.to.effort || "auto",
             account: restore.to.account || "main",
             instructions: `The user just sent this new message after your 5-hour usage window reset:\n\n${text}`,
-          });
+          }, "usage_restore", moveChatHarness);
           // Moved: only now is the preference spent and "Switched back" true.
           restore.done();
           lastStateJson = "";
@@ -1824,12 +1852,12 @@ function modelWords(backend, model) {
 async function switchChatModel(project, { runId, model, effort, account, prompt = "" }) {
   const record = /^[A-Za-z0-9._-]+$/.test(runId) ? readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json")) : null;
   if (!record) {
-    throw new Error(`no agent ${runId} in this project`);
+    throw Object.assign(new Error(`no agent ${runId} in this project`), { code: "not_found" });
   }
   const backend = record.backend ?? "claude";
   const refusal = handoffRefusal(credentials, backend, account, harnessLabel(backend), String(model || ""));
   if (refusal) {
-    throw new Error(refusal);
+    throw Object.assign(new Error(refusal), { code: "routing_refused" });
   }
   const spec = `${model} ${effort} ${account}`;
   return await steer(project, { kind: "model", taskId: runId, instruction: prompt ? `${spec}\n${prompt}` : spec });
@@ -1843,7 +1871,7 @@ async function switchChatModel(project, { runId, model, effort, account, prompt 
 async function moveChatHarness(project, params) {
   const refusal = handoffRefusal(credentials, params.backend, params.account, harnessLabel(params.backend), String(params.model || ""));
   if (refusal) {
-    throw new Error(refusal);
+    throw Object.assign(new Error(refusal), { code: "routing_refused" });
   }
   return await steer(project, { kind: "harness", taskId: params.runId, instruction: await harnessHandoff(project, params.runId, params) });
 }
@@ -1986,7 +2014,7 @@ function readScreen(project, runId, watchLive = true) {
 async function steer(project, request) {
   const sent = await deliver(project, request);
   if (sent.status === "failed") {
-    throw new Error(sent.error);
+    throw Object.assign(new Error(sent.error), { code: sent.code });
   }
   return sent;
 }
@@ -1997,10 +2025,10 @@ async function steer(project, request) {
 // (steer-inbox.mjs queueSteer) and every send of it gets the one answer.
 async function deliver(project, { kind, taskId, instruction, requestId: asked }) {
   if (!instruction.trim()) {
-    throw new Error("message is empty");
+    throw Object.assign(new Error("message is empty"), { code: "bad_request" });
   }
   if (!project.term) {
-    throw new Error(`the ${project.name} dashboard is ${project.status}${project.error ? `: ${project.error}` : ""}`);
+    throw Object.assign(new Error(`the ${project.name} dashboard is ${project.status}${project.error ? `: ${project.error}` : ""}`), { code: "dashboard_unavailable" });
   }
   // Someone is using this machine's agents: an idle update the host has not
   // applied yet waits until it is quiet again.

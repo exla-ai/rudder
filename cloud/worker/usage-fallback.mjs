@@ -124,13 +124,10 @@ export function nextStep(entry, record, failure, settled, refusal) {
   const current = modelKey(currentModel);
   if (!failure) {
     if (!settled) return { kind: "none" };
-    // Priority return: once a 5-hour window or model pool resets on the
-    // chat's preferred model (or a higher-ranked entry in `entry.models`) on
-    // the same harness, switch back while idle so the next turn uses it.
-    const priorityTargets = [
-      ...(entry.preferred ? [entry.preferred] : []),
-      ...entry.models,
-    ];
+    // A configured list applies when usage runs out. A healthy chat only
+    // switches back while recovering from a usage limit that moved it off
+    // its preferred model.
+    const priorityTargets = entry.preferred ? [entry.preferred, ...entry.models] : [];
     for (const target of priorityTargets) {
       const targetKey = modelKey(target);
       if (targetKey === current) break;

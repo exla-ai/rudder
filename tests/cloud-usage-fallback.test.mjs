@@ -69,6 +69,14 @@ test("the chat's own model is skipped, and a good turn starts a new chain", () =
   assert.equal(reset.entry.handled, "k", "the old failure still shows for a moment and must not fire again");
 });
 
+test("an idle chat keeps the manually selected model when its usage is healthy", () => {
+  const record = { backend: "codex", model: "gpt-6.2-astra" };
+  const entry = { models: [opus, { ...sol, model: "gpt-6.2-sol" }], handled: null, tried: [] };
+
+  assert.deepEqual(nextStep(entry, record, null, true, none), { kind: "none" });
+  assert.deepEqual(nextStep(entry, record, { key: "codex:turn-1" }, true, none).to, opus);
+});
+
 test("lists are checked: at most three, known harnesses, no repeats", () => {
   assert.deepEqual(checkModels([sol]), [sol]);
   assert.throws(() => checkModels([sol, sol]), /already in the list/);

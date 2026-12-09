@@ -8,7 +8,8 @@
 //      saves timestamped screenshots under ~/.rudder/self-rsi/shots/, and checks
 //      for uncaught JS page errors or 5xx responses.
 //   3. Polls open GitHub bug/feedback issues on exla-ai/rudder and detects new ones.
-//   4. Scans ~/.rudder/evals/results.jsonl for new passive eval failures.
+//   4. Reads every row of ~/.rudder/evals/results.jsonl written since the last
+//      run and reports each failed tool call once.
 //   5. Writes ~/.rudder/self-rsi/latest.json (pruning old shots > 24).
 //   6. Evaluates local product receipts and recent normalized traces.
 //   7. Optionally requests a fixer via the owning dashboard when SELF_RSI_AUTO_FIX=1.
@@ -21,7 +22,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { dispatchFindings, readProductEvaluation } from "./self-rsi-evaluation.mjs";
+import { dispatchFindings, evalFailureFinding, readEvalResults, readProductEvaluation } from "./self-rsi-evaluation.mjs";
 import { inspectRudderPage } from "./self-rsi-ui.mjs";
 
 const HOME = os.homedir();
@@ -35,13 +36,21 @@ const APP_URL = process.env.SELF_RSI_APP_URL || "https://rudder.exla.ai/app";
 const HEALTH_URL = process.env.SELF_RSI_HEALTH_URL || "https://rudder.exla.ai/health";
 const AUTO_FIX = process.env.SELF_RSI_AUTO_FIX === "1" || process.argv.includes("--auto-fix");
 const MAX_SHOT_DIRS = 24;
+const MAX_SEEN_ISSUES = 500;
 const WORKER_DIR = process.env.SELF_RSI_WORKER_DIR || "/opt/rudder-worker";
 const FIX_PROJECT = process.env.SELF_RSI_PROJECT_DIR || "/workspace/code/exla-ai-rudder";
 
 fs.mkdirSync(SHOTS_DIR, { recursive: true });
 
-function readJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; }
+// A state file that exists and cannot be read stops the run. Starting over
+// from empty state would report every open issue and stored eval failure as new.
+function readState() {
+  if (!fs.existsSync(STATE_FILE)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+  } catch (error) {
+    throw new Error(`state.json is unreadable (${error.code || "parse-error"})`);
+  }
 }
 
 function writeJson(file, obj) {
@@ -93,7 +102,13 @@ async function captureScreenshots(stamp) {
 
   const outDir = path.join(SHOTS_DIR, stamp);
   fs.mkdirSync(outDir, { recursive: true });
-  const browser = await pw.chromium.launch();
+  let browser;
+  try {
+    browser = await pw.chromium.launch();
+  } catch {
+    // The monitor could not look. That says nothing about the app.
+    return { ok: false, skipped: "browser did not start", pageErrors: [], serverErrors: [], shots: [] };
+  }
   const pageErrors = [];
   const serverErrors = [];
   const shots = [];
@@ -107,14 +122,18 @@ async function captureScreenshots(stamp) {
       const page = await browser.newPage({ viewport });
       page.on("pageerror", (e) => pageErrors.push(`${name}: ${e.message}`));
       page.on("response", (r) => {
-        if (r.status() >= 500) serverErrors.push(`${name}: ${r.status()} ${r.url()}`);
+        if (r.status() >= 500) serverErrors.push(`${name}: ${r.status()} ${r.url().split(/[?#]/)[0]}`);
       });
-      await page.goto(APP_URL, { waitUntil: "domcontentloaded", timeout: 25_000 });
-      await page.waitForTimeout(1500);
-      views.push({ viewport: name, ...await inspectRudderPage(page) });
-      const shotPath = path.join(outDir, `${name}.png`);
-      await page.screenshot({ path: shotPath });
-      shots.push(shotPath);
+      try {
+        await page.goto(APP_URL, { waitUntil: "domcontentloaded", timeout: 25_000 });
+        views.push({ viewport: name, ...await inspectRudderPage(page) });
+        const shotPath = path.join(outDir, `${name}.png`);
+        await page.screenshot({ path: shotPath });
+        shots.push(shotPath);
+      } catch (error) {
+        // A page that did not load is its own result, and the other viewport still runs.
+        views.push({ viewport: name, state: "unknown", issues: [error.name === "TimeoutError" ? "load_timeout" : "load_failed"] });
+      }
       await page.close();
     }
   } finally {
@@ -140,47 +159,28 @@ function checkOpenIssues(prevSeenIds) {
     const issues = JSON.parse(raw);
     const seen = new Set(prevSeenIds || []);
     const fresh = issues.filter((i) => !seen.has(i.number));
-    return { ok: true, total: issues.length, fresh, allNumbers: issues.map((i) => i.number) };
+    // Closing an issue brings an older one into the listed page. Numbers stay
+    // seen so that one does not count as new.
+    for (const issue of issues) seen.add(issue.number);
+    return { ok: true, total: issues.length, fresh, allNumbers: [...seen].sort((a, b) => a - b).slice(-MAX_SEEN_ISSUES) };
   } catch (err) {
     return { ok: false, error: err.message, total: 0, fresh: [], allNumbers: prevSeenIds || [] };
   }
 }
 
-function checkRecentEvals(lastTs) {
-  if (!fs.existsSync(EVALS_FILE)) return { checked: 0, failures: [], latestTs: lastTs || 0 };
-  try {
-    const lines = fs.readFileSync(EVALS_FILE, "utf8").trim().split("\n").slice(-300);
-    let latestTs = lastTs || 0;
-    const failures = [];
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      let row;
-      try { row = JSON.parse(line); } catch { continue; }
-      const ts = Number(row.ts || row.at || 0);
-      if (ts > latestTs) latestTs = ts;
-      if (ts > (lastTs || 0) && row.pass === false) {
-        failures.push({ evalId: row.evalId || row.specId || "eval", tool: row.toolName || "", reason: String(row.reason || "").slice(0, 120) });
-      }
-    }
-    return { checked: lines.length, failures, latestTs };
-  } catch {
-    return { checked: 0, failures: [], latestTs: lastTs || 0 };
-  }
-}
-
-
 async function main() {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const state = readJson(STATE_FILE, { seenIssues: [], lastEvalTs: 0, lastDispatchAt: 0 });
-  const isFirstRun = !fs.existsSync(STATE_FILE);
+  const stored = readState();
+  const isFirstRun = !stored;
+  const state = stored ?? { seenIssues: [], lastEvalTs: 0, lastDispatchAt: 0 };
 
   const [health, browser] = await Promise.all([
     checkHealth().catch((e) => ({ ok: false, error: e.message })),
-    captureScreenshots(stamp).catch((e) => ({ ok: false, pageErrors: [e.message], serverErrors: [], shots: [] })),
+    captureScreenshots(stamp).catch(() => ({ ok: false, skipped: "browser check failed", pageErrors: [], serverErrors: [], shots: [] })),
   ]);
   const issues = checkOpenIssues(state.seenIssues);
   const checkedAt = Date.now();
-  const evals = checkRecentEvals(state.lastEvalTs);
+  const evals = readEvalResults(EVALS_FILE, state.lastEvalTs, state.seenEvalFailures);
   const since = state.lastRunAt || checkedAt;
   const product = readProductEvaluation(STATE_DIR, since, checkedAt, state.lastTraceAt || since);
 
@@ -195,9 +195,7 @@ async function main() {
   if (!isFirstRun && issues.fresh.length) {
     findings.push(`${issues.fresh.length} new GitHub issue(s): ${issues.fresh.map((i) => `#${Number(i.number)}`).join(", ")}`);
   }
-  if (!isFirstRun && evals.failures.length) {
-    findings.push(`${evals.failures.length} new eval failure(s) (${evals.failures.slice(0, 3).map((f) => f.tool ? `${f.evalId} via ${f.tool}` : f.evalId).join(", ")})`);
-  }
+  if (!isFirstRun && evals.failures) findings.push(evalFailureFinding(evals));
 
   const actionSignals = Object.entries(product.actions.anomalies)
     // A missing file or unobserved receipt merits review, without assuming the product is broken.
@@ -212,8 +210,8 @@ async function main() {
     ok: findings.length === 0,
     health,
     browser,
-    issues: { total: issues.total, fresh: issues.fresh },
-    evals: { checked: evals.checked, newFailures: evals.failures.length },
+    issues: { ok: issues.ok, total: issues.total, fresh: issues.fresh },
+    evals: { coverage: evals.coverage, checked: evals.checked, newFailures: evals.failures, repeats: evals.repeats, malformed: evals.malformed },
     product,
     findings,
     dispatch: null,
@@ -229,6 +227,7 @@ async function main() {
   });
   state.seenIssues = issues.allNumbers;
   state.lastEvalTs = evals.latestTs;
+  state.seenEvalFailures = evals.seenFailures;
   state.lastRunAt = checkedAt;
   if (product.traces.at) state.lastTraceAt = product.traces.at;
   writeJson(STATE_FILE, state);
@@ -241,7 +240,8 @@ async function main() {
     console.log(`self-RSI ALERT: ${[...findings, ...(dispatch ? [dispatch] : [])].join(" | ")} (shots: ${browser.shots.join(", ") || "none"})`);
     process.exit(1);
   }
-  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, openIssues=${issues.total}, evalFailures=${evals.failures.length}`);
+  const account = [...new Set((browser.views || []).map((view) => view.state))].join("/") || "unobserved";
+  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}), actions=${product.actions.coverage}, traces=${product.traces.coverage}`);
 }
 
 main().catch((err) => {

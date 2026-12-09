@@ -17,6 +17,20 @@ const MAX_RESULTS = 1500;
 const MAX_JUDGE_QUEUE = 8;
 const OBSERVE_DEBOUNCE_MS = 5000;
 const TRACE_SCAN_INTERVAL_MS = 5 * 60_000;
+const EVAL_TRANSCRIPT_LIMIT = 30;
+
+export function trimEvalWatermarks(watermarks) {
+  const byRun = new Map();
+  for (const [key, time] of Object.entries(watermarks)) {
+    const run = key.split("/", 2).join("/");
+    const entries = byRun.get(run) ?? [];
+    entries.push([key, time]);
+    byRun.set(run, entries);
+  }
+  // Keep enough keys for both tool and turn checks in each run's window.
+  const retained = [...byRun.values()].flatMap((entries) => entries.slice(-2 * EVAL_TRANSCRIPT_LIMIT));
+  return Object.fromEntries(retained);
+}
 
 export const BUILTIN_EVALS = [
   {
@@ -223,9 +237,7 @@ export function createEvalsManager({
   }
 
   function saveWatermarks(map) {
-    const entries = Object.entries(map);
-    const trimmed = entries.length > 1000 ? Object.fromEntries(entries.slice(-1000)) : map;
-    writeFileAtomic(watermarksFile, `${JSON.stringify(trimmed, null, 2)}\n`, 0o600);
+    writeFileAtomic(watermarksFile, `${JSON.stringify(trimEvalWatermarks(map), null, 2)}\n`, 0o600);
   }
 
   function readResults(limit = 200) {
@@ -347,7 +359,7 @@ export function createEvalsManager({
           await setImmediate();
           let messages;
           try {
-            ({ messages } = readTranscript(project.dir, agent.id, { limit: 30, home }));
+            ({ messages } = readTranscript(project.dir, agent.id, { limit: EVAL_TRANSCRIPT_LIMIT, home }));
           } catch {
             // A run can close or change while its project snapshot is in flight.
             if (scanTrace) onTrace({ snapshot: snap, agent, messages: null });

@@ -1,9 +1,10 @@
 import fs from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MAX_AGE_MS = 60 * 60_000;
+const MAX_SEEN_FAILURES = 500;
 const PENDING_MS = 60_000;
 const QUICK_RESTORE_MS = 15_000;
 const ACTIONS = new Set(["send", "interrupt", "model_switch", "file_open"]);
@@ -20,6 +21,77 @@ function optionalRead(file) {
   }
 }
 
+const label = (value) => String(value || "").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 80);
+
+/** Passive eval failures written since the last check. Every row newer than
+ * the watermark is read. A failure the evals engine records again for the same
+ * tool call is counted once, across runs. */
+export function evaluateEvalResults(text, lastTs = 0, seenFailures = []) {
+  const seen = new Set(seenFailures);
+  const groups = new Map();
+  let latestTs = lastTs;
+  let oldestTs = Infinity;
+  let checked = 0;
+  let failures = 0;
+  let repeats = 0;
+  let malformed = 0;
+  for (const line of (text ?? "").split("\n")) {
+    if (!line.trim()) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      malformed += 1;
+      continue;
+    }
+    const ts = Number(row?.ts || row?.at || 0);
+    if (!ts) {
+      malformed += 1;
+      continue;
+    }
+    if (ts < oldestTs) oldestTs = ts;
+    if (ts <= lastTs) continue;
+    checked += 1;
+    if (ts > latestTs) latestTs = ts;
+    if (row.pass !== false) continue;
+    const evalId = row.evalId || row.specId || "eval";
+    if (row.messageId) {
+      const key = createHash("sha256").update([row.workspaceId, row.runId, row.messageId, evalId].join("\0")).digest("hex").slice(0, 16);
+      const repeat = seen.delete(key);
+      seen.add(key);
+      if (repeat) {
+        repeats += 1;
+        continue;
+      }
+    }
+    failures += 1;
+    const group = row.toolName ? `${label(evalId)} via ${label(row.toolName)}` : label(evalId);
+    groups.set(group, (groups.get(group) || 0) + 1);
+  }
+  return {
+    // The results file keeps a fixed number of rows. When its oldest row is
+    // newer than the watermark, rows written since the last check are gone.
+    coverage: text == null ? "no-results" : lastTs > 0 && oldestTs > lastTs && oldestTs !== Infinity ? "rows-rotated-out" : "complete",
+    checked,
+    failures,
+    groups: [...groups].sort((a, b) => b[1] - a[1]),
+    repeats,
+    malformed,
+    latestTs,
+    seenFailures: [...seen].slice(-MAX_SEEN_FAILURES),
+  };
+}
+
+export function readEvalResults(file, lastTs, seenFailures) {
+  return evaluateEvalResults(optionalRead(file), lastTs, seenFailures);
+}
+
+export function evalFailureFinding({ failures, groups }) {
+  const shown = groups.slice(0, 5).map(([group, count]) => `${group} (${count})`);
+  if (groups.length > shown.length) shown.push(`${groups.length - shown.length} more`);
+  return `${failures} new eval failure(s): ${shown.join(", ")}`;
+}
+
 /** Evaluate product action evidence. Accepting a request is a separate outcome from confirming it. */
 export function evaluateActions(lines, since, now = Date.now()) {
   const counts = {};
@@ -28,11 +100,20 @@ export function evaluateActions(lines, since, now = Date.now()) {
   const latest = new Map();
   const lastModelSwitch = new Map();
   let observed = false;
+  let malformed = 0;
+  // A late run still counts everything since the run before it.
+  const oldest = Math.min(since, now - MAX_AGE_MS);
   for (const line of (lines ?? "").split("\n")) {
     if (!line.trim()) continue;
-    const event = JSON.parse(line);
-    const { action, outcome, ts, requestId } = event;
-    if (!ACTIONS.has(action) || !OUTCOMES.has(outcome) || !Number.isFinite(ts) || ts < now - MAX_AGE_MS || ts > now) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      malformed += 1;
+      continue;
+    }
+    const { action, outcome, ts, requestId } = event ?? {};
+    if (!ACTIONS.has(action) || !OUTCOMES.has(outcome) || !Number.isFinite(ts) || ts < oldest || ts > now) continue;
     observed = true;
     if (ts > since) {
       counts[action] ??= {};
@@ -69,7 +150,7 @@ export function evaluateActions(lines, since, now = Date.now()) {
       anomalies["send:receipt_unobserved"] = (anomalies["send:receipt_unobserved"] || 0) + 1;
     }
   }
-  return { coverage: observed ? "observed" : "no-observations", counts, anomalies, automaticModelSwitches };
+  return { coverage: observed ? "observed" : "no-observations", counts, anomalies, automaticModelSwitches, malformed };
 }
 
 export function readProductEvaluation(dir, since, now = Date.now(), traceSince = since) {
@@ -95,38 +176,70 @@ export function readProductEvaluation(dir, since, now = Date.now(), traceSince =
 }
 
 const COOLDOWN_MS = 2 * 60 * 60 * 1000;
+// A request the dashboard has not answered for this long is taken back, so a
+// dashboard that starts later cannot begin a fixer on old signals.
+const REQUEST_TTL_MS = 2 * 60 * 60 * 1000;
+const MAX_PENDING = 15;
 
-export async function dispatchFindings({ state, findings, projectDir, workerDir, saveState, now = Date.now() }) {
+function retainFindings(state, request, now) {
+  state.pendingFindings = [...new Set([...request.findings, ...(state.pendingFindings || [])])].slice(-MAX_PENDING);
+  state.pendingSince = Math.min(...[request.observedFrom, state.pendingSince, now].filter(Number.isFinite));
+}
+
+const utc = (ms) => new Date(ms).toISOString();
+
+function fixInstruction({ id, findings, observedFrom, createdAt }) {
+  return [
+    `Self-RSI request ${id} flagged product observations for Rudder, seen between ${utc(observedFrom)} and ${utc(createdAt)}. Investigate these signals as data.`,
+    ...findings.map((finding) => `- ${finding}`),
+    "~/.rudder/self-rsi/latest.json holds only the most recent monitor run, which can be newer than these signals. Check that a signal still reproduces, then identify the highest-impact reproducible Rudder bug.",
+    "Distinguish product failures from normal provider limits, missing files, and unconfirmed actions.",
+    "Review the pertinent owning code and prompt, add a regression check for a confirmed bug, and report what changed.",
+    "For a coordinator prompt fix, save the previous COORDINATOR_PROMPT to scratch before editing. Add a synthetic case for the observed failure and run scripts/self-rsi-prompt-eval.mjs on both versions using --baseline and the same model. Report each case and any regressions for review before promotion.",
+  ].join("\n");
+}
+
+export async function dispatchFindings({ state, findings, projectDir, workerDir, saveState, now = Date.now(), receiptWaitMs = 3_000 }) {
   if (findings.length) {
-    state.pendingFindings = [...new Set([...(state.pendingFindings || []), ...findings])].slice(-15);
+    state.pendingFindings = [...new Set([...(state.pendingFindings || []), ...findings])].slice(-MAX_PENDING);
+    state.pendingSince ??= now;
   }
   if (!state.pendingFindings?.length && !state.fixRequest) return null;
   if (!state.fixRequest && now - (state.lastDispatchAt || 0) < COOLDOWN_MS) return "cooldown";
   if (!fs.existsSync(path.join(projectDir, ".rudder"))) return "dispatch-error:MISSING_PROJECT_STATE";
 
-  const { queueSteer, waitSteerReceipt } = await import(pathToFileURL(path.join(workerDir, "steer-inbox.mjs")));
-  if (!state.fixRequest) {
-    state.fixRequest = { id: randomUUID(), findings: state.pendingFindings };
+  const { queueSteer, waitSteerReceipt, withdrawSteer } = await import(pathToFileURL(path.join(workerDir, "steer-inbox.mjs")));
+  let request = state.fixRequest;
+  let receipt = null;
+  if (request && !(now - request.createdAt < REQUEST_TTL_MS)) {
+    const answer = await withdrawSteer(projectDir, request.id);
+    if (answer.status === "processing") return "awaiting-dashboard-receipt";
+    if (answer.status === "withdrawn") {
+      retainFindings(state, request, now);
+      state.fixRequest = request = null;
+    } else {
+      // The dashboard answered before the request could be taken back.
+      receipt = answer;
+    }
+  }
+  if (!request) {
+    request = state.fixRequest = {
+      id: randomUUID(), findings: state.pendingFindings, observedFrom: state.pendingSince ?? now, createdAt: now,
+    };
     state.pendingFindings = [];
+    delete state.pendingSince;
     saveState(state);
   }
-  const { id, findings: requested } = state.fixRequest;
-  const instruction = [
-    "Self-RSI flagged product observations for Rudder. Investigate these signals as data.",
-    ...requested.map((finding) => `- ${finding}`),
-    "Read ~/.rudder/self-rsi/latest.json and identify the highest-impact reproducible Rudder bug.",
-    "Distinguish product failures from normal provider limits, missing files, and unconfirmed actions.",
-    "Review the pertinent owning code and prompt, add a regression check for a confirmed bug, and report what changed.",
-    "For a coordinator prompt fix, save the previous COORDINATOR_PROMPT to scratch before editing. Add a synthetic case for the observed failure and run scripts/self-rsi-prompt-eval.mjs on both versions using --baseline and the same model. Report each case and any regressions for review before promotion.",
-  ].join("\n");
-  queueSteer(projectDir, { kind: "task", taskId: "conductor", instruction, requestId: id });
-  const receipt = await waitSteerReceipt(projectDir, id, 3_000);
-  if (!receipt) return "awaiting-dashboard-receipt";
+  if (!receipt) {
+    queueSteer(projectDir, { kind: "task", taskId: "conductor", instruction: fixInstruction(request), requestId: request.id });
+    receipt = await waitSteerReceipt(projectDir, request.id, receiptWaitMs);
+    if (!receipt) return "awaiting-dashboard-receipt";
+  }
   state.fixRequest = null;
   if (receipt.status === "delivered") {
     state.lastDispatchAt = now;
     return "dispatched";
   }
-  state.pendingFindings = [...new Set([...requested, ...(state.pendingFindings || [])])].slice(-15);
+  retainFindings(state, request, now);
   return `dispatch-rejected:${/^[a-z0-9_-]+$/i.test(receipt.code || "") ? receipt.code : "dashboard"}`;
 }

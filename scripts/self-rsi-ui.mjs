@@ -1,4 +1,20 @@
-export async function inspectRudderPage(page) {
+const SETTLE_MS = 8_000;
+
+/** Inspect the app once it shows a signed-in or signed-out screen. The shell
+ * mounts before account state loads, so a fixed wait can read it too early. */
+export async function inspectRudderPage(page, settleMs = SETTLE_MS) {
+  const deadline = Date.now() + settleMs;
+  let view = await inspectOnce(page);
+  while (view.state === "unknown" && Date.now() < deadline) {
+    await page.waitForTimeout(250);
+    view = await inspectOnce(page);
+  }
+  // The shell stayed up without reaching either account screen.
+  if (view.state === "unknown" && !view.issues.length) view.issues.push("account_state_unresolved");
+  return view;
+}
+
+function inspectOnce(page) {
   return page.evaluate(() => {
     const main = document.querySelector("main#view");
     const visible = (element) => {

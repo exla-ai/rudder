@@ -7,7 +7,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { createSelfRsiObserver } from "../cloud/worker/self-rsi-observer.mjs";
-import { dispatchFindings, evaluateActions, readProductEvaluation } from "../scripts/self-rsi-evaluation.mjs";
+import {
+  dispatchFindings, evalFailureFinding, evaluateActions, evaluateEvalResults, readProductEvaluation,
+} from "../scripts/self-rsi-evaluation.mjs";
+import { inspectRudderPage } from "../scripts/self-rsi-ui.mjs";
 
 test("Self-RSI records typed evidence from agent and helper traces without storing trace text", (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-self-rsi-"));
@@ -112,4 +115,107 @@ test("self-RSI detects a quick usage restore after a manual model selection", ()
   assert.deepEqual(evaluateActions(lines, now - 10_000, now).anomalies, {
     "model_switch:manual_selection_quickly_reverted": 1,
   });
+});
+
+test("a provider refusal stays in the trace report after later scans and a worker restart", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-self-rsi-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, ".rudder", "self-rsi");
+  const snapshot = { workspaceId: "workspace" };
+  const agent = { id: "run" };
+  const now = 10_000_000;
+  const refusal = { role: "system", kind: "notice", level: "error", ts: now - 600_000, text: "model_not_found" };
+  const stopped = (ts) => ({ role: "system", kind: "notice", stopped: true, ts, text: "Stopped" });
+  let rsi = createSelfRsiObserver({ home });
+  rsi.observeTrace({ snapshot, agent, messages: [refusal] }, now - 590_000);
+  rsi.finishScan(now - 590_000);
+
+  // The refusal has left the agent's newest messages, and a commoner finding fills the scan.
+  const later = Array.from({ length: 45 }, (_, index) => stopped(now - 1_000 + index));
+  rsi.observeTrace({ snapshot, agent, messages: later }, now);
+  rsi.finishScan(now);
+  rsi.observeTrace({ snapshot, agent, messages: later }, now);
+  rsi.finishScan(now);
+  let traces = readProductEvaluation(dir, now, now, now - 700_000).traces;
+  assert.deepEqual(traces.counts, { provider_model_unavailable: 1, trace_turn_stopped: 45 });
+  assert.equal(traces.newProviderRefusals, 1);
+
+  rsi = createSelfRsiObserver({ home });
+  rsi.finishScan(now + 1);
+  traces = readProductEvaluation(dir, now, now + 1, now - 700_000).traces;
+  assert.equal(traces.newProviderRefusals, 1);
+  rsi.finishScan(now + 61 * 60_000);
+  assert.deepEqual(readProductEvaluation(dir, now, now + 61 * 60_000).traces.counts, {});
+});
+
+test("every eval row since the last run is checked and a repeated failure is reported once", () => {
+  const row = (ts, messageId, pass = true, toolName = "exec") =>
+    JSON.stringify({ ts, evalId: "no_silent_tool_failure", workspaceId: "w", runId: "r", messageId, toolName, pass });
+  const rows = Array.from({ length: 800 }, (_, index) => row(1_000 + index, `m${index}`));
+  rows[10] = row(1_010, "m10", false);
+  rows[20] = row(1_020, "m20", false, "private tool/name");
+  const first = evaluateEvalResults(rows.join("\n"), 1_000);
+  assert.equal(first.checked, 799);
+  assert.equal(first.coverage, "complete");
+  assert.equal(first.latestTs, 1_799);
+  assert.equal(evalFailureFinding(first),
+    "2 new eval failure(s): no_silent_tool_failure via exec (1), no_silent_tool_failure via private_tool_name (1)");
+
+  // The evals engine judged the same tool call again, and older rows rotated out.
+  const next = [row(2_000, "m10", false), row(2_001, "m900", false), "{torn"].join("\n");
+  const second = evaluateEvalResults(next, first.latestTs, first.seenFailures);
+  assert.deepEqual([second.failures, second.repeats, second.malformed], [1, 1, 1]);
+  assert.equal(second.coverage, "rows-rotated-out");
+  assert.equal(evaluateEvalResults(null, 5).coverage, "no-results");
+});
+
+test("a late monitor run still counts actions since the run before it", () => {
+  const now = 10_000_000_000;
+  const lines = [
+    JSON.stringify({ ts: now - 80 * 60_000, action: "send", outcome: "failed", reason: "not_submitted" }),
+    "{torn",
+    JSON.stringify({ ts: now - 100 * 60_000, action: "send", outcome: "failed", reason: "not_submitted" }),
+  ].join("\n");
+  const result = evaluateActions(lines, now - 90 * 60_000, now);
+  assert.deepEqual(result.anomalies, { "send:not_submitted": 1 });
+  assert.equal(result.malformed, 1);
+});
+
+test("an unanswered fixer request is taken back and reissued with when its signals were seen", async (t) => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-self-rsi-dispatch-"));
+  t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+  const inbox = path.join(projectDir, ".rudder", "steer");
+  fs.mkdirSync(inbox, { recursive: true });
+  const workerDir = fileURLToPath(new URL("../cloud/worker/", import.meta.url));
+  const state = {};
+  const start = Date.UTC(2026, 11, 9, 10);
+  const options = { state, projectDir, workerDir, saveState: () => {}, receiptWaitMs: 50 };
+  assert.equal(await dispatchFindings({ ...options, findings: ["old signal"], now: start }), "awaiting-dashboard-receipt");
+  const first = state.fixRequest.id;
+  assert.equal(await dispatchFindings({ ...options, findings: ["new signal"], now: start + 30 * 60_000 }), "awaiting-dashboard-receipt");
+  assert.equal(state.fixRequest.id, first);
+  assert.equal(fs.readdirSync(inbox).length, 1);
+
+  const later = start + 2 * 60 * 60_000;
+  assert.equal(await dispatchFindings({ ...options, findings: [], now: later }), "awaiting-dashboard-receipt");
+  assert.notEqual(state.fixRequest.id, first);
+  assert.deepEqual(state.fixRequest.findings, ["old signal", "new signal"]);
+  assert.deepEqual(state.pendingFindings, []);
+  const queued = fs.readdirSync(inbox);
+  assert.equal(queued.length, 1);
+  assert.ok(queued[0].endsWith(`-${state.fixRequest.id}.json`));
+  const { instruction } = JSON.parse(fs.readFileSync(path.join(inbox, queued[0]), "utf8"));
+  assert.match(instruction, new RegExp(`request ${state.fixRequest.id} .* between 2026-12-09T10:00:00.000Z and 2026-12-09T12:00:00.000Z`));
+  const receipt = JSON.parse(fs.readFileSync(path.join(projectDir, ".rudder", "steer-receipts", `${first}.json`), "utf8"));
+  assert.equal(receipt.withdrawn, true);
+});
+
+test("the browser check waits for the account screen and flags a shell that never reaches one", async () => {
+  const page = (views) => ({ evaluate: async () => structuredClone(views.length > 1 ? views.shift() : views[0]), waitForTimeout: async () => {} });
+  const loading = { state: "unknown", issues: [] };
+  assert.deepEqual(await inspectRudderPage(page([loading, loading, { state: "signed-out", issues: [] }])),
+    { state: "signed-out", issues: [] });
+  assert.deepEqual(await inspectRudderPage(page([loading]), 0), { state: "unknown", issues: ["account_state_unresolved"] });
+  assert.deepEqual(await inspectRudderPage(page([{ state: "unknown", issues: ["main_not_visible"] }]), 0),
+    { state: "unknown", issues: ["main_not_visible"] });
 });

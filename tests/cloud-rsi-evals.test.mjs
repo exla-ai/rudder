@@ -6,7 +6,19 @@ import path from "node:path";
 
 import { createFlowManager, evaluateVerdict, planFlowStep } from "../cloud/worker/flow-runner.mjs";
 import { readFlow } from "../cloud/worker/flow-store.mjs";
-import { BUILTIN_EVALS, createEvalsManager, matchesToolName, parseJudgeJson, runTier1Rules } from "../cloud/worker/evals.mjs";
+import { BUILTIN_EVALS, createEvalsManager, matchesToolName, parseJudgeJson, runTier1Rules, trimEvalWatermarks } from "../cloud/worker/evals.mjs";
+
+test("busy eval runs cannot evict another run's recent watermarks", () => {
+  const watermarks = { "home/quiet-run/tool": 1, "home/quiet-run/turn/answer": 2 };
+  for (let i = 0; i < 1_100; i += 1) watermarks[`home/busy-run/${i}`] = i + 3;
+
+  const retained = trimEvalWatermarks(watermarks);
+  assert.equal(Object.keys(retained).length, 62);
+  assert.equal(retained["home/quiet-run/tool"], 1);
+  assert.equal(retained["home/quiet-run/turn/answer"], 2);
+  assert.equal(retained["home/busy-run/1099"], 1_102);
+  assert.equal(retained["home/busy-run/1039"], undefined);
+});
 
 test("Flow verdict evaluation, Check & retry auto-loop, needs_verdict, and idempotent launch", async () => {
   assert.equal(evaluateVerdict("VERDICT: PASS\n" + "x".repeat(2500)), "pass");

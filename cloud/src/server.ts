@@ -45,6 +45,8 @@ import { ProjectFileRoutes } from "./project-files/routes.js";
 import { VibeprintRoutes } from "./vibeprint-routes.js";
 import { FeedbackRoutes } from "./feedback.js";
 import { NotifyPlane } from "./notify-plane.js";
+import { ApplePush, parsePushRegistration } from "./apple-push.js";
+import { agentReplyAlerts } from "./agent-reply-alerts.js";
 import { McpRoutes } from "./mcp-routes.js";
 import { ArtifactRoutes } from "./artifact-routes.js";
 import { startControlTelemetry, type ControlSnapshot, type ControlTelemetry } from "./telemetry.js";
@@ -6985,6 +6987,9 @@ function attachHomeControl(homeId: string, ws: WebSocket): void {
       const homeAccount = optionalString(homeRow?.account_id);
       if (homeRow && homeAccount) {
         void integrations.onHomeState(homeAccount, homeProjects(rowToWorkspace(homeRow)) as never);
+        for (const event of agentReplyAlerts(homeAccount, homeStates.get(homeId)!.projects)) {
+          notifyPlane.ingestAgentAlert(homeAccount, event);
+        }
         noteHomeState(homeId, homeAccount, {
           projects: homeStates.get(homeId)!.projects,
           credentials: homeStates.get(homeId)!.credentials,
@@ -8079,6 +8084,7 @@ function accountPrivateTerms(accountId: string): string[] {
   return terms;
 }
 
+const applePush = new ApplePush(database, process.env);
 const notifyPlane = new NotifyPlane({
   database,
   baseURL,
@@ -8095,12 +8101,35 @@ const notifyPlane = new NotifyPlane({
     const ready = await homeWithControl(accountId);
     return await homeRpc(ready.id, method, params as JsonRecord, 20_000);
   },
-  onIngest: () => schedulePersistDatabase(),
+  onIngest: (accountId, item) => {
+    schedulePersistDatabase();
+    void applePush.send(accountId, item).catch((error) => {
+      console.warn(`APNs delivery failed for ${item.id}:`, error instanceof Error ? error.message : String(error));
+    });
+  },
 });
 
 async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const account = await requireAccount(req);
   noteRequestAccount(req, account.accountId);
+  if (url.pathname === "/api/app/notifications/apple-device") {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "method not allowed" });
+      return;
+    }
+    const bearer = req.headers.authorization?.match(/^Bearer (rdr_\S+)$/)?.[1];
+    if (!bearer) throw unauthorized();
+    if (!applePush.enabled) {
+      sendJson(res, 503, { error: "iPhone push is unavailable on this server" });
+      return;
+    }
+    const device = parsePushRegistration(await readJsonBody(req));
+    if (!device) throw badRequest("invalid iPhone push registration");
+    if (!applePush.register(tokenHash(bearer), device)) throw unauthorized();
+    schedulePersistDatabase();
+    sendJson(res, 200, { ok: true });
+    return;
+  }
   if (await feedbackRoutes.handle(req, res, url, {
     accountId: account.accountId,
     email: account.email ?? null,
@@ -8134,6 +8163,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     }
     await deleteAccount(account.accountId);
     notifyPlane.removeAccount(account.accountId);
+    applePush.removeAccount(account.accountId);
     captureProductEvent(account.accountId, "account_deleted", { platform: requestPlatform(req) });
     sendJson(res, 200, { ok: true });
     return;
@@ -9079,7 +9109,12 @@ function handleAppSignOut(req: IncomingMessage, res: ServerResponse): void {
   const authHeader = req.headers.authorization || "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : "";
   if (token.startsWith("rdr_")) {
-    deleteToken.run(tokenHash(token));
+    const hash = tokenHash(token);
+    database.transaction(() => {
+      deleteToken.run(hash);
+      applePush.removeSession(hash);
+    })();
+    schedulePersistDatabase();
   }
   sendJson(res, 200, { ok: true });
 }

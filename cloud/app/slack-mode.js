@@ -6,7 +6,7 @@ import { h, icon, setText, escapeHtml, reconcile } from "/app/render.js";
 import { ls, api, toast, showError, toMs, app } from "/app/core.js";
 import { feel } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
-import { openSide, closeSide, dragColumn } from "/app/side-panel.js";
+import { openSide, closeSide, dragColumn, placeSide } from "/app/side-panel.js";
 import { rowMenu } from "/app/agent-menu.js";
 import { threadBotChip, agentModelLabel } from "/app/model-picker.js";
 
@@ -139,13 +139,24 @@ export function ModeSwitcher({ variant = "ds", onChange } = {}) {
 /* Shared by every Threads surface                                    */
 /* ------------------------------------------------------------------ */
 
-// How an agent's state reads and whether it waits on the user: app.js owns
-// both and hands them over once (configureThreads).
-let statusLabelOf = (a) => a?.status || "";
-let needsYouOf = () => false;
-export function configureThreads({ statusLabel, needsYou }) {
+// The app owns navigation, agent status and unread state.
+let statusLabelOf;
+let needsYouOf;
+let isUnreadOf;
+let selectThread;
+let dismissThread;
+export function configureThreads({ statusLabel, needsYou, isUnread, select, dismiss }) {
   statusLabelOf = statusLabel;
   needsYouOf = needsYou;
+  isUnreadOf = isUnread;
+  selectThread = select;
+  dismissThread = dismiss;
+}
+
+function paintUnread(el, label, unread) {
+  el.classList.toggle("unread", unread);
+  if (unread) el.setAttribute("aria-label", label + ", unread");
+  else el.removeAttribute("aria-label");
 }
 
 function statusClass(a) {
@@ -170,16 +181,17 @@ function paintDot(dot, st) {
 
 let currentThread = null; // { ws, run, panel, screen, updateHeader }
 
-export function activeSlackThread() {
+function activeSlackThread() {
   return currentThread ? { ws: currentThread.ws, run: currentThread.run } : null;
 }
 
 export function closeSlackThread() {
-  if (!currentThread) return;
+  if (!currentThread) return false;
   const t = currentThread;
   currentThread = null;
   t.screen?.destroy?.();
   closeSide(t.panel);
+  return true;
 }
 
 let pendingThreadOpenOpts = null;
@@ -191,7 +203,7 @@ export function updateSlackThread() {
     resolvePendingBranches(opts.ws, agents, (newRun) => {
       pendingThreadOpenOpts = null;
       feel("thread");
-      void openSlackThread({ ...opts, run: newRun });
+      selectThread(opts.ws, newRun);
     });
   }
   if (!currentThread) return;
@@ -238,7 +250,7 @@ function sideThreadStarted(opts, { rootId, knownIds, res, to = null, text = "" }
     recordThreadBranch(ws, rootId, newRun);
     feel("thread");
     settle(newRun);
-    void openSlackThread({ ...opts, run: newRun });
+    selectThread(ws, newRun);
   } else {
     pendingThreadOpenOpts = opts;
     watchPendingBranch(ws, rootId, knownIds, true, settle);
@@ -326,12 +338,11 @@ export function threadsButton(opts) {
     feel("tap");
     const active = activeSlackThread();
     if (active && active.ws === ws) {
-      closeSlackThread();
-      btn.sync();
+      dismissThread();
       return;
     }
     const kids = getChildren();
-    if (kids.length) void openSlackThread({ ...opts, run: kids[0].id });
+    if (kids.length) selectThread(ws, kids[0].id);
     else newSideThread(opts, { run });
   });
 
@@ -340,9 +351,10 @@ export function threadsButton(opts) {
 }
 
 export async function openSlackThread(opts) {
-  const { ws, run, buildAgentScreen, findProject, findAgent, navigate, agentPath, updateScreen } = opts;
+  const { ws, run, buildAgentScreen, findProject, findAgent, navigate, agentPath, updateScreen, isSelected } = opts;
   if (!ws || !run) return false;
   if (currentThread && currentThread.ws === ws && currentThread.run === run) {
+    placeSide();
     currentThread.updateHeader?.();
     return true;
   }
@@ -383,15 +395,13 @@ export async function openSlackThread(opts) {
       if (currentThread?.panel === panel) {
         currentThread.screen?.destroy?.();
         currentThread = null;
+        dismissThread({ replace: true, ws, run });
       }
       return true;
     },
   };
 
-  const handleClose = () => {
-    closeSlackThread();
-    updateScreen?.();
-  };
+  const handleClose = () => dismissThread({ ws, run });
 
   const agentScreen = buildAgentScreen(ws, run, { onClose: handleClose, placeholder: "Reply in thread" });
   hostEl.appendChild(agentScreen.el);
@@ -428,12 +438,13 @@ export async function openSlackThread(opts) {
         b.addEventListener("click", () => {
           if (b.getAttribute("aria-selected") === "true") return;
           feel("tap");
-          void openSlackThread({ ...opts, run: t.id });
+          selectThread(ws, t.id);
         });
         return b;
       },
       (b, t) => {
         b.setAttribute("aria-selected", String(t.id === run));
+        paintUnread(b, t.label, isUnreadOf(ws, t.id));
         paintDot(b.querySelector(".dot"), statusClass(t.agent));
         setText(b.querySelector(".sl-tab-l"), t.label);
         b.title = t.agent.title || t.label;
@@ -442,10 +453,7 @@ export async function openSlackThread(opts) {
 
   el.querySelector(".sl-th-close").addEventListener("click", handleClose);
   el.querySelector(".sl-th-back").addEventListener("click", handleClose);
-  el.querySelector(".sl-th-full").addEventListener("click", () => {
-    closeSlackThread();
-    navigate(agentPath(ws, run));
-  });
+  el.querySelector(".sl-th-full").addEventListener("click", () => navigate(agentPath(ws, run)));
   el.querySelector(".sl-th-new").addEventListener("click", () => { feel("thread"); newSideThread(opts, { run }); });
   // The agent screen's own actions (stop, rename, terminal, changes, notes):
   // its topbar is hidden in here, and its menu opens over the thread.
@@ -456,8 +464,9 @@ export async function openSlackThread(opts) {
     currentThread = null;
   }
   const opened = await openSide(panel);
-  if (!opened) {
+  if (!opened || !isSelected()) {
     agentScreen.destroy?.();
+    if (opened) closeSide(panel);
     return false;
   }
   currentThread = { ws, run, panel, screen: agentScreen, updateHeader };
@@ -491,7 +500,6 @@ export function SlackChannelScreen({
   ws,
   findProject,
   findAgent,
-  buildAgentScreen,
   createComposer,
   uploadAttachment,
   withAttachments,
@@ -519,9 +527,6 @@ export function SlackChannelScreen({
   sendAttempts,
   coarse,
 }) {
-  // A thread of another channel does not stay open beside this one.
-  if (activeSlackThread() && activeSlackThread().ws !== ws) closeSlackThread();
-
   const el = h(`<section class="screen slack-screen">
     <header class="topbar sl-bar">
       <a class="icon-btn back" href="/app" aria-label="Back to channels">${icon("back")}</a>
@@ -584,8 +589,8 @@ export function SlackChannelScreen({
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
-  const threadOpts = { ws, buildAgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen };
-  const openThread = (runId) => void openSlackThread({ ...threadOpts, run: runId });
+  const threadOpts = { ws, findProject, findAgent, branchAgent };
+  const openThread = (runId) => selectThread(ws, runId);
   const sideThread = (a) => { feel("thread"); newSideThread(threadOpts, { run: a.id }); };
   const threadMenu = (a) => [
     { icon: "branch", label: "New side thread", run: () => sideThread(a) },
@@ -722,6 +727,7 @@ export function SlackChannelScreen({
       avatar.innerHTML = harnessLogo(backend);
     }
     const title = a.title || "Untitled thread";
+    paintUnread(row, title, isUnreadOf(ws, a.id));
     setText(row.querySelector(".sl-title"), title);
     row.title = [title, agentModelLabel(a)].filter(Boolean).join(" · ");
     const when = row.querySelector(".sl-when");
@@ -743,12 +749,19 @@ export function SlackChannelScreen({
         ? h(`<button type="button" class="sl-kid sl-kid-more"><span class="sl-kid-t"></span></button>`)
         : h(`<button type="button" class="sl-kid"><span class="dot sl-dot"></span><span class="sl-kid-t"></span><span class="sl-kid-st"></span></button>`)),
       (b, k) => {
-        if (k.rest) { setText(b.querySelector(".sl-kid-t"), `${k.rest} more`); return; }
+        if (k.rest) {
+          const label = `${k.rest} more`;
+          setText(b.querySelector(".sl-kid-t"), label);
+          paintUnread(b, label, kids.slice(KIDS_SHOWN).some(({ id }) => isUnreadOf(ws, id)));
+          return;
+        }
         b.dataset.kid = k.id;
         const kst = statusClass(k);
         b.className = `sl-kid ${kst}${open === k.id ? " on" : ""}`;
+        const label = k.title || "Side thread";
+        paintUnread(b, label, isUnreadOf(ws, k.id));
         paintDot(b.querySelector(".dot"), kst);
-        setText(b.querySelector(".sl-kid-t"), k.title || "Side thread");
+        setText(b.querySelector(".sl-kid-t"), label);
         setText(b.querySelector(".sl-kid-st"), LOUD.has(kst) ? statusLabelOf(k) : "");
         b.title = [k.title, agentModelLabel(k)].filter(Boolean).join(" · ");
       });

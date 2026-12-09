@@ -1,5 +1,15 @@
 # Rudder v4 handoff (2026-11-04)
 
+Rudder 5.1.36 (2026-12-09):
+- Settled agent replies and prompts are recorded in the cross-device notification inbox from Cloud home snapshots. Reply timestamps catch turns that finish between snapshots.
+- The iPhone shell registers for APNs. The control plane stores the device token against its signed-in session and honors its notification settings. Production delivery requires the APNs provider key described in the iOS shipping skill. Verify a reply with the phone locked and with Rudder closed before submitting the build.
+- Threads show unread replies and keep the selected conversation in the URL. Native model switches keep the active model through the running turn and report when a session cannot be reopened.
+- Self-RSI limits the web search check to web search tools and includes the tool name in passive failure summaries.
+
+Rudder 5.1.35 (2026-12-09):
+- Updated delivery problem actions, thread navigation and the Agent Flow canvas. Side threads can start on a different model.
+- Replaced Supermemory with Rudder's Markdown and SQLite memory and published the evaluation. The self-RSI monitor runs `scripts/self-rsi.mjs` every 30 minutes.
+
 First-run interactive shortcut playground, streamlined single-agent quickstart, anonymized GitHub feedback/error reporter, cross-device Notification & Monitor System Plane, and Fly volume-claim recovery (`5.1.23`, `2026-12-05`):
 - Cross-device Notification & Monitor System Plane (`native/src/monitors.rs`, `native/src/agent_mcp.rs`, `src/notify-cli.ts`, `cloud/worker/monitors.mjs`, `cloud/worker/home.mjs`, `cloud/src/notify-plane.ts`, `cloud/src/server.ts`, `cloud/app/notifications.js`, `cloud/app/monitor-center.js`, `cloud/app/monitor-center.css`, `tests/notify-monitor-plane.test.mjs`): added `notify_send`, `monitor_create` (`http`, `command`, supervised stdout-line `stream` with 5s debounce + exponential backoff, and timed `reminder`), `monitor_list`, and `monitor_delete` to `rudder_agents` MCP plus `rudder notify` in the CLI; added the home worker monitor scheduler and `events.jsonl` outbox relay; added `NotifyPlane` with durable cross-device inbox sync on `/api/app/state` and zero-setup `POST /api/public/notify/<token>` personal webhooks; tightened macOS/iPhone/browser notification delivery & chimes; and added the 3-tab Notifications & Monitors center (`Inbox`, `Monitors` with Active + History, and `Send & Webhook`) via the topbar bell, `Cmd+K`, and `/monitors`.
 - Anonymized GitHub feedback & automatic UI error reporter (`cloud/src/feedback.ts`, `cloud/app/feedback.js`, `cloud/app/feedback.css`, `cloud/app/core.js`, `tests/cloud-feedback.test.mjs`): added top-right `Feedback` buttons, inline `Report` / `Report this` buttons on error toasts and failed machine banners, deduplicated background auto-reporting on UI/machine/5xx/JS errors, a client-side `<canvas>` anonymized UI snapshot renderer, and server-side deterministic + Claude Haiku privacy scrubbing before filing issues on `exla-ai/rudder`.

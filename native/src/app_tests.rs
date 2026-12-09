@@ -9073,7 +9073,7 @@ fn test_agent_run(id: &str, task: &str) -> AgentRun {
         needs_permission: false,
         needs_user_input: false,
         codex_plan_menu: false,
-        pending_model_relaunch: false,
+        pending_model_switch: None,
         codex_goal_menu: None,
         codex_rate_limit_menu: None,
         compacting_since: None,
@@ -11360,7 +11360,7 @@ fn delete_agent_requires_second_d() {
         needs_permission: false,
         needs_user_input: false,
         codex_plan_menu: false,
-        pending_model_relaunch: false,
+        pending_model_switch: None,
         codex_goal_menu: None,
         codex_rate_limit_menu: None,
         compacting_since: None,
@@ -30507,7 +30507,6 @@ fn chat_model_switch_applies_on_resume_and_refuses_what_it_cannot_honor() {
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > resumed-args\nexec cat\n",
     );
     std::env::set_var("RUDDER_CLAUDE_BIN", &bin);
-    app.agents[0].session_id = Some("3fc04baa-5b1e-4822-9831-59a018f2ce16".to_string());
     app.agents[0].status = AgentStatus::Running;
     app.agents[0].terminal = Some(TerminalPane::spawn_shell_or_command(
         Some(TerminalCommand::with_args("/bin/sh", ["-c", "cat"])),
@@ -30517,14 +30516,62 @@ fn chat_model_switch_applies_on_resume_and_refuses_what_it_cannot_honor() {
         app.deliver_model_request("chat-run", "opus high main\ncontinue now"),
         SteerDelivery::Failed(_, reason) if reason.contains("middle of a turn")
     ));
-    assert!(matches!(app.deliver_model_request("chat-run", "opus high main"), SteerDelivery::Delivered));
-    assert_eq!((app.agents[0].model.as_str(), app.agents[0].effort), ("opus", Some(EffortLevel::High)));
-    assert!(app.agents[0].pending_model_relaunch);
+    let run_record = native_run_dir(&dir, "chat-run").join("run.json");
+    let read_record = || serde_json::from_str::<serde_json::Value>(
+        &fs::read_to_string(&run_record).unwrap()
+    ).unwrap();
+
+    assert!(matches!(
+        app.deliver_model_request("chat-run", "opus high work"),
+        SteerDelivery::Failed(_, reason) if reason.contains("no saved session")
+    ));
+    assert!(app.agents[0].pending_model_switch.is_none());
+
+    let session = "3fc04baa-5b1e-4822-9831-59a018f2ce16";
+    app.agents[0].session_id = Some(session.to_string());
+    assert!(matches!(app.deliver_model_request("chat-run", "opus high work"), SteerDelivery::Delivered));
+    assert_eq!(app.agents[0].model, "haiku");
+    assert_eq!(app.agents[0].effort, None);
+    assert_eq!(app.agents[0].account, None);
+    let queued = read_record();
+    assert_eq!(queued["model"], "haiku");
+    assert_eq!(queued["pendingModelSwitch"], "opus high work");
+    assert_eq!(
+        agent_from_run_record(&dir, queued).unwrap().pending_model_switch.as_deref(),
+        Some("opus high work")
+    );
     app.relaunch_settled_model_switches();
-    assert!(app.agents[0].pending_model_relaunch, "still running: waits for turn end");
+    assert!(app.agents[0].pending_model_switch.is_some(), "still running: waits for turn end");
+
+    app.agents[0].wait_signal = Some(WaitSignal::Error(Some("quota reached".to_string())));
+    app.relaunch_settled_model_switches();
+    let failed = read_record();
+    assert_eq!(failed["model"], "haiku", "the usage failure belongs to the active model");
+    assert_eq!(failed["attentionDetail"], "quota reached");
+    assert!(failed["pendingModelSwitch"].is_null());
+    assert!(app.agents[0].pending_model_switch.is_none());
+
+    app.agents[0].wait_signal = None;
+    assert!(matches!(app.deliver_model_request("chat-run", "opus high work"), SteerDelivery::Delivered));
+    app.agents[0].status = AgentStatus::Done;
+    app.agents[0].session_id = None;
+    app.relaunch_settled_model_switches();
+    assert_eq!(app.agents[0].model, "haiku");
+    assert!(app.agents[0].pending_model_switch.is_none());
+    assert!(app.notice.as_deref().is_some_and(|notice| notice.contains("no saved session")));
+
+    app.agents[0].session_id = Some(session.to_string());
+    app.agents[0].status = AgentStatus::Running;
+    assert!(matches!(app.deliver_model_request("chat-run", "opus high work"), SteerDelivery::Delivered));
     app.agents[0].status = AgentStatus::Done;
     app.relaunch_settled_model_switches();
-    assert!(!app.agents[0].pending_model_relaunch);
+    assert!(app.agents[0].pending_model_switch.is_none());
+    assert_eq!(app.agents[0].model, "opus");
+    assert_eq!(app.agents[0].effort, Some(EffortLevel::High));
+    assert_eq!(app.agents[0].account.as_deref(), Some("work"));
+    let switched = read_record();
+    assert_eq!(switched["model"], "opus");
+    assert!(switched["pendingModelSwitch"].is_null());
     for _ in 0..40 {
         if dir.join("resumed-args").exists() {
             break;

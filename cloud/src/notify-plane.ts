@@ -399,6 +399,12 @@ export class NotifyPlane {
     });
   }
 
+  /** Home snapshots repeat each event until the next heartbeat. Keep its original read state. */
+  ingestAgentAlert(accountId: string, event: Record<string, unknown> & { id: string }): void {
+    if (this.#qGetById.get(event.id, accountId)) return;
+    this.ingestFromHome(accountId, event);
+  }
+
   /** Send a notification directly for an account (user broadcast, test ping, or system alert). */
   sendNotification(
     accountId: string,

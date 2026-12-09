@@ -1,7 +1,9 @@
 import SwiftUI
+import UIKit
 
 @main
 struct RudderApp: App {
+    @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var appDelegate
     @State private var session: Session
     @Environment(\.scenePhase) private var scenePhase
 
@@ -17,14 +19,29 @@ struct RudderApp: App {
         WindowGroup {
             RootView(session: session)
                 .onOpenURL { url in session.handle(url: url) }
+                .task(id: session.token) {
+                    appDelegate.session = session
+                    await session.registerForPush(requestPermission: true)
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         session.didBecomeActive()
-                    } else if phase == .background {
-                        session.didEnterBackground()
                     }
                 }
         }
+    }
+}
+
+@MainActor
+final class PushAppDelegate: NSObject, UIApplicationDelegate {
+    weak var session: Session?
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        session?.receivedPushToken(deviceToken)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
+        session?.pushRegistrationFailed()
     }
 }
 

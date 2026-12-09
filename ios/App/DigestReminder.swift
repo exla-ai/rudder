@@ -10,9 +10,8 @@ struct IOSNotificationStatus: Sendable {
 
 /// Local notifications on iOS:
 /// - the 9:01 morning digest reminder (`rudder.digest`),
-/// - live agent alerts (`notify` from the web app and background grace polling),
-/// - deterministic per-agent identifiers (`rudder.agent.<ws>.<run>`) so updates
-///   coalesce in Notification Center and auto-clear once answered.
+/// Installs the notification delegate so both APNs and the daily reminder can
+/// open their destination.
 @MainActor
 final class DigestReminder: NSObject, UNUserNotificationCenterDelegate {
     static let shared = DigestReminder()
@@ -149,10 +148,11 @@ final class DigestReminder: NSObject, UNUserNotificationCenterDelegate {
     ) async {
         let id = response.notification.request.identifier
         let path = response.notification.request.content.userInfo["path"] as? String
+        let notificationId = response.notification.request.content.userInfo["notificationId"] as? String
         if id == Self.identifier {
             await MainActor.run { self.session?.openDigest() }
         } else {
-            await MainActor.run { self.session?.open(path: path) }
+            await MainActor.run { self.session?.openNotification(path: path, id: notificationId) }
         }
     }
 }

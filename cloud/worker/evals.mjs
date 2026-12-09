@@ -25,7 +25,7 @@ export const BUILTIN_EVALS = [
     enabled: true,
     trigger: "tool_call",
     match: {
-      tools: ["WebSearch", "web_search", "search_web", "google_search", "mcp__*search*"],
+      tools: ["WebSearch", "web_search", "search_web", "google_search", "mcp__*__web_search", "mcp__*__search_web"],
     },
     rules: [
       { kind: "not_error", label: "Tool did not error" },

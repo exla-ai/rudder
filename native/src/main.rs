@@ -1820,9 +1820,9 @@ struct AgentRun {
     /// screen decides. Persisted as run.json `codexPlanMenu`: the phone shows the
     /// plan's card only while it is set.
     codex_plan_menu: bool,
-    /// Set when a model/effort/account change arrived mid-turn (`prompt: None`);
-    /// `poll_agents` reopens the live session at its prompt once the turn settles.
-    pending_model_relaunch: bool,
+    /// A model steer queued behind a live turn. It is saved separately so
+    /// readers of the run record still see the process's active model.
+    pending_model_switch: Option<String>,
     /// The pending replacement dialog, tracked from the live Codex pane.
     codex_goal_menu: Option<CodexGoalMenu>,
     codex_rate_limit_menu: Option<CodexRateLimitMenu>,
@@ -2213,7 +2213,7 @@ fn fork_row(
         needs_permission: false,
         needs_user_input: false,
         codex_plan_menu: false,
-        pending_model_relaunch: false,
+        pending_model_switch: None,
         codex_goal_menu: None,
         codex_rate_limit_menu: None,
         compacting_since: None,
@@ -8514,7 +8514,7 @@ impl App {
             needs_permission: false,
             needs_user_input: false,
             codex_plan_menu: false,
-            pending_model_relaunch: false,
+            pending_model_switch: None,
             codex_goal_menu: None,
             codex_rate_limit_menu: None,
             compacting_since: None,
@@ -8681,7 +8681,7 @@ impl App {
             needs_permission: false,
             needs_user_input: false,
             codex_plan_menu: false,
-            pending_model_relaunch: false,
+            pending_model_switch: None,
             codex_goal_menu: None,
             codex_rate_limit_menu: None,
             compacting_since: None,
@@ -9116,7 +9116,7 @@ impl App {
             needs_permission: false,
             needs_user_input: false,
             codex_plan_menu: false,
-            pending_model_relaunch: false,
+            pending_model_switch: None,
             codex_goal_menu: None,
             codex_rate_limit_menu: None,
             compacting_since: None,
@@ -12374,7 +12374,7 @@ impl App {
             needs_permission: false,
             needs_user_input: false,
             codex_plan_menu: false,
-            pending_model_relaunch: false,
+            pending_model_switch: None,
             codex_goal_menu: None,
             codex_rate_limit_menu: None,
             compacting_since: None,
@@ -15192,8 +15192,8 @@ impl App {
     /// session sitting at its prompt is relaunched on the same conversation
     /// with the new flags (`claude --resume`, `codex resume`) under the new
     /// account's config dir, so its next turn runs on them. A row with no
-    /// process takes them when it next resumes. Mid-turn it is refused:
-    /// relaunching would throw that turn away. A second line is the reopened
+    /// process takes them when it next resumes. A live turn queues a model-only
+    /// request and refuses a prompt-carrying one. A second line is the reopened
     /// session's first prompt (a usage fallback's "carry on",
     /// cloud/worker/usage-fallback.mjs), given at launch so a slow CLI start
     /// cannot drop it.
@@ -15280,36 +15280,29 @@ impl App {
                 "it is in the middle of a turn; switch when it finishes".to_string(),
             );
         }
+        let session = run.session_id.clone().filter(|id| !id.trim().is_empty());
+        if (live || prompt.is_some()) && session.is_none() {
+            return SteerDelivery::Failed(FailCode::Refused, "this chat has no saved session to continue".to_string());
+        }
+        let account_changed = run.account != account;
         if in_turn {
-            // Queue the new model/effort/account for the next turn without
-            // interrupting the live turn; `poll_agents` reopens the session once
-            // this turn settles.
-            let account_changed = run.account != account;
-            run.model = model.to_string();
-            run.effort = effort;
-            run.account = account;
-            run.pending_model_relaunch = true;
-            let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
-            let run = &self.agents[index];
+            let previous = run.pending_model_switch.replace(spec.to_owned());
+            let label = run.node_id.as_ref().unwrap_or(&run.id).clone();
             if let Err(error) = save_native_run_record(&self.cwd, run) {
+                run.pending_model_switch = previous;
                 return SteerDelivery::Failed(
                     FailCode::Refused,
-                    format!("{label} queued model switch, but its record was not saved: {error}"),
+                    format!("{label} could not queue the model switch: {error}"),
                 );
             }
             let mut note = format!(
                 "{label} next turn on {}",
-                agent_model_label(backend, &run.model, run.effort)
+                agent_model_label(backend, model, effort)
             );
             if account_changed {
-                note.push_str(&format!(
-                    ", account {}",
-                    run.account.as_deref().unwrap_or(MAIN_ACCOUNT)
-                ));
+                note.push_str(&format!(", account {}", account.as_deref().unwrap_or(MAIN_ACCOUNT)));
             }
             self.push_activity(note);
-            self.mirror_graph();
-            self.dirty = true;
             return SteerDelivery::Delivered;
         }
         if prompt.is_some() && !live && !matches!(run.status,
@@ -15317,18 +15310,12 @@ impl App {
         ) {
             return SteerDelivery::Failed(FailCode::Refused, format!("this chat is unavailable ({})", run.status.as_str()));
         }
-        let session = run.session_id.clone().filter(|id| !id.trim().is_empty());
-        if (live || prompt.is_some()) && session.is_none() {
-            return SteerDelivery::Failed(FailCode::Refused, "this chat has no saved session to continue".to_string());
-        }
-        let account_changed = run.account != account;
         let resting = resting_status(run.status);
         let previous = (
             std::mem::replace(&mut run.model, model.to_string()),
             std::mem::replace(&mut run.effort, effort),
             std::mem::replace(&mut run.account, account),
         );
-        run.pending_model_relaunch = false;
         let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
         if let Some(session) = session.filter(|_| live || prompt.is_some()) {
             let mut command = match backend {
@@ -15392,7 +15379,8 @@ impl App {
                 }
             }
         }
-        let run = &self.agents[index];
+        let run = &mut self.agents[index];
+        run.pending_model_switch = None;
         if let Err(error) = save_native_run_record(&self.cwd, run) {
             return SteerDelivery::Failed(FailCode::Refused, format!("{label} switched, but its record was not saved: {error}"));
         }
@@ -15413,22 +15401,13 @@ impl App {
         }
     }
 
-    /// Reopen any live session whose model/effort/account was changed mid-turn
-    /// once its turn has settled and no interactive prompt is open.
+    /// Take a queued model steer once its turn settles and its prompts are closed.
     pub(crate) fn relaunch_settled_model_switches(&mut self) {
         for index in 0..self.agents.len() {
-            if !self.agents[index].pending_model_relaunch {
-                continue;
-            }
-            let live = self.agents[index]
-                .terminal
-                .as_mut()
-                .is_some_and(|terminal| terminal.is_alive());
-            if !live {
-                self.agents[index].pending_model_relaunch = false;
-                continue;
-            }
             let run = &self.agents[index];
+            if run.pending_model_switch.is_none() {
+                continue;
+            }
             let settled = run.status != AgentStatus::Running
                 || matches!(
                     run.wait_signal,
@@ -15444,79 +15423,30 @@ impl App {
             {
                 continue;
             }
-            self.agents[index].pending_model_relaunch = false;
-            let Some(session) = self.agents[index]
-                .session_id
-                .clone()
-                .filter(|id| !id.trim().is_empty())
-            else {
+            let run = &mut self.agents[index];
+            let Some(spec) = run.pending_model_switch.take() else {
                 continue;
             };
-            let run = &self.agents[index];
-            let backend = run.backend;
-            let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
-            let mut command = match backend {
-                Backend::Claude => claude_resume_command(run, &session),
-                Backend::Codex => codex_resume_command(run, &session),
-                Backend::Opencode => opencode_resume_command(run, &session),
-                Backend::Antigravity => antigravity_resume_command(run, &session),
-            };
-            let wired = wire_with_launch_prompt(
-                &mut command,
-                None,
-                run.execution_profile.as_deref(),
-                |command| {
-                    if run.is_main() && run.execution_profile.is_none() {
-                        signals::augment_worker_command(
-                            command,
-                            backend,
-                            run.mode,
-                            &run.id,
-                            run.account.as_deref(),
-                        )
-                    } else {
-                        signals::augment_existing_worker_command(
-                            command,
-                            backend,
-                            run.mode,
-                            &run.id,
-                            run.execution_profile.as_deref(),
-                            run.account.as_deref(),
-                        )
-                    }
-                },
-            );
-            if let Err(error) = wired {
-                self.push_activity(format!("could not reopen {label} for next turn: {error}"));
-                continue;
-            }
-            let options = TerminalPaneOptions {
-                size: run.terminal_size.unwrap_or_default(),
-                cwd: Some(run.cwd.clone()),
-                ..TerminalPaneOptions::default()
-            };
-            self.agents[index].terminal = None;
-            match TerminalPane::spawn_shell_or_command(Some(command), options) {
-                Ok(mut terminal) => {
-                    let _ = terminal.drain_output();
-                    Self::attach_output_waker(&self.pty_output_waker, &terminal);
-                    let run = &mut self.agents[index];
-                    run.execution_profile = terminal.execution_profile().map(str::to_string);
-                    run.terminal = Some(terminal);
-                    run.last_output_at = Instant::now();
-                    let _ = save_native_run_record(&self.cwd, run);
-                    let model_label = agent_model_label(backend, &run.model, run.effort);
-                    self.push_activity(format!("{label} now on {model_label}"));
+            let id = run.id.clone();
+            let label = run.node_id.as_ref().unwrap_or(&run.id).clone();
+            let failure = if run.status == AgentStatus::Failed || matches!(run.wait_signal, Some(WaitSignal::Error(_))) {
+                // Usage fallback reads the model that failed from the same run record.
+                Some("the current turn failed".to_string())
+            } else if run.session_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+                Some("this chat has no saved session to continue".to_string())
+            } else {
+                match self.switch_model_request(&id, &spec, None) {
+                    SteerDelivery::Failed(_, why) => Some(why),
+                    _ => None,
                 }
-                Err(error) => {
-                    let run = &mut self.agents[index];
-                    run.status = AgentStatus::Failed;
-                    run.last_error = Some(error.to_string());
-                    let _ = save_native_run_record(&self.cwd, run);
+            };
+            if let Some(why) = failure {
+                let mut note = format!("{label} could not apply the queued model switch: {why}");
+                if let Err(error) = save_native_run_record(&self.cwd, &self.agents[index]) {
+                    note.push_str(&format!(" (could not save its record: {error})"));
                 }
+                self.push_activity(note);
             }
-            self.mirror_graph();
-            self.dirty = true;
         }
     }
 

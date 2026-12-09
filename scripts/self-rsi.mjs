@@ -152,7 +152,7 @@ function checkRecentEvals(lastTs) {
       const ts = Number(row.ts || row.at || 0);
       if (ts > latestTs) latestTs = ts;
       if (ts > (lastTs || 0) && row.pass === false) {
-        failures.push({ evalId: row.evalId || row.specId || "eval", tool: row.tool || "", reason: String(row.reason || "").slice(0, 120) });
+        failures.push({ evalId: row.evalId || row.specId || "eval", tool: row.toolName || "", reason: String(row.reason || "").slice(0, 120) });
       }
     }
     return { checked: lines.length, failures, latestTs };

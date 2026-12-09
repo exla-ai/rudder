@@ -2180,6 +2180,7 @@ function readRunJson(file) {
 function agentSummary(record, options, repoDir) {
   const updatedAt = toMillis(record.updatedAt) ?? toMillis(record.createdAt);
   let lastMessage = null;
+  let lastMessageAt = null;
   let remoteUrl = null;
   try {
     const cached = lastMessageCache.get(record.id);
@@ -2187,6 +2188,7 @@ function agentSummary(record, options, repoDir) {
     if (text) {
       lastMessageCache.set(record.id, text.cacheEntry);
       lastMessage = text.text;
+      lastMessageAt = text.at;
       remoteUrl = text.remoteUrl ?? null;
     }
   } catch (error) {
@@ -2232,6 +2234,7 @@ function agentSummary(record, options, repoDir) {
     // finished reply from one not yet started by it (coordinator.mjs).
     inputAt: toMillis(record.lastUserInputAt),
     lastMessage,
+    lastMessageAt,
     summary: typeof record.doneSummary === "string" ? record.doneSummary.slice(0, 2000) : null,
     nodeId: record.nodeId ?? null,
     planId: record.planId ?? null,

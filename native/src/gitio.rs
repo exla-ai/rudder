@@ -345,7 +345,7 @@ pub(crate) fn create_main_agent(
         needs_permission: false,
         needs_user_input: false,
         codex_plan_menu: false,
-        pending_model_relaunch: false,
+        pending_model_switch: None,
         codex_goal_menu: None,
         codex_rate_limit_menu: None,
         compacting_since: None,
@@ -920,7 +920,7 @@ fn parse_agent_run_record(repo_root: &Path, record: serde_json::Value) -> Option
         needs_permission: false,
         needs_user_input: false,
         codex_plan_menu: false,
-        pending_model_relaunch: false,
+        pending_model_switch: record.get("pendingModelSwitch").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
         codex_goal_menu: None,
         codex_rate_limit_menu: None,
         compacting_since: None,
@@ -1343,6 +1343,7 @@ pub(crate) fn save_native_run_record(repo_root: &Path, run: &AgentRun) -> Result
     // Why a turn failed, as the agent's own hook said it ("Individual quota
     // reached ... Resets in 1h50m"): the app says so instead of a bare "Turn failed".
     record["attentionDetail"] = serde_json::json!(run_attention_detail(run));
+    record["pendingModelSwitch"] = serde_json::json!(run.pending_model_switch);
     // Native and TS commands share run.json. Preserve fields owned by the TS
     // merge/undo/verifier layers instead of replacing the document with the
     // native projection on every UI transition.

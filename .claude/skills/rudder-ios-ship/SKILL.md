@@ -89,8 +89,12 @@ Side work per capability:
   Apple's identity token to `/api/app/apple-signin`. No Services ID, key or
   client secret.
 
-- Push (`aps-environment`): an APNs key (.p8) of team `P76SY8RFGL`, topic
-  `ai.exla.rudder`, on the server sending pushes.
+- Push (`aps-environment`): use an APNs key (.p8) of team `P76SY8RFGL` with
+  production permission for topic `ai.exla.rudder`. Set `RUDDER_APNS_KEY_ID`,
+  `RUDDER_APNS_TEAM_ID` and the PEM contents in `RUDDER_APNS_KEY_P8` through
+  the Fly secret store for `rudder-cloud-control`. On TestFlight, enable
+  notifications, send a test ping while Rudder is backgrounded, then lock the
+  phone and have an agent reply. Tap the alert and verify it opens the chat.
 - Associated domains (`applinks:rudder.exla.ai`): serve
   `/.well-known/apple-app-site-association` naming `P76SY8RFGL.ai.exla.rudder`.
 - App groups and keychain access groups: prefix them with the team id.

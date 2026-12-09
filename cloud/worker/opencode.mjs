@@ -138,16 +138,16 @@ export function opencodeMessages(home, id, { start: from, end: to, limit }) {
   });
 }
 
-/** The newest text the agent wrote in session `id`, or null. */
+/** The newest text and its timestamp in session `id`, or null. */
 export function opencodeLastText(home, id) {
   return withDb(home, (db) => {
     const row = db
-      .prepare(`SELECT p.data FROM part p JOIN message m ON m.id = p.message_id
+      .prepare(`SELECT p.data, m.time_created FROM part p JOIN message m ON m.id = p.message_id
         WHERE p.session_id = ? AND json_extract(p.data, '$.type') = 'text'
           AND json_extract(m.data, '$.role') = 'assistant' AND json_extract(m.data, '$.summary') IS NOT 1
         ORDER BY p.id DESC LIMIT 1`)
       .get(id);
-    return row ? String(JSON.parse(row.data).text || "") : null;
+    return row ? { text: String(JSON.parse(row.data).text || ""), at: row.time_created } : null;
   });
 }
 

@@ -85,6 +85,11 @@ struct AppWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         let coordinator = context.coordinator
+        let pushStatus = session.pushStatus
+        if coordinator.lastPushStatus != pushStatus {
+            coordinator.lastPushStatus = pushStatus
+            webView.evaluateJavaScript("window.rudderPushStatus?.('\(pushStatus)')", completionHandler: nil)
+        }
         let becameActive = coordinator.lastTick != session.foregroundTick
         coordinator.lastTick = session.foregroundTick
         if coordinator.lastOpenPathTick != session.openPathTick {
@@ -120,8 +125,8 @@ struct AppWebView: UIViewRepresentable {
             "voice": "1",
             // The digest's 9:01 local notification.
             "digest": "1",
-            // Native local notifications for agent needs-you and finished events.
             "notifications": "1",
+            "remoteNotifications": "1",
         ]
         let json = (try? JSONSerialization.data(withJSONObject: payload))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -137,6 +142,7 @@ struct AppWebView: UIViewRepresentable {
         var lastTick = 0
         var lastDigestTick = 0
         var lastOpenPathTick = 0
+        var lastPushStatus = ""
         private var requestedAppURL: URL
         private var activeNavigation: WKNavigation?
         private var appPageCommitted = false
@@ -235,11 +241,17 @@ struct AppWebView: UIViewRepresentable {
                     DigestReminder.shared.clear(ids: ids)
                 }
             case "notificationPrefs":
-                session.setNotificationPrefs(needs: body["needs"] as? Bool, done: body["done"] as? Bool)
+                if let needs = body["needs"] as? Bool, let done = body["done"] as? Bool,
+                   let plane = body["plane"] as? Bool, let sound = body["sound"] as? Bool {
+                    session.setNotificationPrefs(needs: needs, done: done, plane: plane, sound: sound)
+                }
             case "notificationStatus":
                 let requestPrompt = body["request"] as? Bool ?? false
                 Task { @MainActor in
-                    let st = await DigestReminder.shared.status(requestPrompt: requestPrompt)
+                    if requestPrompt { await session.registerForPush(requestPermission: true) }
+                    let st = await DigestReminder.shared.status()
+                    let pushStatus = session.pushStatus
+                    self.webView?.evaluateJavaScript("window.rudderPushStatus?.('\(pushStatus)')", completionHandler: nil)
                     self.webView?.evaluateJavaScript(
                         "window.rudderNotificationStatus && window.rudderNotificationStatus({authorized: \(st.authorized), denied: \(st.denied), notDetermined: \(st.notDetermined), digestScheduled: \(st.digestScheduled)})",
                         completionHandler: nil

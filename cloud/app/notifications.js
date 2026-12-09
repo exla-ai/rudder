@@ -20,6 +20,7 @@ const REMINDER_KEY = "rudder.digestReminder";
 const BELL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
 
 const listeners = new Set();
+let pushStatus = "pending";
 let nativeStatus = { authorized: false, denied: false, notDetermined: true, digestScheduled: ls.get(REMINDER_KEY) === "on" };
 const deliveredNeedIds = new Set();
 const clearedAgentIds = new Set();
@@ -50,6 +51,8 @@ export function sourceLabel(source) {
   switch (String(source || "").toLowerCase()) {
     case "monitor": return "Monitor";
     case "reminder": return "Reminder";
+    case "agent-reply": return "Agent reply";
+    case "agent-attention": return "Agent needs you";
     case "agent": return "Agent";
     case "webhook": return "Webhook";
     case "cli": return "CLI";
@@ -66,6 +69,7 @@ function syncNativePrefs() {
       needs: notifyNeedsEnabled(),
       done: notifyDoneEnabled(),
       plane: notifyPlaneEnabled(),
+      sound: notifySoundEnabled(),
     });
   }
 }
@@ -90,6 +94,7 @@ export function setNotifyPlane(on) {
 
 export function setNotifySound(on) {
   ls.set(SOUND_KEY, Boolean(on));
+  syncNativePrefs();
   emit();
 }
 
@@ -103,6 +108,7 @@ function emit() {
 }
 
 if (typeof window !== "undefined") {
+  window.rudderPushStatus = (status) => { pushStatus = status; emit(); };
   window.rudderNotificationStatus = (st = {}) => {
     nativeStatus = {
       authorized: Boolean(st.authorized),
@@ -184,6 +190,10 @@ export function dispatchAgentEvents(events, { markdownPreview, rowPreview, agent
   const filtered = events.filter((e) => (e.kind === "needs" ? notifyNeedsEnabled() : notifyDoneEnabled()));
   if (!filtered.length) return;
 
+  if (NATIVE?.remoteNotifications) {
+    if (!document.hidden) showEventToast(filtered, { agentStatus, agentPath, navigate });
+    return;
+  }
   if (NATIVE?.notifications) {
     for (const { kind, p, a } of filtered) {
       const path = agentPath(p.workspaceId, a.id);
@@ -287,7 +297,8 @@ export function syncSystemNotifications(notificationsSummary, { navigate } = {})
     if (!item?.id || seenSystemIds.has(item.id)) continue;
     seenSystemIds.add(item.id);
     const createdMs = toMs(item.createdAt) ?? bootAt;
-    if (!item.readAt && createdMs >= bootAt - 15_000) {
+    // Agent alerts are already handled by the chat status and reply feed.
+    if (!item.readAt && !["agent-reply", "agent-attention"].includes(item.source) && createdMs >= bootAt - 15_000) {
       freshUnread.push(item);
     }
   }
@@ -327,6 +338,7 @@ export function syncSystemNotifications(notificationsSummary, { navigate } = {})
       const urgent = item.level === "urgent" || item.level === "warning";
       const subtitle = item.subtitle || sourceLabel(item.source);
       const appPath = item.url?.startsWith("/app") ? item.url : "/app";
+      if (NATIVE.remoteNotifications) continue;
       deliveredSystemNativeIds.add(nativeId);
       postNative({
         type: "notify",
@@ -402,30 +414,15 @@ export async function sendTestNotification() {
       body: {
         title: "Rudder cross-device ping",
         subtitle: originLabel,
-        body: "Alerts from agents, monitors, reminders, and webhooks reach all of your devices.",
+        body: "This is a test from Rudder Notifications.",
         level: "info",
         url: "/app/settings",
         source: "test",
       },
     });
     await app.refreshState?.();
-    toast("Sent test ping across your devices");
+    toast("Test ping sent");
   } catch (err) {
-    // Fallback to local test banner if offline.
-    if (NATIVE?.notifications) {
-      postNative({
-        type: "notify",
-        id: "rudder.test",
-        title: "Rudder notifications are working",
-        subtitle: PLATFORM === "ios" ? "iPhone app" : "Mac app",
-        body: "You will be notified when agents, monitors, or reminders trigger.",
-        path: "/app/settings",
-        threadId: "rudder.test",
-        urgent: true,
-      });
-      toast("Sent local test notification");
-      return;
-    }
     showError(err);
   }
 }
@@ -551,6 +548,12 @@ export function NotificationsCard() {
         setText(permBar.querySelector(".np-sub"), "Get instant banners with deep links straight to your agents and monitors.");
         permBar.querySelector(".np-act").hidden = false;
         setText(permBar.querySelector(".np-act"), "Allow");
+      } else if (NATIVE.remoteNotifications && pushStatus === "failed") {
+        permBar.hidden = false;
+        setText(permBar.querySelector(".np-title"), "iPhone push could not connect");
+        setText(permBar.querySelector(".np-sub"), "Your alerts are saved in the inbox. Retry to connect this iPhone.");
+        permBar.querySelector(".np-act").hidden = false;
+        setText(permBar.querySelector(".np-act"), "Retry");
       } else {
         permBar.hidden = true;
       }

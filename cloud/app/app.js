@@ -53,7 +53,7 @@ import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
 import { FlowScreen } from "/app/flow-screen.js";
-import { ModeSwitcher, SlackChannelScreen, configureThreads, activeSlackThread, closeSlackThread, isSlackMode, openSlackThread, startConversationThread, threadsButton, updateSlackThread } from "/app/slack-mode.js";
+import { ModeSwitcher, SlackChannelScreen, configureThreads, closeSlackThread, isSlackMode, openSlackThread, startConversationThread, threadsButton, updateSlackThread } from "/app/slack-mode.js";
 import { feel } from "/app/feel.js";
 import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications, syncSystemNotifications } from "/app/notifications.js";
 
@@ -185,7 +185,13 @@ const agentStatus = (a) => {
   return statusOf(a?.status);
 };
 // Threads mode reads the same labels and "needs you" as every other screen (slack-mode.js).
-configureThreads({ statusLabel: (a) => agentStatus(a)?.label || a?.status || "Idle", needsYou });
+configureThreads({
+  statusLabel: (a) => agentStatus(a)?.label || a?.status || "Idle",
+  needsYou,
+  isUnread: (ws, run) => isUnread(ws, run),
+  select: selectSlackThread,
+  dismiss: dismissSlackThread,
+});
 const backendLabel = (a) => agentModelLabel(a);
 
 // The "All agents" chat's hidden project (all-agents.js) is found too, never listed.
@@ -226,14 +232,19 @@ Object.assign(app, {
 // chat is opened. The Mac shell posts a notification for one that needs you;
 // the web app and the phone say both in a toast with Open. The first state is
 // the baseline.
-let seenAgents = null; // `${ws}|${run}` -> { live, needs }
+let seenAgents = null;
 const unreadAgents = new Set();
 const agentKey = (ws, run) => `${ws}|${run}`;
 const isUnread = (ws, run) => unreadAgents.has(agentKey(ws, run));
 // The agent screens mounted now (AgentScreen): a chat in view is read as it changes.
 const mountedChats = new Set();
-const chatInView = (key) => !document.hidden
-  && [...mountedChats].some((c) => c.key === key && c.el.isConnected && c.el.getClientRects().length > 0);
+function chatInView(key) {
+  if (document.hidden) return false;
+  const side = sideOccupant()?.el;
+  const sheet = side?.classList.contains("side-sheet") ? side : null;
+  return [...mountedChats].some(({ key: chatKey, el }) => chatKey === key && el.isConnected
+    && (!sheet || sheet.contains(el)) && el.getClientRects().length > 0);
+}
 function markRead(key) {
   const sep = key.indexOf("|");
   if (sep > 0) clearAgentNotification(key.slice(0, sep), key.slice(sep + 1));
@@ -268,12 +279,16 @@ function notifyNewNeeds(needs) {
     for (const a of p.agents || []) {
       if (a.pending) continue;
       const key = agentKey(p.workspaceId, a.id);
-      const now = { live: !!statusOf(a.status).live, needs: needing.has(key) };
-      seen.set(key, now);
+      const complete = a.status === "done" || a.status === "review" || a.status === "merged";
+      const now = {
+        needs: needing.has(key) && a.reason !== "review",
+        replyAt: complete && a.lastMessageAt >= (a.inputAt || 0) ? a.lastMessageAt : null,
+      };
+      const was = seenAgents?.get(key);
+      seen.set(key, { ...now, replyAt: now.replyAt || was?.replyAt || null });
       if (!seenAgents) continue;
-      const was = seenAgents.get(key) || { live: false, needs: false };
-      const kind = now.needs && !was.needs ? "needs"
-        : was.live && !now.live && (a.status === "done" || a.status === "merged") ? "done" : null;
+      const replied = now.replyAt && was && now.replyAt > (was.replyAt || 0);
+      const kind = now.needs && !was?.needs ? "needs" : replied ? "done" : null;
       if (!kind || chatInView(key)) continue;
       unreadAgents.add(key);
       events.push({ kind, p, a });
@@ -717,7 +732,12 @@ function parseRoute(path) {
   if (parts[1] === "link" && parts[2] === "slack" && parts[3]) return { name: "slack-link", code: decodeURIComponent(parts[3]), path, needsAccount: true };
   if (parts[1] === "p" && parts[2]) {
     const ws = decodeURIComponent(parts[2]);
-    if (parts[3] === "a" && parts[4]) return { name: "agent", ws, run: decodeURIComponent(parts[4]), path };
+    if (parts[3] === "a" && parts[4]) {
+      const run = decodeURIComponent(parts[4]);
+      if (parts[5] === "thread" && parts[6]) return { name: "agent", ws, run, path: agentPath(ws, run), thread: decodeURIComponent(parts[6]) };
+      return { name: "agent", ws, run, path };
+    }
+    if (parts[3] === "thread" && parts[4]) return { name: "project", ws, path: projectPath(ws), thread: decodeURIComponent(parts[4]) };
     if (parts[3] === "artifacts" && parts[4]) return { name: "artifact", ws, id: decodeURIComponent(parts[4]), path };
     if (parts[3] === "flow") return { name: "flow", ws, path };
     return { name: "project", ws, path };
@@ -727,6 +747,7 @@ function parseRoute(path) {
 const projectPath = (ws) => `/app/p/${encodeURIComponent(ws)}`;
 const flowPath = (ws) => `${projectPath(ws)}/flow`;
 const agentPath = (ws, run) => `${projectPath(ws)}/a/${encodeURIComponent(run)}`;
+const threadPath = (path, run) => `${path}/thread/${encodeURIComponent(run)}`;
 const digestPath = (id) => (id ? `/app/digest/${encodeURIComponent(id)}` : "/app/digest");
 
 function routeRank(r) {
@@ -748,6 +769,38 @@ function navigate(path, { replace = false, revealSidebar = false, dir = null } =
   if (replace || !KEEP_HISTORY) history.replaceState({ depth }, "", path);
   else { depth += 1; history.pushState({ depth }, "", path); }
   mountScreen(resolvedDir, { revealSidebar });
+}
+
+function selectSlackThread(ws, run) {
+  const route = parseRoute(location.pathname);
+  const path = route.ws === ws && route.name === "agent" ? agentPath(ws, route.run) : projectPath(ws);
+  navigate(threadPath(path, run));
+}
+
+function dismissSlackThread({ replace = false, ws, run } = {}) {
+  const route = parseRoute(location.pathname);
+  if (route.thread && (!run || (route.ws === ws && route.thread === run))) navigate(route.path, { replace, dir: "back" });
+}
+
+let threadRouteJob = Promise.resolve();
+function syncThreadRoute() {
+  const path = location.pathname;
+  const route = store.signedOut ? null : parseRoute(path);
+  if (!route?.thread) {
+    if (closeSlackThread()) updateScreen();
+    return;
+  }
+  // The side column may ask another panel to confirm unsaved work before
+  // opening. Keep later clicks and history changes in navigation order.
+  threadRouteJob = threadRouteJob.then(async () => {
+    const isSelected = () => !store.signedOut && location.pathname === path;
+    if (!isSelected()) return;
+    const { ws, thread: run } = route;
+    const opened = await openSlackThread({
+      ws, run, buildAgentScreen: AgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen, isSelected,
+    });
+    if (!opened && isSelected()) dismissSlackThread({ replace: true, ws, run });
+  }).catch(showError);
 }
 
 // Detect iOS Safari / WKWebView native left-edge swipe-back so popstate skips
@@ -904,9 +957,8 @@ function handleSlackModeSwitch(on) {
   const curRoute = parseRoute(location.pathname);
   if (on) {
     if (curRoute.name === "agent") {
-      const { ws, run } = curRoute;
-      navigate(projectPath(ws), { replace: true, dir: "fade" });
-      void openSlackThread({ ws, run, buildAgentScreen: AgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen });
+      const { ws, run, thread } = curRoute;
+      navigate(threadPath(projectPath(ws), thread || run), { replace: true, dir: "fade" });
       return;
     }
     if (isDesktop() && curRoute.name === "home") {
@@ -915,10 +967,8 @@ function handleSlackModeSwitch(on) {
     }
     mountScreen("fade");
   } else {
-    const open = activeSlackThread();
-    closeSlackThread();
-    if (open) {
-      navigate(agentPath(open.ws, open.run), { replace: true, dir: "fade" });
+    if (curRoute.thread) {
+      navigate(agentPath(curRoute.ws, curRoute.thread), { replace: true, dir: "fade" });
       return;
     }
     mountScreen("fade");
@@ -932,7 +982,6 @@ function buildScreen(route, paneOpts = {}) {
         ws: route.ws,
         findProject,
         findAgent,
-        buildAgentScreen: AgentScreen,
         createComposer,
         uploadAttachment,
         withAttachments,
@@ -1012,6 +1061,7 @@ const NAV_CLASSES = [
 const SCROLL_RESTORE_SKIP = new Set(["agent", "all-agent", "team-agent"]);
 const mobileScrollMemory = new Map();
 let currentMobilePath = null;
+let currentMobileThread = null;
 let activeNavTransition = null;
 
 function finishNavTransition() {
@@ -1044,7 +1094,7 @@ function mountScreen(dir = "none", { revealSidebar = false } = {}) {
   let route = null;
   if (!store.signedOut) {
     route = parseRoute(location.pathname);
-    if (!route.needsAccount) ls.set("rudder.lastRoute", { path: route.path, at: Date.now() });
+    if (!route.needsAccount) ls.set("rudder.lastRoute", { path: route.thread ? location.pathname : route.path, at: Date.now() });
     noteScreenViewed(route);
   }
   const wantDesktop = DESKTOP_MQ.matches && !!route && !FULL_PAGE.has(route.name);
@@ -1056,6 +1106,7 @@ function mountScreen(dir = "none", { revealSidebar = false } = {}) {
   if (wantDesktop) {
     finishNavTransition();
     currentMobilePath = null;
+    currentMobileThread = null;
     if (!desktop) {
       screen?.destroy?.();
       viewEl.textContent = "";
@@ -1065,6 +1116,9 @@ function mountScreen(dir = "none", { revealSidebar = false } = {}) {
     // Its panes keep their screens while they show the same page.
     screen = desktop.show(route);
     screen.update?.();
+  } else if (route && screen && route.path === currentMobilePath && route.thread !== currentMobileThread) {
+    currentMobileThread = route.thread;
+    screen.update?.();
   } else {
     finishNavTransition();
     saveMobileScroll();
@@ -1072,6 +1126,7 @@ function mountScreen(dir = "none", { revealSidebar = false } = {}) {
     screen?.destroy?.();
     screen = store.signedOut ? SignInScreen() : buildScreen(route);
     currentMobilePath = route?.path || null;
+    currentMobileThread = route?.thread;
     const nextEl = screen.el;
     const mode = dir === "forward" || dir === "back" || dir === "fade" ? dir : "none";
     const animate = !!prevEl && mode !== "none" && !REDUCED_MOTION_MQ.matches;
@@ -1143,6 +1198,7 @@ function mountScreen(dir = "none", { revealSidebar = false } = {}) {
   followShell();
   followFileLink(route);
   setActiveDropScreen(null);
+  syncThreadRoute();
 }
 function updateScreen() {
   if (store.signedOut && !(screen?.isSignIn)) return mountScreen("fade");
@@ -1307,7 +1363,10 @@ function DesktopShell() {
     panes.forEach((p, i) => {
       const w = want[i];
       const mode = isSlackMode();
-      if (p.screen && p.route?.path === w?.path && p.slackMode === mode) return;
+      if (p.screen && p.route?.path === w?.path && p.slackMode === mode) {
+        p.route = w;
+        return;
+      }
       p.screen?.destroy?.();
       p.screen?.el.remove();
       p.route = w;
@@ -1324,8 +1383,9 @@ function DesktopShell() {
   function takeFocus(i) {
     focused = i;
     const r = panes[i].route;
-    history.replaceState({ depth }, "", r.path);
-    ls.set("rudder.lastRoute", { path: r.path, at: Date.now() });
+    const path = r.thread ? threadPath(r.path, r.thread) : r.path;
+    history.replaceState({ depth }, "", path);
+    ls.set("rudder.lastRoute", { path, at: Date.now() });
     screen = panes[i].screen;
     paintSplit();
     screen.update?.();
@@ -1338,6 +1398,7 @@ function DesktopShell() {
     followTerminal(r, findAgent);
     followShell();
     followFileLink(r);
+    syncThreadRoute();
   }
   const onPaneEvent = (e) => {
     const i = panes.findIndex((p) => p.el.contains(e.target));
@@ -1906,7 +1967,7 @@ function DesktopShell() {
   function update(r, { revealSidebar = false } = {}) {
     if (r) route = r;
     const s = store.state;
-    tabs.update(route);
+    tabs.update(route?.thread ? { ...route, path: threadPath(route.path, route.thread) } : route);
     planUsage.update(s);
     sideTriage.update?.(s);
     setText(el.querySelector(".avatar"), (s?.email || "?").slice(0, 1));
@@ -4979,11 +5040,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     run,
     findProject,
     findAgent,
-    buildAgentScreen: AgentScreen,
     branchAgent,
-    navigate,
-    agentPath,
-    updateScreen,
   } : null;
   const startThread = threadOpts
     ? (quote = "", directText = "") => void startConversationThread({ ...threadOpts, quote, directText })
@@ -6920,11 +6977,12 @@ function restoreLastRoute() {
   if (!last || Date.now() - last.at > 24 * 3600 * 1000) return;
   const r = parseRoute(last.path || "");
   if (r.name !== "project" && r.name !== "agent") return;
-  if (!KEEP_HISTORY) { history.replaceState({ depth: 0 }, "", r.name === "agent" ? agentPath(r.ws, r.run) : projectPath(r.ws)); return; }
+  if (!KEEP_HISTORY) { history.replaceState({ depth: 0 }, "", last.path); return; }
   history.replaceState({ depth: 0 }, "", "/app");
   depth = 1;
   history.pushState({ depth }, "", projectPath(r.ws));
-  if (r.name === "agent") { depth = 2; history.pushState({ depth }, "", agentPath(r.ws, r.run)); }
+  if (r.name === "agent") { depth += 1; history.pushState({ depth }, "", agentPath(r.ws, r.run)); }
+  if (r.thread) { depth += 1; history.pushState({ depth }, "", last.path); }
 }
 
 noteAppOpened();

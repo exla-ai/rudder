@@ -252,6 +252,59 @@ test("monitors.mjs: events.jsonl cursor buffers offline writes and never replays
   }
 });
 
+test("a reply that settles between home snapshots reaches the inbox once", async () => {
+  const dir = makeTempDir("reply-alert");
+  let db;
+  let server;
+  try {
+    const { NotifyPlane, Database } = await loadNotifyPlaneClass(dir);
+    const source = path.join(repoRoot, "cloud", "src", "agent-reply-alerts.ts");
+    const bundle = path.join(dir, "agent-reply-alerts.mjs");
+    await resolveCloudModule("esbuild").build({
+      entryPoints: [source], outfile: bundle, bundle: true, platform: "node", format: "esm",
+    });
+    const { agentReplyAlerts } = await import(pathToFileURL(bundle).href);
+    const now = 1_790_000_000_000;
+    const agent = { id: "general", title: "General", status: "review", inputAt: now - 9_000,
+      lastMessageAt: now - 2_000, updatedAt: now - 1_000 };
+    const projects = [{ workspaceId: "offstage", name: "Offstage", agents: [agent] }];
+    const delivered = [];
+    db = new Database(":memory:");
+    const plane = new NotifyPlane({
+      database: db, baseURL: "http://127.0.0.1", now: () => now,
+      onIngest: (_account, item) => delivered.push(item),
+    });
+
+    const [reply] = agentReplyAlerts("owner", projects, now);
+    assert.equal(reply.source, "agent-reply");
+    assert.equal(reply.title, "General replied");
+    assert.equal(reply.url, "/app/p/offstage/a/general");
+    plane.ingestAgentAlert("owner", reply);
+
+    server = http.createServer((req, res) =>
+      plane.handleAppApi(req, res, new URL(req.url, "http://127.0.0.1"), "owner"));
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const read = await fetch(`http://127.0.0.1:${server.address().port}/api/app/notifications/read`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids: [reply.id] }),
+    });
+    assert.equal(read.status, 200);
+    assert.equal((await read.json()).unreadCount, 0);
+    plane.ingestAgentAlert("owner", agentReplyAlerts("owner", projects, now + 100)[0]);
+    assert.equal(plane.summaryForState("owner").unreadCount, 0);
+    assert.equal(delivered.length, 1);
+    assert.equal(plane.summaryForState("another-account").items.length, 0);
+
+    assert.deepEqual(agentReplyAlerts("owner", projects, now + 120_000), []);
+    agent.inputAt = now - 100;
+    assert.deepEqual(agentReplyAlerts("owner", projects, now), []);
+  } finally {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    db?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("NotifyPlane: SQLite persistence, dedupe, public webhook, and app API routes", async () => {
   const dir = makeTempDir("notify-plane");
   let db = null;

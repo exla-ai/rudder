@@ -161,6 +161,7 @@ test("Custom Evals Tier 1 rules (web_search_worked), Tier 2 JSON parser, and spe
   assert.ok(matchesToolName("search_web", webSearch.match.tools));
   assert.ok(matchesToolName("mcp__exa__web_search", webSearch.match.tools));
   assert.ok(!matchesToolName("read_file", webSearch.match.tools));
+  assert.ok(!matchesToolName("mcp__rudder_memory__memory_search", webSearch.match.tools));
 
   const passRes = runTier1Rules(webSearch, {
     isError: false,

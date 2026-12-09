@@ -370,11 +370,11 @@ export function lastAssistantText(record, { home, cache, now = Date.now() }) {
     return null;
   }
   if (cache && cache.file === file && now - (cache.readAt ?? 0) < PREVIEW_REFRESH_MS) {
-    return { text: cache.text, remoteUrl: cache.remoteUrl ?? null, cacheEntry: cache };
+    return { text: cache.text, at: cache.at, remoteUrl: cache.remoteUrl ?? null, cacheEntry: cache };
   }
   const stat = fs.statSync(file);
   if (cache && cache.file === file && cache.mtimeMs === stat.mtimeMs && cache.size === stat.size) {
-    return { text: cache.text, remoteUrl: cache.remoteUrl ?? null, cacheEntry: cache };
+    return { text: cache.text, at: cache.at, remoteUrl: cache.remoteUrl ?? null, cacheEntry: cache };
   }
   const backend = record.backend || "claude";
   const segments = sessionSegments(record, file, home);
@@ -387,8 +387,9 @@ export function lastAssistantText(record, { home, cache, now = Date.now() }) {
   const last = [...messages].reverse().find((message) => message.role === "assistant" && message.text?.trim());
   const preview = last ? last.text.trim().slice(0, PREVIEW_SOURCE_LIMIT) : null;
   const remoteUrl = backend === "claude" ? claudeSessionUrl(lines) ?? cache?.remoteUrl ?? null : null;
-  const entry = { file, mtimeMs: stat.mtimeMs, size: stat.size, readAt: now, text: preview, remoteUrl };
-  return { text: preview, remoteUrl, cacheEntry: entry };
+  const at = last?.ts ?? null;
+  const entry = { file, mtimeMs: stat.mtimeMs, size: stat.size, readAt: now, text: preview, at, remoteUrl };
+  return { text: preview, at, remoteUrl, cacheEntry: entry };
 }
 
 // Claude records the session's claude.ai URL (where Remote Control shows it)
@@ -1698,15 +1699,15 @@ function opencodePreview(record, { home, cache, now }) {
   }
   const key = `${opencodeDb(home)}#${id}`;
   if (cache && cache.file === key && now - (cache.readAt ?? 0) < PREVIEW_REFRESH_MS) {
-    return { text: cache.text, remoteUrl: null, cacheEntry: cache };
+    return { text: cache.text, at: cache.at, remoteUrl: null, cacheEntry: cache };
   }
   const last = opencodeLastText(home, id);
   if (last === null) {
     return null;
   }
-  const text = last.trim().slice(0, PREVIEW_SOURCE_LIMIT) || null;
-  const entry = { file: key, readAt: now, text, remoteUrl: null };
-  return { text, remoteUrl: null, cacheEntry: entry };
+  const text = last.text.trim().slice(0, PREVIEW_SOURCE_LIMIT) || null;
+  const entry = { file: key, readAt: now, text, at: last.at, remoteUrl: null };
+  return { text, at: last.at, remoteUrl: null, cacheEntry: entry };
 }
 
 // ---------------------------------------------------------------------------

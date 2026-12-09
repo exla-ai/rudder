@@ -34,25 +34,84 @@ final class Session {
     private(set) var openPathTick = 0
     private(set) var pendingOpenPath: String?
 
-    @ObservationIgnored private var backgroundPollTask: Task<Void, Never>?
-    @ObservationIgnored private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
-    @ObservationIgnored private var seenNeedsKeys: Set<String>?
-    @ObservationIgnored private var seenLiveKeys: Set<String>?
+    private(set) var pushStatus = "pending"
+    @ObservationIgnored private var pushToken: String?
+    @ObservationIgnored private var pushUpload: Task<Void, Never>?
+    @ObservationIgnored private var lastPushUpload: PushRegistration?
+    @ObservationIgnored private var pushPreferences = PushPreferences.saved()
+    nonisolated private static let pushPreferencesKey = "rudder.pushPreferences"
 
-    static let notifyNeedsKey = "notifyNeeds"
-    static let notifyDoneKey = "notifyDone"
+    private struct PushPreferences: Codable, Equatable {
+        var needs = true
+        var done = true
+        var plane = true
+        var sound = true
 
-    var notifyNeedsEnabled: Bool {
-        UserDefaults.standard.object(forKey: Self.notifyNeedsKey) as? Bool ?? true
+        static func saved() -> Self {
+            guard let data = UserDefaults.standard.data(forKey: Session.pushPreferencesKey),
+                  let preferences = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+            return preferences
+        }
     }
 
-    var notifyDoneEnabled: Bool {
-        UserDefaults.standard.object(forKey: Self.notifyDoneKey) as? Bool ?? true
+    private struct PushRegistration: Encodable, Equatable {
+        let token: String
+        let preferences: PushPreferences
     }
 
-    func setNotificationPrefs(needs: Bool?, done: Bool?) {
-        if let needs { UserDefaults.standard.set(needs, forKey: Self.notifyNeedsKey) }
-        if let done { UserDefaults.standard.set(done, forKey: Self.notifyDoneKey) }
+    func setNotificationPrefs(needs: Bool, done: Bool, plane: Bool, sound: Bool) {
+        pushPreferences.needs = needs
+        pushPreferences.done = done
+        pushPreferences.plane = plane
+        pushPreferences.sound = sound
+        UserDefaults.standard.set(try? JSONEncoder().encode(pushPreferences), forKey: Self.pushPreferencesKey)
+        uploadPushPreferences()
+    }
+
+    func registerForPush(requestPermission: Bool = false) async {
+        guard token != nil else { return }
+        let status = await DigestReminder.shared.status(requestPrompt: requestPermission)
+        guard token != nil, status.authorized else { return }
+        UIApplication.shared.registerForRemoteNotifications()
+        uploadPushPreferences()
+    }
+
+    func receivedPushToken(_ data: Data) {
+        pushToken = data.map { String(format: "%02x", $0) }.joined()
+        uploadPushPreferences()
+    }
+
+    func pushRegistrationFailed() {
+        pushStatus = "failed"
+    }
+
+    private func uploadPushPreferences() {
+        guard let token, let pushToken else { return }
+        let registration = PushRegistration(token: pushToken, preferences: pushPreferences)
+        let previous = pushUpload
+        pushUpload = Task { [weak self] in
+            await previous?.value
+            guard let self, self.token == token, self.lastPushUpload != registration else { return }
+            var request = URLRequest(url: self.server.appendingPathComponent("api/app/notifications/apple-device"))
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.timeoutInterval = 15
+            do {
+                request.httpBody = try JSONEncoder().encode(registration)
+                let (_, response) = try await URLSession.shared.data(for: request)
+                guard self.token == token else { return }
+                if (response as? HTTPURLResponse)?.statusCode == 200 {
+                    self.lastPushUpload = registration
+                    self.pushStatus = "connected"
+                } else {
+                    self.pushStatus = "failed"
+                }
+            } catch {
+                guard self.token == token else { return }
+                self.pushStatus = "failed"
+            }
+        }
     }
 
     let server: URL
@@ -315,9 +374,10 @@ final class Session {
         authSession?.cancel()
         authSession = nil
         setBadge(0)
-        stopBackgroundPolling()
-        seenNeedsKeys = nil
-        seenLiveKeys = nil
+        lastPushUpload = nil
+        pushPreferences = PushPreferences()
+        UserDefaults.standard.removeObject(forKey: Self.pushPreferencesKey)
+        pushStatus = "pending"
         DigestReminder.shared.clearDeliveredAgentNotifications()
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [DigestReminder.identifier])
         let store = WKWebsiteDataStore.default()
@@ -332,126 +392,23 @@ final class Session {
     }
 
     func didBecomeActive() {
-        stopBackgroundPolling()
         foregroundTick += 1
-    }
-
-    func didEnterBackground() {
-        guard token != nil, notifyNeedsEnabled || notifyDoneEnabled else { return }
-        stopBackgroundPolling()
-        let app = UIApplication.shared
-        backgroundTaskId = app.beginBackgroundTask(withName: "rudder.agent-watch") { [weak self] in
-            Task { @MainActor in self?.stopBackgroundPolling() }
-        }
-        backgroundPollTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            // Seed baseline immediately on background entry, then watch while iOS
-            // grants execution time (or continuously while Voice/CarPlay audio is active).
-            await self.pollBackgroundOnce()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(8))
-                if Task.isCancelled { break }
-                await self.pollBackgroundOnce()
-            }
-        }
-    }
-
-    private func stopBackgroundPolling() {
-        backgroundPollTask?.cancel()
-        backgroundPollTask = nil
-        if backgroundTaskId != .invalid {
-            UIApplication.shared.endBackgroundTask(backgroundTaskId)
-            backgroundTaskId = .invalid
-        }
-    }
-
-    private func pollBackgroundOnce() async {
-        guard let token else { return }
-        var components = URLComponents(url: server.appendingPathComponent("api/app/state"), resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "passive", value: "1")]
-        guard let url = components?.url else { return }
-        var request = URLRequest(url: url)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("1", forHTTPHeaderField: "X-Rudder-Passive")
-        request.setValue("ios", forHTTPHeaderField: "X-Rudder-Platform")
-        request.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Rudder-Timezone")
-        request.timeoutInterval = 12
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-        let projects = root["projects"] as? [[String: Any]] ?? []
-        var currentNeeds = Set<String>()
-        var currentLive = Set<String>()
-        var needsAlerts: [(id: String, title: String, subtitle: String, body: String, path: String, thread: String)] = []
-        var doneAlerts: [(id: String, title: String, subtitle: String, body: String, path: String, thread: String)] = []
-        let prevNeeds = seenNeedsKeys
-        let prevLive = seenLiveKeys
-
-        for project in projects {
-            guard let ws = project["workspaceId"] as? String else { continue }
-            let projName = (project["name"] as? String) ?? (project["repo"] as? String) ?? "Project"
-            for agent in project["agents"] as? [[String: Any]] ?? [] {
-                guard let runId = agent["id"] as? String, agent["pending"] as? Bool != true else { continue }
-                let status = (agent["status"] as? String) ?? ""
-                let title = ((agent["title"] as? String) ?? (agent["task"] as? String) ?? "Agent").trimmingCharacters(in: .whitespacesAndNewlines)
-                let asks = agent["asks"] as? [[String: Any]] ?? []
-                let needs = !asks.isEmpty || (agent["needsYou"] as? Bool ?? ["waiting", "review", "failed"].contains(status))
-                let reason = (agent["reason"] as? String) ?? (asks.first?["kind"] as? String) ?? status
-                let needKey = "\(ws)|\(runId)|\(reason)"
-                let liveKey = "\(ws)|\(runId)"
-                let isLive = ["running", "working", "starting", "queued", "merging"].contains(status)
-                if isLive { currentLive.insert(liveKey) }
-                let path = "/app/p/\(Self.encodePathSegment(ws))/a/\(Self.encodePathSegment(runId))"
-                let detail = ((agent["attentionDetail"] as? String) ?? (agent["lastMessage"] as? String) ?? (agent["summary"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if needs {
-                    currentNeeds.insert(needKey)
-                    if let prevNeeds, !prevNeeds.contains(needKey) {
-                        needsAlerts.append((
-                            id: "rudder.agent.\(ws).\(runId)",
-                            title: "\(title.isEmpty ? "Agent" : title) needs you",
-                            subtitle: projName,
-                            body: detail.isEmpty ? "Waiting in \(projName)" : String(detail.prefix(180)),
-                            path: path,
-                            thread: "rudder.project.\(ws)"
-                        ))
-                    }
-                } else if let prevLive, prevLive.contains(liveKey), status == "done" || status == "merged" {
-                    doneAlerts.append((
-                        id: "rudder.agent.\(ws).\(runId).done",
-                        title: "\(title.isEmpty ? "Agent" : title) finished",
-                        subtitle: projName,
-                        body: detail.isEmpty ? "Completed in \(projName)" : String(detail.prefix(180)),
-                        path: path,
-                        thread: "rudder.project.\(ws)"
-                    ))
-                }
-            }
-        }
-
-        seenNeedsKeys = currentNeeds
-        seenLiveKeys = currentLive
-        setBadge(currentNeeds.count)
-        guard prevNeeds != nil else { return }
-        if notifyNeedsEnabled {
-            for alert in needsAlerts.prefix(3) {
-                DigestReminder.shared.post(id: alert.id, title: alert.title, subtitle: alert.subtitle, body: alert.body, path: alert.path, threadId: alert.thread, urgent: true)
-            }
-        }
-        if notifyDoneEnabled {
-            for alert in doneAlerts.prefix(2) {
-                DigestReminder.shared.post(id: alert.id, title: alert.title, subtitle: alert.subtitle, body: alert.body, path: alert.path, threadId: alert.thread, urgent: false)
-            }
-        }
-    }
-
-    private static func encodePathSegment(_ value: String) -> String {
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.!~*'()")
-        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+        Task { await registerForPush() }
     }
 
     func openDigest() {
         openDigestTick += 1
+    }
+
+    func openNotification(path: String?, id: String?) {
+        open(path: path)
+        guard let id, let token else { return }
+        var request = URLRequest(url: server.appendingPathComponent("api/app/notifications/read"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(["id": id])
+        URLSession.shared.dataTask(with: request).resume()
     }
 
     func open(path: String?) {

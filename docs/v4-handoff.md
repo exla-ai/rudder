@@ -1,5 +1,8 @@
 # Rudder v4 handoff (2026-11-04)
 
+Rudder 5.1.37 (2026-12-09):
+- Pending chat sends survive a refresh in the same tab. Rudder checks the original request for delivery and keeps Retry available when the response is missing.
+
 Rudder 5.1.36 (2026-12-09):
 - Settled agent replies and prompts are recorded in the cross-device notification inbox from Cloud home snapshots. Reply timestamps catch turns that finish between snapshots.
 - The iPhone shell registers for APNs. The control plane stores the device token against its signed-in session and honors its notification settings. Production delivery requires the APNs provider key described in the iOS shipping skill. Verify a reply with the phone locked and with Rudder closed before submitting the build.

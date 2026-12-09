@@ -90,7 +90,14 @@ test("real broker MCP preserves tools, authenticated channels, explicit ack hole
   const f = await fixture(t); if (!f) return; await f.broker("a"); await f.broker("b");
   const a = f.proxy("a"), b = f.proxy("b", true); const [initA, initB] = await Promise.all([a.initialize(), b.initialize()]);
   assert.equal(initA.result.capabilities.experimental, undefined); assert.deepEqual(initB.result.capabilities.experimental["claude/channel"], {});
-  const definitions = await a.request("tools/list").promise; assert.equal(definitions.result.tools.length, 14); assert.ok(!JSON.stringify(definitions).includes("journal"));
+  const definitions = await a.request("tools/list").promise;
+  assert.deepEqual(definitions.result.tools.map((tool) => tool.name).sort(), [
+    "agents_ack", "agents_ask", "agents_await", "agents_find", "agents_inbox", "agents_interrupt",
+    "agents_reply", "agents_result", "agents_resume", "agents_send", "agents_start", "agents_status",
+    "agents_steer", "agents_topics", "artifact_list", "artifact_publish", "monitor_create",
+    "monitor_delete", "monitor_list", "notify_send",
+  ]);
+  assert.ok(!JSON.stringify(definitions).includes("journal"));
   const first = await a.tool("agents_send", send("first")); const notification = await b.waitFor((message) => message.method === "notifications/claude/channel");
   const envelope = JSON.parse(notification.params.content); assert.equal(envelope.authority, "peer"); assert.equal(envelope.message.author, "peer-a"); assert.equal(envelope.message.request.body.text, send("first").message);
   const second = await a.tool("agents_send", send("second")); await b.waitFor((message) => message.params?.meta?.message_id === second.message.message_id);

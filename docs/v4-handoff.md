@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Rudder 5.1.41 (2026-12-09):
+- A Self-RSI monitor with auto-fix enabled can release confirmed fixes on the owner's behalf. The owner grant lives in `~/.rudder/self-rsi/release-approval.json` with `projectDir` and `repository` matching the monitored checkout and GitHub repository. Release still uses the staged Rudder workflow and verifies Cloud, npm, and the Mac app.
+- Self-RSI attaches eval recording times to findings so separate batches survive the cooldown. The silent failure eval recognizes short diagnostics such as `403 Forbidden`.
+- Urgent inbox notifications keep their alert styling and action without filing an automatic UI error report.
+
 Rudder 5.1.40 (2026-12-09):
 - Pinning a project, chat, or thread moves it into the pinned group and animates the rows that change position. Reduced motion updates the order immediately. Unpinned threads stay in start order.
 

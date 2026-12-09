@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { createSelfRsiObserver } from "../cloud/worker/self-rsi-observer.mjs";
 import {
-  dispatchFindings, evalFailureFinding, evaluateActions, evaluateEvalResults, readProductEvaluation,
+  dispatchFindings, evalFailureFinding, evaluateActions, evaluateEvalResults, readProductEvaluation, readReleaseApproval,
 } from "../scripts/self-rsi-evaluation.mjs";
 import { inspectRudderPage } from "../scripts/self-rsi-ui.mjs";
 
@@ -162,14 +162,42 @@ test("every eval row since the last run is checked and a repeated failure is rep
   assert.equal(first.coverage, "complete");
   assert.equal(first.latestTs, 1_799);
   assert.equal(evalFailureFinding(first),
-    "2 new eval failure(s): no_silent_tool_failure via exec (1), no_silent_tool_failure via private_tool_name (1)");
+    "2 new eval failure(s): no_silent_tool_failure via exec (1), no_silent_tool_failure via private_tool_name (1). " +
+    "Recorded from 1970-01-01T00:00:01.010Z through 1970-01-01T00:00:01.020Z in ~/.rudder/evals/results.jsonl.");
 
   // The evals engine judged the same tool call again, and older rows rotated out.
-  const next = [row(2_000, "m10", false), row(2_001, "m900", false), "{torn"].join("\n");
+  const next = [row(2_000, "m10", false), row(2_001, "m900", false), row(1e20, "invalid-time", false), "{torn"].join("\n");
   const second = evaluateEvalResults(next, first.latestTs, first.seenFailures);
-  assert.deepEqual([second.failures, second.repeats, second.malformed], [1, 1, 1]);
+  assert.deepEqual([second.failures, second.repeats, second.malformed], [1, 1, 2]);
+  assert.equal(second.firstFailureTs, 2_001);
+  assert.equal(second.lastFailureTs, 2_001);
   assert.equal(second.coverage, "rows-rotated-out");
   assert.equal(evaluateEvalResults(null, 5).coverage, "no-results");
+});
+
+test("equal eval counts from separate scans keep their row times through the fixer cooldown", async (t) => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-self-rsi-cooldown-"));
+  t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(projectDir, ".rudder"));
+  const workerDir = fileURLToPath(new URL("../cloud/worker/", import.meta.url));
+  const start = Date.UTC(2026, 11, 9, 17);
+  const state = { lastDispatchAt: start };
+  const options = { state, projectDir, workerDir, saveState: () => {}, receiptWaitMs: 0 };
+
+  for (const minute of [2, 32]) {
+    const ts = start + minute * 60_000;
+    const row = { ts, evalId: "no_silent_tool_failure", toolName: "exec", pass: false, messageId: `m${minute}` };
+    const finding = evalFailureFinding(evaluateEvalResults(JSON.stringify(row)));
+    assert.equal(await dispatchFindings({ ...options, findings: [finding], now: ts + 29 * 60_000 }), "cooldown");
+  }
+
+  assert.equal(await dispatchFindings({ ...options, findings: [], now: start + 2 * 60 * 60_000 }), "awaiting-dashboard-receipt");
+  const inbox = path.join(projectDir, ".rudder", "steer");
+  const [file] = fs.readdirSync(inbox);
+  const { instruction } = JSON.parse(fs.readFileSync(path.join(inbox, file), "utf8"));
+  assert.equal(instruction.match(/no_silent_tool_failure via exec/g)?.length, 2);
+  assert.match(instruction, /2026-12-09T17:02:00.000Z/);
+  assert.match(instruction, /2026-12-09T17:32:00.000Z/);
 });
 
 test("a late monitor run still counts actions since the run before it", () => {
@@ -184,6 +212,17 @@ test("a late monitor run still counts actions since the run before it", () => {
   assert.equal(result.malformed, 1);
 });
 
+test("a fixer release grant applies only to the approved checkout and repository", (t) => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-self-rsi-grant-"));
+  t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+  const file = path.join(projectDir, "release-approval.json");
+  assert.equal(readReleaseApproval(file, projectDir, "exla-ai/rudder"), false);
+  fs.writeFileSync(file, JSON.stringify({ projectDir, repository: "exla-ai/rudder" }));
+  assert.equal(readReleaseApproval(file, projectDir, "exla-ai/rudder"), true);
+  assert.equal(readReleaseApproval(file, projectDir, "someone/rudder"), false);
+  assert.equal(readReleaseApproval(file, path.dirname(projectDir), "exla-ai/rudder"), false);
+});
+
 test("an unanswered fixer request is taken back and reissued with when its signals were seen", async (t) => {
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-self-rsi-dispatch-"));
   t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
@@ -195,12 +234,16 @@ test("an unanswered fixer request is taken back and reissued with when its signa
   const options = { state, projectDir, workerDir, saveState: () => {}, receiptWaitMs: 50 };
   assert.equal(await dispatchFindings({ ...options, findings: ["old signal"], now: start }), "awaiting-dashboard-receipt");
   const first = state.fixRequest.id;
+  const queuedFirst = fs.readdirSync(inbox)[0];
+  const firstInstruction = JSON.parse(fs.readFileSync(path.join(inbox, queuedFirst), "utf8")).instruction;
+  assert.match(firstInstruction, /Leave the verified changes ready for integration/);
+  assert.doesNotMatch(firstInstruction, /authorizes you to integrate, push, and deploy/);
   assert.equal(await dispatchFindings({ ...options, findings: ["new signal"], now: start + 30 * 60_000 }), "awaiting-dashboard-receipt");
   assert.equal(state.fixRequest.id, first);
   assert.equal(fs.readdirSync(inbox).length, 1);
 
   const later = start + 2 * 60 * 60_000;
-  assert.equal(await dispatchFindings({ ...options, findings: [], now: later }), "awaiting-dashboard-receipt");
+  assert.equal(await dispatchFindings({ ...options, findings: [], now: later, releaseApproved: true }), "awaiting-dashboard-receipt");
   assert.notEqual(state.fixRequest.id, first);
   assert.deepEqual(state.fixRequest.findings, ["old signal", "new signal"]);
   assert.deepEqual(state.pendingFindings, []);
@@ -208,7 +251,8 @@ test("an unanswered fixer request is taken back and reissued with when its signa
   assert.equal(queued.length, 1);
   assert.ok(queued[0].endsWith(`-${state.fixRequest.id}.json`));
   const { instruction } = JSON.parse(fs.readFileSync(path.join(inbox, queued[0]), "utf8"));
-  assert.match(instruction, new RegExp(`request ${state.fixRequest.id} .* between 2026-12-09T10:00:00.000Z and 2026-12-09T12:00:00.000Z`));
+  assert.match(instruction, /owner authorizes you to integrate, push, and deploy/);
+  assert.match(instruction, new RegExp(`request ${state.fixRequest.id} .*first queued findings at 2026-12-09T10:00:00.000Z and created this request at 2026-12-09T12:00:00.000Z`));
   const receipt = JSON.parse(fs.readFileSync(path.join(projectDir, ".rudder", "steer-receipts", `${first}.json`), "utf8"));
   assert.equal(receipt.withdrawn, true);
 });

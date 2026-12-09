@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { createFlowManager, evaluateVerdict, planFlowStep } from "../cloud/worker/flow-runner.mjs";
 import { readFlow } from "../cloud/worker/flow-store.mjs";
-import { BUILTIN_EVALS, createEvalsManager, matchesToolName, parseJudgeJson, runTier1Rules, trimEvalWatermarks } from "../cloud/worker/evals.mjs";
+import { BUILTIN_EVALS, createEvalsManager, evaluateToolCall, matchesToolName, parseJudgeJson, runTier1Rules, trimEvalWatermarks } from "../cloud/worker/evals.mjs";
 
 test("busy eval runs cannot evict another run's recent watermarks", () => {
   const watermarks = { "home/quiet-run/tool": 1, "home/quiet-run/turn/answer": 2 };
@@ -170,22 +170,26 @@ test("Flow verdict evaluation, Check & retry auto-loop, needs_verdict, and idemp
 
 test("silent failure eval recognizes diagnostic output without alerting on source text", () => {
   const spec = BUILTIN_EVALS.find((entry) => entry.id === "no_silent_tool_failure");
+  const evaluate = (output) => evaluateToolCall(spec, { toolName: "exec", isError: false, output });
   for (const output of [
+    '  pattern: "captcha|verify you are human|access denied|403 forbidden|429 too many|rate limit|no results found",',
     '87: if (result.status === 500) throw new Error("HTTP 500");',
     'export const note = "HTTP 503 after an upstream timeout";',
     "How to fix ECONNREFUSED and permission denied errors",
   ]) {
-    assert.equal(runTier1Rules(spec, { output }).pass, true, output);
+    assert.equal(evaluate(output)?.pass, true, output);
   }
   for (const output of [
+    "403 Forbidden",
     "checking connection\nHTTP/2 503",
     "curl: (22) The requested URL returned error: 403",
     "Error: connect ECONNREFUSED 127.0.0.1:8080",
     "bash: ./build.sh: Permission denied",
     "Error: token expired",
   ]) {
-    assert.equal(runTier1Rules(spec, { output }).pass, false, output);
+    assert.equal(evaluate(output)?.pass, false, output);
   }
+  assert.equal(evaluate("OK"), null);
 });
 
 test("Custom Evals Tier 1 rules (web_search_worked), Tier 2 JSON parser, and spec persistence", async () => {

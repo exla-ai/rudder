@@ -301,13 +301,15 @@ export function noteSignedIn() {
 
 let lastToast = { text: "", at: 0 };
 /** A short message at the top. `action`: { label, run }, a button on it
- * (Open, Update now), and it stays longer. */
-export function toast(text, { error = false, action = null } = {}) {
+ * (Open, Update now), and it stays longer. Urgent notifications get the
+ * same emphasis as UI errors. Only UI errors go to feedback. */
+export function toast(text, { error = false, urgent = false, action = null } = {}) {
   const box = document.getElementById("toasts");
   if (!box) return;
   if (text === lastToast.text && Date.now() - lastToast.at < 2500) return;
   lastToast = { text, at: Date.now() };
-  const el = h(`<div class="toast${error ? " error" : ""}"></div>`);
+  const prominent = error || urgent;
+  const el = h(`<div class="toast${prominent ? " error" : ""}"></div>`);
   el.textContent = text;
   const act = error && needsUpdateMessages.has(text)
     ? { label: "Update now", run: () => void import("/app/home-update.js").then((m) => m.openUpdateSheet(text)) }
@@ -324,7 +326,7 @@ export function toast(text, { error = false, action = null } = {}) {
     el.append(b);
   }
   box.appendChild(el);
-  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 220); }, act ? (error ? 9000 : 6000) : error ? 4200 : 2800);
+  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 220); }, act ? (prominent ? 9000 : 6000) : prominent ? 4200 : 2800);
 }
 
 export function confirmDialog({ title, body, confirm = "Confirm", danger = false }) {

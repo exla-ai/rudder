@@ -22,7 +22,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { dispatchFindings, evalFailureFinding, readEvalResults, readProductEvaluation } from "./self-rsi-evaluation.mjs";
+import { dispatchFindings, evalFailureFinding, readEvalResults, readProductEvaluation, readReleaseApproval } from "./self-rsi-evaluation.mjs";
 import { inspectRudderPage } from "./self-rsi-ui.mjs";
 
 const HOME = os.homedir();
@@ -205,6 +205,9 @@ async function main() {
     findings.push(`${product.traces.newProviderRefusals} provider model refusal(s) in recent traces`);
   }
 
+  const releaseApproved = AUTO_FIX && readReleaseApproval(
+    path.join(STATE_DIR, "release-approval.json"), FIX_PROJECT, REPO,
+  );
   const report = {
     at: new Date().toISOString(),
     ok: findings.length === 0,
@@ -215,11 +218,12 @@ async function main() {
     product,
     findings,
     dispatch: null,
+    releaseApproved,
   };
   writeJson(LATEST_FILE, report);
 
   const dispatch = !AUTO_FIX ? null : await dispatchFindings({
-    state, findings, projectDir: FIX_PROJECT, workerDir: WORKER_DIR,
+    state, findings, projectDir: FIX_PROJECT, workerDir: WORKER_DIR, releaseApproved,
     saveState: () => writeJson(STATE_FILE, state),
   }).catch((error) => {
     const code = /^[A-Z0-9_]+$/.test(error.code || "") ? error.code : "request";

@@ -355,7 +355,7 @@ export function syncSystemNotifications(notificationsSummary, { navigate } = {})
       const latest = freshUnread[0];
       const snippet = latest.body ? `${latest.title}: ${latest.body.replace(/\s+/g, " ").slice(0, 72)}` : latest.title;
       toast(snippet, {
-        error: latest.level === "urgent",
+        urgent: latest.level === "urgent",
         action: { label: latest.url ? "Open" : "View", run: () => openItem(latest) },
       });
     }
@@ -382,7 +382,7 @@ export function syncSystemNotifications(notificationsSummary, { navigate } = {})
     ? `${latest.title} · ${latest.body.replace(/\s+/g, " ").slice(0, 72)}`
     : latest.title;
   toast(toastLine, {
-    error: latest.level === "urgent",
+    urgent: latest.level === "urgent",
     action: { label: latest.url ? "Open" : "View", run: () => openItem(latest) },
   });
 

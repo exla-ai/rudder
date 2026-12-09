@@ -164,6 +164,19 @@ export function runTier1Rules(spec, ctx) {
   return { pass: true, score: 1, stage: "rule", failedRule: null, reason: "All deterministic rules passed" };
 }
 
+export function evaluateToolCall(spec, ctx) {
+  if (!matchesToolName(ctx.toolName, spec.match?.tools)) return null;
+  const silentFailure = spec.id === "no_silent_tool_failure";
+  // Explicit errors are already visible, and file reads return file contents.
+  if (silentFailure && (ctx.isError || /^(?:read|read_file|readfile|view_file|viewfile)$/i.test(ctx.toolName))) return null;
+
+  const result = runTier1Rules(spec, ctx);
+  // Omit routine short successes from the stats. A complete diagnostic such
+  // as "403 Forbidden" can also be short, so check the rules first.
+  if (silentFailure && result.pass && ctx.output.length < 20) return null;
+  return result;
+}
+
 export function parseJudgeJson(text) {
   const raw = String(text || "").trim();
   const match = raw.match(/\{[\s\S]*\}/);
@@ -379,18 +392,14 @@ export function createEvalsManager({
             const nextAssistant = messages.slice(i + 1).find((m) => m.role === "assistant" && String(m.text || "").trim());
 
             for (const spec of toolSpecs) {
-              if (!matchesToolName(msg.tool.name, spec.match?.tools)) continue;
-              // A confirmed tool error is already visible. File reads carry
-              // file contents, where error words do not describe the tool.
-              if (spec.id === "no_silent_tool_failure" && (msg.tool.isError || output.length < 20 ||
-                  /^(?:read|read_file|readfile|view_file|viewfile)$/i.test(msg.tool.name))) continue;
-
-              const tier1 = runTier1Rules(spec, {
+              const tier1 = evaluateToolCall(spec, {
+                toolName: msg.tool.name,
                 isError: Boolean(msg.tool.isError),
                 output,
                 input,
                 assistantText: nextAssistant?.text || "",
               });
+              if (!tier1) continue;
               const baseEntry = {
                 evalId: spec.id,
                 evalName: spec.name,

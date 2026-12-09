@@ -156,6 +156,26 @@ test("Flow verdict evaluation, Check & retry auto-loop, needs_verdict, and idemp
   }
 });
 
+test("silent failure eval recognizes diagnostic output without alerting on source text", () => {
+  const spec = BUILTIN_EVALS.find((entry) => entry.id === "no_silent_tool_failure");
+  for (const output of [
+    '87: if (result.status === 500) throw new Error("HTTP 500");',
+    'export const note = "HTTP 503 after an upstream timeout";',
+    "How to fix ECONNREFUSED and permission denied errors",
+  ]) {
+    assert.equal(runTier1Rules(spec, { output }).pass, true, output);
+  }
+  for (const output of [
+    "checking connection\nHTTP/2 503",
+    "curl: (22) The requested URL returned error: 403",
+    "Error: connect ECONNREFUSED 127.0.0.1:8080",
+    "bash: ./build.sh: Permission denied",
+    "Error: token expired",
+  ]) {
+    assert.equal(runTier1Rules(spec, { output }).pass, false, output);
+  }
+});
+
 test("Custom Evals Tier 1 rules (web_search_worked), Tier 2 JSON parser, and spec persistence", async () => {
   const webSearch = BUILTIN_EVALS.find((e) => e.id === "web_search_worked");
   assert.ok(matchesToolName("search_web", webSearch.match.tools));

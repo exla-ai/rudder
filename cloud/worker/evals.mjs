@@ -58,8 +58,17 @@ export const BUILTIN_EVALS = [
     rules: [
       {
         kind: "not_regex",
-        pattern: "\\b(?:HTTP\\s+50[0234]|401\\s+Unauthorized|403\\s+Forbidden|ECONNREFUSED|permission denied|token expired)\\b",
-        flags: "i",
+        // Command output can be source code, search results, or documentation.
+        // Match diagnostics where the tool actually reports a failure.
+        pattern: String.raw`^[ \t]*(?:${[
+          String.raw`(?:HTTP(?:/\d(?:\.\d)?)?[ \t]+)?(?:401[ \t]+Unauthorized|403[ \t]+Forbidden)`,
+          String.raw`HTTP(?:/\d(?:\.\d)?)?[ \t]+5\d\d`,
+          String.raw`(?:Error:[ \t]+(?:connect[ \t]+)?)?ECONNREFUSED`,
+          String.raw`(?:[\w./-]+:[ \t]+[^\r\n]*:[ \t]+)?permission denied`,
+          String.raw`(?:error:[ \t]+)?token expired`,
+          String.raw`curl:[ \t]+\(\d+\)[ \t]+The requested URL returned error:[ \t]+(?:401|403|5\d\d)`,
+        ].join("|")})\b`,
+        flags: "im",
         label: "No hidden HTTP 5xx / auth / permission failure",
       },
     ],

@@ -384,10 +384,12 @@ export function createEvalsManager({
           for (let i = 0; i < messages.length; i += 1) {
             const msg = messages[i];
             if (msg.role !== "tool" || !msg.tool?.name) continue;
+            // The transcript can expose a call before its result. Leave it for the next scan.
+            if (msg.tool.output == null) continue;
             const wmKey = `${snap.workspaceId}/${agent.id}/${msg.id || i}`;
             if (watermarks[wmKey]) continue;
 
-            const output = typeof msg.tool.output === "string" ? msg.tool.output : JSON.stringify(msg.tool.output || "");
+            const output = typeof msg.tool.output === "string" ? msg.tool.output : JSON.stringify(msg.tool.output);
             const input = typeof msg.tool.input === "string" ? msg.tool.input : JSON.stringify(msg.tool.input || "");
             const nextAssistant = messages.slice(i + 1).find((m) => m.role === "assistant" && String(m.text || "").trim());
 

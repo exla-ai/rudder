@@ -168,6 +168,40 @@ test("Flow verdict evaluation, Check & retry auto-loop, needs_verdict, and idemp
   }
 });
 
+test("parallel searches are graded once their individual results arrive", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-evals-search-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const agent = { id: "run", backend: "antigravity", session: { nativeSessionId: "search" } };
+  const runDir = path.join(home, ".rudder", "runs", agent.id);
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, "run.json"), JSON.stringify(agent));
+  const logs = path.join(home, ".gemini", "antigravity-cli", "brain", "search", ".system_generated", "logs");
+  fs.mkdirSync(logs, { recursive: true });
+  const append = (step) => fs.appendFileSync(path.join(logs, "transcript_full.jsonl"), JSON.stringify(step) + "\n");
+  const project = { workspaceId: "ws", dir: home, agents: [agent] };
+  const mgr = createEvalsManager({ dataDir: path.join(home, "evals"), home, projects: () => [project] });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  async function scan() {
+    mgr.observeProjects([project]);
+    t.mock.timers.runAll();
+    await new Promise(setImmediate); // The scan yields once per agent.
+    return mgr.summary().results.filter((r) => r.evalId === "web_search_worked")
+      .reverse().map((r) => [r.messageId, r.pass]);
+  }
+
+  const result = "The search found documentation explaining how each tool call and its result are recorded in the transcript. See https://example.org/docs for details.";
+  append({
+    step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE",
+    tool_calls: ["first", "second", "empty"].map((query) => ({ name: "search_web", args: { query } })),
+  });
+  append({ step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", content: result });
+  assert.deepEqual(await scan(), [["s1.0", true]]);
+
+  append({ step_index: 3, source: "MODEL", type: "GENERIC", status: "DONE", content: result });
+  append({ step_index: 4, source: "MODEL", type: "GENERIC", status: "DONE", content: "" });
+  assert.deepEqual(await scan(), [["s1.0", true], ["s1.1", true], ["s1.2", false]]);
+});
+
 test("silent failure eval recognizes diagnostic output without alerting on source text", () => {
   const spec = BUILTIN_EVALS.find((entry) => entry.id === "no_silent_tool_failure");
   const evaluate = (output) => evaluateToolCall(spec, { toolName: "exec", isError: false, output });

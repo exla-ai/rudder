@@ -3,6 +3,7 @@
 Rudder 5.1.41 (2026-12-09):
 - A Self-RSI monitor with auto-fix enabled can release confirmed fixes on the owner's behalf. The owner grant lives in `~/.rudder/self-rsi/release-approval.json` with `projectDir` and `repository` matching the monitored checkout and GitHub repository. Release still uses the staged Rudder workflow and verifies Cloud, npm, and the Mac app.
 - Self-RSI attaches eval recording times to findings so separate batches survive the cooldown. The silent failure eval recognizes short diagnostics such as `403 Forbidden`.
+- Tool evals wait for each call to return. Completed searches with empty output still fail the check.
 - Urgent inbox notifications keep their alert styling and action without filing an automatic UI error report.
 
 Rudder 5.1.40 (2026-12-09):

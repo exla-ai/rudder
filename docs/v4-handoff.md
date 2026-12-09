@@ -3,6 +3,7 @@
 Rudder 5.1.39 (2026-12-09):
 - Homes running Self-RSI record sends, interrupts, manual and automatic model switches, and file opens separately from agent turns. The observer samples recent traces from all agents in the home snapshots, including linked helpers. Reports keep typed outcomes instead of message text or file paths.
 - Native send receipts mark transcript-observed sends. Self-RSI flags an automatic restore that immediately reverses a manual model choice. Run `node scripts/self-rsi-prompt-eval.mjs --model claude-fable-5-2` to check the coordinator on synthetic action cases.
+- The silent tool failure eval detects diagnostic lines so source code and documentation that mention error strings do not trigger alerts.
 - Point the scheduled monitor at `/opt/rudder/scripts/self-rsi.mjs` once the worker image includes the observer. Check `~/.rudder/self-rsi/latest.json` for action, trace, and viewport coverage. A fixer request waits for the owning dashboard receipt and retains explicitly rejected findings for retry.
 
 Rudder 5.1.38 (2026-12-09):

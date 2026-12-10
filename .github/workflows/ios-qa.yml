@@ -59,6 +59,8 @@ jobs:
           PUBLIC_KEY: ${{ inputs.public_key }}
         run: |
           printf '%s' "$PUBLIC_KEY" | base64 --decode > "$RUNNER_TEMP/public.pem"
+          printf '%s\n' "$GITHUB_SHA" > offstage-out/ios-qa/revision
+          cat ios/UITests/panels.json ios/UITests/ClickThrough.swift | sha256sum | cut -c 1-16 > offstage-out/ios-qa/recipe
           openssl rand -hex 32 > "$RUNNER_TEMP/pass"
           mkdir sealed
           tar -czf - -C offstage-out ios-qa | openssl enc -aes-256-cbc -pbkdf2 -pass "file:$RUNNER_TEMP/pass" -out sealed/out.tgz.enc

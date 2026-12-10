@@ -11,8 +11,8 @@ import { fingerprint, writeBenchmark } from "./self-rsi-benchmark.mjs";
 const { values } = parseArgs({ options: {
   shots: { type: "string" }, report: { type: "string" }, ref: { type: "string" }, watch: { type: "boolean" },
 } });
-if (!values.shots || !values.report || !/^v\d+\.\d+\.\d+$/.test(values.ref ?? "")) {
-  throw new Error("Usage: self-rsi-iphone.mjs --shots DIRECTORY --report FILE --ref vX.Y.Z [--watch]");
+if (!values.shots || !values.report || !/^(main|v\d+\.\d+\.\d+)$/.test(values.ref ?? "")) {
+  throw new Error("Usage: self-rsi-iphone.mjs --shots DIRECTORY --report FILE --ref main [--watch]");
 }
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const steps = fs.readFileSync(path.join(directory, "../ios/UITests/panels.json"), "utf8");
@@ -60,8 +60,14 @@ async function run() {
     const destination = path.join(root, stamp);
     fs.mkdirSync(destination, { mode: 0o700 });
     report.model = fs.readFileSync(path.join(staging, "device"), "utf8").trim().replace(/[^a-zA-Z0-9._-]/g, "-");
-    report.source = fingerprint(values.ref + "\0" + image);
-    report.coverage = exit === 0 && sameBuild && filenames.length === cases.length ? "complete" : "partial";
+    const runnerRevision = fs.readFileSync(path.join(staging, "revision"), "utf8").trim();
+    const capturedRecipe = fs.readFileSync(path.join(staging, "recipe"), "utf8").trim();
+    report.source = fingerprint(runnerRevision + "\0" + image);
+    report.coverage = exit === 0 && sameBuild && capturedRecipe === revision && filenames.length === cases.length
+      ? "complete"
+      : "partial";
+    const diagnostic = path.join(screenshots, "diagnostic.png");
+    if (fs.existsSync(diagnostic)) fs.renameSync(diagnostic, path.join(destination, "diagnostic.png"));
     report.checks = cases.map((id) => {
       const file = filenames.find((name) => name.endsWith(`-${id}.png`));
       if (file) {

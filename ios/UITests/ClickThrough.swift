@@ -60,15 +60,18 @@ final class ClickThrough: XCTestCase {
                 let timeout = (step["timeout"] as? NSNumber)?.doubleValue ?? 20
                 if find(text, timeout: timeout) == nil { misses += 1; log.append("MISS \(name)") } else { log.append("ok \(name)") }
             } else if let text = step["tap"] as? String {
-                if let element = find(text, timeout: 8) {
-                    if step["scroll"] as? Bool == true {
-                        let visible = app.frame.insetBy(dx: 0, dy: 75)
-                        for _ in 0..<4 {
-                            let frame = element.frame
-                            if visible.contains(CGPoint(x: frame.midX, y: frame.midY)) { break }
-                            app.swipeUp()
-                        }
+                let scroll = step["scroll"] as? Bool == true
+                var target = find(text, timeout: scroll ? 2 : 8)
+                if scroll {
+                    let visible = app.frame.insetBy(dx: 0, dy: 60)
+                    for _ in 0..<4 {
+                        if let frame = target?.frame,
+                           visible.contains(CGPoint(x: frame.midX, y: frame.midY)) { break }
+                        app.swipeUp()
+                        target = find(text, timeout: 2)
                     }
+                }
+                if let element = target {
                     // Read the label first: the tap can take the element off the screen.
                     log.append("ok \(name) -> \"\(element.label)\"")
                     if element.isHittable { element.tap() } else { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }

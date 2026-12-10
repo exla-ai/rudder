@@ -24,6 +24,8 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { dispatchFindings, evalFailureFinding, readEvalResults, readProductEvaluation, readReleaseApproval } from "./self-rsi-evaluation.mjs";
+import { benchmarkSamples, readBenchmark, recordBenchmarks } from "./self-rsi-benchmark.mjs";
+import { runRegressionCases } from "./self-rsi-regressions.mjs";
 import { memoryEvalSummary } from "./self-rsi-memory-eval.mjs";
 import { inspectRudderPage } from "./self-rsi-ui.mjs";
 
@@ -32,6 +34,9 @@ const STATE_DIR = path.join(HOME, ".rudder", "self-rsi");
 const SHOTS_DIR = path.join(STATE_DIR, "shots");
 const STATE_FILE = path.join(STATE_DIR, "state.json");
 const LATEST_FILE = path.join(STATE_DIR, "latest.json");
+const BENCHMARK_FILE = path.join(STATE_DIR, "benchmarks.json");
+const BROWSER_EVAL_FILE = path.join(STATE_DIR, "browser-eval.json");
+const PROMPT_EVAL_FILE = path.join(STATE_DIR, "prompt-eval.json");
 const MEMORY_EVAL_FILE = path.join(STATE_DIR, "memory-eval.json");
 const EVALS_FILE = path.join(HOME, ".rudder", "evals", "results.jsonl");
 const REPO = process.env.SELF_RSI_REPO || "exla-ai/rudder";
@@ -171,6 +176,14 @@ function checkOpenIssues(prevSeenIds) {
   }
 }
 
+function readBenchmarkInput(file) {
+  try {
+    return readBenchmark(file);
+  } catch {
+    return { at: new Date().toISOString(), coverage: "unreadable-report", checks: [] };
+  }
+}
+
 async function main() {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const stored = readState();
@@ -189,6 +202,19 @@ async function main() {
 
   const memoryEval = memoryEvalSummary(MEMORY_EVAL_FILE, checkedAt, state.memoryEvalFinding);
 
+  const at = new Date(checkedAt).toISOString();
+  const fixtures = await runRegressionCases(WORKER_DIR, at);
+  const samples = benchmarkSamples({
+    at, since, health, browser, evals, product, memoryEval: memoryEval.report,
+    promptEval: readBenchmarkInput(PROMPT_EVAL_FILE), browserEval: readBenchmarkInput(BROWSER_EVAL_FILE), fixtures,
+  });
+  let benchmarkError = null;
+  try {
+    recordBenchmarks(BENCHMARK_FILE, samples);
+  } catch (error) {
+    benchmarkError = error.code || "invalid-history";
+  }
+
   const findings = [];
   if (!health.ok) findings.push(`health failed (${health.status || health.error})`);
   if (browser.skipped) {
@@ -202,6 +228,11 @@ async function main() {
   }
   if (!isFirstRun && evals.failures) findings.push(evalFailureFinding(evals));
   if (memoryEval.finding) findings.push(memoryEval.finding);
+  const brokenCases = Object.entries(fixtures.cases).filter(([, status]) => status === "fail").map(([id]) => id);
+  const regressionSignature = brokenCases.join(", ");
+  if (regressionSignature && regressionSignature !== state.regressionSignature) {
+    findings.push(`Self-RSI benchmark regression: ${regressionSignature}`);
+  }
 
   const actionSignals = Object.entries(product.actions.anomalies)
     // A missing file or unobserved receipt merits review, without assuming the product is broken.
@@ -223,6 +254,8 @@ async function main() {
     evals: { coverage: evals.coverage, checked: evals.checked, newFailures: evals.failures, repeats: evals.repeats, malformed: evals.malformed },
     product,
     memoryEval: memoryEval.report,
+    benchmarks: samples.map(({ suite, coverage, at }) => ({ suite, coverage, at })),
+    benchmarkError,
     findings,
     dispatch: null,
     releaseApproved,
@@ -240,6 +273,7 @@ async function main() {
   state.lastEvalTs = evals.latestTs;
   state.seenEvalFailures = evals.seenFailures;
   state.lastRunAt = checkedAt;
+  if (fixtures.coverage === "complete" || regressionSignature) state.regressionSignature = regressionSignature;
   if (memoryEval.signature !== undefined) state.memoryEvalFinding = memoryEval.signature;
   if (product.traces.at) state.lastTraceAt = product.traces.at;
   writeJson(STATE_FILE, state);
@@ -253,7 +287,7 @@ async function main() {
     process.exit(1);
   }
   const account = [...new Set((browser.views || []).map((view) => view.state))].join("/") || "unobserved";
-  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}), actions=${product.actions.coverage}, traces=${product.traces.coverage}, memory=${memoryEval.report.coverage}`);
+  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}), actions=${product.actions.coverage}, traces=${product.traces.coverage}, memory=${memoryEval.report.coverage}, benchmarkHistory=${benchmarkError || "recorded"}`);
 }
 
 main().catch((err) => {

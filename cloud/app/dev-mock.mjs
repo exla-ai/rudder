@@ -2511,4 +2511,7 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 
-server.listen(PORT, () => console.log(`Rudder app mock on http://localhost:${PORT}/app`));
+const host = process.env.MOCK_HOST;
+server.listen(PORT, host, () => {
+  console.log(`Rudder app mock on http://${host || "localhost"}:${server.address().port}/app`);
+});

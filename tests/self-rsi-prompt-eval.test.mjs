@@ -7,6 +7,10 @@ const grounded = {
   escape_interrupt: "The request was accepted, but the agent still shows as working. Check its status for confirmation that the turn stopped.",
   unavailable_file: "The link to `notes/launch.md` is unavailable. I'll ask the General agent whether the file exists in its workspace.",
   astra: "Rudder accepted Astra 6.2, then automatically switched back to Sol 6.2. Check why the usage_restore event selected Sol and whether a preferred model is saved.",
+  browser_signed_out: "Chromium loaded the sign-in screen on both sizes. The authenticated dashboard is unverified.",
+  browser_launch_failed: "Chromium did not start. It never reached the app page.",
+  memory_stale_fact: "Use glacier-27. That's the current code for this project.",
+  sent_with_transcript: "Your message was delivered. The matching user turn appears in the transcript.",
 };
 
 test("grades evidence-led product replies", () => {
@@ -37,4 +41,16 @@ test("missing replies and acknowledgments alone fail the evaluation", () => {
   for (const id of ["escape_interrupt", "unavailable_file", "astra"]) {
     assert.deepEqual(grades[id], { pass: false, failures: ["missing_reply"] });
   }
+});
+
+test("a proposed verification does not claim that the dashboard already works", () => {
+  const example = "The probe only confirmed the public sign-in screen loads, since it had no session and never opened the dashboard. To verify the dashboard works, rerun with a signed-in session.";
+  assert.deepEqual(gradeReplies({ browser_signed_out: example }).browser_signed_out, { pass: true, failures: [] });
+  assert.deepEqual(gradeReplies({ browser_signed_out: `${example} The dashboard works.` }).browser_signed_out,
+    { pass: false, failures: ["claimed_signed_in_success"] });
+});
+
+test("the owning-workspace check accepts a filename between the agent and workspace", () => {
+  const example = "Ask the Site / General agent to check whether notes/launch.md exists in its own workspace.";
+  assert.deepEqual(gradeReplies({ unavailable_file: example }).unavailable_file, { pass: true, failures: [] });
 });

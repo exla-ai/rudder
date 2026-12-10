@@ -1,5 +1,12 @@
 # Rudder v4 handoff (2026-11-04)
 
+Self-RSI benchmark (2026-12-10):
+- The scheduled checks read Cloud health, desktop and mobile browser observations, GitHub issues, passive tool grades, action receipts and typed trace findings. Receipt counts describe events. A receipt alone cannot verify a stop or a model switch.
+- The benchmark keeps local history in `~/.rudder/self-rsi/benchmarks.json`. Run `node scripts/self-rsi-benchmark.mjs ~/.rudder/self-rsi/benchmarks.json` to see coverage and the latest results. Pass `--before SOURCE --after SOURCE` to compare builds on the same cases, model and coverage.
+- Synthetic checks cover sends, stops, model changes, file opens and tool failures. The daily memory and coordinator checks use synthetic evidence and persist only their grades. For a prompt change, use `scripts/self-rsi-prompt-eval.mjs --baseline FILE --model MODEL` to grade the prior prompt and the candidate with identical cases.
+- The signed-in browser mock holds back home state while submitting from a deep link on desktop and mobile. The composer waits for the connection and keeps newer draft edits. The phone home header wraps its controls when space runs out. Run `node scripts/self-rsi-browser-eval.mjs --report ~/.rudder/self-rsi/browser-eval.json` after app changes. Production browser observations currently cover the sign-in screen.
+- Fixers compare the active cases with unchanged graders and can propose new synthetic cases for review. Live confirmation of stops and model switches still needs matching trace evidence.
+
 Self-RSI memory evaluation (2026-12-10):
 - Run `node scripts/self-rsi-memory-eval.mjs --model haiku` from a source checkout. It gives two fresh Claude sessions random, synthetic facts through Rudder's real read-only memory search tool, then grades exact answers. The fixture checks shared preferences, project scope, a missing fact, and a superseded Git-linked note.
 - On a Cloud home, supervise `node /opt/rudder/scripts/self-rsi-memory-eval.mjs --watch --model haiku --worker-dir /opt/rudder-worker --report ~/.rudder/self-rsi/memory-eval.json` as a stream monitor. It runs daily and retries incomplete runs and unconfirmed answer failures after 30 minutes. The main Self-RSI check reads the report and queues confirmed regressions. Reports retain 30 prior runs with the memory code fingerprint.

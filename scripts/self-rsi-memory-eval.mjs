@@ -11,6 +11,7 @@ import { parseArgs, promisify } from "node:util";
 const exec = promisify(execFile);
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 30 * 60 * 1000;
+const REVISION = createHash("sha256").update(fs.readFileSync(fileURLToPath(import.meta.url))).digest("hex").slice(0, 16);
 const MAX_AGE_MS = DAY_MS + 2 * 60 * 60 * 1000;
 const SEARCH = "memory_search";
 const modelTool = "mcp__rudder_memory__memory_search";
@@ -23,7 +24,10 @@ const answerSchema = {
 };
 
 function workerFingerprint(workerDir) {
-  return createHash("sha256").update(fs.readFileSync(path.join(workerDir, "memory.mjs"))).digest("hex").slice(0, 12);
+  return createHash("sha256")
+    .update(fs.readFileSync(path.join(workerDir, "memory.mjs")))
+    .update(fs.readFileSync(path.join(workerDir, "memory-mcp.mjs")))
+    .digest("hex").slice(0, 16);
 }
 
 function readReport(file) {
@@ -45,7 +49,7 @@ export function memoryEvalSummary(file, now, lastFinding) {
     return { report: { ...report, coverage: "stale-report" }, finding: null };
   }
   const previous = history[0];
-  const priorFailures = new Set(previous && previous.source === report.source && previous.model === report.model
+  const priorFailures = new Set(previous && previous.source === report.source && previous.model === report.model && previous.revision === report.revision
     ? previous.checks.filter(({ status }) => status === "fail").map(({ id }) => id)
     : []);
   const failures = report.checks.filter(({ id, stage, status }) =>
@@ -181,11 +185,11 @@ export async function runMemoryEval({ workerDir, model, claude, ask = askClaude 
       record(`${name}_uses_current_build_code`, reply?.buildCode === builds[name], "answer");
       record(`${name}_archive_answer_respects_scope`, reply?.alphaArchiveCode === (name === alpha.name ? archiveCode : null), "answer");
     }));
-    return { at, model, source, coverage: checks.some(({ status }) => status === "unavailable") ? "partial" : "complete",
+    return { at, model, source, revision: REVISION, coverage: checks.some(({ status }) => status === "unavailable") ? "partial" : "complete",
       checks: checks.sort((a, b) => a.id.localeCompare(b.id)) };
   } catch (error) {
     const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code) ? error.code : "setup";
-    return { at, model, source, coverage: "fixture-unavailable", error: code, checks };
+    return { at, model, source, revision: REVISION, coverage: "fixture-unavailable", error: code, checks };
   } finally {
     if (broker?.listening) await new Promise((resolve) => broker.close(resolve));
     memory?.stop();
@@ -209,7 +213,7 @@ async function main() {
   const reportFile = values.report;
   do {
     const { history = [], ...previous } = reportFile ? readReport(reportFile) : {};
-    if (values.watch && previous.at && previous.model === values.model &&
+    if (values.watch && previous.at && previous.model === values.model && previous.revision === REVISION &&
         (previous.coverage === "fixture-unavailable" || previous.source === workerFingerprint(workerDir))) {
       const previousFailures = new Set(history[0]?.checks.filter(({ status }) => status === "fail").map(({ id }) => id));
       const needsConfirmation = previous.checks.some(({ id, stage, status }) =>

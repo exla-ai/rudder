@@ -284,6 +284,13 @@ body.desktop .screen { background: transparent; }
 }
 @media (min-width: 760px) { .topbar { background: color-mix(in srgb, var(--bg-elev) 86%, transparent); } }
 .topbar.scrolled { border-bottom-color: var(--line); }
+@media (max-width: 540px) {
+  .home-topbar { flex-wrap: wrap; }
+  .home-topbar .tb-actions { margin-left: auto; }
+}
+@media (max-width: 369px) {
+  .home-topbar .fb-top-lbl { display: none; }
+}
 .topbar .titles { flex: 1; min-width: 0; padding: 0 4px; }
 /* clip, not hidden: a hidden box is still a scroll container, which a text
    selection drag, Find or scrollIntoView can scroll sideways, leaving only the

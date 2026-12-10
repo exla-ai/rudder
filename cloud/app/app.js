@@ -2510,16 +2510,20 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
   };
   let busy = false;
   const submit = async (interrupt = false) => {
-    const text = ta.value.trim();
+    const draft = ta.value;
+    const text = draft.trim();
     if ((!text && !files.length) || busy) return;
     busy = true; grow();
-    const picked = files;
+    const picked = files.slice();
     const ok = await onSubmit(text, picked, interrupt);
     busy = false;
     if (ok !== false) {
-      ta.value = ""; saveDraft();
-      ta.dispatchEvent(new Event("input", { bubbles: true }));
-      if (files === picked) { files = []; paintTray(); }
+      if (ta.value === draft) {
+        ta.value = "";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      files = files.filter((file) => !picked.includes(file));
+      paintTray();
     }
     grow();
   };
@@ -3643,7 +3647,7 @@ async function redeemPairCode(code, errorEl) {
 
 function HomeScreen() {
   const el = h(`<section class="screen">
-    <header class="topbar">
+    <header class="topbar home-topbar">
       <div class="brand"><img src="/app/icon.svg" alt=""><span>Rudder</span></div>
       <span class="tb-actions" style="display:flex;align-items:center"></span>
     </header>
@@ -5095,9 +5099,12 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     draftKey: `msg:${key}`,
     hint: coarse ? "" : "Enter to send · Shift+Enter for a new line",
     attachments: true,
-    onSubmit: (text, files, interrupt) => {
+    onSubmit: async (text, files, interrupt) => {
       find?.close({ restore: false });
-      return send(quoteReply?.wrap(text) ?? text, files, null, interrupt);
+      const message = quoteReply?.wrap(text) ?? text;
+      // A deep link can show the transcript before the home state arrives.
+      if (!pendingHome && !ro && !store.signedOut) await refreshState();
+      return send(message, files, null, interrupt);
     },
     onResize: (grew) => followComposer(grew),
   });

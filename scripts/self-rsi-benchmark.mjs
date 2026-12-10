@@ -160,16 +160,12 @@ function main() {
     }
     return;
   }
-  for (const { latest, history } of Object.values(data.suites)) {
+  for (const { latest } of Object.values(data.suites)) {
     const { suite, coverage, cohort, source, cases, metrics } = latest;
     const result = cases && Object.keys(cases).length
       ? `${Object.values(cases).filter((status) => status === "pass").length}/${Object.keys(cases).length} passed`
       : metrics ? JSON.stringify(metrics) : "no scored cases";
-    const baseline = history.findLast((row) => row.source !== source && compareBenchmarks(row, latest).comparable);
-    const comparison = baseline ? compareBenchmarks(baseline, latest) : null;
-    console.log(`${suite} [${coverage}; ${cohort}; ${source}] ${result}${comparison
-      ? ` | ${comparison.beforePassed} → ${comparison.afterPassed} over ${comparison.total}, regressed: ${comparison.regressed.join(", ") || "none"}`
-      : ""}`);
+    console.log(`${suite} [${coverage}; ${cohort}; ${source}] ${result}`);
   }
 }
 

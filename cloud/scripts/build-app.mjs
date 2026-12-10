@@ -23,6 +23,7 @@ const APP = path.join(CLOUD, "app");
 export const OUT = path.join(CLOUD, "dist", "app");
 // /app modules built from cloud/src: the browser half of code the server shares.
 const FROM_SRC = {
+  "chat-message.js": path.join(CLOUD, "src", "chat-message.ts"),
   "terminal-recovery.js": path.join(CLOUD, "src", "private-access", "terminal-recovery.ts"),
   "project-file-render.js": path.join(CLOUD, "src", "project-files", "browser-render.ts"),
 };

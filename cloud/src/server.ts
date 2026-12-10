@@ -47,6 +47,7 @@ import { FeedbackRoutes } from "./feedback.js";
 import { NotifyPlane } from "./notify-plane.js";
 import { ApplePush, parsePushRegistration } from "./apple-push.js";
 import { agentReplyAlerts } from "./agent-reply-alerts.js";
+import { chatMessageSizeError } from "./chat-message.js";
 import { McpRoutes } from "./mcp-routes.js";
 import { ArtifactRoutes } from "./artifact-routes.js";
 import { startControlTelemetry, type ControlSnapshot, type ControlTelemetry } from "./telemetry.js";
@@ -5730,6 +5731,13 @@ function httpError(status: number, message: string): Error {
   return error;
 }
 
+function appPrompt(body: Json, key: "text" | "prompt"): string {
+  const text = (stringField(body, key) ?? "").trim();
+  const error = chatMessageSizeError(text);
+  if (error) throw httpError(413, error);
+  return text;
+}
+
 function payloadTooLarge(): Error {
   const error = new Error("payload too large");
   (error as Error & { status?: number }).status = 413;
@@ -8659,14 +8667,14 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
   if (req.method === "POST" && url.pathname === "/api/app/send") {
     const body = await readJsonBody(req);
     const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
-    const text = (stringField(body, "text") ?? "").trim();
+    const text = appPrompt(body, "text");
     if (!text) {
       throw badRequest("text is required");
     }
     const sent = await homeRpc(home.id, "send", {
       workspaceId: repo.id,
       runId: stringField(body, "run") ?? "",
-      text: text.slice(0, 16_000),
+      text,
       interrupt: typeof body === "object" && body !== null && !Array.isArray(body) && body.interrupt === true,
       ...retryId(body),
     });
@@ -8697,11 +8705,11 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
   if (req.method === "POST" && url.pathname === "/api/app/task") {
     const body = await readJsonBody(req);
     const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
-    const text = (stringField(body, "text") ?? "").trim();
+    const text = appPrompt(body, "text");
     if (!text) {
       throw badRequest("text is required");
     }
-    const started = await homeRpc(home.id, "task", { workspaceId: repo.id, text: text.slice(0, 16_000), ...retryId(body) });
+    const started = await homeRpc(home.id, "task", { workspaceId: repo.id, text, ...retryId(body) });
     // A slash command goes to the dashboard; anything else starts an agent.
     if (!text.startsWith("/")) {
       const files = typeof body === "object" && body !== null && !Array.isArray(body) && typeof body.files === "number" ? body.files : 0;
@@ -8747,7 +8755,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
       throw badRequest("account must be main or an account id");
     }
     // `prompt`, when given, is the reopened session's first message.
-    const prompt = (stringField(body, "prompt") ?? "").trim().slice(0, 16_000);
+    const prompt = appPrompt(body, "prompt");
     sendJson(res, 200, await homeRpc(home.id, "agentModel", { workspaceId: repo.id, runId: stringField(body, "run") ?? "", model, effort, account: agentAccount, prompt }));
     return;
   }
@@ -8852,7 +8860,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     // (native branch.rs). `text`, when given, is the branch's first prompt.
     const body = await readJsonBody(req);
     const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
-    const text = (stringField(body, "text") ?? "").trim();
+    const text = appPrompt(body, "text");
     const compact = typeof body === "object" && body !== null && !Array.isArray(body) && body.compact === true;
     const selection = ["model", "effort", "account"].some((key) => stringField(body, key) !== undefined);
     const model = (stringField(body, "model") ?? "").trim();
@@ -8868,7 +8876,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     const branched = await homeRpc(home.id, "branchAgent", {
       workspaceId: repo.id,
       runId: stringField(body, "run") ?? "",
-      text: text.slice(0, 16_000),
+      text,
       compact,
       ...(selection ? { model, effort, account: agentAccount } : {}),
     });
@@ -8885,7 +8893,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
     const entry = (stringField(body, "entry") ?? "").trim();
     const latest = (stringField(body, "latest") ?? "").trim();
-    const text = (stringField(body, "text") ?? "").trim();
+    const text = appPrompt(body, "text");
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(entry)) {
       throw badRequest("entry is required");
     }
@@ -8900,7 +8908,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
       runId: stringField(body, "run") ?? "",
       entry,
       latest,
-      text: text.slice(0, 16_000),
+      text,
     });
     captureProductEvent(account.accountId, "message_edited", { platform: requestPlatform(req) });
     sendJson(res, 200, edited);

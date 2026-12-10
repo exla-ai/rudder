@@ -237,6 +237,23 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
   assert.deepEqual(interrupted, { ok: true, echo: "send", params: { workspaceId: "libra-test", runId: "r1", text: "change direction", interrupt: true } });
   const task = await (await fetch(`${base}/api/app/task`, { method: "POST", headers: auth, body: JSON.stringify({ workspace: "libra-test", text: "add a health check" }) })).json();
   assert.equal(task.echo, "task");
+  // Long messages reach the home intact, including the attachment suffix.
+  const end = "\n\nAttached files:\n- /workspace/code/libra/.rudder/uploads/notes.txt";
+  const longText = "a".repeat(64 * 1024 - end.length) + end;
+  const oversizedText = "\u{1f600}".repeat(16 * 1024) + "!";
+  for (const route of ["send", "task"]) {
+    const post = (text) => fetch(`${base}/api/app/${route}`, {
+      method: "POST", headers: auth, body: JSON.stringify({ workspace: "libra-test", run: "r1", text }),
+    });
+    const accepted = await post(longText);
+    assert.equal(accepted.status, 200);
+    assert.equal((await accepted.json()).params.text, longText);
+    const forwarded = messages.filter((message) => message.method === route).length;
+    const refused = await post(oversizedText);
+    assert.equal(refused.status, 413);
+    assert.match((await refused.json()).error, /Message exceeds 64 KB.*attach/);
+    assert.equal(messages.filter((message) => message.method === route).length, forwarded);
+  }
   const action = await (await fetch(`${base}/api/app/action`, { method: "POST", headers: auth, body: JSON.stringify({ workspace: "libra-test", run: "r1", action: "merge" }) })).json();
   assert.deepEqual(action.params, { workspaceId: "libra-test", runId: "r1", action: "merge" });
   const pending = "28913cb0-0050-45e9-bac1-59683b9a5b66";

@@ -41,6 +41,7 @@ import { COMPACTING_HTML, compactHasDetail, compactHtml, paintCompacting, paintC
 import { mountSubagentTray } from "/app/subagent-tray.js";
 import { mountRunningStrip } from "/app/running-strip.js";
 import { applyAgentEdits, branchAgent, closeAgent, editInPlace, isMenuKey, isRenaming, pinAgent, renameAgent, rowMenu, showAgentMenu } from "/app/agent-menu.js";
+import { chatMessageSizeError } from "/app/chat-message.js";
 import { awaitsReceipt, decodePending, encodePending, isCommand, leavesRecord, seenIdsOf, sendAttempts, sentAfter, settlePending, unanswered, withAttachments } from "/app/pending.js";
 import { SettingsScreen, JoinScreen, SlackLinkScreen, rememberPendingLink, takePendingLink } from "/app/org.js";
 import { openTour, tourDue } from "/app/tutorial.js";
@@ -2378,12 +2379,15 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
       ${attachments ? `<button type="button" class="attach" aria-label="Attach photos or files" aria-haspopup="menu" aria-expanded="false" title="Attach">${icon("clip")}</button><input type="file" class="file-in" multiple hidden>` : ""}
       <textarea rows="1" enterkeyhint="${coarse ? "enter" : "send"}" aria-label="${escapeHtml(placeholder)}" placeholder="${escapeHtml(placeholder)}"></textarea>
       <button type="submit" class="send" aria-label="Send" disabled>${icon("send")}</button>
-    </form>${hint ? `<div class="c-hint">${escapeHtml(hint)}</div>` : ""}</div>`);
+    </form><p class="c-size-error" role="status"></p>${hint ? `<div class="c-hint">${escapeHtml(hint)}</div>` : ""}</div>`);
   const form = el.querySelector("form");
   form.classList.toggle("with-attach", attachments);
   const ta = el.querySelector("textarea");
   const btn = el.querySelector(".send");
   const tray = el.querySelector(".att-tray");
+  const sizeStatus = el.querySelector(".c-size-error");
+  sizeStatus.id = `message-size-${crypto.randomUUID()}`;
+  ta.setAttribute("aria-describedby", sizeStatus.id);
   let files = []; // [{ file, name, url }]
   ta.value = store.drafts[draftKey] || "";
   // Sizes the box to its text, or to `text` shown in its place (prompt-suggest.js).
@@ -2405,7 +2409,14 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
   }).observe(ta);
   const grow = () => {
     fit();
-    btn.disabled = busy || (!ta.value.trim() && !files.length);
+    const text = ta.value.trim();
+    const sizeError = chatMessageSizeError(text);
+    if (sizeStatus.textContent !== (sizeError || "")) {
+      sizeStatus.textContent = sizeError || "";
+      if (sizeError) ta.setAttribute("aria-invalid", "true");
+      else ta.removeAttribute("aria-invalid");
+    }
+    btn.disabled = busy || Boolean(sizeError) || (!text && !files.length);
     el.toggleAttribute("data-send-ready", !btn.disabled);
   };
   const paintTray = () => {
@@ -2512,7 +2523,7 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
   const submit = async (interrupt = false) => {
     const draft = ta.value;
     const text = draft.trim();
-    if ((!text && !files.length) || busy) return;
+    if ((!text && !files.length) || busy || chatMessageSizeError(text)) return;
     busy = true; grow();
     const picked = files.slice();
     const ok = await onSubmit(text, picked, interrupt);
@@ -5102,6 +5113,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     onSubmit: async (text, files, interrupt) => {
       find?.close({ restore: false });
       const message = quoteReply?.wrap(text) ?? text;
+      const sizeError = chatMessageSizeError(message);
+      if (sizeError) { toast(sizeError, { error: true }); return false; }
       // A deep link can show the transcript before the home state arrives.
       if (!pendingHome && !ro && !store.signedOut) await refreshState();
       return send(message, files, null, interrupt);

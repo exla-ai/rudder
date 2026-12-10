@@ -34,6 +34,21 @@ quiet() {
   fi
 }
 
+simulator() {
+  xcrun simctl list devices available -j | python3 -c '
+import json, sys
+devices = json.load(sys.stdin)["devices"]
+names = [(d["name"], d["udid"]) for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime for d in ds]
+requested = sys.argv[1]
+for name, udid in names:
+    matches = name == requested if requested else name.startswith("iPhone")
+    if matches:
+        print(udid)
+        break
+else:
+    sys.exit("no available simulator for %s; available: %s" % (requested or "iPhone", ", ".join(sorted({name for name, _ in names}))))' "${1:-}"
+}
+
 case "$stage" in
   build)
     mkdir -p "$tools" "$out"
@@ -43,7 +58,7 @@ case "$stage" in
     unzip -q -o xcodegen.zip
     cd "$root/ios"
     "$tools/xcodegen/bin/xcodegen" generate --quiet
-    udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in sorted(d.items(), reverse=True) if "iOS" in k for x in v if x["name"].startswith("iPhone")))')
+    udid=$(simulator "${QA_DEVICE:-}")
     echo "$udid" > "$out/udid"
     quiet "$out/build.log" xcodebuild build-for-testing -project Rudder.xcodeproj -scheme Rudder -configuration Debug \
       -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived"
@@ -83,19 +98,13 @@ print(next(runtime + "-" + device["name"] for runtime, ds in devices.items()
     rm -rf "$out/shots"
     cp -R "$data/Documents/qa" "$out/shots"
     echo "$(ls "$out/shots" | grep -c '\.png$') screenshots, $(grep -c '^MISS' "$out/shots/log.txt" || true) steps missed"
+    awk '/^MISS step [0-9]+ / { print "missed step " $3 }' "$out/shots/log.txt"
     exit "$code"
     ;;
   shots)
     : "${QA_PAIR_CODE:?QA_PAIR_CODE is not set}" "${QA_SERVER:?QA_SERVER is not set}"
     : "${QA_DEVICE:?QA_DEVICE is not set}" "${QA_DISPLAY_TYPE:?QA_DISPLAY_TYPE is not set}"
-    udid=$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
-devices = json.load(sys.stdin)["devices"]
-ios = [(runtime, d) for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime for d in ds]
-match = next((d["udid"] for _, d in ios if d["name"] == sys.argv[1]), None)
-if not match:
-    sys.exit("no available simulator named %s; these are: %s" % (sys.argv[1], ", ".join(sorted({d["name"] for _, d in ios}))))
-print(match)' "$QA_DEVICE")
+    udid=$(simulator "$QA_DEVICE")
     xcrun simctl bootstatus "$udid" -b > /dev/null
     xcrun simctl ui "$udid" appearance dark
     # The status bar Apple's own screenshots show.

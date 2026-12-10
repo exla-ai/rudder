@@ -5,6 +5,7 @@
 #   build    xcodegen, then the app and its UI test built for the simulator
 #   run      boot an iPhone, record its screen, run ios/UITests/steps.json
 #            against QA_SERVER signed in with QA_PAIR_CODE
+#   panels  boot an iPhone and capture panels from the demo account
 #   shots    one App Store screenshot set: ios/UITests/appstore.json on the
 #            simulator named QA_DEVICE, signed in with QA_PAIR_CODE (a demo
 #            account), saved as JPEG in qa-out/appstore/QA_DISPLAY_TYPE
@@ -13,7 +14,7 @@
 # Nothing from the signed-in account is printed: it goes to files only.
 set -euo pipefail
 
-stage="${1:?usage: ios/scripts/qa.sh build|run|shots|collect}"
+stage="${1:?usage: ios/scripts/qa.sh build|run|panels|shots|collect}"
 root="$PWD"
 tools="$root/../tools"
 out="$root/../qa-out"
@@ -48,27 +49,40 @@ case "$stage" in
       -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived"
     echo "built for $(xcrun simctl list devices | grep "$udid" | sed 's/ (.*//' | xargs)"
     ;;
-  run)
+  run|panels)
     : "${QA_PAIR_CODE:?QA_PAIR_CODE is not set}" "${QA_SERVER:?QA_SERVER is not set}"
     udid=$(cat "$out/udid")
     xcrun simctl bootstatus "$udid" -b > /dev/null
     xcrun simctl ui "$udid" appearance dark
     xcrun simctl uninstall "$udid" "$BUNDLE_ID" 2>/dev/null || true
-    rm -f "$out/clickthrough.mp4"
-    nohup xcrun simctl io "$udid" recordVideo --codec hevc --force "$out/clickthrough.mp4" > "$out/record.log" 2>&1 &
-    recorder=$!
-    sleep 2
+    steps=panels
+    if [[ "$stage" == panels ]]; then
+      xcrun simctl list devices -j | python3 -c '
+import json, sys
+devices = json.load(sys.stdin)["devices"]
+print(next(runtime + "-" + device["name"] for runtime, ds in devices.items()
+           for device in ds if device["udid"] == sys.argv[1]))' "$udid" > "$out/device"
+    fi
+    if [[ "$stage" == run ]]; then
+      steps=steps
+      rm -f "$out/clickthrough.mp4"
+      nohup xcrun simctl io "$udid" recordVideo --codec hevc --force "$out/clickthrough.mp4" > "$out/record.log" 2>&1 &
+      recorder=$!
+      sleep 2
+    fi
     code=0
     cd "$root/ios"
-    TEST_RUNNER_QA_PAIR_CODE="$QA_PAIR_CODE" TEST_RUNNER_QA_SERVER="$QA_SERVER" TEST_RUNNER_QA_STEPS=steps \
+    TEST_RUNNER_QA_PAIR_CODE="$QA_PAIR_CODE" TEST_RUNNER_QA_SERVER="$QA_SERVER" TEST_RUNNER_QA_STEPS="$steps" \
       quiet "$out/test.log" xcodebuild test-without-building -project Rudder.xcodeproj -scheme Rudder -configuration Debug \
       -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" || code=$?
-    kill -INT "$recorder"
-    wait "$recorder" 2>/dev/null || true
+    if [[ "$stage" == run ]]; then
+      kill -INT "$recorder"
+      wait "$recorder" 2>/dev/null || true
+    fi
     data=$(xcrun simctl get_app_container "$udid" "$runner" data)
     rm -rf "$out/shots"
     cp -R "$data/Documents/qa" "$out/shots"
-    echo "$(ls "$out/shots" | grep -c '\.png$') screenshots, $(grep -c '^MISS' "$out/shots/log.txt" || true) steps missed, video $(du -h "$out/clickthrough.mp4" | cut -f1)"
+    echo "$(ls "$out/shots" | grep -c '\.png$') screenshots, $(grep -c '^MISS' "$out/shots/log.txt" || true) steps missed"
     exit "$code"
     ;;
   shots)

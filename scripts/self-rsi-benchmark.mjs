@@ -51,7 +51,7 @@ function modelSample(suite, report, at) {
   };
 }
 
-export function benchmarkSamples({ at, since, health, browser, evals, product, memoryEval, promptEval, browserEval, fixtures, panels, notifications }) {
+export function benchmarkSamples({ at, since, health, browser, evals, product, memoryEval, promptEval, browserEval, fixtures, panels, iphone, notifications }) {
   const image = tag(health.workerImage);
   const from = new Date(since).toISOString();
   const observed = (suite, coverage, metrics, options = {}) => ({
@@ -75,6 +75,7 @@ export function benchmarkSamples({ at, since, health, browser, evals, product, m
     modelSample("coordinator", promptEval, at),
     modelSample("browser.mock", browserEval, at),
     modelSample("browser.panels", panels, at),
+    modelSample("browser.iphone-app", iphone, at),
   ];
 
   for (const viewport of ["desktop", "mobile"]) {

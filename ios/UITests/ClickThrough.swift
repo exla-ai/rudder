@@ -88,7 +88,9 @@ final class ClickThrough: XCTestCase {
                 shots += 1
                 let base = String(format: "%02d-%@", shots, label)
                 try XCUIScreen.main.screenshot().pngRepresentation.write(to: out.appendingPathComponent("\(base).png"))
-                try app.debugDescription.write(to: out.appendingPathComponent("\(base).txt"), atomically: true, encoding: .utf8)
+                if stepsName != "panels" {
+                    try app.debugDescription.write(to: out.appendingPathComponent("\(base).txt"), atomically: true, encoding: .utf8)
+                }
                 log.append("shot \(base)")
             } else {
                 XCTFail("unknown step \(step)")

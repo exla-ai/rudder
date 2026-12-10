@@ -1,4 +1,5 @@
 name: iOS click-through
+run-name: iOS QA ${{ inputs.pass }} ${{ inputs.capture_id }}
 
 # The iPhone app on an Offstage Mac's simulators (.offstage/ios-qa.mjs). The
 # clickthrough pass is signed in as the account behind RUDDER_QA_TOKEN; the
@@ -14,10 +15,13 @@ on:
         description: "base64 of an RSA public key (PEM) to encrypt the output to"
         type: string
         required: true
+      capture_id:
+        description: "Unique run identifier for a caller collecting the sealed output"
+        type: string
       pass:
-        description: "clickthrough, or appstore for the App Store screenshots"
+        description: "clickthrough, panels, or appstore"
         type: choice
-        options: [clickthrough, appstore]
+        options: [clickthrough, panels, appstore]
         default: clickthrough
 
 permissions:

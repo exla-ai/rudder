@@ -37,6 +37,7 @@ const STATE_FILE = path.join(STATE_DIR, "state.json");
 const LATEST_FILE = path.join(STATE_DIR, "latest.json");
 const BENCHMARK_FILE = path.join(STATE_DIR, "benchmarks.json");
 const BROWSER_EVAL_FILE = path.join(STATE_DIR, "browser-eval.json");
+const IPHONE_EVAL_FILE = path.join(STATE_DIR, "iphone.json");
 const PANEL_EVAL_FILE = path.join(STATE_DIR, "panels.json");
 const PROMPT_EVAL_FILE = path.join(STATE_DIR, "prompt-eval.json");
 const MEMORY_EVAL_FILE = path.join(STATE_DIR, "memory-eval.json");
@@ -204,13 +205,14 @@ async function main() {
 
   const notifications = readNotificationQueue(path.join(HOME, ".rudder", "notifications"), since, checkedAt);
   const panels = readBenchmarkInput(PANEL_EVAL_FILE);
+  const iphone = readBenchmarkInput(IPHONE_EVAL_FILE);
   const memoryEval = memoryEvalSummary(MEMORY_EVAL_FILE, checkedAt, state.memoryEvalFinding);
 
   const at = new Date(checkedAt).toISOString();
   const fixtures = await runRegressionCases(WORKER_DIR, at);
   const samples = benchmarkSamples({
     at, since, health, browser, evals, product, memoryEval: memoryEval.report,
-    promptEval: readBenchmarkInput(PROMPT_EVAL_FILE), browserEval: readBenchmarkInput(BROWSER_EVAL_FILE), fixtures, panels, notifications,
+    promptEval: readBenchmarkInput(PROMPT_EVAL_FILE), browserEval: readBenchmarkInput(BROWSER_EVAL_FILE), fixtures, panels, iphone, notifications,
   });
   const panelCoverage = samples.find(({ suite }) => suite === "browser.panels").coverage;
   let benchmarkError = null;
@@ -259,6 +261,7 @@ async function main() {
     evals: { coverage: evals.coverage, checked: evals.checked, newFailures: evals.failures, repeats: evals.repeats, malformed: evals.malformed },
     product,
     notifications,
+    iphone: { at: iphone?.at ?? null, coverage: samples.find(({ suite }) => suite === "browser.iphone-app").coverage, shots: iphone?.shots?.length ?? 0 },
     panels: { at: panels?.at ?? null, coverage: panelCoverage, shots: panels?.shots?.length ?? 0 },
     memoryEval: memoryEval.report,
     benchmarks: samples.map(({ suite, coverage, at }) => ({ suite, coverage, at })),

@@ -5,6 +5,7 @@
 //
 //   QA_PASS=clickthrough  ios/UITests/steps.json on an iPhone, as the account
 //                         behind RUDDER_QA_TOKEN: video, screenshots, logs
+//   QA_PASS=panels       Native panel screenshots as the demo account
 //   QA_PASS=appstore      ios/UITests/appstore.json on each App Store
 //                         screenshot device below, as the demo account behind
 //                         RUDDER_DEMO_TOKEN: appstore/<display type>/*.jpg
@@ -29,9 +30,9 @@ const STORE_DEVICES = [
 ]
 
 const pass = process.env.QA_PASS
-if (!["clickthrough", "appstore"].includes(pass)) throw new Error("QA_PASS must be clickthrough or appstore")
+if (!["clickthrough", "panels", "appstore"].includes(pass)) throw new Error("QA_PASS must be clickthrough, panels, or appstore")
 // The App Store screenshots are public: they always come from the demo account.
-const tokenName = pass === "appstore" ? "RUDDER_DEMO_TOKEN" : "RUDDER_QA_TOKEN"
+const tokenName = pass === "clickthrough" ? "RUDDER_QA_TOKEN" : "RUDDER_DEMO_TOKEN"
 const token = process.env[tokenName]?.trim()
 if (!token) throw new Error(`${tokenName} is required for the ${pass} pass`)
 const server = process.env.RUDDER_QA_SERVER ?? "https://app.rudder.exla.ai"
@@ -86,7 +87,7 @@ try {
   // Each run stage gets its own pair code, minted just before it starts.
   const runs = pass === "appstore"
     ? STORE_DEVICES.map(([type, device]) => ["shots", { QA_DEVICE: device, QA_DISPLAY_TYPE: type }])
-    : [["run", {}]]
+    : [[pass === "panels" ? "panels" : "run", {}]]
   code = 0
   for (const [stage, extra] of [["build", null], ...runs]) {
     const envs = extra ? { ...extra, QA_PAIR_CODE: await pairCode(), QA_SERVER: server } : {}

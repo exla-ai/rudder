@@ -109,8 +109,8 @@ export async function openFileRef(target, ref) {
     if (mine !== state.opening) return;
     setTitle("file");
     const parts = [errorRow(e, "Unable to open this path")];
-    // A file too large to show still downloads.
-    if (/too large|over \d+ MB/i.test(e?.message || "")) {
+    // Only offer downloads inside the download size limit.
+    if (e?.status === 413 && /too large to show here$/i.test(e.message)) {
       parts.push(downloadOffer(target, ref.path));
     }
     // When a linked file (such as a deleted or renamed .zip bundle) is missing,

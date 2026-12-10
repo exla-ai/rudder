@@ -143,6 +143,16 @@ test("a file reference resolves in the agent's workspace, then the checkout, the
   assert.deepEqual(await m.open("blob.txt", { download: true }), { path: blob.path, revision: blob.revision, base64: "AAECAw==" });
   assert.equal((await m.open("big.txt", { download: true })).base64.length, Math.ceil((2 * 1024 * 1024 + 1) / 3) * 4, "too large to show still downloads");
   await assert.rejects(m.open("big.txt"), /over 2 MB/);
+  const html = "<h1>Draft worksheet</h1>";
+  await writeFile(path.join(m.checkout, "review.html"), html);
+  doc = await m.open("review.html");
+  assert.deepEqual([doc.kind, doc.mime, doc.text], ["html", "text/html", html]);
+
+  const oversized = path.join(m.checkout, "oversized.txt");
+  await writeFile(oversized, "");
+  await truncate(oversized, 16 * 1024 * 1024 + 1);
+  await assert.rejects(m.open("oversized.txt"), /Files over 16 MB cannot be downloaded here/);
+  await assert.rejects(m.open("oversized.txt", { download: true }), /Files over 16 MB cannot be downloaded here/);
   const dir = await m.open("src");
   assert.equal(dir.kind, "folder");
   assert.equal(dir.path, path.join(m.agent, "src"), "a relative folder resolves in the agent's workspace first");
@@ -238,6 +248,8 @@ test("Cloud passes through only bounded media preview documents", async () => {
   }
   reply = { ...metadata, mime: "application/octet-stream", kind: "binary" };
   assert.deepEqual(await get(), reply, "a file with no preview opens to download");
+  reply = { ...metadata, mime: "text/html", kind: "html", text: "<h1>Review</h1>" };
+  assert.deepEqual(await get(), reply, "chat links can open the HTML viewer");
   const folder = {
     kind: "folder",
     path: "/workspace/code/app/ios/appstore/screenshots",

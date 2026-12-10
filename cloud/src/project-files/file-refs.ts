@@ -85,6 +85,7 @@ function documentFrom(value: unknown, target: Target) {
   const supported = doc.kind === "pdf" ? doc.mime === "application/pdf"
     : doc.kind === "image" ? IMAGE_MIMES.has(doc.mime)
     : doc.kind === "binary" ? doc.mime === "application/octet-stream"
+    : doc.kind === "html" ? doc.mime === "text/html"
     : (doc.kind === "text" || doc.kind === "markdown") && TEXT_MIMES.has(doc.mime);
   if (!supported) throw invalid();
   const base = { path: doc.path, revision: doc.revision, kind: doc.kind, mime: doc.mime };

@@ -68,7 +68,8 @@ export function outsideReason(file: string, roots: readonly string[]): string | 
 
 // ---------- Reading ----------
 
-const tooLarge = (limit: number) => new ProjectFileError("large", `This file is over ${limit / (1024 * 1024)} MB, too large to show here`);
+const tooLarge = (limit: number, fileBytes: number) => new ProjectFileError("large",
+  fileBytes > FILE_LIMITS.downloadBytes ? DOWNLOAD_TOO_LARGE : `This file is over ${limit / (1024 * 1024)} MB, too large to show here`);
 
 function validRequest(value: unknown): FileRefRequest {
   const request = value as FileRefRequest | undefined;
@@ -180,17 +181,23 @@ async function readAt(file: string, places: FileGrant[], request: FileRefRequest
     if (error instanceof ProjectFileError && error.code === "unsupported" && dependencies.list) {
       return listFork(file, relative, fork, dependencies, policy, signal);
     }
-    throw error instanceof ProjectFileError && error.code === "large" ? tooLarge(limit) : error;
+    if (error instanceof ProjectFileError && error.code === "large" && error.fileBytes !== undefined) {
+      throw tooLarge(limit, error.fileBytes);
+    }
+    throw error;
   }
   if (doc.kind === "image" || doc.kind === "pdf" || doc.kind === "binary") return { ...doc, path: file };
-  if (typeof doc.text === "string" && Buffer.byteLength(doc.text) > limit) throw tooLarge(limit);
+  if (typeof doc.text === "string") {
+    const fileBytes = Buffer.byteLength(doc.text);
+    if (fileBytes > limit) throw tooLarge(limit, fileBytes);
+  }
   return shown(file, doc.revision, doc.text, doc.unchanged === true);
 }
 
-/** Markdown previews; everything else shows as text with its syntax colored. */
+/** HTML and Markdown preview in the viewer; other text opens in the editor. */
 function shown(file: string, revision: string, text: string | undefined, unchanged: boolean): FileDocument {
   const format = classification(file);
-  const kind = format.kind === "markdown" ? "markdown" : "text";
+  const kind = format.kind === "markdown" || format.kind === "html" ? format.kind : "text";
   return unchanged ? { path: file, revision, mime: format.mime, kind, unchanged: true } : { path: file, revision, mime: format.mime, kind, text };
 }
 
@@ -263,7 +270,7 @@ async function readHost(file: string, request: FileRefRequest, policy: FileRefPo
     const format = classification(file);
     const media = format.kind === "image" || format.kind === "pdf";
     const limit = request.download ? FILE_LIMITS.downloadBytes : media ? FILE_LIMITS.mediaBytes : FILE_REF_LIMITS.textBytes;
-    if (stat.size > limit) throw request.download ? new ProjectFileError("large", DOWNLOAD_TOO_LARGE) : tooLarge(limit);
+    if (stat.size > limit) throw tooLarge(limit, stat.size);
     const bytes = Buffer.alloc(stat.size + 1);
     let offset = 0;
     while (offset < bytes.length) {

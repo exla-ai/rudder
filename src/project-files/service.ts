@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { FileAccess, FileDocument, FileDownload, FileEntry, FileListing, FileScope, FileWriteResult, ProjectFileRequest, ProjectFileResult } from "./types.js";
 
 export class ProjectFileError extends Error {
-  constructor(readonly code: "denied" | "invalid" | "missing" | "changed" | "large" | "busy" | "unsupported", message: string) {
+  constructor(readonly code: "denied" | "invalid" | "missing" | "changed" | "large" | "busy" | "unsupported", message: string, readonly fileBytes?: number) {
     super(message); this.name = "ProjectFileError";
   }
 }
@@ -257,7 +257,7 @@ export class ProjectFileService {
   private async bytes(handle: FileHandle, limit: number, tooLarge: string, signal: AbortSignal): Promise<Buffer> {
     const stat = await handle.stat();
     if (!stat.isFile()) throw new ProjectFileError("unsupported", "Choose a regular project file");
-    if (stat.size > limit) throw new ProjectFileError("large", tooLarge);
+    if (stat.size > limit) throw new ProjectFileError("large", tooLarge, stat.size);
     const bytes = Buffer.alloc(stat.size + 1);
     let offset = 0;
     while (offset < bytes.length) {

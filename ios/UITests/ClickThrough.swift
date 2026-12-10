@@ -96,6 +96,7 @@ final class ClickThrough: XCTestCase {
                 XCTFail("unknown step \(step)")
             }
             try log.joined(separator: "\n").write(to: out.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
+            if stepsName == "panels" && misses > 0 { break }
         }
         XCTAssertEqual(misses, 0, "\(misses) steps found nothing; see log.txt")
     }

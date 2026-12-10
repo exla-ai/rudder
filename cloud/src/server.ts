@@ -8702,6 +8702,29 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, await uploadToHome(home.id, repo.id, url.searchParams.get("name") ?? "", req));
     return;
   }
+  if (req.method === "POST" && url.pathname === "/api/app/thread-decisions") {
+    const body = await readJsonBody(req);
+    const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
+    const text = appPrompt(body, "text");
+    const mode = stringField(body, "mode");
+    const { requestId } = retryId(body);
+    if (!text || !requestId || (mode !== "auto" && mode !== "new")) {
+      throw badRequest("A thread message requires text, a routing mode, and a request ID.");
+    }
+    const result = await homeRpc(home.id, "threadMessage", { workspaceId: repo.id, text, mode, requestId });
+    const route = result as { status: string; code?: string; decision: { kind: string; reason: string } };
+    const props = { platform: requestPlatform(req), via: "thread_router", route_reason: route.decision.reason };
+    if (route.status === "refused") {
+      captureProductEvent(account.accountId, "message_failed", { ...props, code: reasonCode(route.code) });
+    } else if (route.decision.kind === "continue") {
+      captureProductEvent(account.accountId, "message_sent", props);
+    } else if (route.decision.reason !== "command") {
+      const files = typeof body === "object" && body !== null && !Array.isArray(body) && typeof body.files === "number" ? body.files : 0;
+      captureProductEvent(account.accountId, "task_started", { ...props, files });
+    }
+    sendJson(res, 200, result);
+    return;
+  }
   if (req.method === "POST" && url.pathname === "/api/app/task") {
     const body = await readJsonBody(req);
     const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");

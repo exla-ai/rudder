@@ -14114,6 +14114,7 @@ impl App {
                         }
                     }
                 }
+                "routed-steer" => self.deliver_routed_steer(&task_id, &instruction),
                 "steer" | "task" | "opencode-prompt" => self.deliver_steer_request(
                     &task_id,
                     &instruction,
@@ -14823,6 +14824,32 @@ impl App {
     /// `submit_task_from_input`: that is the same decision path as the task pane, so
     /// it can converse with a live conductor, refine/rebase an active plan, or start
     /// fresh work even when no conductor PTY currently exists.
+    fn deliver_routed_steer(&mut self, run_id: &str, instruction: &str) -> SteerDelivery {
+        let Some(index) = self.agents.iter().position(|run| run.id == run_id) else {
+            return SteerDelivery::Failed(FailCode::NotFound, "The matching thread is no longer open.".to_owned());
+        };
+        let run = &self.agents[index];
+        if run.status != AgentStatus::Done
+            || run.session_id.as_deref().is_none_or(str::is_empty)
+            || run.merge_conflict
+            || run.needs_permission
+            || run.needs_user_input
+            || run.codex_plan_menu
+            || run.codex_goal_menu.is_some()
+            || run.codex_rate_limit_menu.is_some()
+            || run.compacting_since.is_some()
+            || run.pending_model_switch.is_some()
+            || self.pending_enters.iter().any(|pending| pending.run_id == run_id)
+            || self.pending_deliveries.iter().any(|pending| pending.message.run_id == run_id)
+        {
+            return SteerDelivery::Failed(FailCode::Refused, "The matching thread is no longer ready. Choose New thread to send it separately.".to_owned());
+        }
+        if let Some(block) = self.composer_blocked_at(index) {
+            return SteerDelivery::Failed(block.code(), format!("The matching thread is blocked: {}.", block.reason()));
+        }
+        self.deliver_steer_request(run_id, instruction, false)
+    }
+
     fn deliver_steer_request(
         &mut self,
         task_id: &str,

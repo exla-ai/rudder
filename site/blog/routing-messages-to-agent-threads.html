@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Where Should This Message Go? Routing Work to Agent Threads · Rudder</title>
+    <meta
+      name="description"
+      content="Rudder organizes project threads by replies and uses recent project context to decide when a message should continue a thread or start its own."
+    />
+    <link rel="canonical" href="https://rudder.exla.ai/blog/routing-messages-to-agent-threads" />
+    <link rel="alternate" type="application/rss+xml" title="Rudder Engineering Blog RSS" href="https://rudder.exla.ai/blog/rss.xml" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/blog/routing-messages-to-agent-threads" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Where Should This Message Go? Routing Work to Agent Threads" />
+    <meta
+      property="og:description"
+      content="Rudder organizes project threads by replies and uses recent project context to decide when a message should continue a thread or start its own."
+    />
+    <meta property="article:published_time" content="2026-12-10T00:00:00Z" />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Where Should This Message Go? Routing Work to Agent Threads" />
+    <meta
+      name="twitter:description"
+      content="Rudder organizes project threads by replies and uses recent project context to decide when a message should continue a thread or start its own."
+    />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/blog/blog.css" />
+    <script defer src="/blog/blog.js"></script>
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "TechArticle",
+        "headline": "Where Should This Message Go? Routing Work to Agent Threads",
+        "description": "Rudder organizes project threads by replies and uses recent project context to decide when a message should continue a thread or start its own.",
+        "url": "https://rudder.exla.ai/blog/routing-messages-to-agent-threads",
+        "datePublished": "2026-12-10",
+        "author": { "@type": "Organization", "name": "Exla Engineering" }
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/blog">Blog</a>
+          <a href="/guides">Guides</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a class="nav-install" href="/app">Get started</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs docs--blog">
+      <nav class="docs-nav" aria-label="Engineering Blog">
+        <h2>engineering blog</h2>
+        <ul>
+          <li><a href="/blog">All articles</a></li>
+          <li><a href="/blog/zero-copy-jj-overlay-workspaces">01 · Zero-copy overlay forks</a></li>
+          <li><a href="/blog/rust-vfs-content-addressed-warm-forks">02 · Rust VFS &amp; baked CAS</a></li>
+          <li><a href="/blog/colocating-jj-and-git-vcs-bridge">03 · Colocated jj VCS bridge</a></li>
+          <li><a href="/blog/unifying-claude-codex-gemini-pty-signals">04 · Four harnesses, one PTY</a></li>
+          <li><a href="/blog/remote-burst-builds-sccache-mux">05 · 16-CPU burst build pool</a></li>
+          <li><a href="/blog/cross-harness-handoffs-and-trajectory-forking">06 · Cross-harness handoffs</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">07 · Rudder vs Conductor &amp; T3</a></li>
+          <li><a href="/blog/evaluating-supermemory-shared-agent-memory">08 · Shared agent memory</a></li>
+          <li><a href="/blog/routing-messages-to-agent-threads" aria-current="page">09 · Routing to agent threads</a></li>
+        </ul>
+        <h2>guides &amp; tools</h2>
+        <ul>
+          <li><a href="/guides">All guides</a></li>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Four harnesses compared</a></li>
+        </ul>
+        <h2>product docs</h2>
+        <ul>
+          <li><a href="/docs">Overview</a></li>
+          <li><a href="/docs/workspaces">jj Workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <article>
+          <div class="blog-meta">
+            <span class="kicker">article 09 · agent threads</span>
+            <time datetime="2026-12-10">2026-12-10</time>
+            <span>·</span>
+            <span>3 min read</span>
+          </div>
+          <h1>Where Should This Message Go? Routing Work to Agent Threads</h1>
+          <p class="docs-lede">
+            An agent spends an hour tracing why iPhone push tokens stop refreshing. Later you type “Check APNs token registration after reinstall” from the project feed. You could open a fresh chat and explain the earlier work again. We wanted Rudder to find the conversation that already had it.
+          </p>
+
+          <h2 id="activity">The conversation comes back down when it replies</h2>
+          <p>
+            We liked the way a new message brings a Discord conversation back into view. Rudder's project feed now puts the latest reply activity at the bottom and shows the reply on the row. A side thread brings its parent group down with it. Opening a thread still gives you the full conversation, and you can pin work you want to keep handy.
+          </p>
+          <p>
+            That still leaves a choice at the project composer. Sometimes “check this too” belongs with work already in progress. Sometimes it ought to have a clean workspace. Putting that choice behind a decision API gives the interface a destination it can show and gives us a rule we can test.
+          </p>
+
+          <h2 id="decision">When Rudder continues a thread</h2>
+          <p>
+            The router looks at recent conversations in the current project. An exact project-relative file path is strong evidence. Several distinctive words in the title or original task can also identify a thread. The last reply adds context when there is already a match. Rudder does this on the home with the thread previews it already reads, so there is no extra model call before the send.
+          </p>
+          <p>
+            If one thread clearly matches and its agent is ready to resume the saved conversation, Rudder opens it and shows where the message went. If two threads are close, the request is too vague, or the matching agent is busy or waiting on you, the composer starts fresh work through the usual project workflow.
+          </p>
+          <p>
+            Pick <strong>New thread</strong> in the project composer whenever you want a clean start. Sending from an open thread goes straight to that thread. Those are useful choices even when the automatic match is right. You may want a second agent to look at the exact same file.
+          </p>
+
+          <h2 id="delivery">A destination is only the first part of sending</h2>
+          <p>
+            Each send gets a request ID. The home records the destination before handing the message to the dashboard. If the app loses its connection during the send, a retry with the same ID keeps that destination, even if another thread has replied in the meantime.
+          </p>
+          <p>
+            The dashboard checks the thread again before typing. A menu or an approval can open between choosing a thread and sending the message. If the thread becomes blocked in that gap, Rudder keeps the draft and tells you what happened. The dashboard can then report whether the send was refused, queued, or delivered.
+          </p>
+
+          <h2 id="limits">Where it helps and where it will miss</h2>
+          <p>
+            “Check APNs token registration after reinstall” gives the router something specific to work with. “Same problem on my phone” might make sense to you after reading the thread. In the project composer, that message has too little evidence to pick one. Synonyms and indirect references can miss too, so an open thread is still the quickest way to make the target certain.
+          </p>
+          <p>
+            For us, the useful test is what happens when the answer looks obvious but the thread is wrong or unavailable. The fixtures cover a clear match, two plausible matches, a blocked match, and a retry after the context has changed. They check the decision separately from delivery. We have yet to measure how often the suggestions save people a step in regular use.
+          </p>
+
+          <nav class="article-nav" aria-label="More articles">
+            <a href="/blog/evaluating-supermemory-shared-agent-memory">
+              <span class="field-label">related article</span>
+              What We Learned Giving Coding Agents Shared Memory
+            </a>
+            <a href="/blog">
+              <span class="field-label">all articles</span>
+              Back to Rudder Engineering Blog
+            </a>
+          </nav>
+
+          <section class="cta-panel" id="try">
+            <h3>Try the project Threads view</h3>
+            <div class="cta-buttons">
+              <a class="cta-btn cta-btn--primary" href="/app">Open Rudder Cloud</a>
+            </div>
+          </section>
+
+          <footer class="docs-foot">
+            <a href="/">Home</a>
+            <a href="/blog">Blog</a>
+            <a href="/blog/rss.xml">RSS</a>
+            <a href="/guides">Guides</a>
+            <a href="/docs">Docs</a>
+            <a href="/download/mac">Mac app</a>
+            <a href="https://apps.apple.com/app/id6839510068">iPhone app</a>
+            <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          </footer>
+        </article>
+      </main>
+
+      <aside class="docs-toc" aria-label="On this page">
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#activity">The thread feed</a></li>
+          <li><a href="#decision">When Rudder continues a thread</a></li>
+          <li><a href="#delivery">Decision and delivery</a></li>
+          <li><a href="#limits">Where it helps and misses</a></li>
+        </ul>
+      </aside>
+    </div>
+  </body>
+</html>

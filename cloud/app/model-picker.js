@@ -795,7 +795,8 @@ export function mountChatModelControl(container, { workspace, run, agent }) {
     // As the model sheet reads it: an effort the model does not list is Auto.
     if (!effortEl.hidden) paintEffortChip(effortEl, effortFor(row, a.effort, a.model));
   };
-  el.addEventListener("click", () => openChatModelPicker({ workspace, run, agent, onSwitched: refresh }));
+  const open = () => openChatModelPicker({ workspace, run, agent, onSwitched: refresh });
+  el.addEventListener("click", open);
   effortEl.addEventListener("click", () => {
     if (closeEffortMenu) { closeEffortMenu(); return; }
     openEffortMenu(effortEl, { workspace, run, agent, onSwitched: refresh });
@@ -806,7 +807,7 @@ export function mountChatModelControl(container, { workspace, run, agent }) {
   refresh();
   // The label reads the list; a failed fetch shows when the sheet opens.
   if (!modelsFresh) loadModels().then(refresh).catch(() => {});
-  return { el, refresh };
+  return { el, open, refresh };
 }
 
 /**
@@ -928,6 +929,7 @@ function openEffortMenu(chip, { workspace, run, agent, onSwitched }) {
 function openChatModelPicker({ workspace, run, agent, onSwitched }) {
   // It opens on what the chat runs on next: a switch on its way, else its row.
   const start = chatRunsOn(agent());
+  if (!start) return;
   const backend = start.backend;
   const sheet = modelSheet({ title: "Model for this chat", use: "Switch" });
   const { dlg, errEl, tabsEl, accountEl, modelsEl, effortWrap, effortsEl, useBtn, note } = sheet;

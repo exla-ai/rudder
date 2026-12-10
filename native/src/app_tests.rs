@@ -953,6 +953,33 @@ fn web_steer_rejects_terminal_worker_statuses() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn routed_steer_refuses_when_the_destination_became_busy_or_blocked() {
+    let mut app = App::new();
+    let mut run = test_agent_run("routed-worker", "Check APNs registration");
+    run.status = AgentStatus::Running;
+    run.session_id = Some("routed-session".to_owned());
+    let previous_turns = run.turns.len();
+    app.agents.push(run);
+
+    let message = "Can you check token rotation too?";
+    assert!(matches!(
+        app.deliver_routed_steer("routed-worker", message),
+        SteerDelivery::Failed(FailCode::Refused, _)
+    ));
+    app.agents[0].status = AgentStatus::Done;
+    app.agents[0].needs_permission = true;
+    assert!(matches!(
+        app.deliver_routed_steer("routed-worker", message),
+        SteerDelivery::Failed(FailCode::Refused, _)
+    ));
+    assert_eq!(app.agents[0].turns.len(), previous_turns);
+    assert!(matches!(
+        app.deliver_routed_steer("closed-thread", message),
+        SteerDelivery::Failed(FailCode::NotFound, _)
+    ));
+}
+
 #[cfg(not(windows))]
 #[test]
 fn web_steer_done_worker_regoals_the_same_row() {

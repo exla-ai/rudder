@@ -8,6 +8,7 @@ import { feel } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, dragColumn, placeSide } from "/app/side-panel.js";
 import { requestAgentBranch, rowMenu } from "/app/agent-menu.js";
+import { chatMessageSizeError } from "/app/chat-message.js";
 import { threadBotChip, agentModelLabel } from "/app/model-picker.js";
 
 const MODE_KEY = "rudder.uiMode";
@@ -56,28 +57,34 @@ export function recordThreadBranch(ws, parentRun, childRun) {
   ls.set(BRANCHES_KEY, map);
 }
 
-export function parentOfThread(ws, agent) {
-  if (!agent) return null;
-  if (agent.parentRunId) return agent.parentRunId;
-  const map = readBranchMap();
-  return map[ws]?.[agent.id] || null;
+function threadParents(ws, agents) {
+  const branches = readBranchMap()[ws];
+  return new Map(agents.map((a) => [a.id, a.parentRunId || branches?.[a.id]]));
 }
 
-export function rootOfThread(ws, runId, agents) {
-  const byId = new Map((agents || []).map((a) => [a.id, a]));
-  let cur = runId;
+function findThreadRoot(run, parents) {
+  let current = run;
   const seen = new Set();
-  while (cur && !seen.has(cur)) {
-    seen.add(cur);
-    const parent = parentOfThread(ws, byId.get(cur) || { id: cur });
-    if (!parent || !byId.has(parent)) break;
-    cur = parent;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const parent = parents.get(current);
+    if (!parent || !parents.has(parent)) return current;
+    current = parent;
   }
-  return cur;
+  return run;
 }
 
-export function childBranchesOf(ws, parentRun, agents) {
-  return (agents || []).filter((a) => a.id !== parentRun && parentOfThread(ws, a) === parentRun);
+function rootOfThread(ws, run, agents) {
+  return findThreadRoot(run, threadParents(ws, agents));
+}
+
+function threadFamily(ws, run, agents) {
+  const parents = threadParents(ws, agents);
+  const root = findThreadRoot(run, parents);
+  return {
+    root,
+    children: agents.filter((a) => a.id !== root && findThreadRoot(a.id, parents) === root),
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -121,12 +128,14 @@ let needsYouOf;
 let isUnreadOf;
 let selectThread;
 let dismissThread;
-export function configureThreads({ statusLabel, needsYou, isUnread, select, dismiss }) {
+let prepareThreadSend;
+export function configureThreads({ statusLabel, needsYou, isUnread, select, dismiss, prepareSend }) {
   statusLabelOf = statusLabel;
   needsYouOf = needsYou;
   isUnreadOf = isUnread;
   selectThread = select;
   dismissThread = dismiss;
+  prepareThreadSend = prepareSend;
 }
 
 function paintUnread(el, label, unread, pinned = false) {
@@ -259,7 +268,7 @@ export function threadsButton(opts) {
 
   const getChildren = () => {
     const agents = findProject(ws)?.agents || [];
-    return childBranchesOf(ws, rootOfThread(ws, run, agents), agents);
+    return threadFamily(ws, run, agents).children;
   };
 
   btn.sync = () => {
@@ -302,7 +311,7 @@ export async function openSlackThread(opts) {
       <span class="sl-th-logo" aria-hidden="true"></span>
       <div class="sl-th-titles">
         <div class="sl-th-title"></div>
-        <div class="sl-th-sub"><span class="sl-th-ch"></span><span class="sl-th-state"><span class="dot sl-dot"></span><span class="sl-th-st"></span></span><span class="sl-th-model"></span></div>
+        <div class="sl-th-sub"><span class="sl-th-ch"></span><span class="sl-th-state"><span class="dot sl-dot"></span><span class="sl-th-st"></span></span><button type="button" class="sl-th-model" aria-haspopup="dialog" hidden><span></span>${icon("chevron")}</button></div>
       </div>
       <button type="button" class="icon-btn sl-th-new" title="New side thread" aria-label="New side thread">${icon("branch")}</button>
       <button type="button" class="icon-btn sl-th-more" title="Thread actions" aria-label="Thread actions" aria-haspopup="menu">${icon("more")}</button>
@@ -319,7 +328,7 @@ export async function openSlackThread(opts) {
   const chEl = el.querySelector(".sl-th-ch");
   const stateEl = el.querySelector(".sl-th-state");
   const stEl = el.querySelector(".sl-th-st");
-  const modelEl = el.querySelector(".sl-th-model");
+  const modelButton = el.querySelector(".sl-th-model");
   const tabsEl = el.querySelector(".sl-tabs");
   const hostEl = el.querySelector(".sl-thread-host");
 
@@ -341,6 +350,7 @@ export async function openSlackThread(opts) {
 
   const agentScreen = buildAgentScreen(ws, run, { onClose: handleClose, placeholder: "Reply in thread" });
   hostEl.appendChild(agentScreen.el);
+  modelButton.addEventListener("click", () => agentScreen.openModelPicker());
 
   let lastBackend = null;
   const updateHeader = () => {
@@ -359,12 +369,17 @@ export async function openSlackThread(opts) {
     stateEl.className = `sl-th-state ${st}`;
     paintDot(stateEl.querySelector(".dot"), st);
     setText(stEl, a ? statusLabelOf(a) : "");
-    setText(modelEl, a?.modelName || "");
+    const model = a?.pendingModel ?? a;
+    modelButton.hidden = !model || !agentScreen.openModelPicker;
+    if (model) {
+      const label = model.modelName || model.model || agentModelLabel(a) || "Model";
+      setText(modelButton.querySelector("span"), a.pendingModel ? `${label} · next turn` : label);
+      modelButton.setAttribute("aria-label", `Change thread model, ${label}${a.pendingModel ? " next turn" : ""}`);
+    }
 
     // Main and its side threads, as tabs. None without a side thread.
-    const rootId = rootOfThread(ws, run, agents);
-    const rootAgent = agents.find((x) => x.id === rootId);
-    const children = childBranchesOf(ws, rootId, agents);
+    const { root, children } = threadFamily(ws, run, agents);
+    const rootAgent = agents.find((x) => x.id === root);
     tabsEl.hidden = !(children.length && rootAgent);
     if (tabsEl.hidden) return;
     const tabs = [{ id: rootAgent.id, label: "Main", agent: rootAgent }, ...children.map((c) => ({ id: c.id, label: c.title || "Side thread", agent: c }))];
@@ -423,6 +438,12 @@ function dayBucket(ms) {
   if (ms >= startToday) return "Today";
   if (ms >= startToday - 86_400_000) return "Yesterday";
   return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function latestReply(a) {
+  const at = toMs(a.lastMessageAt) ?? 0;
+  // A side thread copies its parent's transcript, including earlier replies.
+  return a.lastMessage && at >= (toMs(a.createdAt) ?? 0) ? at : 0;
 }
 
 function snippetOf(a) {
@@ -576,46 +597,94 @@ export function SlackChannelScreen({
   });
 
   const starts = sendAttempts();
+  const tools = h(`<div class="c-tools"></div>`);
+  const destination = h(`<label class="sl-route tool-chip">
+    <select aria-label="Thread destination">
+      <option value="auto">Auto-route</option>
+      <option value="new">New thread</option>
+    </select>${icon("chevron")}
+  </label>`);
+  const routeMode = destination.querySelector("select");
+  const taskModel = modelChip(ws);
+  tools.append(destination, taskModel.el);
+  const paintComposerDestination = () => {
+    const p = findProject(ws);
+    const name = p?.name || p?.repo || "channel";
+    const label = routeMode.value === "new" ? `New thread in #${name}` : `Message #${name}`;
+    composer.textarea.placeholder = label;
+    composer.textarea.setAttribute("aria-label", label);
+  };
+
   const composer = createComposer({
-    placeholder: "New thread",
+    placeholder: "Message channel",
     draftKey: `slack:${ws}`,
-    hint: coarse ? "" : "Enter starts a thread · Shift+Enter for a new line",
+    hint: coarse ? "" : "Enter to send · Shift+Enter for a new line",
     attachments: true,
     onSubmit: async (text, files = []) => {
       if (/^\/model\s*$/i.test(text) && !files.length) {
         openModelPicker(ws, { onPicked: () => { taskModel.refresh(); } });
         return true;
       }
-      if (!text) { toast("Write a message to start a thread"); return false; }
+      if (!text) { toast("Write a message to send", { error: true }); return false; }
       feel("send");
-      const requestId = starts.id([text, ...files.map((f) => `${f.name || f.file?.name}:${f.file?.size || 0}`)].join("\n"));
+      const mode = routeMode.value;
+      const requestId = starts.id(JSON.stringify([mode, text, ...files.map((f) => [f.name, f.file?.size])]));
+      let result;
+      let trackSend;
+      routeMode.disabled = true;
       try {
         const paths = [];
         for (const [i, f] of files.entries()) {
-          if (f.path) { paths.push(f.path); continue; }
-          if (files.length) toast(files.length > 1 ? `Uploading ${i + 1} of ${files.length}` : "Uploading");
-          paths.push(await uploadAttachment(ws, f.file));
+          if (!f.path) {
+            toast(files.length > 1 ? `Uploading ${i + 1} of ${files.length}` : "Uploading");
+            f.path = await uploadAttachment(ws, f.file);
+          }
+          paths.push(f.path);
         }
-        const res = await api("/api/app/task", { method: "POST", body: { workspace: ws, text: withAttachments(text, paths), requestId, files: files.length } });
+        const message = withAttachments(text, paths);
+        const sizeError = chatMessageSizeError(message);
+        if (sizeError) { toast(sizeError, { error: true }); return false; }
+        if (mode === "auto") trackSend = prepareThreadSend(ws);
+        result = await api("/api/app/thread-decisions", {
+          method: "POST", body: { workspace: ws, text: message, requestId, files: files.length, mode },
+        });
+        if (result?.status === "refused") {
+          starts.settle();
+          toast(result.error || "The thread declined this message. Your draft is still here.", { error: true });
+          return false;
+        }
+        if (!result?.ok || !["delivered", "queued"].includes(result.status)
+            || !["continue", "new"].includes(result.decision?.kind)
+            || (result.decision.kind === "continue" && !result.decision.run)) {
+          throw new Error("Rudder could not confirm the send. Your draft is still here.");
+        }
         starts.settle();
-        await refreshState();
-        const run = res?.run || res?.runId;
-        if (run) openThread(run);
-        scroller.scrollTop = scroller.scrollHeight;
-        return true;
       } catch (err) {
         starts.settle(err);
         if (err.status !== 401) toast(err.message, { error: true });
         return false;
+      } finally {
+        routeMode.disabled = false;
       }
+
+      routeMode.value = "auto";
+      paintComposerDestination();
+      const queued = result.status === "queued";
+      const continued = result.decision.kind === "continue";
+      if (continued) {
+        trackSend?.({ run: result.decision.run, requestId: result.requestId ?? requestId, text, files, queued });
+        toast(`${queued ? "Queued in" : "Routed to"} ${result.decision.title || "the matching thread"}`);
+      } else if (queued) toast("New thread queued");
+      await refreshState();
+      const run = continued ? result.decision.run : result.run;
+      if (run && el.isConnected) openThread(run);
+      if (!continued) scroller.scrollTop = scroller.scrollHeight;
+      return true;
     },
   });
+  routeMode.addEventListener("change", paintComposerDestination);
   el._composerDrop = composer;
   el.appendChild(composer.el);
-  // The model the next thread starts on, beside the box it is typed in.
-  const tools = h(`<div class="c-tools"></div>`);
-  const taskModel = modelChip(ws);
-  tools.appendChild(taskModel.el);
   composer.el.prepend(tools);
 
   const createRow = (item) => {
@@ -628,7 +697,7 @@ export function SlackChannelScreen({
           <span class="sl-title"></span>
           <span class="sl-when"><span class="pin-indicator" hidden aria-hidden="true">${icon("pin")}</span><span class="dot sl-dot"></span><span class="sl-st"></span><span class="sl-time"></span></span>
         </div>
-        <div class="sl-snippet"></div>
+        <div class="sl-snippet"><span class="sl-snippet-source" hidden></span><span class="sl-snippet-text"></span></div>
         <div class="sl-kids" hidden></div>
       </div>
       <div class="sl-hover-acts">
@@ -647,13 +716,14 @@ export function SlackChannelScreen({
       row.classList.toggle("filtered", item.filter !== "all");
       if (item.filter === "all") {
         row.innerHTML = `<h3><span aria-hidden="true">#</span> ${escapeHtml(item.name)}</h3>
-          <p>This is the start of #${escapeHtml(item.name)}. Each message starts a thread: an agent with its own workspace.</p>`;
+          <p>Send a message to pick up a matching thread or start a new one.</p>`;
       } else {
         row.innerHTML = `<p>${item.filter === "needs" ? "Nothing needs you" : "No agents are working"} in #${escapeHtml(item.name)}. <button type="button" class="sl-show-all">Show all</button></p>`;
       }
       return;
     }
-    const { a, kids, open } = item;
+    const { a, kids, open, at, reply, replyAt } = item;
+    row.dataset.replyAt = String(replyAt);
     const st = statusClass(a);
     row.classList.toggle("active-thread", open === a.id || kids.some((k) => k.id === open));
     row.classList.toggle("quiet", !LOUD.has(st));
@@ -674,8 +744,11 @@ export function SlackChannelScreen({
     dot.hidden = !LOUD.has(st);
     paintDot(dot, st);
     setText(when.querySelector(".sl-st"), LOUD.has(st) ? statusLabelOf(a) : "");
-    setText(when.querySelector(".sl-time"), rel(a.updatedAt || a.createdAt) || "");
-    setText(row.querySelector(".sl-snippet"), snippetOf(a));
+    setText(when.querySelector(".sl-time"), rel(at));
+    const source = row.querySelector(".sl-snippet-source");
+    source.hidden = reply === a;
+    if (!source.hidden) setText(source, reply.title || "Side thread");
+    setText(row.querySelector(".sl-snippet-text"), snippetOf(reply));
 
     // Its side threads, each a row of its own under the snippet.
     const kidsEl = row.querySelector(".sl-kids");
@@ -713,19 +786,32 @@ export function SlackChannelScreen({
     const p = findProject(ws);
     const name = p?.name || p?.repo || "channel";
     setText(titleEl, name);
-    composer.textarea.placeholder = `New thread in #${name}`;
+    paintComposerDestination();
 
     const allAgents = (p?.agents || []).filter((a) => !a.closedAt);
 
-    const byId = new Map(allAgents.map((a) => [a.id, a]));
-    // A thread is an agent whose parent is not in this channel.
-    const topLevel = allAgents.filter((a) => {
-      const parent = parentOfThread(ws, a);
-      return !parent || !byId.has(parent);
-    });
+    const parents = threadParents(ws, allAgents);
+    const groupsById = new Map();
+    for (const a of allAgents) {
+      const root = findThreadRoot(a.id, parents);
+      if (!groupsById.has(root)) groupsById.set(root, { a: null, kids: [], reply: null, replyAt: 0 });
+      const group = groupsById.get(root);
+      if (a.id === root) group.a = a;
+      else group.kids.push(a);
+      const at = latestReply(a);
+      if (at > group.replyAt) {
+        group.reply = a;
+        group.replyAt = at;
+      }
+    }
     const working = (a) => a.status === "working" || a.status === "starting";
     const byPin = (a, b) => Number(!!b.pinned) - Number(!!a.pinned);
-    const groups = topLevel.map((a) => ({ a, kids: childBranchesOf(ws, a.id, allAgents).sort(byPin) }));
+    const groups = [...groupsById.values()];
+    for (const g of groups) {
+      g.kids.sort(byPin);
+      g.at = Math.max(g.replyAt, toMs(g.a.createdAt) ?? 0);
+      g.reply ??= g.a;
+    }
     const count = (test) => groups.filter(({ a, kids }) => [a, ...kids].some(test)).length;
     const counts = { all: groups.length, active: count(working), needs: count(needsYouOf) };
     for (const b of filterBtns) setText(b.querySelector(".sl-filter-count"), counts[b.dataset.f] ? String(counts[b.dataset.f]) : "");
@@ -733,16 +819,15 @@ export function SlackChannelScreen({
     const open = activeSlackThread()?.ws === ws ? activeSlackThread().run : null;
     el.classList.toggle("thread-open", Boolean(open));
 
-    // Keep the unpinned conversation in start order.
-    const started = (a) => toMs(a.createdAt) ?? toMs(a.updatedAt) ?? 0;
+    // New replies bring a conversation back to the bottom of the channel.
     const ordered = groups
       .filter(({ a, kids }) => filter === "all" || [a, ...kids].some(filter === "active" ? working : needsYouOf))
-      .sort((x, y) => byPin(x.a, y.a) || started(x.a) - started(y.a));
+      .sort((x, y) => byPin(x.a, y.a) || x.at - y.at);
 
     const items = [];
     let lastDay = "";
     for (const g of ordered) {
-      const day = g.a.pinned ? "Pinned" : dayBucket(started(g.a));
+      const day = g.a.pinned ? "Pinned" : dayBucket(g.at);
       if (day !== lastDay) {
         lastDay = day;
         items.push({ key: `day:${day}`, day });
@@ -750,12 +835,30 @@ export function SlackChannelScreen({
       items.push({ key: g.a.id, ...g, open });
     }
     if (!ordered.length) items.push({ key: `empty:${filter}:${name}`, empty: true, filter, name });
+    const follow = !scrolledOnce || scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 56;
+    const focused = feedEl.contains(document.activeElement) ? document.activeElement : null;
+    let anchor;
+    let anchorTop;
+    if (!follow) {
+      // Keep a visible conversation in place while other conversations move.
+      const viewport = scroller.getBoundingClientRect();
+      const steady = new Map(ordered.map(({ a, replyAt }) => [a.id, String(replyAt)]));
+      anchor = [...feedEl.children].find((row) => {
+        if (!row.classList.contains("sl-msg") || steady.get(row.dataset.key) !== row.dataset.replyAt) return false;
+        const bounds = row.getBoundingClientRect();
+        return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+      });
+      anchorTop = anchor?.getBoundingClientRect().top;
+    }
     feedEl.classList.toggle("is-empty", !ordered.length);
     reconcile(feedEl, items, (item) => item.key, createRow, paintRow);
 
-    if (!scrolledOnce && ordered.length) {
+    if (focused?.isConnected && focused !== document.activeElement) focused.focus({ preventScroll: true });
+    if (follow && ordered.length) {
       scrolledOnce = true;
       scroller.scrollTop = scroller.scrollHeight;
+    } else if (anchor) {
+      scroller.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
     }
   }
 

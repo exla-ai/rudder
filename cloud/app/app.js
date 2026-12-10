@@ -129,6 +129,35 @@ function savePending(pending = store.pending) {
   }
 }
 
+// A channel send can be routed to any chat in its project. Preserve the
+// transcript baselines before the request, then follow the chosen chat's
+// receipt and transcript through the ordinary pending-message controls.
+function prepareThreadSend(ws) {
+  const pending = store.pending;
+  const before = new Map();
+  for (const a of findProject(ws)?.agents || []) {
+    const messages = store.transcripts.get(agentKey(ws, a.id))?.messages;
+    const lastActivity = Math.max(toMs(a.lastMessageAt) ?? -Infinity, toMs(a.inputAt) ?? -Infinity);
+    before.set(a.id, { messages, lastActivity });
+  }
+  return ({ run, requestId, text, files, queued }) => {
+    if (pending !== store.pending || !pendingHome) return;
+    const key = agentKey(ws, run);
+    const list = pending.get(key) || [];
+    if (list.some((item) => item.requestId === requestId)) return;
+    const baseline = before.get(run);
+    const lastSeen = sentAfter(baseline?.messages);
+    const after = Math.max(lastSeen, baseline?.lastActivity ?? -Infinity);
+    pending.set(key, [...list, {
+      id: `pending-${requestId}`, requestId, text, ts: Date.now(),
+      files: files.map(({ name, path, url }) => ({ name, path, url })),
+      state: queued ? "queued" : "sent", after,
+      seenIds: baseline?.messages && lastSeen === after ? seenIdsOf(baseline.messages) : undefined,
+    }]);
+    savePending(pending);
+  };
+}
+
 const STATUS = {
   starting: { label: "Starting", cls: "s-working", live: true },
   working: { label: "Working", cls: "s-working", live: true },
@@ -232,6 +261,7 @@ configureThreads({
   isUnread: (ws, run) => isUnread(ws, run),
   select: selectSlackThread,
   dismiss: dismissSlackThread,
+  prepareSend: prepareThreadSend,
 });
 const backendLabel = (a) => agentModelLabel(a);
 
@@ -6853,6 +6883,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     el,
     update: () => { noteState(); paint(); missionDeck?.update?.(); agentPreviewBtn?.update?.(); threadsBtn?.sync?.(); },
     wake: () => wakeChat(true),
+    openModelPicker: chatModel?.open,
     // The Cmd+K palette's "Show agent's terminal" (paletteCommands). A teammate's agent has none.
     terminal: ro ? null : { isOpen: () => terminalOpen(ws, run), set: setTerm },
     diff: ro || allAgents ? null : {

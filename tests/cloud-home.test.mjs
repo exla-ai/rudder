@@ -192,7 +192,9 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
     if (message.type === "rpc") {
       const reply = message.method === "send" && message.params.text === "boom"
         ? { type: "rpc-result", id: message.id, error: "the libra dashboard is starting" }
-        : message.method === "createRepo"
+        : message.method === "threadMessage"
+          ? { type: "rpc-result", id: message.id, result: { ok: true, status: "queued", decision: { kind: "continue", reason: "matched", run: "r1" }, params: message.params } }
+          : message.method === "createRepo"
           ? { type: "rpc-result", id: message.id, result: { repo: `${message.params.owner}/${message.params.name}` } }
           // The chat poll answers with its ETag (worker/transcripts.mjs transcriptPoll).
           : { type: "rpc-result", id: message.id, result: { ok: true, echo: message.method, params: message.params, ...(message.method === "transcript" ? { etag: "chat-1" } : {}) } };
@@ -237,6 +239,20 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
   assert.deepEqual(interrupted, { ok: true, echo: "send", params: { workspaceId: "libra-test", runId: "r1", text: "change direction", interrupt: true } });
   const task = await (await fetch(`${base}/api/app/task`, { method: "POST", headers: auth, body: JSON.stringify({ workspace: "libra-test", text: "add a health check" }) })).json();
   assert.equal(task.echo, "task");
+  const requestId = "4c54250d-6d40-4ca9-af22-aeb00b9d9bc4";
+  const routeThread = (body) => fetch(`${base}/api/app/thread-decisions`, {
+    method: "POST", headers: auth, body: JSON.stringify({ workspace: "libra-test", text: "Follow up on the webhook signature check", requestId, mode: "auto", ...body }),
+  });
+  const routed = await routeThread();
+  assert.equal(routed.status, 200);
+  assert.deepEqual(await routed.json(), {
+    ok: true, status: "queued", decision: { kind: "continue", reason: "matched", run: "r1" },
+    params: { workspaceId: "libra-test", text: "Follow up on the webhook signature check", mode: "auto", requestId },
+  });
+  assert.equal((await routeThread({ requestId: undefined })).status, 400);
+  assert.equal((await routeThread({ mode: "anything" })).status, 400);
+  assert.equal(messages.filter((message) => message.method === "threadMessage").length, 1);
+
   // Long messages reach the home intact, including the attachment suffix.
   const end = "\n\nAttached files:\n- /workspace/code/libra/.rudder/uploads/notes.txt";
   const longText = "a".repeat(64 * 1024 - end.length) + end;

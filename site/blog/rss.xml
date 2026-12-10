@@ -5,8 +5,16 @@
     <link>https://rudder.exla.ai/blog</link>
     <description>Systems engineering notes from building Rudder: zero-copy Linux OverlayFS and APFS warm forks, Rust content-addressed VFS, colocated Jujutsu (jj) + Git bridges, live PTY multiplexing, 16-CPU remote burst builds, and cross-harness trajectory handoffs.</description>
     <language>en-us</language>
-    <lastBuildDate>Tue, 08 Dec 2026 00:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Thu, 10 Dec 2026 00:00:00 GMT</lastBuildDate>
     <atom:link href="https://rudder.exla.ai/blog/rss.xml" rel="self" type="application/rss+xml" />
+
+    <item>
+      <title>Where Should This Message Go? Routing Work to Agent Threads</title>
+      <link>https://rudder.exla.ai/blog/routing-messages-to-agent-threads</link>
+      <guid isPermaLink="true">https://rudder.exla.ai/blog/routing-messages-to-agent-threads</guid>
+      <pubDate>Thu, 10 Dec 2026 00:00:00 GMT</pubDate>
+      <description>Rudder organizes project threads by replies and uses recent project context to decide when a message should continue a thread or start its own.</description>
+    </item>
 
     <item>
       <title>What We Learned Giving Coding Agents Shared Memory</title>

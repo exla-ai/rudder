@@ -45,6 +45,7 @@ import { createTerminalTransport } from "./terminal-transport.mjs";
 import { createMachineShell } from "./machine-shell.mjs";
 import { RUN_WATCH_MS, createRunWatch, runSignature } from "./run-watch.mjs";
 import { queueSteer, readSteerReceipt, waitRunWorking, waitSteerReceipt, withdrawSteer } from "./steer-inbox.mjs";
+import { decideThread, rememberThreadDecision } from "./thread-decisions.mjs";
 import { cleanupPaths, createCleanupJob, readProcesses } from "./cleanup.mjs";
 import { startHomeTelemetry } from "./telemetry.mjs";
 import { startBurstBroker } from "./burst-broker.mjs";
@@ -1369,6 +1370,28 @@ async function dispatchRpc(method, params) {
     // A queued message the app gave up on (its Retry or Remove).
     return await withdrawSteer(project.dir, String(params.requestId || ""));
   }
+  if (method === "threadMessage") {
+    const decision = rememberThreadDecision(project.dir, params, () => decideThread({
+      text: params.text,
+      mode: params.mode,
+      threads: params.mode === "auto" && !/^[$/]/.test(params.text)
+        ? project.agents(threadRoutingContext).filter((agent) => !agent.pending)
+        : [],
+    }));
+    const runId = decision.run;
+    const send = () => deliver(project, {
+      kind: runId ? "routed-steer" : "task",
+      taskId: runId ?? "conductor",
+      instruction: params.text,
+      requestId: params.requestId,
+    });
+    const sent = runId
+      ? await selfRsiActions.observeRpc("send", { ...params, runId }, send, "thread_router")
+      : await send();
+    if (sent.status === "failed") return { ...sent, status: "refused", decision };
+    if (runId && sent.status === "delivered") usageFallback.userSent(project.dir, runId);
+    return { ...sent, ...(runId && { run: runId }), decision };
+  }
   if (method === "task") {
     return await steer(project, { kind: "task", taskId: "conductor", instruction: String(params.text || ""), requestId: params.requestId });
   }
@@ -2035,7 +2058,7 @@ async function deliver(project, { kind, taskId, instruction, requestId: asked })
   hostUpdates.beforeRequest();
   // A message to an idle agent starts a turn, which its row shows only once
   // the agent takes it. A local slash command starts none.
-  const startsTurn = (kind === "steer" && !instruction.trim().startsWith("/"))
+  const startsTurn = ((kind === "steer" || kind === "routed-steer") && !instruction.trim().startsWith("/"))
     || kind === "opencode-prompt"
     || kind === "interrupt-send"
     || kind === "interrupt-opencode-prompt";
@@ -2156,7 +2179,8 @@ function readAgents(repoDir, options = {}, summarize = agentSummary) {
     if (!record || typeof record !== "object" || record.id !== id) {
       continue;
     }
-    agents.push(summarize(record, options, repoDir));
+    const agent = summarize(record, options, repoDir);
+    if (agent) agents.push(agent);
   }
   // A task typed a moment ago has no run record until its workspace is named;
   // dashboards before 3.9.6 list those here so the phone shows them at once.
@@ -2217,6 +2241,21 @@ function readRunJson(file) {
   }
   runJsonCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, record });
   return record;
+}
+
+function threadRoutingContext(record, options, repoDir) {
+  if (record.parentRunId || !["execute", "main", "one-off"].includes(record.mode)) return null;
+  const agent = agentSummary(record, options, repoDir);
+  const account = credentials?.[agent.backend]?.find((entry) => entry.id === agent.account);
+  return {
+    ...agent,
+    routeReady: options.dashboardRunning && record.status === "completed"
+      && (agent.status === "done" || agent.status === "review")
+      && !!record.session?.nativeSessionId && !record.pendingModelSwitch
+      && !agent.attention && !agent.conflict && !agent.asks.length
+      && !record.codexPlanMenu && !record.codexGoalMenu && !record.codexRateLimitMenu
+      && !record.compactingSince && !activeUsageLimit(account),
+  };
 }
 
 function agentSummary(record, options, repoDir) {

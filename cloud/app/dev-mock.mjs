@@ -39,6 +39,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { digestRun } from "../worker/digest.mjs";
 import { readTranscript, showAttachments } from "../worker/transcripts.mjs";
 import { artifactsRpc } from "../worker/artifacts.mjs";
+import { decideThread } from "../worker/thread-decisions.mjs";
 import { emptyFlow, publicFlow, validateDesign } from "../worker/flow-store.mjs";
 import { buildShell, buildVendor } from "../scripts/build-app.mjs";
 
@@ -187,8 +188,17 @@ const MODEL_NAMES = {
 const named = (o) => ({ ...o, modelName: MODEL_NAMES[o.model] ?? null });
 const agent = (o) => named({
   phase: null, model: null, mode: "execute", lastMessage: null, summary: null, nodeId: null, planId: null, remoteUrl: null, visibility: "team",
-  createdAt: T0 - 90 * MIN, updatedAt: T0 - 10 * MIN, ...o,
+  createdAt: T0 - 90 * MIN, updatedAt: T0 - 10 * MIN,
+  lastMessageAt: o.lastMessage ? o.updatedAt ?? T0 - 10 * MIN : null, ...o,
 });
+
+function startMockTask(project, text) {
+  const id = `run_${Math.random().toString(36).slice(2, 8)}`;
+  const title = String(text || "New task").split(/[.\n]/)[0].slice(0, 60);
+  project.agents.unshift(agent({ id, title, task: text, status: "working", backend: "claude", model: "opus", mode: "main", createdAt: now(), updatedAt: now(), fresh: true }));
+  project.lastActivityAt = iso(now());
+  return id;
+}
 
 const projects = [
   {
@@ -1920,19 +1930,34 @@ const server = http.createServer(async (req, res) => {
       }
       return json(res, 200, { home: home() });
     }
-    if (p === "/api/app/send") {
-      const t = transcriptFor(body.workspace, body.run);
-      if (!t) return json(res, 404, { error: "Agent not found" });
-      if (/fail/i.test(body.text || "")) return json(res, 502, { error: "The agent's terminal is not accepting input right now." });
+    if (p === "/api/app/send" || p === "/api/app/thread-decisions") {
+      let decision;
+      if (p === "/api/app/thread-decisions") {
+        const project = projects.find((x) => x.workspaceId === body.workspace);
+        if (!project) return json(res, 404, { error: "Project not found" });
+        if (!["auto", "new"].includes(body.mode) || typeof body.text !== "string" || !body.text.trim() || !body.requestId) {
+          return json(res, 400, { error: "A thread message requires text, a routing mode, and a request ID." });
+        }
+        const threads = project.agents.map((a) => ({ ...a, routeReady: a.status === "done" || a.status === "review" }));
+        decision = decideThread({ text: body.text, mode: body.mode, threads });
+        if (decision.kind === "new") {
+          const run = startMockTask(project, body.text);
+          return json(res, 200, { ok: true, status: "delivered", decision, run });
+        }
+      }
+      const reply = (status, fields) => json(res, status, decision ? { ...fields, decision } : fields);
+      const t = transcriptFor(body.workspace, decision?.run ?? body.run);
+      if (!t) return reply(404, { error: "Agent not found" });
+      if (/fail/i.test(body.text || "")) return reply(502, { error: "The agent's terminal is not accepting input right now." });
       // The dashboard's refusals (native terminal_composer_blocked), as worker/home.mjs answers them.
-      if (sendMode === "menu") return json(res, 200, { ok: false, status: "refused", error: "not sent: a menu is open in its pane (Esc closes it)", code: "menu_open" });
-      if (sendMode === "prompt") return json(res, 200, { ok: false, status: "refused", error: "not sent: the agent is waiting for approval. Open its Terminal to review the prompt, then retry", code: "permission_prompt" });
-      if (sendMode === "queued") return json(res, 200, { ok: true, status: "queued", requestId: randomUUID() });
-      if (sendMode === "lost") return json(res, 200, { ok: true, status: "delivered" });
+      if (sendMode === "menu") return reply(200, { ok: false, status: "refused", error: "not sent: a menu is open in its pane (Esc closes it)", code: "menu_open" });
+      if (sendMode === "prompt") return reply(200, { ok: false, status: "refused", error: "not sent: the agent is waiting for approval. Open its Terminal to review the prompt, then retry", code: "permission_prompt" });
+      if (sendMode === "queued") return reply(200, { ok: true, status: "queued", requestId: body.requestId ?? randomUUID() });
+      if (sendMode === "lost") return reply(200, { ok: true, status: "delivered" });
       setTimeout(() => {
         // Files come back as `attachments`, as the worker reads them.
         t.msgs.push(...showAttachments([{ id: `u${now()}`, role: "user", ts: now(), text: body.text }]));
-        t.a.status = "working"; t.a.updatedAt = now();
+        t.a.status = "working"; t.a.updatedAt = now(); t.a.inputAt = t.a.updatedAt;
         suggestions.delete(t.a.id);
       }, 2500);
       setTimeout(() => {
@@ -1940,9 +1965,9 @@ const server = http.createServer(async (req, res) => {
       }, 5000);
       setTimeout(() => {
         t.msgs.push({ id: `a${now()}`, role: "assistant", ts: now(), text: `On it. I read your note:\n\n> ${String(body.text).slice(0, 200)}\n\nI'll report back when the change is in.` });
-        Object.assign(t.a, t.a.pendingModel, { status: "review", pendingModel: null, updatedAt: now(), lastMessage: "On it. I'll report back when the change is in." });
+        Object.assign(t.a, t.a.pendingModel, { status: "review", pendingModel: null, updatedAt: now(), lastMessageAt: now(), lastMessage: "On it. I'll report back when the change is in." });
       }, 8000);
-      return json(res, 200, { ok: true, status: "delivered" });
+      return reply(200, { ok: true, status: "delivered" });
     }
     // Edit a sent prompt (chat-edit.js; native chat_edit.rs on a real home):
     // the chat goes back to just before it and the new text runs instead.
@@ -2014,10 +2039,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/app/task") {
       const proj = projects.find((x) => x.workspaceId === body.workspace);
       if (!proj) return json(res, 404, { error: "Project not found" });
-      const id = `run_${Math.random().toString(36).slice(2, 8)}`;
-      const title = String(body.text || "New task").split(/[.\n]/)[0].slice(0, 60);
-      proj.agents.unshift(agent({ id, title, task: body.text, status: "working", backend: "claude", model: "opus", mode: "main", createdAt: now(), updatedAt: now(), lastMessage: "Starting up.", fresh: true }));
-      proj.lastActivityAt = iso(now());
+      startMockTask(proj, body.text);
       return json(res, 200, { ok: true });
     }
     if (p === "/api/app/action" && body.action === "approve") {

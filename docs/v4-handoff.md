@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Threads (2026-12-10):
+- Project Threads puts the latest reply at the bottom of each pin group. A side-thread reply also moves its parent conversation. The open thread's model label opens its model picker.
+- The project composer defaults to Auto-route. The home checks recent threads in that project for a clear context match and continues only a ready saved conversation. New thread skips matching for that send. Explicit thread replies use the selected chat.
+- `POST /api/app/thread-decisions` returns the route and delivery status. The home pins the destination per request ID before writing to the steer inbox. The native dashboard rechecks that the selected thread can take the send. A refusal keeps the draft in the composer.
+
 Self-RSI benchmark (2026-12-10):
 - The scheduled checks read Cloud health, desktop and mobile browser observations, GitHub issues, passive tool grades, action receipts and typed trace findings. Receipt counts describe events. A receipt alone cannot verify a stop or a model switch.
 - The benchmark keeps local history in `~/.rudder/self-rsi/benchmarks.json`. Run `node scripts/self-rsi-benchmark.mjs ~/.rudder/self-rsi/benchmarks.json` to see coverage and the latest results. Pass `--before SOURCE --after SOURCE` to compare builds on the same cases, model and coverage.

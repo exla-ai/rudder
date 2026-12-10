@@ -38,6 +38,11 @@ final class ClickThrough: XCTestCase {
         // iOS asks about notifications over the first screen: answer it, or no tap lands.
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         app.launchArguments = ["-pairCode", code, "-RudderServerURL", server]
+        if stepsName == "panels" {
+            // Let the first signed-in state load on Files. The tour opens
+            // only when that first state arrives on the home screen.
+            app.launchArguments += ["-startPath", "/app/files"]
+        }
         app.launch()
 
         func find(_ text: String, timeout: TimeInterval) -> XCUIElement? {

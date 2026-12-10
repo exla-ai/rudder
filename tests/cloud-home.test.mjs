@@ -402,9 +402,9 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
     return next.projects.find((p) => p.workspaceId === "libra-test")?.failureReason === "git clone failed: Repository not found";
   });
 
-  const interrupted = await fetch(`${base}/api/app/transcript?workspace=libra-test&run=disconnect`, { headers: auth });
-  assert.equal(interrupted.status, 503);
-  assert.equal((await interrupted.json()).transcriptUnavailable, true);
+  const interruptedRead = await fetch(`${base}/api/app/transcript?workspace=libra-test&run=disconnect`, { headers: auth });
+  assert.equal(interruptedRead.status, 503);
+  assert.equal((await interruptedRead.json()).transcriptUnavailable, true);
 });
 
 serverTest("a signed-in laptop pairs a phone with a one-time code", async (t) => {

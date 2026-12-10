@@ -233,7 +233,8 @@ async function main() {
   if (!isFirstRun && issues.fresh.length) {
     findings.push(`${issues.fresh.length} new GitHub issue(s): ${issues.fresh.map((i) => `#${Number(i.number)}`).join(", ")}`);
   }
-  if (!isFirstRun && evals.failures) findings.push(evalFailureFinding(evals));
+  const evalFinding = evalFailureFinding(evals);
+  if (!isFirstRun && evalFinding) findings.push(evalFinding);
   if (memoryEval.finding) findings.push(memoryEval.finding);
   const brokenCases = Object.entries(fixtures.cases).filter(([, status]) => status === "fail").map(([id]) => id);
   const regressionSignature = brokenCases.join(", ");
@@ -258,7 +259,7 @@ async function main() {
     health,
     browser,
     issues: { ok: issues.ok, total: issues.total, fresh: issues.fresh },
-    evals: { coverage: evals.coverage, checked: evals.checked, newFailures: evals.failures, repeats: evals.repeats, malformed: evals.malformed },
+    evals: { coverage: evals.coverage, checked: evals.checked, newFailures: evals.failures, investigationMatches: evals.investigationMatches, repeats: evals.repeats, malformed: evals.malformed },
     product,
     notifications,
     iphone: { at: iphone?.at ?? null, coverage: samples.find(({ suite }) => suite === "browser.iphone-app").coverage, shots: iphone?.shots?.length ?? 0 },

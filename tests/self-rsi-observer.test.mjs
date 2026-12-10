@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { createEvalsManager } from "../cloud/worker/evals.mjs";
 import { createSelfRsiObserver } from "../cloud/worker/self-rsi-observer.mjs";
 import {
   dispatchFindings, evalFailureFinding, evaluateActions, evaluateEvalResults, readProductEvaluation, readReleaseApproval,
@@ -173,6 +174,80 @@ test("every eval row since the last run is checked and a repeated failure is rep
   assert.equal(second.lastFailureTs, 2_001);
   assert.equal(second.coverage, "rows-rotated-out");
   assert.equal(evaluateEvalResults(null, 5).coverage, "no-results");
+});
+
+test("a fixer reading a historical tool error keeps its grade without queuing another investigation", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-eval-replay-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dataDir = path.join(home, ".rudder", "evals");
+  const day = path.join(home, ".codex", "sessions", "2026", "12", "10");
+  fs.mkdirSync(day, { recursive: true });
+  const project = { workspaceId: "workspace", dir: home };
+  const manager = createEvalsManager({ dataDir, home, projects: () => [project] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 10, 12) });
+
+  async function scan(id, task, calls) {
+    const thread = randomUUID();
+    const agent = { id, task, backend: "codex", session: { nativeSessionId: thread } };
+    const runDir = path.join(home, ".rudder", "runs", id);
+    fs.mkdirSync(runDir, { recursive: true });
+    fs.writeFileSync(path.join(runDir, "run.json"), JSON.stringify(agent));
+    const at = new Date().toISOString();
+    const events = [{ timestamp: at, type: "session_meta", payload: { id: thread } }];
+    for (const [callId, cmd, output] of calls) {
+      const input = `const cmd = ${JSON.stringify(cmd)}; text(await tools.exec_command({cmd}));`;
+      const result = JSON.stringify({ exit_code: 0, output });
+      for (const payload of [
+        { type: "custom_tool_call", name: "exec", call_id: callId, input },
+        { type: "custom_tool_call_output", call_id: callId, output: `Script completed\nWall time 0.1 seconds\nOutput:\n${result}` },
+      ]) events.push({ timestamp: at, type: "response_item", payload });
+    }
+    fs.writeFileSync(path.join(day, `rollout-2026-12-10T12-00-00-${thread}.jsonl`), events.map(JSON.stringify).join("\n") + "\n");
+    manager.observeProjects([{ ...project, agents: [agent] }]);
+    t.mock.timers.tick(5_000);
+    await new Promise(setImmediate);
+  }
+
+  const resultsText = () => fs.readFileSync(path.join(dataDir, "results.jsonl"), "utf8");
+  const diagnostic = "rg: ./private/work: Permission denied (os error 13)";
+  const originalCall = "call_original0001";
+  await scan("original", "Find project files", [[originalCall, "rg --files --hidden | head -50", diagnostic]]);
+  const [original] = manager.summary().results;
+  assert.equal(original.pass, false);
+  const first = evaluateEvalResults(resultsText());
+  assert.deepEqual(first.sourceRows, [original.id]);
+  const originalFinding = evalFailureFinding(first);
+  assert.ok(originalFinding.includes(original.id));
+
+  const request = (finding) => `Self-RSI request ${randomUUID()} for Rudder. Investigate the signal.\n- ${finding}`;
+  const readSource = `rg ${originalCall} historical-rollout.jsonl`;
+  await scan("fixer", request(originalFinding), [
+    ["call_replay00001", readSource, diagnostic],
+    ["call_fresh000001", "rg --files --hidden | head -50", diagnostic],
+    ["call_changed0001", readSource, "HTTP/2 503"],
+    ["call_mixed000001", readSource, `${diagnostic}\nHTTP/2 503`],
+  ]);
+  const other = manager.summary().results.find((row) => row.messageId === "call_changed0001");
+  const otherFinding = evalFailureFinding(evaluateEvalResults(JSON.stringify(other)));
+  await scan("other-fixer", request(otherFinding), [["call_unassigned01", readSource, diagnostic]]);
+  await scan("ordinary", "Review project history", [["call_ordinary001", readSource, diagnostic]]);
+  const rows = manager.summary().results.filter((row) => row.messageId !== originalCall);
+  assert.equal(rows.length, 6);
+  for (const row of rows) {
+    assert.equal(row.pass, false, row.messageId);
+    assert.equal(row.investigationOf, row.messageId === "call_replay00001" ? original.id : undefined, row.messageId);
+  }
+  const replay = rows.find((row) => row.messageId === "call_replay00001");
+  const replayOnly = evaluateEvalResults(JSON.stringify(replay));
+  assert.equal(replayOnly.investigationMatches, 1);
+  assert.equal(evalFailureFinding(replayOnly), null);
+  const next = evaluateEvalResults(resultsText(), first.latestTs, first.seenFailures);
+  assert.equal(next.coverage, "complete");
+  assert.deepEqual([next.checked, next.failures, next.investigationMatches, next.repeats], [6, 6, 1, 0]);
+  const finding = evalFailureFinding(next);
+  assert.match(finding, /5 new eval failure\(s\): no_silent_tool_failure via exec \(5\)/);
+  assert.ok(!finding.includes(replay.id));
+  for (const row of rows.filter((row) => row !== replay)) assert.ok(finding.includes(row.id));
 });
 
 test("equal eval counts from separate scans keep their row times through the fixer cooldown", async (t) => {

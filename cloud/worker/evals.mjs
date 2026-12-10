@@ -177,6 +177,21 @@ export function evaluateToolCall(spec, ctx) {
   return result;
 }
 
+// Two calls can hit the same rule for different resources. Link an inspection
+// only when its complete diagnostic line matches and the call has no second
+// diagnostic. The results file keeps the digest without storing more output.
+function singleDiagnosticHash(spec, output, failedRule) {
+  const rule = spec.rules.find((rule) => rule.kind === "not_regex" && rule.label === failedRule);
+  if (!rule) return null;
+  const pattern = new RegExp(rule.pattern, [...new Set((rule.flags || "") + "g")].join(""));
+  const match = pattern.exec(output);
+  if (!match || !match[0] || pattern.exec(output)) return null;
+  const start = match.index === 0 ? 0 : output.lastIndexOf("\n", match.index - 1) + 1;
+  const end = output.indexOf("\n", match.index + match[0].length);
+  const line = output.slice(start, end === -1 ? output.length : end).trim();
+  return crypto.createHash("sha256").update(line).digest("hex");
+}
+
 export function parseJudgeJson(text) {
   const raw = String(text || "").trim();
   const match = raw.match(/\{[\s\S]*\}/);
@@ -270,9 +285,17 @@ export function createEvalsManager({
     return out.reverse();
   }
 
-  function appendResult(entry) {
+  function appendResult(entry, sourceIds, fixerTask) {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const existing = readResults(MAX_RESULTS).reverse();
+    if (entry.diagnosticHash && sourceIds?.length && fixerTask) {
+      const source = existing.findLast((row) => row.pass === false && row.stage === "rule" &&
+        row.workspaceId === entry.workspaceId && row.evalId === entry.evalId && row.toolName === entry.toolName &&
+        row.reason === entry.reason && row.diagnosticHash === entry.diagnosticHash && row.messageId !== entry.messageId &&
+        fixerTask.includes(row.id) &&
+        (sourceIds.includes(row.id) || sourceIds.includes(row.messageId)));
+      if (source) entry.investigationOf = source.id;
+    }
     existing.push(entry);
     const trimmed = existing.slice(-MAX_RESULTS);
     writeFileAtomic(resultsFile, `${trimmed.map((r) => JSON.stringify(r)).join("\n")}\n`, 0o600);
@@ -416,7 +439,13 @@ export function createEvalsManager({
               };
 
               if (!tier1.pass) {
-                appendResult({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ts: Date.now(), ...tier1, judgeMs: 0 });
+                const entry = { ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ts: Date.now(), ...tier1, judgeMs: 0 };
+                if (spec.id === "no_silent_tool_failure") {
+                  const hash = singleDiagnosticHash(spec, output, tier1.failedRule);
+                  if (hash) entry.diagnosticHash = hash;
+                }
+                const fixer = /^Self-RSI request [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12} for Rudder\./.test(agent.task);
+                appendResult(entry, msg.tool.sourceIds, fixer ? agent.task : undefined);
               } else if (spec.judge?.enabled && Math.random() <= (Number(spec.judge.sampleRate) || 0) && judgeQueue.length < MAX_JUDGE_QUEUE) {
                 if (!spec.judge.includeNextAssistantTurn || nextAssistant) {
                   judgeQueue.push({

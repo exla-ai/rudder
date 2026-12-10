@@ -33,6 +33,8 @@ export function evaluateEvalResults(text, lastTs = 0, seenFailures = []) {
   let oldestTs = Infinity;
   let checked = 0;
   let failures = 0;
+  let investigationMatches = 0;
+  const sourceRows = [];
   let firstFailureTs = null;
   let lastFailureTs = null;
   let repeats = 0;
@@ -67,6 +69,11 @@ export function evaluateEvalResults(text, lastTs = 0, seenFailures = []) {
       }
     }
     failures += 1;
+    if (row.evalId === "no_silent_tool_failure" && /^evr_[0-9a-f]{8}$/.test(row.investigationOf)) {
+      investigationMatches += 1;
+      continue;
+    }
+    if (sourceRows.length < 20 && /^evr_[0-9a-f]{8}$/.test(row.id)) sourceRows.push(row.id);
     firstFailureTs = Math.min(firstFailureTs ?? ts, ts);
     lastFailureTs = Math.max(lastFailureTs ?? ts, ts);
     const group = row.toolName ? `${label(evalId)} via ${label(row.toolName)}` : label(evalId);
@@ -78,6 +85,8 @@ export function evaluateEvalResults(text, lastTs = 0, seenFailures = []) {
     coverage: text == null ? "no-results" : lastTs > 0 && oldestTs > lastTs && oldestTs !== Infinity ? "rows-rotated-out" : "complete",
     checked,
     failures,
+    investigationMatches,
+    sourceRows,
     firstFailureTs,
     lastFailureTs,
     groups: [...groups].sort((a, b) => b[1] - a[1]),
@@ -94,13 +103,15 @@ export function readEvalResults(file, lastTs, seenFailures) {
 
 const utc = (ms) => new Date(ms).toISOString();
 
-export function evalFailureFinding({ failures, groups, firstFailureTs, lastFailureTs }) {
+export function evalFailureFinding({ failures, investigationMatches, sourceRows, groups, firstFailureTs, lastFailureTs }) {
+  if (failures === investigationMatches) return null;
   const shown = groups.slice(0, 5).map(([group, count]) => `${group} (${count})`);
   if (groups.length > shown.length) shown.push(`${groups.length - shown.length} more`);
   const when = firstFailureTs === lastFailureTs
     ? `at ${utc(firstFailureTs)}`
     : `from ${utc(firstFailureTs)} through ${utc(lastFailureTs)}`;
-  return `${failures} new eval failure(s): ${shown.join(", ")}. Recorded ${when} in ~/.rudder/evals/results.jsonl.`;
+  const refs = sourceRows.length ? ` Source rows: ${sourceRows.join(", ")}.` : "";
+  return `${failures - investigationMatches} new eval failure(s): ${shown.join(", ")}. Recorded ${when} in ~/.rudder/evals/results.jsonl.${refs}`;
 }
 
 /** Evaluate product action evidence. Accepting a request is a separate outcome from confirming it. */

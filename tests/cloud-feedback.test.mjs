@@ -4,6 +4,30 @@ import fs from "node:fs";
 import http from "node:http";
 import { FeedbackRoutes, computeErrorFingerprint, sanitizeRouteShape, scrubFeedbackText } from "../cloud/dist/feedback.js";
 
+test("public feedback uses route templates for chat links and diagnostic text", () => {
+  const routes = [
+    ["/app/p/example-project", "/app/p/:project"],
+    ["/app/p/example-project/a/example-agent", "/app/p/:project/a/:agent"],
+    ["/app/p/example-project/a/example-agent/thread/example-thread", "/app/p/:project/a/:agent/thread/:thread"],
+    ["/app/p/example-project/thread/example-thread", "/app/p/:project/thread/:thread"],
+    ["/app/p/example-project/artifacts/example-file", "/app/p/:project/artifacts/:artifact"],
+    ["/app/p/example-project/flow", "/app/p/:project/flow"],
+    ["/app/all/example-project/example-agent", "/app/all/:project/:agent"],
+    ["/app/team/example-person/example-project/example-agent", "/app/team/:member/:project/:agent"],
+    ["/app/join/example-invite", "/app/join/:token"],
+    ["/app/link/slack/example-code", "/app/link/slack/:code"],
+    ["/app/digest/example-id", "/app/digest/:id"],
+    ["/app/files", "/app/files"],
+    ["/app/new-screen/example-project", "/app/:unknown"],
+  ];
+  for (const [route, shape] of routes) {
+    const link = route + "?q=example-query#example-fragment";
+    assert.equal(sanitizeRouteShape(link), shape);
+    assert.equal(scrubFeedbackText("Opened " + link), "Opened " + shape);
+    assert.equal(scrubFeedbackText("See https://app.rudder.exla.ai" + link), "See https://app.rudder.exla.ai" + shape);
+  }
+});
+
 const TINY_PNG = "data:image/png;base64," + Buffer.concat([
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
   Buffer.alloc(64, 0x42),

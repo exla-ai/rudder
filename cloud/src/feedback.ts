@@ -31,6 +31,27 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// Only publish literal router segments. A new screen may contain identifiers
+// even when its path looks like ordinary words.
+const feedbackRouteShapes = [
+  "/app", "/app/all", "/app/all/new", "/app/approve", "/app/digest", "/app/files",
+  "/app/machine", "/app/pair", "/app/settings", "/app/team",
+  "/app/p/:project", "/app/p/:project/a/:agent", "/app/p/:project/a/:agent/thread/:thread",
+  "/app/p/:project/thread/:thread", "/app/p/:project/artifacts/:artifact", "/app/p/:project/flow",
+  "/app/all/:project/:agent", "/app/team/:member/:project/:agent", "/app/team/:member",
+  "/app/join/:token", "/app/link/slack/:code", "/app/digest/:id",
+  "/app/projects/:project", "/app/projects/:project/agents/:agent", "/app/artifacts/:id",
+].map((shape) => ({ shape, segments: shape.split("/") }));
+
+export function sanitizeRouteShape(route: string): string {
+  const parts = route.trim().split(/[?#]/, 1)[0].replace(/\/+$/, "").split("/");
+  const match = feedbackRouteShapes.find(({ segments }) =>
+    segments.length === parts.length && segments.every((segment, i) =>
+      segment.startsWith(":") ? parts[i].length > 0 : segment === parts[i]),
+  );
+  return match?.shape ?? "/app/:unknown";
+}
+
 /**
  * Deterministic privacy scrubber for public GitHub issues. Strips emails,
  * tokens/keys, workspace/home/machine/volume identifiers, user home paths,
@@ -39,6 +60,16 @@ function escapeRegExp(text: string): string {
 export function scrubFeedbackText(raw: string, privateTerms: string[] = []): string {
   let out = String(raw || "").slice(0, 6000);
   if (!out) return "";
+
+  // Normalize links before replacing known account terms inside their segments.
+  out = out.replace(/(?<![\w/])\/app[/?#][^\s"`]*/g, sanitizeRouteShape);
+  out = out.replace(/https?:\/\/([^\s/"'`?#)]+)([^\s"`]*)/gi, (_url, host: string, rest: string) => {
+    const cleanHost = host.toLowerCase();
+    if (cleanHost !== "rudder.exla.ai" && !cleanHost.endsWith(".rudder.exla.ai")) return "<external-url>";
+    const pathname = rest.split(/[?#]/, 1)[0];
+    const path = /^\/app(?:\/|$)/.test(pathname) ? sanitizeRouteShape(pathname) : pathname;
+    return `https://${cleanHost}${path}`;
+  });
 
   const sortedTerms = [...new Set(
     privateTerms
@@ -68,30 +99,10 @@ export function scrubFeedbackText(raw: string, privateTerms: string[] = []): str
     .replace(/\/Users\/[^/\s"'`]+/g, "/Users/<user>")
     .replace(/\/home\/[^/\s"'`]+/g, "/home/<user>")
     .replace(/\/workspace\/code\/[^/\s"'`]+/g, "/workspace/code/<repo>")
-    // Sanitize Rudder app routes so workspace/run slugs never leak
-    .replace(/\/app\/projects\/[^/\s?#)]+\/agents\/[^/\s?#)]+/g, "/app/projects/:project/agents/:agent")
-    .replace(/\/app\/projects\/[^/\s?#)]+/g, "/app/projects/:project")
-    .replace(/\/app\/artifacts\/[^/\s?#)]+/g, "/app/artifacts/:artifact")
-    // Strip URL query strings and non-Rudder origins
-    .replace(/https?:\/\/([^\s/)"']+)([^\s)"']*)/gi, (_m, host: string, rest: string) => {
-      const cleanHost = host.toLowerCase();
-      const pathOnly = rest.split("?")[0].split("#")[0];
-      if (cleanHost.endsWith("rudder.exla.ai")) return `https://${cleanHost}${pathOnly}`;
-      return "<external-url>";
-    })
     // Long hex/base64 blobs (28+ hex chars)
     .replace(/\b[0-9a-f]{28,}\b/gi, "<id>");
 
   return out.trim();
-}
-
-export function sanitizeRouteShape(route: string): string {
-  const clean = String(route || "/app").split("?")[0].split("#")[0].trim();
-  if (/^\/app\/projects\/[^/]+\/agents\/[^/]+/.test(clean)) return "/app/projects/:project/agents/:agent";
-  if (/^\/app\/projects\/[^/]+/.test(clean)) return "/app/projects/:project";
-  if (/^\/app\/team\/[^/]+/.test(clean)) return "/app/team/:member";
-  if (/^\/app\/artifacts\/[^/]+/.test(clean)) return "/app/artifacts/:id";
-  return clean.slice(0, 120) || "/app";
 }
 
 export function computeErrorFingerprint(kind: string, scrubbedError: string): string {

@@ -8,6 +8,7 @@ import XCTest
 /// Steps, one object each:
 ///   {"waitFor": "Skip", "timeout": 60}   wait for an element whose label holds the text
 ///   {"tap": "Settings"}                  tap the first such element
+///   {"tap": "Monitors", "sameRowAs": "Inbox"}  pick the matching control on the same row
 ///   {"tapAt": [0.5, 0.9]}                tap a point, as fractions of the screen
 ///   {"type": "some text"}                type into the focused field
 ///   {"swipe": "up"}                      swipe the screen up, down, left or right
@@ -45,7 +46,16 @@ final class ClickThrough: XCTestCase {
         }
         app.launch()
 
-        func find(_ text: String, timeout: TimeInterval) -> XCUIElement? {
+        func find(_ text: String, timeout: TimeInterval, sameRowAs anchor: String? = nil) -> XCUIElement? {
+            if let anchor {
+                guard let reference = find(anchor, timeout: timeout) else { return nil }
+                let row = reference.frame
+                let matches = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH[c] %@", text))
+                return matches.allElementsBoundByIndex.first { element in
+                    let frame = element.frame
+                    return frame.midX > row.maxX && abs(frame.midY - row.midY) <= row.height / 2
+                }
+            }
             let exact = app.descendants(matching: .any).matching(NSPredicate(format: "label ==[c] %@", text)).firstMatch
             if exact.waitForExistence(timeout: min(timeout, 2)) { return exact }
             let holds = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
@@ -61,20 +71,25 @@ final class ClickThrough: XCTestCase {
                 if find(text, timeout: timeout) == nil { misses += 1; log.append("MISS \(name)") } else { log.append("ok \(name)") }
             } else if let text = step["tap"] as? String {
                 let scroll = step["scroll"] as? Bool == true
-                var target = find(text, timeout: scroll ? 2 : 8)
+                let anchor = step["sameRowAs"] as? String
+                var target = find(text, timeout: scroll ? 2 : 8, sameRowAs: anchor)
                 if scroll {
                     let visible = app.frame.insetBy(dx: 0, dy: 60)
                     for _ in 0..<4 {
                         if let frame = target?.frame,
                            visible.contains(CGPoint(x: frame.midX, y: frame.midY)) { break }
                         app.swipeUp()
-                        target = find(text, timeout: 2)
+                        target = find(text, timeout: 2, sameRowAs: anchor)
                     }
                 }
                 if let element = target {
                     // Read the label first: the tap can take the element off the screen.
                     log.append("ok \(name) -> \"\(element.label)\"")
-                    if element.isHittable { element.tap() } else { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+                    if anchor == nil && element.isHittable {
+                        element.tap()
+                    } else {
+                        element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    }
                 } else { misses += 1; log.append("MISS \(name)") }
             } else if let point = step["tapAt"] as? [NSNumber], point.count == 2 {
                 app.coordinate(withNormalizedOffset: CGVector(dx: point[0].doubleValue, dy: point[1].doubleValue)).tap()

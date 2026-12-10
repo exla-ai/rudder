@@ -23,7 +23,7 @@
   {"tap": "Monitors", "scroll": true},
   {"waitFor": "Inbox", "timeout": 20},
   {"shot": "inbox"},
-  {"tap": "Monitors"},
+  {"tap": "Monitors", "sameRowAs": "Inbox"},
   {"waitFor": "Active Monitors", "timeout": 20},
   {"shot": "monitors"}
 ]

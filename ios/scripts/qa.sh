@@ -87,9 +87,10 @@ print(next(runtime + "-" + device["name"] for runtime, ds in devices.items()
     fi
     code=0
     cd "$root/ios"
+    # Read the test runner's screenshots from this simulator after the run.
     TEST_RUNNER_QA_PAIR_CODE="$QA_PAIR_CODE" TEST_RUNNER_QA_SERVER="$QA_SERVER" TEST_RUNNER_QA_STEPS="$steps" \
       quiet "$out/test.log" xcodebuild test-without-building -project Rudder.xcodeproj -scheme Rudder -configuration Debug \
-      -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" || code=$?
+      -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO -derivedDataPath "$derived" || code=$?
     if [[ "$stage" == run ]]; then
       kill -INT "$recorder"
       wait "$recorder" 2>/dev/null || true

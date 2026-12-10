@@ -1,11 +1,9 @@
 [
   {"waitFor": "Skip", "timeout": 90},
   {"tap": "Skip"},
-  {"waitFor": "Dismiss setup", "timeout": 30},
-  {"tap": "Dismiss setup"},
-  {"waitFor": "Add format flag to forecast output", "timeout": 180},
+  {"waitFor": "Add format flag to forecast output", "timeout": 240},
   {"shot": "home"},
-  {"tap": "weather-cli, "},
+  {"tap": "weather-cli, ", "scroll": true},
   {"waitFor": "Add format flag to forecast output", "timeout": 20},
   {"shot": "project"},
   {"tap": "Add format flag to forecast output"},

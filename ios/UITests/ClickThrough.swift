@@ -56,6 +56,14 @@ final class ClickThrough: XCTestCase {
                 if find(text, timeout: timeout) == nil { misses += 1; log.append("MISS \(name)") } else { log.append("ok \(name)") }
             } else if let text = step["tap"] as? String {
                 if let element = find(text, timeout: 8) {
+                    if step["scroll"] as? Bool == true {
+                        let visible = app.frame.insetBy(dx: 0, dy: 75)
+                        for _ in 0..<4 {
+                            let frame = element.frame
+                            if visible.contains(CGPoint(x: frame.midX, y: frame.midY)) { break }
+                            app.swipeUp()
+                        }
+                    }
                     // Read the label first: the tap can take the element off the screen.
                     log.append("ok \(name) -> \"\(element.label)\"")
                     if element.isHittable { element.tap() } else { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
@@ -96,7 +104,10 @@ final class ClickThrough: XCTestCase {
                 XCTFail("unknown step \(step)")
             }
             try log.joined(separator: "\n").write(to: out.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
-            if stepsName == "panels" && misses > 0 { break }
+            if stepsName == "panels" && misses > 0 {
+                try XCUIScreen.main.screenshot().pngRepresentation.write(to: out.appendingPathComponent("diagnostic.png"))
+                break
+            }
         }
         XCTAssertEqual(misses, 0, "\(misses) steps found nothing; see log.txt")
     }

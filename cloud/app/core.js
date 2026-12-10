@@ -164,6 +164,7 @@ async function answer(res) {
   try { data = await res.json(); } catch { /* empty body */ }
   if (!res.ok) {
     const err = new ApiError(data?.error || `${res.status} ${res.statusText || "Request failed"}`.trim(), res.status, !!data?.waking, data?.needsUpdate === true);
+    err.transcriptUnavailable = data?.transcriptUnavailable === true;
     if (err.needsUpdate) needsUpdateMessages.add(err.message);
     throw err;
   }

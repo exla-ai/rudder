@@ -181,6 +181,10 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
   control.on("message", async (data) => {
     const message = JSON.parse(data.toString());
     messages.push(message);
+    if (message.type === "rpc" && message.method === "transcript" && message.params.runId === "disconnect") {
+      control.close();
+      return;
+    }
     if (message.type === "rpc" && message.method === "upload") {
       // Like home.mjs: pull the bytes with the worker token.
       const res = await fetch(`${base}${message.params.uploadPath}`, { headers: { authorization: `Bearer ${workerToken}` } });
@@ -397,6 +401,10 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
     const next = await (await fetch(`${base}/api/app/state`, { headers: auth })).json();
     return next.projects.find((p) => p.workspaceId === "libra-test")?.failureReason === "git clone failed: Repository not found";
   });
+
+  const interrupted = await fetch(`${base}/api/app/transcript?workspace=libra-test&run=disconnect`, { headers: auth });
+  assert.equal(interrupted.status, 503);
+  assert.equal((await interrupted.json()).transcriptUnavailable, true);
 });
 
 serverTest("a signed-in laptop pairs a phone with a one-time code", async (t) => {

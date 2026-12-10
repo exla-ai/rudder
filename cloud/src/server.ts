@@ -37,7 +37,7 @@ import { FabricVerificationCache, S3FabricObjectStorage } from "./fabric-cas.js"
 import { createFabricHttpHandler } from "./fabric-http.js";
 import { createRemoteBuildCacheHandler, S3RemoteCacheStorage } from "./remote-build-cache.js";
 import { cleanupFabricUploadSpools } from "./fabric-stream.js";
-import { HomeControlSessions, HomeRpcEffectUnknownError } from "./home-control-sessions.js";
+import { HomeControlSessions, HomeRpcEffectUnknownError, TranscriptUnavailableError } from "./home-control-sessions.js";
 import { ShellRelay } from "./shell-relay.js";
 import { CanonicalTerminalRelay } from "./private-access/terminal-relay.js";
 import { PrivatePreviewRoutes } from "./private-access/preview-routes.js";
@@ -1038,7 +1038,11 @@ const server = http.createServer({ noDelay: true }, async (req, res) => {
     // needsUpdate: the cloud machine runs a Rudder too old for this, and the
     // app offers "Update now" next to the message (homeNeedsUpdate).
     const needsUpdate = error && typeof error === "object" && "needsUpdate" in error && error.needsUpdate === true;
-    sendJson(res, status, { error: error instanceof Error ? error.message : String(error), ...(needsUpdate ? { needsUpdate: true } : {}) });
+    sendJson(res, status, {
+      error: error instanceof Error ? error.message : String(error),
+      ...(needsUpdate ? { needsUpdate: true } : {}),
+      ...(error instanceof TranscriptUnavailableError ? { transcriptUnavailable: true } : {}),
+    });
   }
 });
 

@@ -9,6 +9,7 @@ Chat delivery (2026-12-10):
 - A pasted message settles when Antigravity records it without zero-width spaces. Rudder clears the outgoing copy and keeps the transcript entry in order.
 
 Self-RSI benchmark (2026-12-10):
+- A lost home connection during a transcript read leaves the chat open. The next poll checks the cached page and any pending message receipts. Interrupted sends still report an unknown outcome.
 - Fixer requests include source eval row IDs. When a Codex fixer inspects a JSONL record by ID and reports its earlier diagnostic, the passive grade stays visible. The monitor counts the reference without starting another investigation. An independent call or a different diagnostic can still open a finding.
 - Feedback reports send route templates to the report editor and GitHub. Project, agent and thread identifiers are removed from the route field and from app links in report text.
 - The scheduled checks read Cloud health, desktop and mobile browser observations, GitHub issues, passive tool grades, action receipts and typed trace findings. Receipt counts describe events. A receipt alone cannot verify a stop or a model switch.

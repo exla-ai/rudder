@@ -74,6 +74,31 @@ test("cross-home colliding IDs cannot acknowledge another authenticated home's c
   assert.deepEqual(await pa.done, { value: "A result" });
 });
 
+test("a dropped transcript read can recover on the next poll without replaying a pending send", async () => {
+  const { sessions } = fixture();
+  const wire = socket();
+  const old = sessions.attach("home", wire);
+  const params = { runId: "agent", etag: "old-page", pending: ["message"] };
+  const read = observe(sessions.request("home", wire, "transcript", params, 20_000));
+  const send = observe(sessions.request("home", wire, "send", { requestId: "message" }, 20_000));
+  sessions.close(old);
+  const { error } = await read.done;
+  assert.equal(error.name, "TranscriptUnavailableError", error.message);
+  assert.equal(error.status, 503);
+  assert.equal(error.effect, undefined);
+  unknown(await send.done, "closed");
+
+  const replacement = socket();
+  const current = sessions.attach("home", replacement);
+  assert.deepEqual(replacement.sent, []);
+  const next = observe(sessions.request("home", replacement, "transcript", params, 20_000));
+  assert.equal(sessions.reply(old, "rpc-1", { etag: "stale" }), false);
+  const page = { etag: "new-page", receipts: [{ requestId: "message", status: "delivered" }] };
+  assert.equal(sessions.reply(current, replacement.sent[0].id, page), true);
+  assert.deepEqual(await next.done, { value: page });
+  assert.deepEqual(replacement.sent.map(({ method }) => method), ["transcript"]);
+});
+
 test("replacement rejects only the old socket's calls and refuses its stale same-home reply", async () => {
   const { clock, sessions } = fixture(); const a = socket(); const b = socket();
   const old = sessions.attach("home-a", a); const other = sessions.attach("home-b", b);

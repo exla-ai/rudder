@@ -6065,6 +6065,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   let destroyed = false;
   let lastErr = null;
   let waking = false;
+  let transcriptNotice = "";
   // The chat as the server last sent it and its ETag: a poll that finds it
   // unchanged is a 304 with no body (worker/transcripts.mjs transcriptPoll).
   let tag = { t: null, etag: null };
@@ -6093,11 +6094,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       if (controller.signal.aborted) return;
       // Asked for before the first earlier page pinned it: the next poll asks again.
       if ((store.earlier.get(key)?.pin ?? null) !== pin) return;
+      const hadNotice = !!transcriptNotice;
+      transcriptNotice = "";
       if (!t) {
         // Unchanged. Sent bubbles still settle with time (pending.js).
         lastErr = null;
         waking = false;
-        unchanged = !reconcilePending(have);
+        unchanged = !reconcilePending(have) && !hadNotice;
         return;
       }
       tag = { t, etag };
@@ -6126,6 +6129,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       }
     } catch (err) {
       if (controller.signal.aborted) return;
+      // A dropped read says nothing about the agent or pending sends. Keep the
+      // cached page and its ETag so the next poll can pick up where it left off.
+      transcriptNotice = err.transcriptUnavailable ? err.message : "";
+      if (transcriptNotice) {
+        waking = false;
+        return;
+      }
       // A sleeping home is being woken by the server: say so in place, no toast.
       // A teammate's sleeping machine is never woken from here; a private (or
       // deleted) agent is a 404. Both say so in place.
@@ -6137,13 +6147,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
         store.transcripts.set(key, { ...(prev || {}), messages: err.status === 404 ? [] : prev?.messages || [], error: text, roNotice: text });
         return;
       }
-      if (closedRead(err)) return;
       if (err.waking) {
         waking = true;
         const prev = store.transcripts.get(key);
         store.transcripts.set(key, { ...(prev || { messages: [] }), waking: true });
         return;
       }
+      if (closedRead(err)) return;
       if (err.status !== 401 && err.message !== lastErr) { toast(err.message, { error: true }); lastErr = err.message; }
       if (!store.transcripts.has(key)) store.transcripts.set(key, { messages: [], error: err.message });
     } finally {
@@ -6349,7 +6359,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       || agent.stale || needsYou(agent);
     composer.el.classList.toggle("can-interrupt-send", !interruptSendBtn.hidden);
     suggestion?.update({ suggestion: store.transcripts.get(key)?.suggestion, idle: !isRunning(status) && !pendingAsks(agentNow()).length });
-    const t = store.transcripts.get(key);
+    const t = store.transcripts.get(key) ?? (transcriptNotice ? { messages: [] } : null);
     runningStrip.update(t?.messages, { interrupted: freezing });
     if (!t) {
       if (!msgsEl.firstElementChild) {
@@ -6415,7 +6425,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     if (t.compacting) { items.push({ kind: "compacting", id: "compacting", since: t.compacting.since, before: t.context?.used }); compactEndedAt = 0; }
     else if (msgsEl.querySelector(".compact.live")) compactEndedAt = Date.now();
 
-    if (!items.length && t.waking) {
+    if (!items.length && transcriptNotice) {
+      items.push({ kind: "error", id: `transcript-notice-${transcriptNotice}`, ic: "refresh", title: "Waiting for the conversation", text: transcriptNotice });
+    } else if (!items.length && t.waking) {
       items.push({ kind: "error", id: "waking", text: "Waking the cloud machine. Your agents reopen in about a minute." });
     } else if (!items.length && !t.error) {
       items.push({ kind: "empty", id: "empty" });

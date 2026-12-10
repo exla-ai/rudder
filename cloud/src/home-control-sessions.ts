@@ -19,6 +19,22 @@ export class HomeRpcEffectUnknownError extends Error {
     this.status = reason === "timeout" ? 504 : 503;
   }
 }
+export class TranscriptUnavailableError extends Error {
+  readonly status: number;
+  constructor(reason: UnknownReason) {
+    super(reason === "timeout"
+      ? "The cloud machine took too long to return the transcript."
+      : "The connection to the cloud machine was interrupted while reading the transcript.");
+    this.name = "TranscriptUnavailableError";
+    this.status = reason === "timeout" ? 504 : 503;
+  }
+}
+
+function interruptedRequest(reason: UnknownReason, method: string): Error {
+  if (method === "transcript" || method === "transcriptDetail") return new TranscriptUnavailableError(reason);
+  return new HomeRpcEffectUnknownError(reason, method);
+}
+
 class Session<S extends object, V> {
   active = true;
   readonly pending = new Map<string, Pending<S, V>>();
@@ -79,7 +95,7 @@ export class HomeControlSessions<S extends object, V> {
     if (session?.socket === socket) this.close(session);
   }
   request(homeId: string, socket: S, method: string, params: unknown, timeoutMs: number, signal?: AbortSignal): Promise<V> {
-    if (signal?.aborted) return Promise.reject(new HomeRpcEffectUnknownError("cancelled", method));
+    if (signal?.aborted) return Promise.reject(interruptedRequest("cancelled", method));
     const session = this.#current.get(homeId);
     if (!session || session.socket !== socket || !this.isCurrent(session)) {
       return Promise.reject(Object.assign(new Error("the cloud machine is not connected yet; it may still be starting"), { status: 503 }));
@@ -151,7 +167,7 @@ export class HomeControlSessions<S extends object, V> {
   }
   #fail(pending: Pending<S, V>, reason: UnknownReason): boolean {
     if (!this.#take(pending)) return false;
-    pending.reject(new HomeRpcEffectUnknownError(reason, pending.method));
+    pending.reject(interruptedRequest(reason, pending.method));
     return true;
   }
 }

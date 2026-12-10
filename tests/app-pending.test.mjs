@@ -34,6 +34,21 @@ test("a sent message settles on its own transcript entry, once", () => {
   assert.deepEqual(settlePending(remaining, withBoth, now + 601_000), []);
 });
 
+test("a pasted message settles when Antigravity omits zero-width spaces", () => {
+  const chat = "wsp_offstage|run_general";
+  const item = {
+    id: "p-paste",
+    text: "Please review\n\u200b \u200b\nthis up\u200bdate.",
+    ts: now,
+    state: "lost",
+    after: now - 1000,
+  };
+  const entry = { id: "s1", role: "user", ts: now, text: "Please review\n\nthis update." };
+  const restored = decodePending("my-home", encodePending("my-home", new Map([[chat, [item]]])));
+
+  assert.deepEqual(settlePending(restored.get(chat), [entry], now + SHOW_LIMIT_MS, false), []);
+});
+
 test("automatic compaction does not settle a queued /compact", () => {
   const item = { id: "p4", text: "/compact", ts: now, state: "queued", after: now + skew };
   const auto = { id: "c1", role: "system", kind: "compact", ts: now + skew + 1000, compact: { trigger: "auto" } };

@@ -5,6 +5,9 @@ Threads (2026-12-10):
 - The project composer defaults to Auto-route. The home checks recent threads in that project for a clear context match and continues only a ready saved conversation. New thread skips matching for that send. Explicit thread replies use the selected chat.
 - `POST /api/app/thread-decisions` returns the route and delivery status. The home pins the destination per request ID before writing to the steer inbox. The native dashboard rechecks that the selected thread can take the send. A refusal keeps the draft in the composer.
 
+Chat delivery (2026-12-10):
+- A pasted message settles when Antigravity records it without zero-width spaces. Rudder clears the outgoing copy and keeps the transcript entry in order.
+
 Self-RSI benchmark (2026-12-10):
 - Fixer requests include source eval row IDs. When a Codex fixer inspects a JSONL record by ID and reports its earlier diagnostic, the passive grade stays visible. The monitor counts the reference without starting another investigation. An independent call or a different diagnostic can still open a finding.
 - Feedback reports send route templates to the report editor and GitHub. Project, agent and thread identifiers are removed from the route field and from app links in report text.

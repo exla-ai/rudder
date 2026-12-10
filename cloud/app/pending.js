@@ -87,8 +87,11 @@ export function withAttachments(text, paths) {
   return text ? `${text}\n\nAttached files:\n${list}` : `Attached files:\n${list}`;
 }
 
-/** A message as the transcript can match it: whitespace and controls ignored. */
-export const sentKey = (text) => String(text || "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+/** Normalize text for transcript matching. Antigravity drops zero-width spaces from pastes. */
+export const sentKey = (text) => String(text || "")
+  .replace(/\u200b/gu, "")
+  .replace(/[\s\p{Cc}]+/gu, " ")
+  .trim();
 const matchKey = (text, paths) => [sentKey(text), ...paths].join("\n");
 
 /**

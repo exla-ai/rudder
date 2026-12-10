@@ -25,6 +25,8 @@ import {
   titleMatchesOutcome,
 } from "../cloud/worker/memory.mjs";
 
+import { memoryEvalSummary } from "../scripts/self-rsi-memory-eval.mjs";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MEMORY_MCP_SCRIPT = path.resolve(__dirname, "../cloud/worker/memory-mcp.mjs");
 
@@ -222,6 +224,12 @@ test("native memory persists Markdown + SQLite FTS5, checks Git-anchor staleness
     assert.match(profText, /Project \(2\):/);
     assert.match(profText, /Matching memories:/);
 
+    const unscoped = await memory.search({ query: "fallback deploy", scope: "all" });
+    assert.deepEqual(unscoped.results.map(({ id }) => id), [pref.id]);
+    const projectOnly = await memory.profile({ scope: "project", project: "exla-ai/rudder", query: "deploy fallback" });
+    assert.ok(projectOnly.matches.results.length > 0);
+    assert.ok(projectOnly.matches.results.every(({ project }) => project === "exla-ai_rudder"));
+
     // List and forget cleanly remove from both SQLite and Markdown on disk.
     const listed = await memory.list({ scope: "global", tier: "curated" });
     assert.equal(listed.items.length, 1);
@@ -322,6 +330,41 @@ test("memory-mcp.mjs stdio proxy exposes native Git-grounded memory + read-only 
   } finally {
     child?.kill("SIGTERM");
     broker?.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Self-RSI confirms repeated model failures and ignores stale or unavailable measurements", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-memory-report-"));
+  const file = path.join(tmp, "report.json");
+  try {
+    const now = Date.parse("2026-12-10T01:00:00Z");
+    const failed = { id: "alpha_uses_current_build_code", stage: "answer", status: "fail" };
+    const report = {
+      at: new Date(now).toISOString(), model: "haiku", source: "source-1",
+      coverage: "complete", checks: [failed],
+    };
+    const write = (data) => fs.writeFileSync(file, JSON.stringify(data));
+    assert.equal(memoryEvalSummary(file, now).report.coverage, "no-run");
+    write(report);
+    assert.equal(memoryEvalSummary(file, now).finding, null);
+
+    const old = { ...report, at: new Date(now - 1800_000).toISOString() };
+    write({ ...report, history: [{ ...old, source: "source-2" }] });
+    assert.equal(memoryEvalSummary(file, now).finding, null);
+    write({ ...report, history: [old] });
+    const confirmed = memoryEvalSummary(file, now);
+    assert.match(confirmed.finding, /alpha_uses_current_build_code/);
+    assert.equal(memoryEvalSummary(file, now, confirmed.signature).finding, null);
+    assert.equal(memoryEvalSummary(file, now + 27 * 3600_000).report.coverage, "stale-report");
+
+    write({ ...report, coverage: "partial", checks: [{ ...failed, status: "unavailable" }] });
+    assert.equal(memoryEvalSummary(file, now, confirmed.signature).signature, confirmed.signature);
+    write({ ...report, checks: [{ ...failed, stage: "retrieval" }] });
+    assert.match(memoryEvalSummary(file, now).finding, /alpha_uses_current_build_code/);
+    write({ ...report, checks: [{ ...failed, status: "pass" }] });
+    assert.equal(memoryEvalSummary(file, now, confirmed.signature).signature, "");
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

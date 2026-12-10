@@ -654,16 +654,12 @@ export function createMemoryService({
 
     const where = [];
     const bind = [fts];
-    if (scope === "global") {
+    if (scope === "global" || !projectSlug) {
       where.push("m.scope = 'global'");
     } else if (scope === "project") {
-      if (projectSlug) {
-        where.push("m.scope = 'project' AND m.project = ?");
-        bind.push(projectSlug);
-      } else {
-        where.push("m.scope = 'global'");
-      }
-    } else if (projectSlug) {
+      where.push("m.scope = 'project' AND m.project = ?");
+      bind.push(projectSlug);
+    } else {
       where.push("(m.scope = 'global' OR (m.scope = 'project' AND m.project = ?))");
       bind.push(projectSlug);
     }
@@ -802,7 +798,7 @@ export function createMemoryService({
     };
 
     const matches = String(query || "").trim()
-      ? await search({ query, scope: scope === "global" ? "global" : "all", project, limit: 6, repoDir })
+      ? await search({ query, scope, project, limit: 6, repoDir })
       : null;
 
     return {

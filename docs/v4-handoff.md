@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Self-RSI memory evaluation (2026-12-10):
+- Run `node scripts/self-rsi-memory-eval.mjs --model haiku` from a source checkout. It gives two fresh Claude sessions random, synthetic facts through Rudder's real read-only memory search tool, then grades exact answers. The fixture checks shared preferences, project scope, a missing fact, and a superseded Git-linked note.
+- On a Cloud home, supervise `node /opt/rudder/scripts/self-rsi-memory-eval.mjs --watch --model haiku --worker-dir /opt/rudder-worker --report ~/.rudder/self-rsi/memory-eval.json` as a stream monitor. It runs daily and retries incomplete runs and unconfirmed answer failures after 30 minutes. The main Self-RSI check reads the report and queues confirmed regressions. Reports retain 30 prior runs with the memory code fingerprint.
+- Search outside a recognized project covers global notes only. Project-only profiles keep their matching results project-only.
+
 Rudder 5.1.41 (2026-12-09):
 - A Self-RSI monitor with auto-fix enabled can release confirmed fixes on the owner's behalf. The owner grant lives in `~/.rudder/self-rsi/release-approval.json` with `projectDir` and `repository` matching the monitored checkout and GitHub repository. Release still uses the staged Rudder workflow and verifies Cloud, npm, and the Mac app.
 - Self-RSI attaches eval recording times to findings so separate batches survive the cooldown. The silent failure eval recognizes short diagnostics such as `403 Forbidden`.

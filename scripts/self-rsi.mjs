@@ -12,7 +12,8 @@
 //      run and reports each failed tool call once.
 //   5. Writes ~/.rudder/self-rsi/latest.json (pruning old shots > 24).
 //   6. Evaluates local product receipts and recent normalized traces.
-//   7. Optionally requests a fixer via the owning dashboard when SELF_RSI_AUTO_FIX=1.
+//   7. Incorporates the separately supervised memory evaluation.
+//   8. Optionally requests a fixer via the owning dashboard when SELF_RSI_AUTO_FIX=1.
 //
 // Exits 0 when healthy with no new issues; exits 1 with a concise alert line
 // when a regression, UI error, or new bug issue is detected.
@@ -23,6 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { dispatchFindings, evalFailureFinding, readEvalResults, readProductEvaluation, readReleaseApproval } from "./self-rsi-evaluation.mjs";
+import { memoryEvalSummary } from "./self-rsi-memory-eval.mjs";
 import { inspectRudderPage } from "./self-rsi-ui.mjs";
 
 const HOME = os.homedir();
@@ -30,6 +32,7 @@ const STATE_DIR = path.join(HOME, ".rudder", "self-rsi");
 const SHOTS_DIR = path.join(STATE_DIR, "shots");
 const STATE_FILE = path.join(STATE_DIR, "state.json");
 const LATEST_FILE = path.join(STATE_DIR, "latest.json");
+const MEMORY_EVAL_FILE = path.join(STATE_DIR, "memory-eval.json");
 const EVALS_FILE = path.join(HOME, ".rudder", "evals", "results.jsonl");
 const REPO = process.env.SELF_RSI_REPO || "exla-ai/rudder";
 const APP_URL = process.env.SELF_RSI_APP_URL || "https://rudder.exla.ai/app";
@@ -184,6 +187,8 @@ async function main() {
   const since = state.lastRunAt || checkedAt;
   const product = readProductEvaluation(STATE_DIR, since, checkedAt, state.lastTraceAt || since);
 
+  const memoryEval = memoryEvalSummary(MEMORY_EVAL_FILE, checkedAt, state.memoryEvalFinding);
+
   const findings = [];
   if (!health.ok) findings.push(`health failed (${health.status || health.error})`);
   if (browser.skipped) {
@@ -196,6 +201,7 @@ async function main() {
     findings.push(`${issues.fresh.length} new GitHub issue(s): ${issues.fresh.map((i) => `#${Number(i.number)}`).join(", ")}`);
   }
   if (!isFirstRun && evals.failures) findings.push(evalFailureFinding(evals));
+  if (memoryEval.finding) findings.push(memoryEval.finding);
 
   const actionSignals = Object.entries(product.actions.anomalies)
     // A missing file or unobserved receipt merits review, without assuming the product is broken.
@@ -216,6 +222,7 @@ async function main() {
     issues: { ok: issues.ok, total: issues.total, fresh: issues.fresh },
     evals: { coverage: evals.coverage, checked: evals.checked, newFailures: evals.failures, repeats: evals.repeats, malformed: evals.malformed },
     product,
+    memoryEval: memoryEval.report,
     findings,
     dispatch: null,
     releaseApproved,
@@ -233,6 +240,7 @@ async function main() {
   state.lastEvalTs = evals.latestTs;
   state.seenEvalFailures = evals.seenFailures;
   state.lastRunAt = checkedAt;
+  if (memoryEval.signature !== undefined) state.memoryEvalFinding = memoryEval.signature;
   if (product.traces.at) state.lastTraceAt = product.traces.at;
   writeJson(STATE_FILE, state);
 
@@ -245,7 +253,7 @@ async function main() {
     process.exit(1);
   }
   const account = [...new Set((browser.views || []).map((view) => view.state))].join("/") || "unobserved";
-  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}), actions=${product.actions.coverage}, traces=${product.traces.coverage}`);
+  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}), actions=${product.actions.coverage}, traces=${product.traces.coverage}, memory=${memoryEval.report.coverage}`);
 }
 
 main().catch((err) => {

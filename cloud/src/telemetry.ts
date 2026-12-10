@@ -19,11 +19,24 @@ export type ControlSnapshot = {
   builders?: Record<string, number>;
 };
 
+export type NotificationStage =
+  | "inbox_ingested"
+  | "push_unconfigured"
+  | "push_no_eligible_device"
+  | "push_attempted"
+  | "push_provider_accepted"
+  | "push_provider_rejected"
+  | "push_token_expired"
+  | "push_transport_failed";
+
+const NOTIFICATION_SOURCES = new Set(["agent-reply", "agent-attention", "agent", "monitor", "reminder", "user", "webhook", "test", "cli"]);
+
 export type ControlTelemetry = {
   enabled: boolean;
   recordRequest(method: string | undefined, pathname: string, status: number, seconds: number): void;
   recordHomeDisconnect(homeId: string): void;
   recordBuilderLease(outcome: "granted" | "busy" | "failed", warm?: boolean): void;
+  recordNotification(stage: NotificationStage, source: string): void;
   flush(): Promise<void>;
   shutdown(): Promise<void>;
 };
@@ -33,6 +46,7 @@ const OFF: ControlTelemetry = {
   recordRequest() {},
   recordHomeDisconnect() {},
   recordBuilderLease() {},
+  recordNotification() {},
   async flush() {},
   async shutdown() {},
 };
@@ -121,6 +135,10 @@ export async function startControlTelemetry({
     unit: "{disconnect}",
     description: "Home control socket closes (what users see as reconnecting)",
   });
+  const notifications = meter.createCounter("rudder.control.notifications", {
+    unit: "{event}",
+    description: "Inbox ingestion and APNs delivery stages. Push attempts and responses are counted per device.",
+  });
   const builderLeases = meter.createCounter("rudder.control.builder.leases", {
     unit: "{lease}",
     description: "Build pool lease requests by outcome",
@@ -198,6 +216,9 @@ export async function startControlTelemetry({
     },
     recordBuilderLease(outcome, warm) {
       builderLeases.add(1, { outcome, start: outcome === "granted" ? (warm ? "warm" : "cold") : "none" });
+    },
+    recordNotification(stage, source) {
+      notifications.add(1, { stage, source: NOTIFICATION_SOURCES.has(source) ? source : "other" });
     },
     async flush() {
       await reader.forceFlush().catch(() => undefined);

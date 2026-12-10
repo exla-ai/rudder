@@ -800,7 +800,7 @@ const upsertSetting = database.prepare(`
 `);
 
 // Replaced once startControlTelemetry resolves; a no-op until then (or for good).
-let telemetry: ControlTelemetry = { enabled: false, recordRequest() {}, recordHomeDisconnect() {}, recordBuilderLease() {}, async flush() {}, async shutdown() {} };
+let telemetry: ControlTelemetry = { enabled: false, recordRequest() {}, recordHomeDisconnect() {}, recordBuilderLease() {}, recordNotification() {}, async flush() {}, async shutdown() {} };
 // The burst build pool (cloud/src/builders.ts). Null unless RUDDER_BUILDERS=1.
 let builderPool: BuilderPool | null = null;
 const builderRelay = createBuilderRelay((id, lease, token) => builderPool?.resolveRelay(id, lease, token) ?? null);
@@ -8084,7 +8084,7 @@ function accountPrivateTerms(accountId: string): string[] {
   return terms;
 }
 
-const applePush = new ApplePush(database, process.env);
+const applePush = new ApplePush(database, process.env, (stage, source) => telemetry.recordNotification(stage, source));
 const notifyPlane = new NotifyPlane({
   database,
   baseURL,
@@ -8103,6 +8103,7 @@ const notifyPlane = new NotifyPlane({
   },
   onIngest: (accountId, item) => {
     schedulePersistDatabase();
+    telemetry.recordNotification("inbox_ingested", item.source);
     void applePush.send(accountId, item).catch((error) => {
       console.warn(`APNs delivery failed for ${item.id}:`, error instanceof Error ? error.message : String(error));
     });

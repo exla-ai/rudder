@@ -33,7 +33,7 @@ function modelSample(suite, report, at) {
   if (coverage === "complete" || coverage === "partial") {
     if (!Number.isFinite(current) || !Array.isArray(report.checks)) {
       coverage = "invalid-report";
-    } else if (suite !== "browser.mock" && Date.parse(at) - current > MAX_MODEL_AGE) {
+    } else if (suite !== "browser.mock" && Date.parse(at) - current > (suite === "browser.panels" ? 70 * 60_000 : MAX_MODEL_AGE)) {
       coverage = "stale-report";
     }
   }
@@ -51,7 +51,7 @@ function modelSample(suite, report, at) {
   };
 }
 
-export function benchmarkSamples({ at, since, health, browser, evals, product, memoryEval, promptEval, browserEval, fixtures }) {
+export function benchmarkSamples({ at, since, health, browser, evals, product, memoryEval, promptEval, browserEval, fixtures, panels, notifications }) {
   const image = tag(health.workerImage);
   const from = new Date(since).toISOString();
   const observed = (suite, coverage, metrics, options = {}) => ({
@@ -74,6 +74,7 @@ export function benchmarkSamples({ at, since, health, browser, evals, product, m
     modelSample("memory", memoryEval, at),
     modelSample("coordinator", promptEval, at),
     modelSample("browser.mock", browserEval, at),
+    modelSample("browser.panels", panels, at),
   ];
 
   for (const viewport of ["desktop", "mobile"]) {
@@ -97,6 +98,7 @@ export function benchmarkSamples({ at, since, health, browser, evals, product, m
     if (action === "model_switch") metrics.quickManualReversions = count(product.actions.anomalies["model_switch:manual_selection_quickly_reverted"]);
     samples.push(observed(`action.${action}`, counts ? product.actions.coverage : "no-events", metrics));
   }
+  if (notifications) samples.push(observed("notifications.home", notifications.coverage, notifications.metrics ?? {}, { source: image }));
   if (fixtures) samples.push(fixtures);
   return samples;
 }

@@ -2,6 +2,7 @@ import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { connect, type ClientHttp2Session } from "node:http2";
 import type Database from "better-sqlite3";
 import type { NotificationItem } from "./notify-plane.js";
+import type { ControlTelemetry } from "./telemetry.js";
 
 const APNS = "https://api.push.apple.com";
 const TIMEOUT_MS = 10_000;
@@ -57,7 +58,7 @@ function deliver(session: ClientHttp2Session, auth: string, config: Config, devi
     let status = 0;
     request.on("response", (headers) => { status = Number(headers[":status"]); });
     request.on("data", () => {});
-    request.on("end", () => resolve(status));
+    request.on("end", () => status ? resolve(status) : reject(new Error("APNs response had no status")));
     request.on("error", reject);
     request.setTimeout(TIMEOUT_MS, () => request.destroy(new Error("APNs request timed out")));
     request.end(data);
@@ -74,7 +75,11 @@ export class ApplePush {
   #auth: { value: string; at: number } | null = null;
   #session: ClientHttp2Session | null = null;
 
-  constructor(database: Database.Database, env: NodeJS.ProcessEnv) {
+  constructor(
+    database: Database.Database,
+    env: NodeJS.ProcessEnv,
+    private readonly record: ControlTelemetry["recordNotification"],
+  ) {
     const { RUDDER_APNS_KEY_ID: keyId, RUDDER_APNS_TEAM_ID: teamId, RUDDER_APNS_KEY_P8: pem, APPLE_APP_BUNDLE_ID: topic } = env;
     if ((keyId || teamId || pem) && !(keyId && teamId && pem && topic)) {
       throw new Error("Apple Push requires RUDDER_APNS_KEY_ID, RUDDER_APNS_TEAM_ID, RUDDER_APNS_KEY_P8 and APPLE_APP_BUNDLE_ID");
@@ -127,9 +132,15 @@ export class ApplePush {
 
   async send(accountId: string, item: NotificationItem): Promise<void> {
     const config = this.#config;
-    if (!config) return;
+    if (!config) {
+      this.record("push_unconfigured", item.source);
+      return;
+    }
     const devices = this.#devices.all(accountId, item.source) as Device[];
-    if (!devices.length) return;
+    if (!devices.length) {
+      this.record("push_no_eligible_device", item.source);
+      return;
+    }
 
     const now = Date.now();
     if (!this.#auth || now - this.#auth.at >= 40 * 60_000) {
@@ -144,9 +155,20 @@ export class ApplePush {
     const session = this.#session;
     const auth = this.#auth.value;
     await Promise.all(devices.map(async (device) => {
-      const status = await deliver(session, auth, config, device, item);
-      if (status === 410) this.#remove.run(device.token, device.registered_at);
-      else if (status !== 200) console.warn(`APNs rejected notification ${item.id} (HTTP ${status})`);
+      this.record("push_attempted", item.source);
+      const status = await deliver(session, auth, config, device, item).catch((error) => {
+        this.record("push_transport_failed", item.source);
+        throw error;
+      });
+      if (status === 200) {
+        this.record("push_provider_accepted", item.source);
+      } else if (status === 410) {
+        this.record("push_token_expired", item.source);
+        this.#remove.run(device.token, device.registered_at);
+      } else {
+        this.record("push_provider_rejected", item.source);
+        console.warn(`APNs rejected notification ${item.id} (HTTP ${status})`);
+      }
     }));
   }
 }

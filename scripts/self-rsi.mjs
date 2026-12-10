@@ -27,6 +27,7 @@ import { dispatchFindings, evalFailureFinding, readEvalResults, readProductEvalu
 import { benchmarkSamples, readBenchmark, recordBenchmarks } from "./self-rsi-benchmark.mjs";
 import { runRegressionCases } from "./self-rsi-regressions.mjs";
 import { memoryEvalSummary } from "./self-rsi-memory-eval.mjs";
+import { readNotificationQueue } from "./self-rsi-notifications.mjs";
 import { inspectRudderPage } from "./self-rsi-ui.mjs";
 
 const HOME = os.homedir();
@@ -36,6 +37,7 @@ const STATE_FILE = path.join(STATE_DIR, "state.json");
 const LATEST_FILE = path.join(STATE_DIR, "latest.json");
 const BENCHMARK_FILE = path.join(STATE_DIR, "benchmarks.json");
 const BROWSER_EVAL_FILE = path.join(STATE_DIR, "browser-eval.json");
+const PANEL_EVAL_FILE = path.join(STATE_DIR, "panels.json");
 const PROMPT_EVAL_FILE = path.join(STATE_DIR, "prompt-eval.json");
 const MEMORY_EVAL_FILE = path.join(STATE_DIR, "memory-eval.json");
 const EVALS_FILE = path.join(HOME, ".rudder", "evals", "results.jsonl");
@@ -200,14 +202,17 @@ async function main() {
   const since = state.lastRunAt || checkedAt;
   const product = readProductEvaluation(STATE_DIR, since, checkedAt, state.lastTraceAt || since);
 
+  const notifications = readNotificationQueue(path.join(HOME, ".rudder", "notifications"), since, checkedAt);
+  const panels = readBenchmarkInput(PANEL_EVAL_FILE);
   const memoryEval = memoryEvalSummary(MEMORY_EVAL_FILE, checkedAt, state.memoryEvalFinding);
 
   const at = new Date(checkedAt).toISOString();
   const fixtures = await runRegressionCases(WORKER_DIR, at);
   const samples = benchmarkSamples({
     at, since, health, browser, evals, product, memoryEval: memoryEval.report,
-    promptEval: readBenchmarkInput(PROMPT_EVAL_FILE), browserEval: readBenchmarkInput(BROWSER_EVAL_FILE), fixtures,
+    promptEval: readBenchmarkInput(PROMPT_EVAL_FILE), browserEval: readBenchmarkInput(BROWSER_EVAL_FILE), fixtures, panels, notifications,
   });
+  const panelCoverage = samples.find(({ suite }) => suite === "browser.panels").coverage;
   let benchmarkError = null;
   try {
     recordBenchmarks(BENCHMARK_FILE, samples);
@@ -253,6 +258,8 @@ async function main() {
     issues: { ok: issues.ok, total: issues.total, fresh: issues.fresh },
     evals: { coverage: evals.coverage, checked: evals.checked, newFailures: evals.failures, repeats: evals.repeats, malformed: evals.malformed },
     product,
+    notifications,
+    panels: { at: panels?.at ?? null, coverage: panelCoverage, shots: panels?.shots?.length ?? 0 },
     memoryEval: memoryEval.report,
     benchmarks: samples.map(({ suite, coverage, at }) => ({ suite, coverage, at })),
     benchmarkError,
@@ -287,7 +294,7 @@ async function main() {
     process.exit(1);
   }
   const account = [...new Set((browser.views || []).map((view) => view.state))].join("/") || "unobserved";
-  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}), actions=${product.actions.coverage}, traces=${product.traces.coverage}, memory=${memoryEval.report.coverage}, benchmarkHistory=${benchmarkError || "recorded"}`);
+  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}), actions=${product.actions.coverage}, traces=${product.traces.coverage}, memory=${memoryEval.report.coverage}, notifications=${notifications.coverage}, panelShots=${panels?.shots?.length ?? 0} (${panelCoverage}), benchmarkHistory=${benchmarkError || "recorded"}`);
 }
 
 main().catch((err) => {

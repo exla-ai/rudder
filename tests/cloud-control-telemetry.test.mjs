@@ -95,5 +95,11 @@ test("requests, disconnects and the snapshot reach the catalog instruments", asy
   for (const name of new Set([...seen.map((s) => s.name), ...Object.keys(calls.histograms), ...Object.keys(calls.counters)])) {
     assert.ok(catalog.includes(`\`${name}\``), `${name} is in observability/metrics.md`);
   }
+  telemetry.recordNotification("inbox_ingested", "agent-reply");
+  telemetry.recordNotification("push_no_eligible_device", "unknown-id");
+  assert.deepEqual(calls.counters["rudder.control.notifications"], [
+    [1, { stage: "inbox_ingested", source: "agent-reply" }],
+    [1, { stage: "push_no_eligible_device", source: "other" }],
+  ]);
   await telemetry.shutdown();
 });

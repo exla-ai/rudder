@@ -748,26 +748,172 @@ async function fetchClaudeQuota(account: AgentAccount, env: NodeJS.ProcessEnv, t
   if (creds.expiresAt && creds.expiresAt < Date.now()) {
     return { ...base, plan: planLabel(null, creds.subscriptionType), error: "sign-in expired: run `claude` once to refresh it" };
   }
-  const headers = {
-    Authorization: `Bearer ${creds.accessToken}`,
-    "anthropic-beta": "oauth-2025-04-20",
-    "User-Agent": "rudder-usage",
-  };
   try {
+    const headers = await claudeHeaders(creds, env);
     const [usageRes, profileRes] = await Promise.all([
-      fetch("https://api.anthropic.com/api/oauth/usage", { headers, signal: AbortSignal.timeout(timeoutMs) }),
+      fetch(CLAUDE_USAGE_URL, { headers, signal: AbortSignal.timeout(timeoutMs) }),
       fetch("https://api.anthropic.com/api/oauth/profile", { headers, signal: AbortSignal.timeout(timeoutMs) }),
     ]);
     if (usageRes.status === 401 || usageRes.status === 403) {
       return { ...base, error: "sign-in rejected: run `claude` once to refresh it" };
     }
     if (!usageRes.ok) return { ...base, error: `usage endpoint returned ${usageRes.status}` };
-    const usage = await usageRes.json();
+    const usage = (await usageRes.json()) as any;
     const profile = profileRes.ok ? await profileRes.json() : null;
-    return { ...base, ...parseClaudeQuota(usage, profile, creds.subscriptionType) };
+    return { ...base, ...parseClaudeQuota(usage, profile, creds.subscriptionType), resets: parseClaudeResets(usage?.cedar_ember) };
   } catch (error) {
     return { ...base, error: `could not reach api.anthropic.com (${String((error as Error)?.message ?? error)})` };
   }
+}
+
+// The usage endpoint also lists Claude Code's limit resets (its /limit-reset,
+// program "cedar_ember"), but only when asked with `cedar_ember=1` and only to
+// Claude Code's own client, so Rudder sends the installed Claude Code's
+// User-Agent, as agy's quota calls send agy's. One call serves both: the
+// endpoint is rate limited per account.
+const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1";
+
+/** The User-Agent Claude Code itself sends. */
+async function claudeCliUserAgent(env: NodeJS.ProcessEnv): Promise<string> {
+  const bin = env.RUDDER_CLAUDE_BIN?.trim() || "claude";
+  const cached = claudeVersionCache.get(bin);
+  if (cached) return cached;
+  const { stdout } = await execFileAsync(bin, ["--version"], { timeout: 10_000, env });
+  const match = /^(\d+\.\d+\.\d+)/.exec(String(stdout).trim());
+  if (!match) throw new Error(`claude --version printed ${JSON.stringify(String(stdout).trim().slice(0, 60))}`);
+  const agent = `claude-cli/${match[1]} (external, cli)`;
+  claudeVersionCache.set(bin, agent);
+  return agent;
+}
+const claudeVersionCache = new Map<string, string>();
+
+async function claudeHeaders(creds: ClaudeCredentials, env: NodeJS.ProcessEnv): Promise<Record<string, string>> {
+  return {
+    Authorization: `Bearer ${creds.accessToken}`,
+    "anthropic-beta": "oauth-2025-04-20",
+    Accept: "application/json",
+    "User-Agent": await claudeCliUserAgent(env),
+  };
+}
+
+/** The account's `cedar_ember` block: its grants and whether it is at a limit. */
+async function readClaudeResets(creds: ClaudeCredentials, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<any> {
+  const res = await fetch(CLAUDE_USAGE_URL, { headers: await claudeHeaders(creds, env), signal: AbortSignal.timeout(timeoutMs) });
+  if (res.status === 429) throw new Error("Claude's usage check is rate limited right now: try again in a minute");
+  if (!res.ok) throw new Error(`Claude's usage check returned ${res.status}`);
+  return ((await res.json()) as any)?.cedar_ember ?? null;
+}
+
+// The limits a grant's `clears` names. A Fable reset (type "full") clears
+// `seven_day_overage_included`, the weekly limit an account hits on Fable.
+const CLAUDE_RESET_CLEARS: Record<string, string> = {
+  five_hour: "5-hour limit",
+  seven_day: "weekly limit",
+  seven_day_overage_included: "weekly Fable limit",
+  seven_day_opus: "weekly Opus limit",
+  seven_day_sonnet: "weekly Sonnet limit",
+};
+
+/**
+ * Pure: the usage endpoint's `cedar_ember` block -> the grants with resets
+ * left: the one Claude uses next first (`next_grant_id`), then the soonest to
+ * expire. A grant that cannot be used now says why.
+ */
+export function parseClaudeResets(state: any): UsageReset[] {
+  if (state?.eligible !== true || !Array.isArray(state.grants)) return [];
+  const next = state.next_grant_id;
+  return state.grants
+    .filter((grant: any) => typeof grant?.id === "string" && grant.id && Number(grant.resets_left) > 0)
+    .map((grant: any): UsageReset => {
+      const ends = typeof grant.ends_at === "string" ? Date.parse(grant.ends_at) : NaN;
+      const usable = grant.usable_now === true && grant.paused !== true;
+      const why = grant.use_requires_limit === true && state.at_limit !== true
+        ? "Usable once you reach a Claude limit."
+        : grant.paused === true ? "Paused by Claude for now." : "Claude does not allow using it right now.";
+      return {
+        id: grant.id,
+        title: typeof grant.label === "string" && grant.label ? grant.label : "Limit reset",
+        refills: `Refills your ${claudeClears(grant.clears)} now.`,
+        expiresAt: Number.isFinite(ends) ? new Date(ends).toISOString() : null,
+        count: Number(grant.resets_left),
+        unavailable: usable ? null : why,
+      };
+    })
+    .sort((a: UsageReset, b: UsageReset) => Number(b.id === next) - Number(a.id === next) || (a.expiresAt ?? "\uffff").localeCompare(b.expiresAt ?? "\uffff"));
+}
+
+function claudeClears(clears: unknown): string {
+  const names = (Array.isArray(clears) ? clears : []).map((key) => CLAUDE_RESET_CLEARS[key] ?? `${String(key).replace(/_/g, " ")} limit`);
+  return names.length ? `Claude ${names.join(" and ")}` : "Claude limits this reset covers";
+}
+
+// A claim Claude has not settled keeps its request id, so trying again cannot
+// use a second reset (Claude Code does the same): by grant id, for this process.
+const claudeClaimsInFlight = new Map<string, string>();
+
+/** Claude Code's organization id for the account: `oauthAccount.organizationUuid` in its `.claude.json`. */
+async function claudeOrganization(account: AgentAccount, env: NodeJS.ProcessEnv): Promise<string> {
+  // Claude keeps `.claude.json` in its config dir only when CLAUDE_CONFIG_DIR
+  // names one; otherwise it is ~/.claude.json (src/accounts.ts).
+  const configured = account.id === MAIN_ACCOUNT ? env.CLAUDE_CONFIG_DIR?.trim() : account.dir;
+  const file = configured ? path.join(path.resolve(configured), ".claude.json") : path.join(env.HOME?.trim() || os.homedir(), ".claude.json");
+  const org = JSON.parse(await fsp.readFile(file, "utf8"))?.oauthAccount?.organizationUuid;
+  if (typeof org !== "string" || !/^[0-9a-f-]{36}$/i.test(org)) throw new Error("Claude Code names no organization for this account: run `claude` once and log in");
+  return org;
+}
+
+/**
+ * Use one of Claude's limit resets the way Claude Code's /limit-reset does,
+ * then read the grants again: Claude Code trusts only that re-read, since the
+ * claim can answer before it settles.
+ */
+async function redeemClaudeReset(account: AgentAccount, env: NodeJS.ProcessEnv, resetId: string): Promise<UsageResetResult> {
+  const creds = await readClaudeCredentials(account, env);
+  if (!creds) throw new Error("Claude is not signed in on this account: run `claude` and log in");
+  if (creds.expiresAt && creds.expiresAt < Date.now()) throw new Error("Claude's sign-in expired: run `claude` once to refresh it");
+  const before = parseClaudeResets(await readClaudeResets(creds, env, 20_000)).find((reset) => reset.id === resetId);
+  if (!before) return { ok: false, message: "That reset is no longer available." };
+  if (before.unavailable) return { ok: false, message: before.unavailable };
+  const org = await claudeOrganization(account, env);
+  const key = `${org}|${resetId}`;
+  const requestId = claudeClaimsInFlight.get(key) ?? randomUUID();
+  const retry = claudeClaimsInFlight.has(key);
+  claudeClaimsInFlight.set(key, requestId);
+  const res = await fetch(`https://api.anthropic.com/api/organizations/${org}/reset_rate_limits`, {
+    method: "POST",
+    headers: { ...(await claudeHeaders(creds, env)), "Content-Type": "application/json" },
+    body: JSON.stringify({ program: "cedar_ember", grant_id: resetId, request_id: requestId }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (res.status === 401 || res.status === 403) throw new Error("Claude's sign-in was rejected: run `claude` once to refresh it");
+  // Claude Code reads only `result`, whatever the status: reset,
+  // already_used, or unavailable with a reason (unsettled).
+  const answer = (await res.json().catch(() => null)) as { result?: unknown; reason?: unknown } | null;
+  if (answer?.result === "reset") {
+    claudeClaimsInFlight.delete(key);
+    return { ok: true, message: "Claude usage is refilled." };
+  }
+  if (answer?.result === "already_used") {
+    claudeClaimsInFlight.delete(key);
+    return retry ? { ok: true, message: "Your earlier Claude reset went through." } : { ok: false, message: "That reset was already used." };
+  }
+  if (answer?.reason === "not_next_grant") {
+    claudeClaimsInFlight.delete(key);
+    return { ok: false, message: "Claude uses its resets in order: use the first one listed." };
+  }
+  // Unsettled: the re-read says whether it went through.
+  let after: UsageReset | undefined;
+  try {
+    after = parseClaudeResets(await readClaudeResets(creds, env, 20_000)).find((reset) => reset.id === resetId);
+  } catch {
+    after = before;
+  }
+  if (!after || after.count < before.count) {
+    claudeClaimsInFlight.delete(key);
+    return { ok: true, message: "Claude usage is refilled." };
+  }
+  const why = typeof answer?.reason === "string" ? ` (${answer.reason.replace(/_/g, " ")})` : res.ok ? "" : ` (HTTP ${res.status})`;
+  return { ok: false, message: `Claude has not confirmed the reset${why}. Check the meters in a minute; trying again cannot use a second one.` };
 }
 
 type CodexCredentials = { accessToken: string; accountId: string | null };
@@ -984,11 +1130,15 @@ export async function redeemUsageReset(
     const account = (await listAccounts(env)).codex.find((entry) => entry.id === id);
     if (!account) throw new Error(`no Codex account ${id} on this machine`);
     result = await redeemCodexReset(account, resetId);
+  } else if (provider === "claude") {
+    const account = (await listAccounts(env)).claude.find((entry) => entry.id === id);
+    if (!account) throw new Error(`no Claude account ${id} on this machine`);
+    result = await redeemClaudeReset(account, env, resetId);
   } else if (provider === "antigravity") {
     if (id !== MAIN_ACCOUNT) throw new Error(`no Antigravity account ${id} on this machine`);
     result = await redeemAntigravityReset(env, resetId);
   } else {
-    throw new Error(`Rudder cannot use ${provider} resets yet`);
+    throw new Error(`Rudder cannot use ${provider} resets`);
   }
   quotaAccountCache.delete(`${quotaEnvScope(env)}|${provider}:${id}`);
   return result;

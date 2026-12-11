@@ -3,6 +3,7 @@
 Usage resets (2026-12-11):
 - The sidebar meter's popover lists the resets each provider has granted an account (`AccountQuota.resets`, src/usage.ts) and uses one on "Use" after one confirmation: `POST /api/app/usage-reset` -> home RPC `usageReset` -> `redeemUsageReset`. The meter shows "N <provider> resets available" when any can be used now.
 - Codex: `GET /wham/usage` counts them (`rate_limit_reset_credits`), `GET /wham/rate-limit-reset-credits` lists them, `POST /wham/rate-limit-reset-credits/consume` `{redeem_request_id, credit_id}` uses one (codes reset, nothing_to_reset, no_credit, already_redeemed).
+- Claude: the usage call asks with `cedar_ember=1` and Claude Code's own User-Agent (`claude-cli/<installed version> (external, cli)`; any other client is refused as "surface"), so one call returns the meters and the grants. Using one: `POST /api/organizations/<oauthAccount.organizationUuid>/reset_rate_limits` `{program: "cedar_ember", grant_id, request_id}`, then the grants are read again, since Claude Code trusts only that re-read.
 - Antigravity: banked resets arrive in `retrieveUserQuotaSummary` (`bankedResets`, agy 1.5.29; 1.5.15 has none) and are claimed with `claimBankedQuotaReset` `{project, resetId, requestId}`. One that is not claimable says why (usage above 20%, or family plan manager only).
 
 - GPT-6.3 Astra (`gpt-6.3-astra`) reaches Codex's model list only on Codex 0.177 and later, so the image pins Codex 0.177.1. The pickers list it from Codex's own cache with no Rudder-side model table.

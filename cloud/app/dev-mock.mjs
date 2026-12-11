@@ -1881,7 +1881,9 @@ const server = http.createServer(async (req, res) => {
       const extra = (creds.claude ?? []).filter((a) => a.id !== "main" && a.ok);
       return { fetchedAt, ttlSeconds: 300, accounts: [
         { provider: "claude", account: "main", default: accountRow("claude", "main")?.default ?? true, email: "viraat@example.com", plan: "Max 20x", blocked: null, error: null, fetchedAt,
-          windows: [win("Session (5h)", 42, 134), win("Weekly", 61, 3 * 24 * 60 + 200), win("Weekly · Opus", 74, 3 * 24 * 60 + 200)] },
+          windows: [win("Session (5h)", 42, 134), win("Weekly", 61, 3 * 24 * 60 + 200), win("Weekly · Opus", 74, 3 * 24 * 60 + 200)],
+          resets: [{ id: "launch-2610-fable", title: "New model launch: one Fable reset", count: 1, expiresAt: "2027-03-09T07:59:00Z", unavailable: null,
+            refills: "Refills your 5-hour and weekly Claude usage now." }] },
         ...extra.map((a) => ({ provider: "claude", account: a.id, default: a.default, email: a.account, plan: "Pro", blocked: null, error: null, fetchedAt,
           windows: [win("Session (5h)", 8, 212), win("Weekly", 12, 4 * 24 * 60)] })),
         { provider: "codex", account: "main", default: true, email: "viraat@example.com", plan: "Pro", fetchedAt, error: null,

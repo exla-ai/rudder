@@ -17,6 +17,7 @@ const {
   parseAntigravityResets,
   parseAntigravityToken,
   parseClaudeQuota,
+  parseClaudeResets,
   parseCodexLog,
   parseCodexQuota,
   parseCodexResets,
@@ -341,6 +342,26 @@ test("Codex resets keep only the available ones, the soonest to expire first", (
     ["forever", "Usage reset", null],
   ]);
   assert.deepEqual(parseCodexResets({}), []);
+});
+
+test("Claude limit resets list grants with resets left, and say why one must wait", () => {
+  const state = {
+    eligible: true,
+    at_limit: false,
+    grants: [
+      { id: "launch-fable", label: "Fable reset", type: "full", resets_left: 1, ends_at: "2027-03-09T07:59:00Z", usable_now: true, clears: ["seven_day_overage_included"] },
+      { id: "five", label: "5-hour reset", type: "five_hour", resets_left: 2, ends_at: "2027-01-01T00:00:00Z", usable_now: false, use_requires_limit: true, clears: ["five_hour"] },
+      { id: "gone", label: "Used", type: "weekly", resets_left: 0, usable_now: true },
+    ],
+  };
+  assert.deepEqual(parseClaudeResets(state).map((r) => [r.id, r.count, r.unavailable, r.refills]), [
+    ["five", 2, "Usable once you reach a Claude limit.", "Refills your Claude 5-hour limit now."],
+    ["launch-fable", 1, null, "Refills your Claude weekly Fable limit now."],
+  ]);
+  // The grant Claude uses next comes first.
+  assert.deepEqual(parseClaudeResets({ ...state, next_grant_id: "launch-fable" }).map((r) => r.id), ["launch-fable", "five"]);
+  assert.deepEqual(parseClaudeResets({ ...state, eligible: false }), []);
+  assert.deepEqual(parseClaudeResets(null), []);
 });
 
 test("Antigravity banked resets name the pools they refill and say why one cannot be used yet", () => {

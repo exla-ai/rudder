@@ -8775,8 +8775,8 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     if (!/^[A-Za-z0-9._:/[\]-]{1,120}$/.test(model)) {
       throw badRequest("model is required");
     }
-    if (!["auto", "low", "medium", "high", "xhigh", "max"].includes(effort)) {
-      throw badRequest("effort must be auto, low, medium, high, xhigh or max");
+    if (!APP_EFFORTS.includes(effort)) {
+      throw badRequest("effort must be auto, low, medium, high, xhigh, max, ultra or persistent");
     }
     if (!AGENT_ACCOUNT_ID.test(agentAccount)) {
       throw badRequest("account must be main or an account id");
@@ -8807,8 +8807,8 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     if (!/^[A-Za-z0-9._:/[\]-]{1,120}$/.test(model)) {
       throw badRequest("model is required");
     }
-    if (!["auto", "low", "medium", "high", "xhigh", "max"].includes(effort)) {
-      throw badRequest("effort must be auto, low, medium, high, xhigh or max");
+    if (!APP_EFFORTS.includes(effort)) {
+      throw badRequest("effort must be auto, low, medium, high, xhigh, max, ultra or persistent");
     }
     if (instructions.length > 4000) {
       throw badRequest("summary instructions are at most 4000 characters");
@@ -8857,7 +8857,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
       const agentAccount = typeof m.account === "string" ? m.account : "";
       if (!/^[a-z][a-z0-9-]{0,31}$/.test(backend)) throw badRequest(`model ${i + 1}: backend is required`);
       if (!/^[A-Za-z0-9._:/[\]-]{1,120}$/.test(model)) throw badRequest(`model ${i + 1}: model is required`);
-      if (!["auto", "low", "medium", "high", "xhigh", "max"].includes(effort)) throw badRequest(`model ${i + 1}: effort must be auto, low, medium, high, xhigh or max`);
+      if (!APP_EFFORTS.includes(effort)) throw badRequest(`model ${i + 1}: effort must be auto, low, medium, high, xhigh, max, ultra or persistent`);
       if (!AGENT_ACCOUNT_ID.test(agentAccount)) throw badRequest(`model ${i + 1}: account must be main or an account id`);
       return { backend, model, effort, account: agentAccount };
     });
@@ -8895,8 +8895,8 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     const agentAccount = stringField(body, "account") ?? "";
     if (selection) {
       if (!/^[A-Za-z0-9._:/[\]-]{1,120}$/.test(model)) throw badRequest("model is required");
-      if (!["auto", "low", "medium", "high", "xhigh", "max"].includes(effort)) {
-        throw badRequest("effort must be auto, low, medium, high, xhigh or max");
+      if (!APP_EFFORTS.includes(effort)) {
+        throw badRequest("effort must be auto, low, medium, high, xhigh, max, ultra or persistent");
       }
       if (!AGENT_ACCOUNT_ID.test(agentAccount)) throw badRequest("account must be main or an account id");
     }
@@ -9555,6 +9555,8 @@ function wakeHomeInBackground(accountId: string): void {
 
 /** An agent account (src/accounts.ts): "main", or an added account's id. */
 const AGENT_ACCOUNT_ID = /^[a-z0-9]{1,32}$/;
+/** The efforts the app can pick: Auto, then src/effort.ts EFFORT_LEVELS. The dashboard refuses one the model does not list. */
+const APP_EFFORTS = ["auto", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 
 function loginProvider(body: Json): "claude" | "codex" | "opencode" | "antigravity" {
   const provider = stringField(body, "provider");

@@ -2634,10 +2634,10 @@ fn the_model_command_refuses_what_no_backend_lists_and_saves_nothing() {
         Some("unknown claude model: /model; pick one from /model claude")
     );
 
-    app.handle_command("/model codex gpt-5.6-terra low");
+    app.handle_command("/model codex gpt-6.1-terra low");
     assert_eq!(
         (app.backend, app.model.as_str(), app.effort),
-        (Backend::Codex, "gpt-5.6-terra", Some(EffortLevel::Low))
+        (Backend::Codex, "gpt-6.1-terra", Some(EffortLevel::Low))
     );
     // A known name in any case, saved as the list spells it.
     app.handle_command("/model Sonnet");
@@ -6396,7 +6396,8 @@ fn codex_launches_carry_the_efficiency_policy_and_an_explicit_effort() {
         args.windows(2).any(|window| window[0] == "-c" && window[1] == value)
     };
     // No chosen effort still sends Rudder's default, never the user's global
-    // Codex tier; a chosen tier wins, and max maps to Codex's xhigh.
+    // Codex tier; a chosen tier wins and goes as chosen (GPT-6.3 Astra lists
+    // max, ultra and persistent).
     let unset = codex_fork_command("gpt-test", None, "sid-codex", None);
     assert!(has(&unset.args, "model_reasoning_effort=\"high\""), "{:?}", unset.args);
     assert!(has(&unset.args, "model_auto_compact_token_limit=150000"));
@@ -6407,7 +6408,26 @@ fn codex_launches_carry_the_efficiency_policy_and_an_explicit_effort() {
     assert!(has(&chosen.args, "model_reasoning_effort=\"low\""));
     assert!(!has(&chosen.args, "model_reasoning_effort=\"high\""));
     let max = codex_fork_command("gpt-test", Some(EffortLevel::Max), "sid-codex", None);
-    assert!(has(&max.args, "model_reasoning_effort=\"xhigh\""));
+    assert!(has(&max.args, "model_reasoning_effort=\"max\""));
+    let persistent = codex_fork_command("gpt-6.3-astra", Some(EffortLevel::Persistent), "sid-codex", None);
+    assert!(has(&persistent.args, "model_reasoning_effort=\"persistent\""));
+    let cache = serde_json::json!({"models": [
+        {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [
+            {"effort": "minimal"}, {"effort": "low"}, {"effort": "xhigh"}, {"effort": "max"},
+            {"effort": "ultra"}, {"effort": "persistent"}]},
+        {"slug": "gpt-6.2-sol", "supported_reasoning_levels": [{"effort": "low"}]},
+    ]});
+    assert_eq!(
+        collect_codex_efforts(&cache, "gpt-6.3-astra"),
+        Some(vec![
+            EffortLevel::Low,
+            EffortLevel::XHigh,
+            EffortLevel::Max,
+            EffortLevel::Ultra,
+            EffortLevel::Persistent,
+        ])
+    );
+    assert_eq!(collect_codex_efforts(&cache, "gpt-unlisted"), None);
     assert_eq!(default_effort_for(Backend::Codex, "gpt-6.1"), Some(EffortLevel::High));
     assert_eq!(default_effort_for(Backend::Claude, "opus"), Some(EffortLevel::High));
 }

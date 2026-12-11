@@ -1,5 +1,6 @@
 import path from "node:path";
 import { planningLaunchAllowed, type PlanningGraph } from "./planning-ownership/index.js";
+import { isEffortLevel } from "./effort.js";
 import type {
   BackendId,
   DepType,
@@ -160,16 +161,7 @@ function mirrorBackend(backend: string | undefined): BackendId {
 }
 
 function mirrorEffort(effort: string | undefined): EffortLevel | undefined {
-  switch (effort) {
-    case "low":
-    case "medium":
-    case "high":
-    case "xhigh":
-    case "max":
-      return effort;
-    default:
-      return undefined;
-  }
+  return isEffortLevel(effort) ? effort : undefined;
 }
 
 /** Stable, mergeable edge id keyed only by endpoints + type (no timestamp/nonce)

@@ -1,6 +1,6 @@
 import type { RunRecord } from "./types.js";
 import { CODEX_RUDDER_PLANNER_CONFIG_ARGS, CODEX_RUDDER_WORKER_CONFIG_ARGS, codexShellEnvConfigArgs } from "./codex-config.js";
-import { codexEffortConfigArgs, normalizeEffortForBackend } from "./effort.js";
+import { codexEffortConfigArgs } from "./effort.js";
 import { opencodeEffortEnv } from "./opencode.js";
 import { PLAN_MODE_CONTRACT } from "./plan-mode.js";
 import { CODEX_DEFAULT_MODEL, lastUsedCodexModelSync, liveCodexModel } from "./state.js";
@@ -31,7 +31,7 @@ export function nativeAgentCommand(params: {
 
 function claudeArgs(run: RunRecord, prompt: string, contract: string): string[] {
   const model = run.model || "sonnet";
-  const effort = normalizeEffortForBackend("claude", run.effort);
+  const effort = run.effort;
   const sessionId = run.session?.nativeSessionId;
   return compact([
     "env",
@@ -130,7 +130,7 @@ function planArgs(run: RunRecord, prompt: string, codexCommand?: string): string
 
 function claudePlanArgs(run: RunRecord, prompt: string): string[] {
   const model = run.model || "sonnet";
-  const effort = normalizeEffortForBackend("claude", run.effort);
+  const effort = run.effort;
   return compact([
     "env",
     "CLAUDE_CODE_NO_FLICKER=0",

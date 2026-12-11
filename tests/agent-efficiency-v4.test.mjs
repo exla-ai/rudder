@@ -264,7 +264,8 @@ test("Codex policy remains mirrored, explicit and capability bounded", async () 
   assert.equal(DEFAULT_EFFORT, "high");
   assert.deepEqual(codexEffortConfigArgs(undefined), ["-c", 'model_reasoning_effort="high"']);
   assert.deepEqual(codexEffortConfigArgs("low"), ["-c", 'model_reasoning_effort="low"']);
-  assert.deepEqual(codexEffortConfigArgs("max"), ["-c", 'model_reasoning_effort="xhigh"']);
+  assert.deepEqual(codexEffortConfigArgs("max"), ["-c", 'model_reasoning_effort="max"']);
+  assert.deepEqual(codexEffortConfigArgs("persistent"), ["-c", 'model_reasoning_effort="persistent"']);
   assert.ok(CODEX_RUDDER_COMMON_CONFIG_ARGS.includes("model_auto_compact_token_limit=150000"));
   assert.ok(CODEX_RUDDER_COMMON_CONFIG_ARGS.includes("tool_output_token_limit=6000"));
   assert.ok(CODEX_RUDDER_WORKER_CONFIG_ARGS.includes("features.plugins=true"));

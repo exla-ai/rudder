@@ -361,9 +361,9 @@ pub(crate) fn effort_detail(backend: Backend, effort: Option<EffortLevel>) -> &'
         (_, Some(EffortLevel::Medium)) => "balanced",
         (_, Some(EffortLevel::High)) => "deeper reasoning",
         (_, Some(EffortLevel::XHigh)) => "extended reasoning",
-        (Backend::Claude | Backend::Antigravity, Some(EffortLevel::Max)) => "maximum reasoning",
-        (Backend::Codex, Some(EffortLevel::Max)) => "not used",
-        (Backend::Opencode, Some(EffortLevel::Max)) => "maximum reasoning",
+        (_, Some(EffortLevel::Max)) => "maximum reasoning",
+        (_, Some(EffortLevel::Ultra)) => "maximum reasoning, delegates to subagents",
+        (_, Some(EffortLevel::Persistent)) => "keeps working on long tasks",
     }
 }
 
@@ -409,7 +409,8 @@ pub(crate) fn is_reasoning_alias(backend: Backend, model: &str) -> bool {
 
 /// The effort levels a model's CLI lists for it: Claude Code's for a Claude
 /// model or alias, as the catalog keeps them (`anthropic.models.<id>.efforts`,
-/// written by src/models.ts from Claude Code's own model list), and an OpenCode
+/// written by src/models.ts from Claude Code's own model list), a Codex
+/// model's `supported_reasoning_levels` in Codex's own cache, and an OpenCode
 /// model's variants of those names (`opencode models --verbose`). None when
 /// the CLI does not list the model.
 pub(crate) fn cached_model_efforts(backend: Backend, model: &str) -> Option<Vec<EffortLevel>> {
@@ -419,8 +420,27 @@ pub(crate) fn cached_model_efforts(backend: Backend, model: &str) -> Option<Vec<
             .into_iter()
             .find(|entry| entry.id == model)
             .map(|entry| entry.efforts),
-        Backend::Codex | Backend::Antigravity => None,
+        Backend::Codex => read_codex_models_cache().and_then(|data| collect_codex_efforts(&data, model)),
+        Backend::Antigravity => None,
     }
+}
+
+/// A Codex model's effort levels as its cache lists them ("persistent" for
+/// GPT-6.3 Astra). Levels Rudder does not run ("minimal") are left out.
+pub(crate) fn collect_codex_efforts(data: &serde_json::Value, model: &str) -> Option<Vec<EffortLevel>> {
+    let levels = data
+        .get("models")?
+        .as_array()?
+        .iter()
+        .find(|entry| entry.get("slug").and_then(serde_json::Value::as_str) == Some(model))?
+        .get("supported_reasoning_levels")?
+        .as_array()?;
+    Some(
+        levels
+            .iter()
+            .filter_map(|level| level.get("effort")?.as_str().and_then(EffortLevel::parse))
+            .collect(),
+    )
 }
 
 pub(crate) fn collect_claude_code_efforts(data: &serde_json::Value) -> HashMap<String, Vec<EffortLevel>> {
@@ -1061,17 +1081,18 @@ pub(crate) fn model_suggestions_for(backend_filter: Backend, query: &str) -> Vec
 }
 
 pub(crate) fn cached_codex_local_rows() -> Vec<(Backend, String, String)> {
-    let Some(home) = std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".codex"))) else {
-        return Vec::new();
-    };
-    let Ok(raw) = fs::read_to_string(home.join("models_cache.json")) else {
-        return Vec::new();
-    };
-    let Ok(data) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return Vec::new();
-    };
-    collect_codex_local_rows(&data)
+    read_codex_models_cache().map(|data| collect_codex_local_rows(&data)).unwrap_or_default()
+}
+
+/// Codex's own model list for this account (`$CODEX_HOME/models_cache.json`).
+/// None when Codex has not written it, or is writing it right now.
+fn read_codex_models_cache() -> Option<serde_json::Value> {
+    let home = std::env::var_os("CODEX_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".codex")))?;
+    let raw = fs::read_to_string(home.join("models_cache.json")).ok()?;
+    serde_json::from_str(&raw).ok()
 }
 
 pub(crate) fn collect_codex_local_rows(data: &serde_json::Value) -> Vec<(Backend, String, String)> {
@@ -1144,20 +1165,15 @@ pub(crate) fn fallback_model_rows() -> Vec<(Backend, &'static str, &'static str)
         (Backend::Claude, "morph/kimi", "Kimi K3.1 via Morph"),
         (Backend::Claude, "morph/deepseek", "DeepSeek V4.1 Flash via Morph"),
         (Backend::Claude, "claude-sonnet-5", "explicit id"),
-        // Codex rows mirror the ChatGPT-auth account cache (2026-10): the 5.6
-        // family ships as capability tiers (sol > terra > luna, by price);
-        // gpt-6-astra is listed for ChatGPT auth (it was API-key only at
-        // launch); gpt-5.4 and the 5.4/5.3 codex variants were retired from
-        // ChatGPT auth.
-        (Backend::Codex, "gpt-6.2-astra", "frontier · hardest tasks"),
+        // Codex rows mirror the ChatGPT-auth account cache of Codex 0.177.1
+        // (2026-12-11): Astra > Sol > Terra > Luna by price. gpt-5.6-sol and
+        // gpt-5.6-terra are hidden there and retire on 2026-12-23.
+        (Backend::Codex, "gpt-6.3-astra", "frontier · hardest tasks"),
         (Backend::Codex, "gpt-6.2-sol", "flagship · latest"),
-        (Backend::Codex, "gpt-6.1-sol", "flagship · default"),
+        (Backend::Codex, "gpt-6.2-astra", "prior frontier"),
         (Backend::Codex, "gpt-6.1-terra", "balanced"),
-        (Backend::Codex, "gpt-6-astra", "prior frontier"),
-        (Backend::Codex, "gpt-5.6-sol", "prior flagship"),
-        (Backend::Codex, "gpt-5.6-terra", "balanced"),
-        (Backend::Codex, "gpt-5.6-luna", "fast · cheapest"),
-        (Backend::Codex, "gpt-5.3-codex-spark", "fast coding"),
+        (Backend::Codex, "gpt-6.1-sol", "prior flagship"),
+        (Backend::Codex, "gpt-6-luna", "fast · cheapest"),
     ]
 }
 

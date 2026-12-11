@@ -20,12 +20,14 @@
 // Codex. Its "/" popup lists built-ins in a fixed order, gated by features,
 // the sign-in type, the platform and the install (voice), plus one row per
 // service tier of the current model (/fast). It has no custom prompts and no
-// skills (skills are `$name` mentions). CODEX_BUILTINS is
+// skills (skills are `$name` mentions). The TUI moves the commands picked most
+// in the last 50 picks ($CODEX_HOME/slash_command_usage.json) to the top;
+// Rudder keeps the default order. CODEX_BUILTINS is
 // codex-rs/tui/src/slash_command.rs with the gates of
 // bottom_pane/slash_commands.rs, command_popup.rs and chatwidget. Those files
-// are identical at rust-v0.169.0 and rust-v0.170.0 (diffed), and both
-// versions' popups were read in a terminal, so both are in CODEX_VERSIONS; any
-// other Codex version is refused rather than guessed.
+// are identical at rust-v0.176.0, 0.176.1, 0.177.0, 0.177.1 and 0.177.2
+// (diffed), and 0.177.1's popup was read in a terminal, so all five are in
+// CODEX_VERSIONS; any other Codex version is refused rather than guessed.
 //
 // OpenCode. The CLI's local /command endpoint resolves project, user and MCP
 // commands. The TUI registers its own actions separately.
@@ -613,10 +615,10 @@ export function buildClaudeCommands({ menu, headless, binary }) {
 // ---------------------------------------------------------------------------
 
 // The Codex the worker image installs (cloud/worker/Dockerfile pins it).
-export const CODEX_VERSION = "0.170.0";
+export const CODEX_VERSION = "0.177.1";
 // Every Codex release whose "/" popup source matches CODEX_BUILTINS. Add a
 // release only after diffing the three files named at the top of this file.
-export const CODEX_VERSIONS = Object.freeze(["0.169.0", CODEX_VERSION]);
+export const CODEX_VERSIONS = Object.freeze(["0.176.0", "0.176.1", "0.177.0", CODEX_VERSION, "0.177.2"]);
 
 // Popup order. args: takes inline arguments. opens: "model" (the chat's model
 // sheet) or "terminal" (a picker, panel or TUI-only output), when "bare" (only
@@ -653,6 +655,7 @@ const CODEX_BUILTINS = [
   ["voice", "start or stop voice; use /voice settings to choose a voice", { args: true, gate: "voice" }],
   ["goal", "set or view the goal for a long-running task", { args: true, gate: "goals" }],
   ["agents", "open the agent command center", { opens: "terminal" }],
+  ["dot", "open your Dot conversation", { opens: "terminal", gate: "dots" }],
   ["side", "start a side conversation", { args: true, opens: "terminal", when: "always" }],
   ["btw", "start a side conversation", { args: true, opens: "terminal", when: "always", alias: true }],
   ["copy", "copy the last response or part of it", { opens: "terminal" }],
@@ -663,6 +666,7 @@ const CODEX_BUILTINS = [
   ["mention", "mention a file", { opens: "terminal" }],
   ["status", "show current session configuration and token usage", { opens: "terminal" }],
   ["daemon", "Manage the local background server", { opens: "terminal" }],
+  ["rc", "manage remote control for the local background server", { args: true, opens: "terminal", when: "always" }],
   ["warnings", "view retained warnings and diagnostic details", { opens: "terminal" }],
   ["cd", "change the current working directory", { args: true, opens: "terminal", when: "always" }],
   ["pwd", "show the current working directory", { args: true, opens: "terminal", when: "always" }],
@@ -671,8 +675,8 @@ const CODEX_BUILTINS = [
   ["title", "configure which items appear in the terminal title", { args: true, opens: "terminal", when: "always" }],
   ["statusline", "configure which items appear in the status line", { args: true, opens: "terminal", when: "always" }],
   ["theme", "choose a syntax highlighting theme", { opens: "terminal" }],
-  ["pets", "choose or hide the terminal pet", { args: true, opens: "terminal", when: "always" }],
-  ["mcp", "list MCP tools; use /mcp verbose or /mcp login <name>", { args: true, opens: "terminal", when: "always" }],
+  ["pets", "choose or hide the terminal pet", { args: true, opens: "terminal", when: "always", gate: "pets" }],
+  ["mcp", "list MCP tools; /mcp verbose or /mcp login <name> [--environment <id>]", { args: true, opens: "terminal", when: "always" }],
   ["apps", "manage apps", { gate: "never" }],
   ["plugins", "browse plugins", { opens: "terminal", gate: "plugins" }],
   ["logout", "log out of Codex", { opens: "terminal" }],
@@ -697,10 +701,14 @@ export const codexPluginsFor = (mode) => !CODEX_PLANNER_MODES.has(mode);
 const isDaybreak = (program) => String(program).startsWith("daybreak_");
 // chatwidget/settings.rs daybreak_command_description for a session that
 // has not turned Daybreak on; null hides the command. An API-key sign-in
-// needs one more feature (daybreak_account_eligible).
-function daybreakDescription({ features, chatgpt, apiKey, models }) {
+// needs one more feature (daybreak_account_eligible). A model whose catalog
+// entry offers Daybreak but not standard access requires it
+// (catalog_requires_daybreak).
+function daybreakDescription({ features, chatgpt, apiKey, models, model }) {
   if (!features.cli_daybreak) return null;
   if (!chatgpt && !(apiKey && features.api_key_cyber_access_programs)) return null;
+  const current = models.find((m) => m.slug === model)?.available_access_programs;
+  if (current && !(current.cyber ?? []).includes("standard") && (current.cyber ?? []).some(isDaybreak)) return "Daybreak is required for this model";
   if (models.some((m) => (m.available_access_programs?.cyber ?? []).some(isDaybreak))) return "Enable broader access for cybersecurity work";
   if (!models.length) return "Manage broader access for cybersecurity work";
   if (models.every((m) => (m.available_access_programs?.cyber ?? []).length > 0)) return "Learn about broader access for cybersecurity work";
@@ -715,6 +723,8 @@ function codexGate(gate, state) {
     case "desktop": return state.platform === "darwin" || state.platform === "win32";
     case "goals": return state.features.goals === true;
     case "plugins": return state.features.plugins === true;
+    case "pets": return state.features.pets === true;
+    case "dots": return state.features.tui_dots === true;
     case "chatgpt": return state.chatgpt;
     case "daybreak": return daybreakDescription(state) !== null;
     case "voice": return state.voice;
@@ -779,9 +789,9 @@ export function codexHasVoice(packageDir, platform = process.platform) {
  */
 export function buildCodexCommands({ version, features, chatgpt, apiKey, voice, models, model, platform = process.platform }) {
   if (!CODEX_VERSIONS.includes(version)) {
-    throw new Error(`Rudder knows the commands of Codex ${CODEX_VERSIONS.join(" and ")}; this machine has Codex ${version}. Install ${CODEX_VERSION} with: npm install -g @openai/codex@${CODEX_VERSION}`);
+    throw new Error(`Rudder knows the commands of Codex ${CODEX_VERSIONS.join(", ")}; this machine has Codex ${version}. Install ${CODEX_VERSION} with: npm install -g @openai/codex@${CODEX_VERSION}`);
   }
-  const state = { features, chatgpt, apiKey, voice, models, platform };
+  const state = { features, chatgpt, apiKey, voice, models, model, platform };
   const commands = [];
   for (const [name, description, spec] of CODEX_BUILTINS) {
     if (!codexGate(spec.gate, state)) continue;

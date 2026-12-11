@@ -231,7 +231,7 @@ Implemented in `src/run-manager.ts`.
 
 3. **Backends** (`src/backends.ts`, `getBackend(id)` returns a `BackendAdapter`):
    - **claude**: spawns `claude`. New session: `--session-id <uuid>`. Resume:
-     `--resume <id> --fork-session`. Effort mapped via `normalizeEffortForBackend`.
+     `--resume <id> --fork-session`. Effort goes as chosen (`--effort`).
    - **codex**: spawns the `codex` on PATH with Rudder's `-c` overrides
      (`src/codex-config.ts`), so Rudder controls config without touching the
      user's global Codex setup. Without `codex` on PATH the run fails with the

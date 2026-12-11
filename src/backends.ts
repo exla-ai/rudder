@@ -6,7 +6,7 @@ import type { BackendAdapter, BackendId, RunRequest, RudderEvent, AuthProfileSto
 import { CODEX_RUDDER_WORKER_CONFIG_ARGS, codexShellEnvConfigArgs } from "./codex-config.js";
 import { toolCacheEnv } from "./tool-cache.js";
 import { CODEX_DEFAULT_MODEL, lastUsedCodexModelSync, liveCodexModel, loadAuthStore, loadConfig, saveRunRecord } from "./state.js";
-import { codexEffortConfigArgs, DEFAULT_EFFORT, normalizeEffortForBackend } from "./effort.js";
+import { codexEffortConfigArgs, DEFAULT_EFFORT } from "./effort.js";
 import {
   commandExists,
   formatMissingToolMessage,
@@ -132,7 +132,7 @@ function claudeBackend(): BackendAdapter {
       };
       await saveBackendRun(request.run);
       const env = { ...(await backendEnv("anthropic")), ...toolCacheEnv("agent", { workspace: request.run.workspace.path }) };
-      const effort = normalizeEffortForBackend("claude", request.run.effort);
+      const effort = request.run.effort;
       const args = compact([
         "-p",
         prompt,
@@ -243,7 +243,7 @@ function opencodeBackend(): BackendAdapter {
       const prompt = stripRudderPromptWrappers(request.prompt);
       const sessionId = request.run.session?.nativeSessionId;
       const isFollowUp = (request.run.turns?.length ?? 0) > 1 && Boolean(sessionId);
-      const effort = normalizeEffortForBackend("opencode", request.run.effort);
+      const effort = request.run.effort;
       const args = compact([
         "run",
         "--format",
@@ -366,8 +366,7 @@ function acpxCodexModel(model: string | undefined, effort: EffortLevel | undefin
   if (selectedModel.includes("/")) {
     return selectedModel;
   }
-  const selectedEffort = normalizeEffortForBackend("codex", effort ?? DEFAULT_EFFORT);
-  return `${selectedModel}/${selectedEffort}`;
+  return `${selectedModel}/${effort ?? DEFAULT_EFFORT}`;
 }
 
 export async function backendEnv(provider: "anthropic" | "openai"): Promise<NodeJS.ProcessEnv> {

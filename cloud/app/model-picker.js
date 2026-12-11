@@ -19,6 +19,8 @@ const EFFORTS = [
   { id: "high", label: "High", detail: "deeper reasoning" },
   { id: "xhigh", label: "Extra high", detail: "extended reasoning" },
   { id: "max", label: "Max", detail: "maximum reasoning" },
+  { id: "ultra", label: "Ultra", detail: "maximum reasoning, delegates to subagents" },
+  { id: "persistent", label: "Persistent", detail: "keeps working on long tasks, uses many more tokens" },
 ];
 /** Antigravity offers only the concrete variants returned by its CLI. */
 const effortsOf = (row) => (row?.efforts?.length ? EFFORTS.filter((e) => (e.id === "auto" && !row.variants) || row.efforts.includes(e.id)) : []);
@@ -835,7 +837,7 @@ async function switchChatModel({ workspace, run, agent, backend, row, effort, ac
 
 // A dial whose needle leans further right the harder the agent thinks; Auto
 // points straight up.
-const NEEDLE = { auto: 0, low: -60, medium: -25, high: 25, xhigh: 50, max: 70 };
+const NEEDLE = { auto: 0, low: -60, medium: -25, high: 25, xhigh: 50, max: 70, ultra: 80, persistent: 90 };
 const GAUGE = `<svg class="ec-gauge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 17a8.5 8.5 0 0 1 17 0"/><path class="ec-needle" d="M12 17V10"/><circle cx="12" cy="17" r="1.2" fill="currentColor" stroke="none"/></svg>`;
 const EFFORT_CHIP = `<button type="button" class="model-chip effort-chip" aria-haspopup="menu" aria-expanded="false">${GAUGE}<span class="mc-n"></span>${icon("chevron").replace("<svg", '<svg class="mc-caret"')}</button>`;
 

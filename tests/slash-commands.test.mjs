@@ -301,6 +301,12 @@ test("Codex gates /daybreak on the sign-in and /voice on the install", () => {
   assert.equal(names({ features: daybreak }).includes("daybreak"), false, "an API key needs the access-program feature too");
   assert.equal(names({ features: { ...daybreak, api_key_cyber_access_programs: true } }).includes("daybreak"), true);
   assert.equal(names({ features: daybreak, apiKey: false, chatgpt: true }).includes("daybreak"), true);
+  const daybreakRow = (models, model) => buildCodexCommands({ ...base, features: daybreak, apiKey: false, chatgpt: true, models, model }).find((c) => c.name === "daybreak");
+  const access = (slug, cyber) => ({ slug, available_access_programs: { cyber } });
+  assert.equal(daybreakRow([access("cyber-only", ["daybreak_blue"]), access("open", ["standard"])], "cyber-only").description, "Daybreak is required for this model");
+  assert.equal(daybreakRow([access("both", ["standard", "daybreak_blue"])], "both").description, "Enable broader access for cybersecurity work");
+  assert.deepEqual(["pets", "dot"].map((name) => names({ features: {} }).includes(name)), [false, false]);
+  assert.deepEqual(["pets", "dot"].map((name) => names({ features: { pets: true, tui_dots: true } }).includes(name)), [true, true]);
   assert.equal(names({ features: {} }).includes("voice"), false);
   assert.equal(names({ features: {}, voice: true }).includes("voice"), true);
 

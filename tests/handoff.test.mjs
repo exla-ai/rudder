@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { normalizeEffortForBackend } from "../dist/effort.js";
 import {
   firstUserPrompt,
   isValidSessionId,
@@ -182,12 +181,6 @@ test("parseOpencodeSessions: this repo's opencode chats, newest first", () => {
     parseOpencodeSessions(raw, "/repo").map((candidate) => candidate.title),
     ["newest chat", "older chat"],
   );
-});
-
-test("an effort reaches each backend by its own name; OpenCode's is the model's variant", () => {
-  assert.equal(normalizeEffortForBackend("opencode", "high"), "high");
-  assert.equal(normalizeEffortForBackend("claude", "high"), "high");
-  assert.equal(normalizeEffortForBackend("codex", "max"), "xhigh");
 });
 
 test("parseHandoffArgs: --opencode selects the opencode conversation source", () => {

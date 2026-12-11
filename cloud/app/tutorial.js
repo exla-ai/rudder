@@ -147,7 +147,7 @@ function modelScene() {
       <div class="trm-tabs"><span class="trm-ind"></span>${tabs}</div>
       <div class="trm-accts"><span class="trm-acct">you@example.com <i class="p0">Max</i><i class="p1">Pro</i></span>
         <span class="trm-add">${icon("plus")}<span>Add account</span></span></div>
-      <div class="trm-models">${list("l0", ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"])}${list("l1", ["Sol 6.2", "Astra 6.2", "Luna 6"])}</div>
+      <div class="trm-models">${list("l0", ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"])}${list("l1", ["Astra 6.3", "Sol 6.2", "Luna 6"])}</div>
       <div class="trm-effort"><span>Effort</span><i class="on">Auto</i><i>Low</i><i>Medium</i><i>High</i></div>
     </div>
   </div>`;

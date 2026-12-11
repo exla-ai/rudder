@@ -33,7 +33,7 @@ mod model_identity_tests {
     fn selection() -> ModelProfileSelectionV1 {
         ModelProfileSelectionV1 { format_version: 1, backend: "codex".into(), profile_id: "private-selected".into(),
             provider: "openai-codex".into(), credential_kind: "oauth".into(), requested_model: "account-model".into(),
-            model: "account-model".into(), requested_effort: Some("max".into()), effort: Some("xhigh".into()),
+            model: "account-model".into(), requested_effort: Some("xhigh".into()), effort: Some("xhigh".into()),
             backend_version: "installed-version".into() }
     }
     fn execution() -> super::super::ExecutionIdentityV2 {
@@ -51,7 +51,7 @@ mod model_identity_tests {
         restored.validate_resume(&selected, &execution, "actual-session").unwrap();
         let mut changed = selected.clone(); changed.profile_id = "other-profile".into();
         assert!(restored.validate_resume(&changed, &execution, "actual-session").is_err());
-        changed = selected.clone(); changed.requested_effort = Some("xhigh".into());
+        changed = selected.clone(); changed.requested_effort = Some("max".into());
         assert!(restored.validate_resume(&changed, &execution, "actual-session").is_err());
         let mut moved = execution.clone(); moved.owner.epoch += 1;
         assert!(restored.validate_resume(&selected, &moved, "actual-session").is_err());
@@ -85,10 +85,12 @@ impl ModelProfileSelectionV1 {
             _ => false,
         }, "selected model profile provider/backend differs");
         for value in [self.requested_effort.as_deref(), self.effort.as_deref()].into_iter().flatten() {
-            ensure!(matches!(value, "low" | "medium" | "high" | "xhigh" | "max"), "invalid selected model effort");
+            ensure!(
+                matches!(value, "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"),
+                "invalid selected model effort"
+            );
         }
         let effective = match (self.backend.as_str(), self.requested_effort.as_deref()) {
-            ("codex", Some("max")) => Some("xhigh"),
             ("codex", None) => Some("high"),
             (_, value) => value,
         };

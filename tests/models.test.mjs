@@ -216,6 +216,7 @@ test("the picker sorts models by version, then tier, names them and offers only 
   const levels = (...efforts) => efforts.map((effort) => ({ effort }));
   // Codex's own list order is not a tier order (6.1 Terra before 6.1 Sol).
   await fsp.writeFile(path.join(process.env.CODEX_HOME, "models_cache.json"), JSON.stringify({ models: [
+    { slug: "gpt-6.3-astra", display_name: "GPT-6.3-Astra", supported_reasoning_levels: levels("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent") },
     { slug: "gpt-6.2-sol", display_name: "GPT-6.2-Sol", description: "Fast", supported_reasoning_levels: levels("low", "medium", "high", "xhigh", "max", "ultra") },
     { slug: "gpt-6.2-astra", display_name: "GPT-6.2-Astra", supported_reasoning_levels: levels("low", "medium") },
     { slug: "gpt-6.1-terra", display_name: "GPT-6.1 Terra", supported_reasoning_levels: levels("low", "high") },
@@ -300,13 +301,15 @@ test("the picker sorts models by version, then tier, names them and offers only 
   // first, the priciest family first within one.
   const codex = await modelsOf("codex");
   assert.deepEqual(codex.map((row) => [row.value, row.label]), [
+    ["gpt-6.3-astra", "Astra 6.3"],
     ["gpt-6.2-astra", "Astra 6.2"],
     ["gpt-6.2-sol", "Sol 6.2"],
     ["gpt-6.1-sol", "Sol 6.1"],
     ["gpt-6.1-terra", "Terra 6.1"],
     ["gpt-6-luna", "Luna 6"],
   ]);
-  assert.deepEqual(efforts(codex, "gpt-6.2-sol"), ["low", "medium", "high", "xhigh"], "no max or ultra: the dashboard passes neither to Codex");
+  assert.deepEqual(efforts(codex, "gpt-6.2-sol"), ["low", "medium", "high", "xhigh", "max", "ultra"]);
+  assert.deepEqual(efforts(codex, "gpt-6.3-astra"), ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "Codex's own levels, minimal left out");
   assert.deepEqual(efforts(codex, "gpt-6.2-astra"), ["low", "medium"]);
   assert.equal(codex.find((row) => row.value === "gpt-6-luna").detail, "1.1M context", "the catalog's detail when Codex gives no description");
 

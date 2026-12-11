@@ -1042,13 +1042,10 @@ fn push_codex_common_config_overrides(args: &mut Vec<String>, effort: Option<Eff
     }
     // Always send an effort: unset would fall through to the user's global Codex
     // config, which is how the v4 session ran every step at its highest tier.
-    // Codex has no "max" tier; TS normalizes max→xhigh (normalizeEffortForBackend)
-    // but this Rust path used to emit the raw value, which Codex rejects —
-    // `/model codex gpt-5.5 max` launched a worker that died on startup.
-    let effort = match effort.unwrap_or(DEFAULT_EFFORT) {
-        EffortLevel::Max => EffortLevel::XHigh,
-        effort => effort,
-    };
+    // The level goes as chosen: the pickers offer a Codex model only the levels
+    // its cache lists (models.rs cached_model_efforts), max, ultra and
+    // persistent included.
+    let effort = effort.unwrap_or(DEFAULT_EFFORT);
     args.push("-c".to_string());
     args.push(format!("model_reasoning_effort=\"{}\"", effort.as_str()));
     push_codex_tool_cache_env(args);

@@ -10,6 +10,7 @@ import type {
   ReconcileResult,
 } from "./types.js";
 import { callTextModel } from "./task-summary.js";
+import { isEffortLevel } from "./effort.js";
 import { loadInstructionFiles, suggestTests } from "./brain.js";
 import { newEdgeId, newNodeId, updateGraph } from "./graph.js";
 import { nowIso } from "./util.js";
@@ -139,7 +140,7 @@ export function parsePlanBlock(output: string): PlanDag {
       deps: [],
       ...(isBackend(raw.backend) ? { backend: raw.backend } : {}),
       ...(typeof raw.model === "string" && raw.model.trim() ? { model: raw.model.trim() } : {}),
-      ...(isEffort(raw.effort) ? { effort: raw.effort } : {}),
+      ...(isEffortLevel(raw.effort) ? { effort: raw.effort } : {}),
       ...(parseFileScope(raw.fileScope) ? { fileScope: parseFileScope(raw.fileScope) } : {}),
     };
     nodes.push(node);
@@ -238,9 +239,7 @@ function isBackend(value: unknown): value is BackendId {
   return value === "claude" || value === "codex" || value === "acpx" || value === "opencode" || value === "antigravity";
 }
 
-function isEffort(value: unknown): value is EffortLevel {
-  return value === "low" || value === "medium" || value === "high" || value === "xhigh" || value === "max";
-}
+
 
 /**
  * Kahn topo-sort over hard edges only. Soft edges share context in parallel and

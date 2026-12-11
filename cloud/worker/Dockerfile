@@ -198,7 +198,7 @@ RUN groupadd --gid 1500 rudder \
 # cloud/worker/slash-commands.mjs; tests/slash-commands.test.mjs keeps the two
 # equal), so the image and the boot-time update (entrypoint.sh) install
 # exactly it. Bump both together after checking codex-rs/tui/src/slash_command.rs.
-ARG CODEX_VERSION=0.170.0
+ARG CODEX_VERSION=0.177.1
 ENV RUDDER_CODEX_VERSION=${CODEX_VERSION}
 # OpenCode stays at the version whose session database Rudder reads
 # (cloud/worker/opencode.mjs, native/src/opencode.rs); its own updater is off.

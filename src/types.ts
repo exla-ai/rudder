@@ -107,7 +107,8 @@ export const DEFAULT_BOARD_PORT = 4774;
 
 export type BackendId = "claude" | "codex" | "acpx" | "opencode" | "antigravity";
 
-export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+/** Codex adds ultra (delegates to subagents) and persistent (GPT-6.3 Astra: keeps working on a long task). */
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 export type RunMode =
   | "execute"

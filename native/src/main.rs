@@ -658,6 +658,10 @@ enum EffortLevel {
     High,
     XHigh,
     Max,
+    /// Codex: the most reasoning, delegating parts of the task to subagents.
+    Ultra,
+    /// Codex: keeps working on a long task (GPT-6.3 Astra).
+    Persistent,
 }
 
 impl EffortLevel {
@@ -668,6 +672,8 @@ impl EffortLevel {
             Self::High => "high",
             Self::XHigh => "xhigh",
             Self::Max => "max",
+            Self::Ultra => "ultra",
+            Self::Persistent => "persistent",
         }
     }
 
@@ -678,6 +684,8 @@ impl EffortLevel {
             "high" => Some(Self::High),
             "xhigh" => Some(Self::XHigh),
             "max" => Some(Self::Max),
+            "ultra" => Some(Self::Ultra),
+            "persistent" => Some(Self::Persistent),
             _ => None,
         }
     }
@@ -8456,9 +8464,13 @@ impl App {
         // Reconciling one task against a known frontier does not need max reasoning;
         // cap the planner's effort just like the initial planner does.
         let effort = match self.effort {
-            Some(EffortLevel::High) | Some(EffortLevel::XHigh) | Some(EffortLevel::Max) => {
-                Some(EffortLevel::Medium)
-            }
+            Some(
+                EffortLevel::High
+                | EffortLevel::XHigh
+                | EffortLevel::Max
+                | EffortLevel::Ultra
+                | EffortLevel::Persistent,
+            ) => Some(EffortLevel::Medium),
             other => other,
         };
         let session_id = mint_session_id_for(backend);
@@ -9050,9 +9062,13 @@ impl App {
         // default is a heavy model at high effort. The model itself is unchanged.
         let base_effort = self.effort;
         let effort = match base_effort {
-            Some(EffortLevel::High) | Some(EffortLevel::XHigh) | Some(EffortLevel::Max) => {
-                Some(EffortLevel::Medium)
-            }
+            Some(
+                EffortLevel::High
+                | EffortLevel::XHigh
+                | EffortLevel::Max
+                | EffortLevel::Ultra
+                | EffortLevel::Persistent,
+            ) => Some(EffortLevel::Medium),
             other => other,
         };
         let session_id = mint_session_id_for(backend);

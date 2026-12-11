@@ -50,7 +50,8 @@ test("TS and native Codex launches share one efficiency policy", async () => {
   assert.equal(DEFAULT_EFFORT, "high");
   assert.deepEqual(codexEffortConfigArgs(undefined), ["-c", 'model_reasoning_effort="high"']);
   assert.deepEqual(codexEffortConfigArgs("low"), ["-c", 'model_reasoning_effort="low"']);
-  assert.deepEqual(codexEffortConfigArgs("max"), ["-c", 'model_reasoning_effort="xhigh"']);
+  assert.deepEqual(codexEffortConfigArgs("max"), ["-c", 'model_reasoning_effort="max"']);
+  assert.deepEqual(codexEffortConfigArgs("persistent"), ["-c", 'model_reasoning_effort="persistent"']);
 });
 
 test("direct completion is done, but requested delivery stays review until proof is complete", () => {

@@ -33,7 +33,7 @@ import path from "node:path";
 
 export const MAX_MODELS = 3;
 const BACKENDS = new Set(["claude", "codex", "opencode", "antigravity"]);
-const EFFORTS = new Set(["auto", "low", "medium", "high", "xhigh", "max"]);
+const EFFORTS = new Set(["auto", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
 const MODEL = /^[A-Za-z0-9._:/[\]-]{1,120}$/;
 const ACCOUNT = /^[a-z0-9]{1,32}$/;
 const RUN_ID = /^[A-Za-z0-9._-]{1,200}$/;
@@ -58,7 +58,7 @@ export function checkModels(models) {
     if (!m || typeof m !== "object") throw new Error(`${at} must be an object`);
     if (!BACKENDS.has(m.backend)) throw new Error(`${at}: unknown harness ${String(m.backend)}`);
     if (typeof m.model !== "string" || !MODEL.test(m.model)) throw new Error(`${at}: a model id is required`);
-    if (!EFFORTS.has(m.effort)) throw new Error(`${at}: effort must be auto, low, medium, high, xhigh or max`);
+    if (!EFFORTS.has(m.effort)) throw new Error(`${at}: effort must be auto, low, medium, high, xhigh, max, ultra or persistent`);
     if (typeof m.account !== "string" || !ACCOUNT.test(m.account)) throw new Error(`${at}: account must be main or an account id`);
     const key = modelKey(m);
     if (seen.has(key)) throw new Error(`${at}: ${m.model} is already in the list`);

@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Codex models (2026-12-11):
+- GPT-6.3 Astra (`gpt-6.3-astra`) reaches Codex's model list only on Codex 0.177 and later, so the image pins Codex 0.177.1. The pickers list it from Codex's own cache with no Rudder-side model table.
+- A Codex model takes exactly the effort levels its cache lists, now including `max`, `ultra` (delegates to subagents) and `persistent` (GPT-6.3 Astra: keeps working on a long task and can use many more tokens). Rudder passes the chosen level to `model_reasoning_effort` unchanged; the old max-to-xhigh mapping is gone. `minimal` is not offered.
+
 Threads (2026-12-10):
 - Project Threads puts the latest reply at the bottom of each pin group. A side-thread reply also moves its parent conversation. The open thread's model label opens its model picker.
 - The project composer defaults to Auto-route. The home checks recent threads in that project for a clear context match and continues only a ready saved conversation. New thread skips matching for that send. Explicit thread replies use the selected chat.

@@ -1,6 +1,7 @@
 import { evidenceId, finiteMetric, label } from "./privacy.js";
 import { boundedRows, editEvidence } from "./storage.js";
 import type { JsonValue } from "../types.js";
+import { isEffortLevel } from "../effort.js";
 
 export type Provider = "codex" | "claude";
 export type Tokens = Partial<Record<"input" | "cachedInput" | "cacheWrite" | "output" | "reasoning", number>>;
@@ -68,7 +69,7 @@ export function normalizeStep(observation: StepObservation): StepTelemetry {
     const value = label(observation[key]);
     if (value) result[key] = value;
   }
-  if (["low", "medium", "high", "xhigh", "max"].includes(observation.effort ?? "")) result.effort = observation.effort;
+  if (isEffortLevel(observation.effort)) result.effort = observation.effort;
   for (const key of ["contextTokens", "modelMs", "toolMs", "outputBytes", "durationMs", "waitMs", "coordinationMs", "retries"] as const) {
     const value = finiteMetric(observation[key]);
     if (value !== undefined) result[key] = value;
@@ -122,7 +123,7 @@ function isTelemetry(value: unknown): value is StepTelemetry {
   for (const [key, value] of Object.entries(row)) {
     if (["schema", "project", "run", "step", "provider"].includes(key)) continue;
     if (["model", "tool"].includes(key)) { if (!label(value)) return false; }
-    else if (key === "effort") { if (!["low", "medium", "high", "xhigh", "max"].includes(String(value))) return false; }
+    else if (key === "effort") { if (!isEffortLevel(value)) return false; }
     else if (key === "failure") { if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value)) return false; }
     else if (key === "tokens") {
       const tokens = record(value);

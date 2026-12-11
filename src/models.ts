@@ -3,7 +3,7 @@ import fsp from "node:fs/promises";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { BackendId } from "./types.js";
+import type { BackendId, EffortLevel } from "./types.js";
 import type { AuthProfileCredential } from "./types.js";
 import { loadAuthStore, loadConfig } from "./state.js";
 import { readJson, rudderHome, writeJson } from "./util.js";
@@ -15,7 +15,7 @@ const ANTHROPIC_VERSION = "2023-06-01";
 const MODELS_DEV_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 2500;
 
-export type EffortId = "low" | "medium" | "high" | "xhigh" | "max";
+export type EffortId = EffortLevel;
 
 export type ModelOption = {
   /** What the pickers show, the name and then the version: "Opus 5.5", "Sol 6.1", "Opus 5.5 · 1M". */
@@ -927,7 +927,8 @@ const CODEX: Harness = {
   name: gptName,
   // Codex lists its recommended model first, not its flagship.
   tiers: tiersByPrice,
-  efforts: ["low", "medium", "high", "xhigh"],
+  // Each model takes the levels its cache lists ("persistent" is GPT-6.3 Astra's).
+  efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
 };
 
 const OPENCODE: Harness = {

@@ -183,7 +183,7 @@ const home = () => homeMode === "none" ? null : ({
 // nodes and digest runs carry them as `modelName`.
 const MODEL_NAMES = {
   opus: "Opus 5.5", sonnet: "Sonnet 5.5", "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5",
-  "gpt-6.2-astra": "Astra 6.2", "gpt-6.2-sol": "Sol 6.2", "gpt-6.1-sol": "Sol 6.1", "gpt-5.5": "GPT-5.5", "anthropic/claude-sonnet": "Claude Sonnet",
+  "gpt-6.3-astra": "Astra 6.3", "gpt-6.2-astra": "Astra 6.2", "gpt-6.2-sol": "Sol 6.2", "gpt-6.1-sol": "Sol 6.1", "gpt-5.5": "GPT-5.5", "anthropic/claude-sonnet": "Claude Sonnet",
 };
 const named = (o) => ({ ...o, modelName: MODEL_NAMES[o.model] ?? null });
 const agent = (o) => named({
@@ -2347,7 +2347,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/app/models") {
       // The shape `rudder __models` returns (src/models.ts discoverHarnesses), cut from a real home.
       const all = ["low", "medium", "high", "xhigh", "max"];
-      const gpt = ["low", "medium", "high", "xhigh"];
+      const gpt = ["low", "medium", "high", "xhigh", "max", "ultra"];
       const c = (label, value, detail, efforts = all) => ({ label, value, detail, efforts });
       const alias = (...args) => ({ ...c(...args), alias: true });
       return json(res, 200, {
@@ -2373,8 +2373,9 @@ const server = http.createServer(async (req, res) => {
             alias("Fable 5.2", "fable", "For your toughest challenges"),
           ] },
           { id: "codex", label: "Codex", account: "ChatGPT", models: [
-            c("Astra 6.2", "gpt-6.2-astra", "Our most capable model for complex coding and professional work.", gpt),
+            c("Astra 6.3", "gpt-6.3-astra", "Our most capable model for complex coding and professional work.", [...gpt, "persistent"]),
             c("Sol 6.2", "gpt-6.2-sol", "Fast, go-to model for coding and everyday work.", gpt),
+            c("Astra 6.2", "gpt-6.2-astra", "Our most capable model for complex coding and professional work.", gpt),
             c("Sol 6.1", "gpt-6.1-sol", "Previous generation model for coding and everyday work.", gpt),
             c("Terra 6.1", "gpt-6.1-terra", "Efficient model that excels at visual understanding and computer use.", gpt),
             c("Astra 6", "gpt-6-astra", "Previous generation model for complex coding and professional work.", gpt),

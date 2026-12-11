@@ -122,6 +122,28 @@
 .pu-reset { font-size: 11.5px; color: var(--muted); }
 .pu-reset:empty { display: none; }
 .pu-blocked { font-size: 12.5px; font-weight: 600; color: var(--failed); }
+/* Resets an account holds (src/usage.ts UsageReset): a line under the meters, Use in the popover. */
+.pu-rs-note { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 11.5px; font-weight: 500; color: var(--accent); }
+.pu-rs-note svg { flex: none; width: 12px; height: 12px; }
+.pu-rs-note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pu-card .pu-rs-note { font-size: 13px; }
+.pu-rs { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; padding-top: 10px; border-top: 1px solid var(--line); }
+.pu-rs-h { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.pu-rs-item { display: flex; flex-direction: column; gap: 8px; }
+.pu-rs-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pu-rs-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pu-rs-t b { font-size: 12.5px; font-weight: 500; color: var(--ink); }
+.pu-rs-t span { font-size: 11.5px; color: var(--muted); }
+.pu-rs-use, .pu-rs-yes, .pu-rs-no { flex: none; height: 28px; padding: 0 12px; border-radius: 8px; font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.pu-rs-use, .pu-rs-no { border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); }
+.pu-rs-use:hover, .pu-rs-no:hover { background: var(--surface-3); }
+.pu-rs-yes { border: 0; background: var(--accent); color: var(--accent-ink); }
+.pu-rs-yes:disabled, .pu-rs-no:disabled { opacity: 0.6; cursor: default; }
+.pu-rs-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--surface-2); }
+.pu-rs-ask p { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-2); }
+.pu-rs-btns { display: flex; justify-content: flex-end; gap: 8px; }
+.pu-rs-fail { font-size: 12px; color: var(--failed); }
+.pu-rs-why { font-size: 12px; color: var(--muted); }
 .pu-err { font-size: 12px; color: var(--muted); }
 .pu-fail { font-size: 13px; color: var(--ink-2); }
 .pu-foot { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; margin-top: -2px; }

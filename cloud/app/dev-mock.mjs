@@ -52,6 +52,11 @@ const iso = (ms) => new Date(ms).toISOString();
 let signedOut = process.env.MOCK_SIGNED_OUT === "1";
 let homeMode = "running";
 let usageMode = "ok";
+// The Codex account's banked resets (src/usage.ts UsageReset), the soonest to expire first.
+let mockResets = [
+  { id: "rlrc_mock_1", title: "Full reset", expiresAt: new Date(Date.now() + 25 * 3_600_000).toISOString() },
+  { id: "rlrc_mock_2", title: "Full reset", expiresAt: new Date(Date.now() + 15 * 86_400_000).toISOString() },
+];
 let trayMode = "ok";
 // /app/__mock/compact/live: run_a1 is compacting (transcript `compacting`,
 // which a home reads off the pane), its context near the threshold; done: the
@@ -1870,27 +1875,42 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, freed);
     }
     // Plan usage for the sidebar meter (src/usage.ts QuotaReport, from the home).
-    if (p === "/api/app/usage" && req.method === "GET") {
-      if (homeMode !== "running") return json(res, 503, { error: "The cloud machine is asleep", asleep: true });
-      if (usageMode === "old" && homeVersion !== CLOUD_VERSION) return json(res, 400, { error: `Your cloud machine runs Rudder ${homeVersion}, which does not have this yet.`, needsUpdate: true });
+    const usageReport = () => {
       const fetchedAt = iso(now() - 2 * MIN);
       const win = (label, percent, inMin) => ({ label, percent, resetsAt: iso(now() + inMin * MIN) });
       const extra = (creds.claude ?? []).filter((a) => a.id !== "main" && a.ok);
-      return json(res, 200, { fetchedAt, ttlSeconds: 300, accounts: [
+      return { fetchedAt, ttlSeconds: 300, accounts: [
         { provider: "claude", account: "main", default: accountRow("claude", "main")?.default ?? true, email: "viraat@example.com", plan: "Max 20x", blocked: null, error: null, fetchedAt,
           windows: [win("Session (5h)", 42, 134), win("Weekly", 61, 3 * 24 * 60 + 200), win("Weekly · Opus", 74, 3 * 24 * 60 + 200)] },
         ...extra.map((a) => ({ provider: "claude", account: a.id, default: a.default, email: a.account, plan: "Pro", blocked: null, error: null, fetchedAt,
           windows: [win("Session (5h)", 8, 212), win("Weekly", 12, 4 * 24 * 60)] })),
-        { provider: "codex", account: "main", default: true, email: "viraat@example.com", plan: "Pro", blocked: null, error: null, fetchedAt,
-          windows: [win("Session (5h)", 18, 251), win("Weekly", 33, 5 * 24 * 60 + 30)] },
+        { provider: "codex", account: "main", default: true, email: "viraat@example.com", plan: "Pro", fetchedAt, error: null,
+          blocked: mockResets.length < 2 ? null : "weekly limit reached",
+          windows: mockResets.length < 2 ? [win("Session (5h)", 0, 300), win("Weekly", 0, 7 * 24 * 60)] : [win("Session (5h)", 18, 251), win("Weekly", 100, 5 * 24 * 60 + 30)],
+          resets: mockResets.map((r) => ({ ...r, count: 1, unavailable: null, refills: "Refills your 5-hour and weekly Codex usage now. Your next weekly reset moves to 7 days after your next request." })) },
         // agy's quota summary: one pool per model group; a full bucket has no reset.
         // Matches real Google AI Pro where Gemini 4 Argon has 0 remaining (100% used)
         // while the primary Gemini pool (Neon/Hydrogen/Flash) still has quota.
         { provider: "antigravity", account: "main", default: true, email: "viraat.personal@example.com", plan: "Google AI Pro", blocked: null, error: null, fetchedAt,
           windows: [win("Gemini · Weekly", 15, 6 * 24 * 60 + 800), win("Gemini · Session (5h)", 21, 263),
             { label: "Claude and GPT · Weekly", percent: 0, resetsAt: null }, { label: "Claude and GPT · Session (5h)", percent: 0, resetsAt: null },
-            win("Gemini 4 Argon · Weekly", 100, 6 * 24 * 60 + 800)] },
-      ] });
+            win("Gemini 4 Argon · Weekly", 100, 6 * 24 * 60 + 800)],
+          // agy's banked resets: this one waits until less than 20% of the pool is left.
+          resets: [{ id: "agy_mock_1", title: "Gemini reset", count: 2, expiresAt: null, unavailable: "Usable once less than 20% of this pool is left.",
+            refills: "Refills your Gemini usage to full now. Your weekly reset date stays the same." }] },
+      ] };
+    };
+    if (p === "/api/app/usage" && req.method === "GET") {
+      if (homeMode !== "running") return json(res, 503, { error: "The cloud machine is asleep", asleep: true });
+      if (usageMode === "old" && homeVersion !== CLOUD_VERSION) return json(res, 400, { error: `Your cloud machine runs Rudder ${homeVersion}, which does not have this yet.`, needsUpdate: true });
+      return json(res, 200, usageReport());
+    }
+    if (p === "/api/app/usage-reset" && req.method === "POST") {
+      const body = await readBody(req);
+      await delay(900);
+      if (!mockResets.some((r) => r.id === body.reset)) return json(res, 200, { ok: false, message: "That reset is no longer available.", report: usageReport() });
+      mockResets = mockResets.filter((r) => r.id !== body.reset);
+      return json(res, 200, { ok: true, message: "Codex usage is refilled.", report: usageReport() });
     }
     if (p === "/api/app/upload" && req.method === "POST") {
       let size = 0;

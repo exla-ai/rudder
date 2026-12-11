@@ -3,7 +3,7 @@
 // sidebar footer (GET /api/app/usage, src/usage.ts fetchQuota on the home).
 // Each shows a popover with the detail: on hover with a mouse, on tap.
 import { h, setText } from "/app/render.js";
-import { api, app, coarse, ls, rel, toMs } from "/app/core.js";
+import { api, app, coarse, ls, rel, toast, toMs } from "/app/core.js";
 import { UpdateNow } from "/app/home-update.js";
 import { formatWorkspaceMode } from "/app/machine-panel.js";
 
@@ -266,10 +266,40 @@ export function PlanUsage() {
   let updater = null;      // Update now, while the machine is too old to report usage
   let signedIn = [];       // "<provider>:<account>" signed in on the machine
   let timer = 0, inflight = false, stopped = false;
+  // The reset the popover is asking about or using: { key, step: "confirm" | "using" },
+  // and why the last attempt failed, by key. Kept here so a poll's repaint keeps them.
+  let resetAsk = null, resetProblem = null;
 
   const pop = popover(el, { label: "Plan usage", place: "above", render: () => renderUsagePop({
     report, problem, updater, signedIn, refresh: () => load(true), hide: () => setPlanUsageShown(false),
+    resets: { ask: resetAsk, problem: resetProblem, choose: chooseReset, use: useReset },
   }) });
+
+  // Use (or stop asking about) one reset: `key` is "<provider>:<account>:<reset id>", null cancels.
+  function chooseReset(key) {
+    if (resetAsk?.step === "using") return;
+    resetAsk = key ? { key, step: "confirm" } : null;
+    resetProblem = null;
+    pop.paint();
+  }
+  async function useReset(account, reset) {
+    const key = resetKey(account, reset);
+    if (resetAsk?.step === "using") return;
+    resetAsk = { key, step: "using" };
+    pop.paint();
+    try {
+      const result = await api("/api/app/usage-reset", { method: "POST", body: { provider: account.provider, account: account.account, reset: reset.id } });
+      report = result.report;
+      problem = null;
+      resetAsk = null;
+      if (result.ok) toast(result.message);
+      else resetProblem = { key, message: result.message };
+    } catch (err) {
+      resetAsk = null;
+      resetProblem = { key, message: err.message };
+    }
+    paint();
+  }
 
   const onToggle = () => {
     paint();
@@ -331,10 +361,16 @@ export function PlanUsage() {
       }
       return row;
     }));
+    const note = resetsNote(accounts);
+    if (note) {
+      const line = h(`<span class="pu-rs-note">${RESET_ICON}<span></span></span>`);
+      setText(line.querySelector("span"), note);
+      rows.appendChild(line);
+    }
     el.setAttribute("aria-label", `Plan usage: ${accounts.map(({ label, account }) => {
       const top = bindingWindow(account);
       return top ? `${label} ${top.percent}% of ${top.label}` : `${label} not available`;
-    }).join(", ")}`);
+    }).join(", ")}${note ? `. ${note}` : ""}`);
     if (pop.open) pop.paint();
   }
 
@@ -394,7 +430,79 @@ export function bindingWindow(account) {
   return pool.reduce((top, w) => (!top || w.percent > top.percent || (w.percent === top.percent && later(w, top)) ? w : top), null);
 }
 
-function renderUsagePop({ report, problem, updater, signedIn, refresh, hide }) {
+const RESET_ICON = SVG('<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 4v5h5"/>');
+const resetKey = (account, reset) => `${account.provider}:${account.account}:${reset.id}`;
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// The line under the meters when resets can be used now: "2 Codex resets
+// available", or "3 resets available" across providers. The popover lists
+// every reset, the ones that must wait too.
+function resetsNote(accounts) {
+  const held = accounts.map(({ label, account }) => ({ label, count: resetCount(account, true) })).filter(({ count }) => count);
+  if (!held.length) return "";
+  if (held.length === 1) return `${plural(held[0].count, `${held[0].label} reset`)} available`;
+  return `${plural(held.reduce((n, { count }) => n + count, 0), "reset")} available`;
+}
+const resetCount = (account, usableOnly = false) => (account.resets ?? []).reduce((n, reset) => n + (usableOnly && reset.unavailable ? 0 : reset.count), 0);
+
+// "Expires in 5h", "Expires tomorrow 2:46 PM", "Expires Dec 26".
+function expiryText(iso) {
+  if (!iso) return "Does not expire";
+  const at = Date.parse(iso);
+  const hours = (at - Date.now()) / 3_600_000;
+  if (hours < 1) return "Expires within the hour";
+  if (hours < 12) return `Expires in ${Math.round(hours)}h`;
+  if (hours < 48) return `Expires ${new Date(at).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}`;
+  return `Expires ${new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+}
+
+// An account's resets in its popover section: each with Use, which asks once
+// ("Use this reset?") with what it refills before anything is spent.
+function resetBlock(account, { ask, problem, choose, use }) {
+  const box = h(`<div class="pu-rs"><div class="pu-rs-h"></div></div>`);
+  const list = account.resets ?? [];
+  setText(box.querySelector(".pu-rs-h"), list.length ? `Resets · ${resetCount(account)} available` : "Resets");
+  if (account.resetsError) {
+    const e = h(`<div class="pu-err"></div>`);
+    setText(e, `Resets unavailable: ${account.resetsError}`);
+    box.appendChild(e);
+  }
+  for (const reset of list) {
+    const key = resetKey(account, reset);
+    const step = ask?.key === key ? ask.step : null;
+    const item = h(`<div class="pu-rs-item"><div class="pu-rs-row"><div class="pu-rs-t"><b></b><span></span></div><button type="button" class="pu-rs-use">Use</button></div></div>`);
+    setText(item.querySelector(".pu-rs-t b"), reset.count > 1 ? `${reset.title} (${reset.count} left)` : reset.title);
+    setText(item.querySelector(".pu-rs-t span"), expiryText(reset.expiresAt));
+    const useBtn = item.querySelector(".pu-rs-use");
+    useBtn.hidden = !!step || !!reset.unavailable;
+    if (reset.unavailable) {
+      const why = h(`<div class="pu-rs-why"></div>`);
+      setText(why, reset.unavailable);
+      item.appendChild(why);
+    }
+    useBtn.addEventListener("click", (e) => { e.stopPropagation(); choose(key); });
+    if (step) {
+      const confirm = h(`<div class="pu-rs-ask"><p></p><div class="pu-rs-btns"><button type="button" class="pu-rs-no">Cancel</button><button type="button" class="pu-rs-yes"></button></div></div>`);
+      setText(confirm.querySelector("p"), reset.refills);
+      const yes = confirm.querySelector(".pu-rs-yes");
+      const no = confirm.querySelector(".pu-rs-no");
+      setText(yes, step === "using" ? "Using reset…" : "Use reset");
+      yes.disabled = no.disabled = step === "using";
+      yes.addEventListener("click", (e) => { e.stopPropagation(); void use(account, reset); });
+      no.addEventListener("click", (e) => { e.stopPropagation(); choose(null); });
+      item.appendChild(confirm);
+    }
+    if (problem?.key === key) {
+      const e = h(`<div class="pu-rs-fail"></div>`);
+      setText(e, problem.message);
+      item.appendChild(e);
+    }
+    box.appendChild(item);
+  }
+  return box;
+}
+
+function renderUsagePop({ report, problem, updater, signedIn, refresh, hide, resets }) {
   const box = h(`<div class="st-body pu-pop"></div>`);
   if (!report) {
     const e = h(`<div class="pu-fail"></div>`);
@@ -434,6 +542,7 @@ function renderUsagePop({ report, problem, updater, signedIn, refresh, hide }) {
       setText(e, `Usage unavailable: ${account.error}`);
       wins.appendChild(e);
     }
+    if (account.resets?.length || account.resetsError) wins.appendChild(resetBlock(account, resets));
     box.appendChild(sec);
   }
   const foot = h(`<div class="st-foot pu-foot"><span class="pu-when"></span><button type="button" class="pu-hide pu-spend" title="Open Usage & Spend in Settings">Spend</button><button type="button" class="pu-hide" title="Show it again in Settings">Hide</button><button type="button" class="pu-refresh" aria-label="Refresh plan usage" title="Refresh">${REFRESH}</button></div>`);

@@ -1061,6 +1061,18 @@ async function dispatchRpc(method, params) {
     if (agyQuota && !agyQuota.error) syncAntigravityQuota(agyQuota);
     return report;
   }
+  if (method === "usageReset") {
+    // Use one of an account's usage resets now (src/usage.ts redeemUsageReset).
+    // The sign-in checks run again so "At limit" clears wherever it shows.
+    const { fetchQuota, redeemUsageReset } = await import(fromDist("usage.js"));
+    const result = await redeemUsageReset({ provider: params.provider, account: params.account, resetId: params.resetId, env: baseChildEnv });
+    log(`usage reset ${params.provider}:${params.account}: ${result.ok ? "used" : "not used"}`);
+    if (result.ok) void checkCredentials();
+    const report = await fetchQuota({ env: baseChildEnv });
+    const agyQuota = report.accounts.find((account) => account.provider === "antigravity");
+    if (agyQuota && !agyQuota.error) syncAntigravityQuota(agyQuota);
+    return { ...result, report };
+  }
   if (method === "spend") {
     const { fetchQuota } = await import(fromDist("usage.js"));
     const { buildSpendReport } = await import("./spend-usage.mjs");

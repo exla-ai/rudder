@@ -16,7 +16,7 @@
  *   system RAM split.
  */
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -562,6 +562,28 @@ export type QuotaProvider = Provider | "antigravity";
 /** One model's spent limit on an account; `resetsAt` in epoch milliseconds, null when unknown. */
 export type ModelLimit = { model: string; resetsAt: number | null };
 
+/**
+ * A usage reset the provider has granted an account, ready to use: using one
+ * refills the account's spent allowance now (redeemUsageReset).
+ */
+export type UsageReset = {
+  /** The provider's id for it, which redeemUsageReset takes back. */
+  id: string;
+  /** The provider's name for it: "Full reset". */
+  title: string;
+  /** What it refills, in Rudder's words for the provider. */
+  refills: string;
+  /** When it can no longer be used (ISO), or null when it does not expire. */
+  expiresAt: string | null;
+  /** How many of this reset the account holds. */
+  count: number;
+  /** Why it cannot be used right now, in the provider's words, or null when it can. */
+  unavailable: string | null;
+};
+
+/** What a redemption did, in words for the app. `ok` is true only when usage was refilled. */
+export type UsageResetResult = { ok: boolean; message: string };
+
 export type AccountQuota = {
   provider: QuotaProvider;
   /** Which of the provider's accounts: "main" or an extra account's id. */
@@ -578,6 +600,10 @@ export type AccountQuota = {
   modelLimits?: ModelLimit[];
   /** Antigravity: its model pools, each with its own allowance; a spent one says when it resets. */
   pools?: QuotaPool[];
+  /** Usage resets the provider holds for the account, the soonest to expire first. */
+  resets?: UsageReset[];
+  /** Why the account's resets could not be listed, when its meters could. */
+  resetsError?: string | null;
   /** Human-readable reason the meters are missing, with the fix. */
   error: string | null;
   fetchedAt: string;
@@ -860,21 +886,112 @@ export async function fetchAccountQuota(account: AgentAccount, env: NodeJS.Proce
 async function fetchCodexQuota(account: AgentAccount, timeoutMs = 15_000): Promise<AccountQuota> {
   const fetchedAt = new Date().toISOString();
   const base = { provider: "codex" as const, account: account.id, default: account.default, email: null, plan: null, windows: [], blocked: null, usageLimit: null, fetchedAt };
+  const headers = await codexHeaders(account);
+  if (!headers) return { ...base, error: "not signed in: run `codex login`" };
+  let body: any;
+  try {
+    const res = await fetch(`${CODEX_BACKEND}/wham/usage`, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (res.status === 401 || res.status === 403) return { ...base, error: "sign-in expired: run `codex login`" };
+    if (!res.ok) return { ...base, error: `usage endpoint returned ${res.status}` };
+    body = await res.json();
+  } catch (error) {
+    return { ...base, error: `could not reach chatgpt.com (${String((error as Error)?.message ?? error)})` };
+  }
+  const quota = { ...base, ...parseCodexQuota(body) };
+  // The usage answer counts the account's resets; their list is a second call.
+  if (!(Number(body?.rate_limit_reset_credits?.available_count) > 0)) return { ...quota, resets: [] };
+  try {
+    const res = await fetch(`${CODEX_BACKEND}/wham/rate-limit-reset-credits`, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return { ...quota, resetsError: `the reset list returned ${res.status}` };
+    return { ...quota, resets: parseCodexResets(await res.json()) };
+  } catch (error) {
+    return { ...quota, resetsError: `could not list resets (${String((error as Error)?.message ?? error)})` };
+  }
+}
+
+// Codex's own ChatGPT backend (codex-rs/backend-client, PathStyle::ChatGptApi).
+const CODEX_BACKEND = "https://chatgpt.com/backend-api";
+
+/** The headers Codex sends for this account's sign-in, or null when it is signed out. */
+async function codexHeaders(account: AgentAccount): Promise<Record<string, string> | null> {
   const creds = await readCodexCredentials(account);
-  if (!creds) return { ...base, error: "not signed in: run `codex login`" };
+  if (!creds) return null;
   const headers: Record<string, string> = {
     Authorization: `Bearer ${creds.accessToken}`,
     "User-Agent": "rudder-usage",
   };
   if (creds.accountId) headers["chatgpt-account-id"] = creds.accountId;
-  try {
-    const res = await fetch("https://chatgpt.com/backend-api/wham/usage", { headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (res.status === 401 || res.status === 403) return { ...base, error: "sign-in expired: run `codex login`" };
-    if (!res.ok) return { ...base, error: `usage endpoint returned ${res.status}` };
-    return { ...base, ...parseCodexQuota(await res.json()) };
-  } catch (error) {
-    return { ...base, error: `could not reach chatgpt.com (${String((error as Error)?.message ?? error)})` };
+  return headers;
+}
+
+/** Pure: Codex's `/wham/rate-limit-reset-credits` body -> the resets ready to use, the soonest to expire first. */
+export function parseCodexResets(body: any): UsageReset[] {
+  const credits = Array.isArray(body?.credits) ? body.credits : [];
+  const iso = (value: unknown) => {
+    const at = typeof value === "string" ? Date.parse(value) : NaN;
+    return Number.isFinite(at) ? new Date(at).toISOString() : null;
+  };
+  return credits
+    .filter((credit: any) => credit?.status === "available" && typeof credit.id === "string" && credit.id)
+    .map((credit: any): UsageReset => ({
+      id: credit.id,
+      title: typeof credit.title === "string" && credit.title ? credit.title : "Usage reset",
+      // Help center: a full reset "refreshes your 5-hour and weekly Codex usage windows".
+      refills: "Refills your 5-hour and weekly Codex usage now. Your next weekly reset moves to 7 days after your next request.",
+      expiresAt: iso(credit.expires_at),
+      count: 1,
+      // Codex itself answers when there is nothing to refill (CODEX_RESET_OUTCOMES).
+      unavailable: null,
+    }))
+    .sort((a: UsageReset, b: UsageReset) => (a.expiresAt ?? "\uffff").localeCompare(b.expiresAt ?? "\uffff"));
+}
+
+// What Codex's consume answer says (codex-rs/backend-client ConsumeRateLimitResetCreditCode).
+const CODEX_RESET_OUTCOMES: Record<string, UsageResetResult> = {
+  reset: { ok: true, message: "Codex usage is refilled." },
+  nothing_to_reset: { ok: false, message: "Codex usage has room left, so the reset was not used." },
+  no_credit: { ok: false, message: "That reset is no longer available." },
+  already_redeemed: { ok: false, message: "That reset was already used." },
+};
+
+async function redeemCodexReset(account: AgentAccount, resetId: string): Promise<UsageResetResult> {
+  const headers = await codexHeaders(account);
+  if (!headers) throw new Error("Codex is not signed in on this machine: run `codex login`");
+  const res = await fetch(`${CODEX_BACKEND}/wham/rate-limit-reset-credits/consume`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ redeem_request_id: randomUUID(), credit_id: resetId }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (res.status === 401 || res.status === 403) throw new Error("Codex's sign-in expired: run `codex login`");
+  if (!res.ok) throw new Error(`Codex's reset request returned ${res.status}`);
+  const code = ((await res.json()) as { code?: unknown } | null)?.code;
+  const outcome = typeof code === "string" ? CODEX_RESET_OUTCOMES[code] : undefined;
+  if (!outcome) throw new Error(`Codex answered the reset with an unknown code: ${String(code)}`);
+  return outcome;
+}
+
+/**
+ * Use one of an account's usage resets (AccountQuota.resets) now, then drop
+ * the account's cached meters so the next read shows the refill.
+ */
+export async function redeemUsageReset(
+  opts: { provider: QuotaProvider; account: string; resetId: string; env: NodeJS.ProcessEnv },
+): Promise<UsageResetResult> {
+  const { provider, account: id, resetId, env } = opts;
+  let result: UsageResetResult;
+  if (provider === "codex") {
+    const account = (await listAccounts(env)).codex.find((entry) => entry.id === id);
+    if (!account) throw new Error(`no Codex account ${id} on this machine`);
+    result = await redeemCodexReset(account, resetId);
+  } else if (provider === "antigravity") {
+    if (id !== MAIN_ACCOUNT) throw new Error(`no Antigravity account ${id} on this machine`);
+    result = await redeemAntigravityReset(env, resetId);
+  } else {
+    throw new Error(`Rudder cannot use ${provider} resets yet`);
   }
+  quotaAccountCache.delete(`${quotaEnvScope(env)}|${provider}:${id}`);
+  return result;
 }
 
 // Antigravity: the quota summary agy's own `/usage` shows. agy 1.5.15 asks
@@ -1032,7 +1149,45 @@ export function parseAntigravityQuota(summary: any, codeAssist: any): Omit<Accou
     : windows.length ? null : "Antigravity sent no quota for this account";
   // Which pool ran out: the other pools' models still work.
   const blocked = spent.size ? `${[...spent].join(" and ")} models used up` : null;
-  return { plan: typeof tier === "string" && tier ? tier : null, windows, blocked, usageLimit: null, pools: [...pools.values()], error };
+  const resets = parseAntigravityResets(summary);
+  return { plan: typeof tier === "string" && tier ? tier : null, windows, blocked, usageLimit: null, pools: [...pools.values()], resets, error };
+}
+
+// Why agy will not use a banked reset yet (QuotaSummaryBankedResetIneligibleReason), in agy's own words.
+const ANTIGRAVITY_RESET_INELIGIBLE: Record<string, string> = {
+  QUOTA_SUMMARY_BANKED_RESET_INELIGIBLE_REASON_USAGE_BELOW_THRESHOLD: "Usable once less than 20% of this pool is left.",
+  QUOTA_SUMMARY_BANKED_RESET_INELIGIBLE_REASON_PLAN_MANAGER_ONLY: "Only your Google One family plan manager can use banked resets.",
+};
+
+/**
+ * Pure: the banked resets in agy's `retrieveUserQuotaSummary` body
+ * (`bankedResets`, agy 1.5.29 quota_summary.proto), the soonest to expire
+ * first. Each refills the groups whose buckets it names, to full, and keeps
+ * the weekly schedule.
+ */
+export function parseAntigravityResets(summary: any): UsageReset[] {
+  const banked = Array.isArray(summary?.bankedResets) ? summary.bankedResets : [];
+  const groups = Array.isArray(summary?.groups) ? summary.groups : [];
+  const poolOf = (bucketId: unknown) => {
+    const group = groups.find((g: any) => Array.isArray(g?.buckets) && g.buckets.some((b: any) => b?.bucketId === bucketId));
+    return typeof group?.displayName === "string" ? group.displayName.replace(/\s+models$/i, "") : null;
+  };
+  return banked
+    .filter((reset: any) => typeof reset?.resetId === "string" && reset.resetId && Number(reset.remainingCount) > 0)
+    .map((reset: any): UsageReset => {
+      const names = [...new Set((Array.isArray(reset.bucketIds) ? reset.bucketIds : []).map(poolOf).filter(Boolean))] as string[];
+      const expires = typeof reset.expireTime === "string" ? Date.parse(reset.expireTime) : NaN;
+      const why = typeof reset.ineligibleReason === "string" ? ANTIGRAVITY_RESET_INELIGIBLE[reset.ineligibleReason] : undefined;
+      return {
+        id: reset.resetId,
+        title: typeof reset.displayLabel === "string" && reset.displayLabel ? reset.displayLabel : "Banked reset",
+        refills: `Refills your ${names.length ? names.join(" and ") : "Antigravity"} usage to full now. Your weekly reset date stays the same.`,
+        expiresAt: Number.isFinite(expires) ? new Date(expires).toISOString() : null,
+        count: Number(reset.remainingCount),
+        unavailable: reset.claimable === true ? null : (why ?? "Antigravity does not allow using it right now."),
+      };
+    })
+    .sort((a: UsageReset, b: UsageReset) => (a.expiresAt ?? "\uffff").localeCompare(b.expiresAt ?? "\uffff"));
 }
 
 /**
@@ -1056,23 +1211,10 @@ export async function fetchAntigravityQuota(env: NodeJS.ProcessEnv, { force = fa
     return { ...base, error: `could not read agy's sign-in (${reason(error)})` };
   }
   if (!creds) return null;
-  if (creds.expiresAt <= Date.now() && creds.hasRefreshToken) {
-    await renewAntigravityToken(env);
-    try {
-      creds = (await readAntigravityCredentials(env)) ?? creds;
-    } catch {
-      // Keep the prior credentials to report the expiry cleanly below.
-    }
-  }
+  creds = await renewedAntigravityCredentials(env, creds);
   const signedIn = { ...base, email: creds.email };
   if (creds.expiresAt <= Date.now()) return { ...signedIn, error: "sign-in expired: start an Antigravity agent or run `agy` once to renew it" };
-  const headers = {
-    Authorization: `Bearer ${creds.accessToken}`,
-    "Content-Type": "application/json",
-    "User-Agent": antigravityUserAgent(version, creds.authMethod),
-  };
-  const post = (method: string, body: unknown) =>
-    fetch(`${ANTIGRAVITY_API}:${method}`, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+  const post = antigravityPoster(version, creds, timeoutMs);
   const assistKey = `${creds.email || ""}|${creds.authMethod}`;
   try {
     const cachedAssist = !force ? agyAssistCache.get(assistKey) : undefined;
@@ -1108,6 +1250,57 @@ export async function fetchAntigravityQuota(env: NodeJS.ProcessEnv, { force = fa
   } catch (error) {
     return { ...signedIn, error: `could not reach daily-cloudcode-pa.googleapis.com (${reason(error)})` };
   }
+}
+
+/** agy's sign-in, renewed by agy itself when its access token has expired and it can be. */
+async function renewedAntigravityCredentials(env: NodeJS.ProcessEnv, creds: AntigravityCredentials): Promise<AntigravityCredentials> {
+  if (creds.expiresAt > Date.now() || !creds.hasRefreshToken) return creds;
+  await renewAntigravityToken(env);
+  try {
+    return (await readAntigravityCredentials(env)) ?? creds;
+  } catch {
+    // Keep the prior credentials to report the expiry cleanly.
+    return creds;
+  }
+}
+
+/** Calls agy's backend the way agy does: its sign-in and its own User-Agent. */
+function antigravityPoster(version: string, creds: AntigravityCredentials, timeoutMs: number) {
+  const headers = {
+    Authorization: `Bearer ${creds.accessToken}`,
+    "Content-Type": "application/json",
+    "User-Agent": antigravityUserAgent(version, creds.authMethod),
+  };
+  return (method: string, body: unknown) =>
+    fetch(`${ANTIGRAVITY_API}:${method}`, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+}
+
+/** Google's own message for a failed call, which says why in words a person can act on. */
+async function antigravityFailure(res: Response, what: string): Promise<Error> {
+  const message = ((await res.json().catch(() => null)) as any)?.error?.message;
+  return new Error(`${what} returned ${res.status}${typeof message === "string" && message ? `: ${message}` : ""}`);
+}
+
+/**
+ * Claim one of agy's banked resets (agy 1.5.29 `claimBankedQuotaReset`):
+ * the account's quota project, the reset's id and a request id agy uses
+ * to recognize a repeat. The answer carries the refreshed quota summary.
+ */
+async function redeemAntigravityReset(env: NodeJS.ProcessEnv, resetId: string): Promise<UsageResetResult> {
+  const version = await agyVersion(env);
+  if (!version) throw new Error("Antigravity is not installed on this machine");
+  const stored = await readAntigravityCredentials(env);
+  if (!stored) throw new Error("Antigravity is not signed in on this machine");
+  const creds = await renewedAntigravityCredentials(env, stored);
+  if (creds.expiresAt <= Date.now()) throw new Error("Antigravity's sign-in expired: start an Antigravity agent or run `agy` once to renew it");
+  const post = antigravityPoster(version, creds, 20_000);
+  const assistRes = await post("loadCodeAssist", { metadata: { ideType: "ANTIGRAVITY" } });
+  if (!assistRes.ok) throw await antigravityFailure(assistRes, "Antigravity's account lookup");
+  const project = ((await assistRes.json()) as any)?.cloudaicompanionProject;
+  if (typeof project !== "string" || !project) throw new Error("Antigravity named no quota project for this account");
+  const res = await post("claimBankedQuotaReset", { project, resetId, requestId: randomUUID() });
+  if (!res.ok) throw await antigravityFailure(res, "Antigravity's reset request");
+  return { ok: true, message: "Antigravity usage is refilled." };
 }
 
 /** A failed lookup is retried soon, not cached for the full five minutes. */

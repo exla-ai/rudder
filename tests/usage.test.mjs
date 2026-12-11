@@ -14,10 +14,12 @@ const {
   localDay,
   parseClaudeLog,
   parseAntigravityQuota,
+  parseAntigravityResets,
   parseAntigravityToken,
   parseClaudeQuota,
   parseCodexLog,
   parseCodexQuota,
+  parseCodexResets,
   parsePsOutput,
   parseVmStat,
   priceFor,
@@ -321,6 +323,47 @@ test("Codex plan labels come from OpenAI's own plan_type enum, exact-matched so 
   assert.equal(parseCodexQuota({ plan_type: "plus" }).plan, "Plus");
   assert.equal(parseCodexQuota({ plan_type: "self_serve_business_prolite" }).plan, "Self Serve Business Prolite");
   assert.equal(parseCodexQuota({}).plan, null);
+});
+
+test("Codex resets keep only the available ones, the soonest to expire first", () => {
+  const resets = parseCodexResets({
+    available_count: 2,
+    credits: [
+      { id: "later", reset_type: "codex_rate_limits", status: "available", title: "Full reset", expires_at: "2026-12-26T06:20:09Z" },
+      { id: "used", reset_type: "codex_rate_limits", status: "redeemed", title: "Full reset", expires_at: "2026-12-01T00:00:00Z" },
+      { id: "sooner", reset_type: "codex_rate_limits", status: "available", title: "Full reset", expires_at: "2026-12-12T22:46:46Z" },
+      { id: "forever", status: "available", title: "", expires_at: null },
+    ],
+  });
+  assert.deepEqual(resets.map((r) => [r.id, r.title, r.expiresAt]), [
+    ["sooner", "Full reset", "2026-12-12T22:46:46.000Z"],
+    ["later", "Full reset", "2026-12-26T06:20:09.000Z"],
+    ["forever", "Usage reset", null],
+  ]);
+  assert.deepEqual(parseCodexResets({}), []);
+});
+
+test("Antigravity banked resets name the pools they refill and say why one cannot be used yet", () => {
+  const summary = {
+    groups: [
+      { displayName: "Gemini Models", buckets: [{ bucketId: "gemini-5h" }, { bucketId: "gemini-weekly" }] },
+      { displayName: "Claude and GPT models", buckets: [{ bucketId: "3p-5h" }] },
+    ],
+    bankedResets: [
+      { resetId: "later", displayLabel: "Gemini reset", expireTime: "2027-01-02T00:00:00Z", claimable: true, remainingCount: 2, bucketIds: ["gemini-5h", "gemini-weekly"] },
+      { resetId: "early", displayLabel: "Gemini reset", expireTime: "2026-12-20T00:00:00Z", remainingCount: 1, bucketIds: ["gemini-weekly"],
+        ineligibleReason: "QUOTA_SUMMARY_BANKED_RESET_INELIGIBLE_REASON_USAGE_BELOW_THRESHOLD" },
+      { resetId: "spent", displayLabel: "Gemini reset", claimable: true, remainingCount: 0, bucketIds: ["gemini-5h"] },
+    ],
+  };
+  const resets = parseAntigravityResets(summary);
+  assert.deepEqual(resets.map((r) => [r.id, r.count, r.unavailable]), [
+    ["early", 1, "Usable once less than 20% of this pool is left."],
+    ["later", 2, null],
+  ]);
+  assert.match(resets[1].refills, /^Refills your Gemini usage to full now\./);
+  assert.deepEqual(parseAntigravityQuota(summary, {}).resets.map((r) => r.id), ["early", "later"]);
+  assert.deepEqual(parseAntigravityResets({ groups: [] }), []);
 });
 
 test("a Codex account that has hit its rate limit reports why, without hiding the meters", () => {

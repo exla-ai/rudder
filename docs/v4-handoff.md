@@ -1,6 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
-Codex models (2026-12-11):
+Usage resets (2026-12-11):
+- The sidebar meter's popover lists the resets each provider has granted an account (`AccountQuota.resets`, src/usage.ts) and uses one on "Use" after one confirmation: `POST /api/app/usage-reset` -> home RPC `usageReset` -> `redeemUsageReset`. The meter shows "N <provider> resets available" when any can be used now.
+- Codex: `GET /wham/usage` counts them (`rate_limit_reset_credits`), `GET /wham/rate-limit-reset-credits` lists them, `POST /wham/rate-limit-reset-credits/consume` `{redeem_request_id, credit_id}` uses one (codes reset, nothing_to_reset, no_credit, already_redeemed).
+- Antigravity: banked resets arrive in `retrieveUserQuotaSummary` (`bankedResets`, agy 1.5.29; 1.5.15 has none) and are claimed with `claimBankedQuotaReset` `{project, resetId, requestId}`. One that is not claimable says why (usage above 20%, or family plan manager only).
+
 - GPT-6.3 Astra (`gpt-6.3-astra`) reaches Codex's model list only on Codex 0.177 and later, so the image pins Codex 0.177.1. The pickers list it from Codex's own cache with no Rudder-side model table.
 - A Codex model takes exactly the effort levels its cache lists, now including `max`, `ultra` (delegates to subagents) and `persistent` (GPT-6.3 Astra: keeps working on a long task and can use many more tokens). Rudder passes the chosen level to `model_reasoning_effort` unchanged; the old max-to-xhigh mapping is gone. `minimal` is not offered.
 

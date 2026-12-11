@@ -8424,6 +8424,32 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, await homeRpc(home.id, "usage", { refresh: url.searchParams.get("refresh") === "1" }, 40_000));
     return;
   }
+  // Use one of an account's usage resets now, from the sidebar meter's
+  // popover (src/usage.ts redeemUsageReset on the home). Answers what the
+  // provider said and the refreshed usage report.
+  if (req.method === "POST" && url.pathname === "/api/app/usage-reset") {
+    if (!home) {
+      sendJson(res, 404, { error: "no home machine yet" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    const provider = stringField(body, "provider") ?? "";
+    const agentAccount = stringField(body, "account") ?? "";
+    const resetId = stringField(body, "reset") ?? "";
+    if (!["claude", "codex", "antigravity"].includes(provider)) {
+      throw badRequest("provider must be claude, codex or antigravity");
+    }
+    if (!AGENT_ACCOUNT_ID.test(agentAccount)) {
+      throw badRequest("account must be main or an account id");
+    }
+    if (!/^[A-Za-z0-9._:-]{1,200}$/.test(resetId)) {
+      throw badRequest("reset is required");
+    }
+    const result = await homeRpc(home.id, "usageReset", { provider, account: agentAccount, resetId }, 60_000);
+    captureProductEvent(account.accountId, "usage_reset_used", { platform: requestPlatform(req), provider, ok: (result as JsonRecord)?.ok === true });
+    sendJson(res, 200, result);
+    return;
+  }
   // Detailed spend & token breakdown across models, accounts, and subscriptions (cloud/app/spend-panel.js).
   if (req.method === "GET" && url.pathname === "/api/app/spend") {
     if (!home) {

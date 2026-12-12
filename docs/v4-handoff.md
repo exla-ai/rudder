@@ -1,5 +1,8 @@
 # Rudder v4 handoff (2026-11-04)
 
+Harness moves in projects with no remote (2026-12-12):
+- With no remote `main`, jj's `trunk()` is the root commit. `notInMain` (cloud/worker/handoff.mjs) passed its all-zero id to `git log`, which failed with "bad object", so an isolated chat with changed files could not move to another harness, from the picker or by usage fallback. It now leaves out `root()`. Seen in rudder-all-agents and jev-backbone. Test: `tests/harness-handoff.test.mjs`.
+
 Agent Flow controls (2026-12-12):
 - Run flow is off on an empty canvas (GitHub #46: the home refused the run and the error toast was filed as a bug), and Run, + Agent and Templates stay off until the saved flow loads. Run saves the canvas first, so a Run or + Agent tap during a slow load used to save an empty or one-agent canvas over the user's flow. The button state is `runButton` in `cloud/app/flow-run.js`; the dev mock refuses an empty run as the home does.
 

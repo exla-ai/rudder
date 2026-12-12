@@ -321,6 +321,30 @@ test("the files changed are the workspace's work main lacks and the other checko
   assert.equal(fs.readFileSync(path.join(workspace, "mine.txt"), "utf8"), "more work\n");
 });
 
+test("a project with no remote lists its workspace's files: trunk() is jj's root commit, which Git does not have", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-handoff-local-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", JJ_USER: "t", JJ_EMAIL: "t@t" };
+  const sh = (dir, command, args) => execFileSync(command, args, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] }).toString();
+  const repo = path.join(root, "repo");
+  sh(root, "git", ["init", "-q", "-b", "main", repo]);
+  fs.writeFileSync(path.join(repo, "a.txt"), "1\n");
+  sh(repo, "git", ["add", "."]);
+  sh(repo, "git", ["commit", "-qm", "one"]);
+  sh(repo, "jj", ["git", "init", "--colocate"]);
+  assert.equal(sh(repo, "jj", ["log", "--no-graph", "-r", "trunk()", "-T", "commit_id"]), "0".repeat(40));
+  const workspace = path.join(root, "ws");
+  sh(repo, "jj", ["workspace", "add", "--name", "rudder-run_l", workspace]);
+  fs.writeFileSync(path.join(workspace, "mine.txt"), "work\n");
+  fs.writeFileSync(path.join(workspace, "a.txt"), "2\n");
+  // Main takes the workspace's a.txt as a commit of its own.
+  fs.writeFileSync(path.join(repo, "a.txt"), "2\n");
+  sh(repo, "jj", ["commit", "-m", "main takes a.txt"]);
+  const record = { id: "run_l", workspace: { enabled: true, path: workspace, workspaceName: "rudder-run_l" } };
+  const changes = await workChanges({ projectDir: repo, record, messages: [], cwd: workspace, home: root });
+  assert.deepEqual(changes, { workspace: true, files: ["A mine.txt"], checkouts: [] });
+});
+
 test("workChanges snapshots a rudder-overlay fork with rudder-jj instead of stock jj on PATH", { skip: !rudderJjPath() ? "rudder-jj is not built" : false }, async (t) => {
   const rudderJj = rudderJjPath();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-handoff-overlay-"));

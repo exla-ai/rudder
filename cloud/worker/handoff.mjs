@@ -211,7 +211,9 @@ export async function workChanges({ projectDir, record, messages, cwd, home, env
 async function notInMain(projectDir, name, files, env) {
   const commits = async (revset) => summaryLines(await vcs("jj", projectDir, ["--ignore-working-copy", "log", "--no-graph", "-r", revset, "-T", 'commit_id ++ "\\n"'], env));
   const [tip] = await commits(name);
-  const mains = await commits("trunk() | @");
+  // With no remote main, trunk() is jj's root commit: it holds no files,
+  // and Git has no object for its all-zero id.
+  const mains = await commits("(trunk() | @) ~ root()");
   const gitDir = (await vcs("jj", projectDir, ["--ignore-working-copy", "git", "root"], env)).trim();
   const git = (args) => vcs("git", projectDir, ["--git-dir", gitDir, "--literal-pathspecs", ...args], env);
   // "M src/a.ts": a rename's line names two paths and is kept as it is.

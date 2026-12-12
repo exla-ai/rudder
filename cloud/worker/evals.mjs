@@ -177,20 +177,10 @@ export function evaluateToolCall(spec, ctx) {
   return result;
 }
 
-// Two calls can hit the same rule for different resources. Link an inspection
-// only when its complete diagnostic line matches and the call has no second
-// diagnostic. The results file keeps the digest without storing more output.
-function singleDiagnosticHash(spec, output, failedRule) {
-  const rule = spec.rules.find((rule) => rule.kind === "not_regex" && rule.label === failedRule);
-  if (!rule) return null;
-  const pattern = new RegExp(rule.pattern, [...new Set((rule.flags || "") + "g")].join(""));
-  const match = pattern.exec(output);
-  if (!match || !match[0] || pattern.exec(output)) return null;
-  const start = match.index === 0 ? 0 : output.lastIndexOf("\n", match.index - 1) + 1;
-  const end = output.indexOf("\n", match.index + match[0].length);
-  const line = output.slice(start, end === -1 ? output.length : end).trim();
-  return crypto.createHash("sha256").update(line).digest("hex");
-}
+// A Self-RSI fixer's task starts with its request (scripts/self-rsi-evaluation.mjs
+// dispatchFindings). Its tool calls read, replay and reproduce the failures it
+// was sent, so its grades are stamped with the request and never open another.
+const SELF_RSI_REQUEST = /^Self-RSI request ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) for Rudder\./;
 
 export function parseJudgeJson(text) {
   const raw = String(text || "").trim();
@@ -285,17 +275,9 @@ export function createEvalsManager({
     return out.reverse();
   }
 
-  function appendResult(entry, sourceIds, fixerTask) {
+  function appendResult(entry) {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const existing = readResults(MAX_RESULTS).reverse();
-    if (entry.diagnosticHash && sourceIds?.length && fixerTask) {
-      const source = existing.findLast((row) => row.pass === false && row.stage === "rule" &&
-        row.workspaceId === entry.workspaceId && row.evalId === entry.evalId && row.toolName === entry.toolName &&
-        row.reason === entry.reason && row.diagnosticHash === entry.diagnosticHash && row.messageId !== entry.messageId &&
-        fixerTask.includes(row.id) &&
-        (sourceIds.includes(row.id) || sourceIds.includes(row.messageId)));
-      if (source) entry.investigationOf = source.id;
-    }
     existing.push(entry);
     const trimmed = existing.slice(-MAX_RESULTS);
     writeFileAtomic(resultsFile, `${trimmed.map((r) => JSON.stringify(r)).join("\n")}\n`, 0o600);
@@ -392,6 +374,7 @@ export function createEvalsManager({
         for (let index = 0; index < limit; index += 1) {
           const agent = agents[index];
           if (!agent?.id) continue;
+          const selfRsiRequest = SELF_RSI_REQUEST.exec(agent.task || "")?.[1];
           await setImmediate();
           let messages;
           try {
@@ -436,16 +419,11 @@ export function createEvalsManager({
                 backend: agent.backend || "unknown",
                 model: agent.model || null,
                 snippet: { input: clip(input, 200), output: clip(output, 260) },
+                ...(selfRsiRequest ? { selfRsiRequest } : {}),
               };
 
               if (!tier1.pass) {
-                const entry = { ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ts: Date.now(), ...tier1, judgeMs: 0 };
-                if (spec.id === "no_silent_tool_failure") {
-                  const hash = singleDiagnosticHash(spec, output, tier1.failedRule);
-                  if (hash) entry.diagnosticHash = hash;
-                }
-                const fixer = /^Self-RSI request [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12} for Rudder\./.test(agent.task);
-                appendResult(entry, msg.tool.sourceIds, fixer ? agent.task : undefined);
+                appendResult({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ts: Date.now(), ...tier1, judgeMs: 0 });
               } else if (spec.judge?.enabled && Math.random() <= (Number(spec.judge.sampleRate) || 0) && judgeQueue.length < MAX_JUDGE_QUEUE) {
                 if (!spec.judge.includeNextAssistantTurn || nextAssistant) {
                   judgeQueue.push({
@@ -503,6 +481,7 @@ export function createEvalsManager({
                       backend: agent.backend || "unknown",
                       model: agent.model || null,
                       snippet: { input: "", output: clip(lastAssistant.text, 260) },
+                      ...(selfRsiRequest ? { selfRsiRequest } : {}),
                       ...tier1,
                       judgeMs: 0,
                     });

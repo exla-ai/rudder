@@ -2614,15 +2614,6 @@ function codexReader({ stats = null, child = false } = {}) {
         text: "",
         tool: { name: payload.name || payload.type, input: summarizeCodexInput(payload), output: null, isError: false },
       };
-      // Code-mode input is summarized for display. Keep explicit source IDs
-      // from a JSONL inspection so evals can attribute a quoted diagnostic.
-      if (payload.name === "exec" || payload.name === "exec_command") {
-        const script = payload.input ?? payload.arguments;
-        if (typeof script === "string" && script.includes(".jsonl")) {
-          const ids = script.match(/\b(?:call_[A-Za-z0-9_-]{8,128}|evr_[0-9a-f]{8})\b/g);
-          if (ids) message.tool.sourceIds = [...new Set(ids)];
-        }
-      }
       // Waiting on a script or a process, or reading more of its output, is
       // not work of its own: the call that started it shows.
       if (codexPoll(payload)) {

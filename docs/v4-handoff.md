@@ -28,7 +28,7 @@ Chat delivery (2026-12-10):
 
 Self-RSI benchmark (2026-12-10):
 - A lost home connection during a transcript read leaves the chat open. The next poll checks the cached page and any pending message receipts. Interrupted sends still report an unknown outcome.
-- Fixer requests include source eval row IDs. When a Codex fixer inspects a JSONL record by ID and reports its earlier diagnostic, the passive grade stays visible. The monitor counts the reference without starting another investigation. An independent call or a different diagnostic can still open a finding.
+- Fixer requests include source eval row IDs. Every grade from a Self-RSI fixer's own run carries its request ID (`selfRsiRequest`) and stays visible, and the monitor counts it as investigation without opening another request. Fixers replay and reproduce the failures they were sent, and before this 4 of 13 requests (12-10 to 12-12) came from the previous fixer's own calls. Ordinary agents' failures open findings as before.
 - Feedback reports send route templates to the report editor and GitHub. Project, agent and thread identifiers are removed from the route field and from app links in report text.
 - The scheduled checks read Cloud health, desktop and mobile browser observations, GitHub issues, passive tool grades, action receipts and typed trace findings. Receipt counts describe events. A receipt alone cannot verify a stop or a model switch.
 - The benchmark keeps local history in `~/.rudder/self-rsi/benchmarks.json`. Run `node scripts/self-rsi-benchmark.mjs ~/.rudder/self-rsi/benchmarks.json` to see coverage and the latest results. Pass `--before SOURCE --after SOURCE` to compare builds on the same cases, model and coverage.

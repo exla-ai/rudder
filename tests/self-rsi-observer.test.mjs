@@ -176,78 +176,74 @@ test("every eval row since the last run is checked and a repeated failure is rep
   assert.equal(evaluateEvalResults(null, 5).coverage, "no-results");
 });
 
-test("a fixer reading a historical tool error keeps its grade without queuing another investigation", async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-eval-replay-"));
+// 2026-12-12: a Claude fixer replayed the row it was sent (gone from the
+// 1500-row results file by then) and reproduced the bug it fixed. Both calls
+// opened the next Self-RSI request, which found nothing but its predecessor.
+test("a fixer's own failing calls stay graded and never open another request", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-eval-fixer-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const dataDir = path.join(home, ".rudder", "evals");
-  const day = path.join(home, ".codex", "sessions", "2026", "12", "10");
-  fs.mkdirSync(day, { recursive: true });
+  const resultsFile = path.join(dataDir, "results.jsonl");
   const project = { workspaceId: "workspace", dir: home };
   const manager = createEvalsManager({ dataDir, home, projects: () => [project] });
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 10, 12) });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 12, 12) });
 
   async function scan(id, task, calls) {
-    const thread = randomUUID();
-    const agent = { id, task, backend: "codex", session: { nativeSessionId: thread } };
-    const runDir = path.join(home, ".rudder", "runs", id);
-    fs.mkdirSync(runDir, { recursive: true });
-    fs.writeFileSync(path.join(runDir, "run.json"), JSON.stringify(agent));
-    const at = new Date().toISOString();
-    const events = [{ timestamp: at, type: "session_meta", payload: { id: thread } }];
-    for (const [callId, cmd, output] of calls) {
-      const input = `const cmd = ${JSON.stringify(cmd)}; text(await tools.exec_command({cmd}));`;
-      const result = JSON.stringify({ exit_code: 0, output });
-      for (const payload of [
-        { type: "custom_tool_call", name: "exec", call_id: callId, input },
-        { type: "custom_tool_call_output", call_id: callId, output: `Script completed\nWall time 0.1 seconds\nOutput:\n${result}` },
-      ]) events.push({ timestamp: at, type: "response_item", payload });
-    }
-    fs.writeFileSync(path.join(day, `rollout-2026-12-10T12-00-00-${thread}.jsonl`), events.map(JSON.stringify).join("\n") + "\n");
-    manager.observeProjects([{ ...project, agents: [agent] }]);
+    const session = randomUUID();
+    const cwd = path.join(home, "ws", id);
+    const record = { id, task, backend: "claude", status: "running", workspace: { path: cwd }, session: { nativeSessionId: session } };
+    fs.mkdirSync(path.join(home, ".rudder", "runs", id), { recursive: true });
+    fs.writeFileSync(path.join(home, ".rudder", "runs", id, "run.json"), JSON.stringify(record));
+    const timestamp = new Date().toISOString();
+    const lines = calls.flatMap(([callId, command, output]) => [
+      { type: "assistant", uuid: randomUUID(), timestamp, message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "tool_use", id: callId, name: "Bash", input: { command } }] } },
+      { type: "user", uuid: randomUUID(), timestamp, message: { role: "user", content: [{ type: "tool_result", tool_use_id: callId, content: output, is_error: false }] } },
+    ]);
+    const dir = path.join(home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9-]/g, "-"));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${session}.jsonl`), lines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+    manager.observeProjects([{ ...project, agents: [{ id, task, backend: "claude" }] }]);
     t.mock.timers.tick(5_000);
     await new Promise(setImmediate);
+    return manager.summary().results.filter((row) => row.runId === id);
   }
 
-  const resultsText = () => fs.readFileSync(path.join(dataDir, "results.jsonl"), "utf8");
-  const diagnostic = "rg: ./private/work: Permission denied (os error 13)";
-  const originalCall = "call_original0001";
-  await scan("original", "Find project files", [[originalCall, "rg --files --hidden | head -50", diagnostic]]);
-  const [original] = manager.summary().results;
+  const diagnostic = "mkdir: cannot create directory '/mnt/data': Permission denied";
+  const [original] = await scan("ordinary", "Build the canvas", [["toolu_original01", "mkdir -p /mnt/data && npm i", diagnostic]]);
   assert.equal(original.pass, false);
-  const first = evaluateEvalResults(resultsText());
-  assert.deepEqual(first.sourceRows, [original.id]);
-  const originalFinding = evalFailureFinding(first);
-  assert.ok(originalFinding.includes(original.id));
+  const first = evaluateEvalResults(fs.readFileSync(resultsFile, "utf8"));
+  const finding = evalFailureFinding(first);
+  assert.ok(finding.includes(original.id));
 
-  const request = (finding) => `Self-RSI request ${randomUUID()} for Rudder. Investigate the signal.\n- ${finding}`;
-  const readSource = `rg ${originalCall} historical-rollout.jsonl`;
-  await scan("fixer", request(originalFinding), [
-    ["call_replay00001", readSource, diagnostic],
-    ["call_fresh000001", "rg --files --hidden | head -50", diagnostic],
-    ["call_changed0001", readSource, "HTTP/2 503"],
-    ["call_mixed000001", readSource, `${diagnostic}\nHTTP/2 503`],
+  // The request the fixer gets is the one the monitor queues.
+  const dispatched = dispatchFindings({
+    state: {}, findings: [finding], projectDir: home, now: Date.now(), receiptWaitMs: 1_000, saveState: () => {},
+    workerDir: fileURLToPath(new URL("../cloud/worker/", import.meta.url)),
+  });
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1_000);
+  assert.equal(await dispatched, "awaiting-dashboard-receipt");
+  const [queued] = fs.readdirSync(path.join(home, ".rudder", "steer"));
+  const { requestId, instruction } = JSON.parse(fs.readFileSync(path.join(home, ".rudder", "steer", queued), "utf8"));
+
+  // The source row has rotated out of the results file before the fixer starts.
+  fs.writeFileSync(resultsFile, "");
+  const fixer = await scan("fixer", instruction, [
+    ["toolu_replay0001", "python3 -c \"print(open('replay.out').read())\"", `"exit_code": 1\n${diagnostic}`],
+    ["toolu_repro00001", "npx -y prettier --version", "sh: 1: prettier: Permission denied\nexit=127"],
   ]);
-  const other = manager.summary().results.find((row) => row.messageId === "call_changed0001");
-  const otherFinding = evalFailureFinding(evaluateEvalResults(JSON.stringify(other)));
-  await scan("other-fixer", request(otherFinding), [["call_unassigned01", readSource, diagnostic]]);
-  await scan("ordinary", "Review project history", [["call_ordinary001", readSource, diagnostic]]);
-  const rows = manager.summary().results.filter((row) => row.messageId !== originalCall);
-  assert.equal(rows.length, 6);
-  for (const row of rows) {
+  assert.equal(fixer.length, 2);
+  for (const row of fixer) {
     assert.equal(row.pass, false, row.messageId);
-    assert.equal(row.investigationOf, row.messageId === "call_replay00001" ? original.id : undefined, row.messageId);
+    assert.equal(row.selfRsiRequest, requestId, row.messageId);
   }
-  const replay = rows.find((row) => row.messageId === "call_replay00001");
-  const replayOnly = evaluateEvalResults(JSON.stringify(replay));
-  assert.equal(replayOnly.investigationMatches, 1);
-  assert.equal(evalFailureFinding(replayOnly), null);
-  const next = evaluateEvalResults(resultsText(), first.latestTs, first.seenFailures);
-  assert.equal(next.coverage, "complete");
-  assert.deepEqual([next.checked, next.failures, next.investigationMatches, next.repeats], [6, 6, 1, 0]);
-  const finding = evalFailureFinding(next);
-  assert.match(finding, /5 new eval failure\(s\): no_silent_tool_failure via exec \(5\)/);
-  assert.ok(!finding.includes(replay.id));
-  for (const row of rows.filter((row) => row !== replay)) assert.ok(finding.includes(row.id));
+  const [later] = await scan("later", "Build the canvas again", [["toolu_later00001", "mkdir -p /mnt/data", diagnostic]]);
+  assert.equal(later.selfRsiRequest, undefined);
+
+  const next = evaluateEvalResults(fs.readFileSync(resultsFile, "utf8"), first.latestTs, first.seenFailures);
+  assert.deepEqual([next.checked, next.failures, next.investigationMatches], [3, 3, 2]);
+  assert.equal(evalFailureFinding(next), `1 new eval failure(s): no_silent_tool_failure via Bash (1). Recorded at ${new Date(later.ts).toISOString()} in ~/.rudder/evals/results.jsonl. Source rows: ${later.id}.`);
+  assert.equal(evalFailureFinding(evaluateEvalResults(fixer.map((row) => JSON.stringify(row)).join("\n"))), null);
 });
 
 test("equal eval counts from separate scans keep their row times through the fixer cooldown", async (t) => {

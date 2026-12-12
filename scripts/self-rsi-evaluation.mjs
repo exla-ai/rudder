@@ -69,7 +69,8 @@ export function evaluateEvalResults(text, lastTs = 0, seenFailures = []) {
       }
     }
     failures += 1;
-    if (row.evalId === "no_silent_tool_failure" && /^evr_[0-9a-f]{8}$/.test(row.investigationOf)) {
+    // A fixer's own calls quote and reproduce what it was sent: graded, never a new finding.
+    if (REQUEST_ID.test(row.selfRsiRequest)) {
       investigationMatches += 1;
       continue;
     }

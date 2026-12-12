@@ -1,5 +1,8 @@
 # Rudder v4 handoff (2026-11-04)
 
+Agent Flow controls (2026-12-12):
+- Run flow is off on an empty canvas (GitHub #46: the home refused the run and the error toast was filed as a bug), and Run, + Agent and Templates stay off until the saved flow loads. Run saves the canvas first, so a Run or + Agent tap during a slow load used to save an empty or one-agent canvas over the user's flow. The button state is `runButton` in `cloud/app/flow-run.js`; the dev mock refuses an empty run as the home does.
+
 Tool cache pruning (2026-12-12):
 - `pruneToolCache` (src/tool-cache.ts) is the only pruner. The home's hourly cleanup and `pruneCaches` load it from dist. It deletes whole cache entries in LRU order: an npm index bucket with its content, an `_npx` install, a uv bucket entry such as an unpacked wheel, or an extracted cargo crate or git repo. Directories are renamed before they are removed. Index buckets whose content is gone are removed at any size.
 - The old pruner deleted single files, leaving entries the tools still trusted. `npm view` failed with "Invalid response body ... ENOENT", `npx prettier` failed with "Permission denied", and uv installed `imageio-ffmpeg` without its modules. The live home was repaired by hand on 12-12. Builders' caches from before then can still hold half-deleted uv, cargo or `_npx` entries.

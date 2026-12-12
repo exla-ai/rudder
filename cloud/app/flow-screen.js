@@ -21,6 +21,7 @@ import { escapeHtml, h, icon, setText } from "/app/render.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { DEFAULT_NODE_H, DEFAULT_NODE_W, nodeBox, routeDraftWire, routeEdge, routeRetryArc } from "/app/flow-route.js";
 import { computeAutoLayout } from "/app/flow-layout.js";
+import { runButton } from "/app/flow-run.js";
 
 const EFFORTS = ["auto", "low", "medium", "high", "xhigh", "max"];
 const MIN_SCALE = 0.3;
@@ -104,15 +105,15 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
         <span class="fl-pill">Idle</span>
       </div>
       <div class="fl-actions">
-        <button type="button" class="btn small fl-add-agent">${icon("plus")}<span>Agent</span></button>
+        <button type="button" class="btn small fl-add-agent" disabled>${icon("plus")}<span>Agent</span></button>
         <button type="button" class="btn small fl-layout" title="Auto-arrange cards">Tidy</button>
-        <select class="input fl-tpl" aria-label="Starter templates">
+        <select class="input fl-tpl" aria-label="Starter templates" disabled>
           <option value="">Templates…</option>
           <option value="build_check">Build &amp; Check Loop</option>
           <option value="research_build_check">Research → Build → Check</option>
           <option value="sync_live">Import live agents</option>
         </select>
-        <button type="button" class="btn small accent fl-run">Run flow</button>
+        <button type="button" class="btn small accent fl-run" disabled>Run flow</button>
         <button type="button" class="btn small fl-reset" title="Reset status and retry counters">Reset</button>
       </div>
     </header>
@@ -174,6 +175,7 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
   const titleEl = $(".fl-title");
   const pillEl = $(".fl-pill");
   const runBtn = $(".fl-run");
+  const addBtn = $(".fl-add-agent");
   const tplSel = $(".fl-tpl");
   const stageEl = $(".fl-stage");
   const worldEl = $(".fl-world");
@@ -203,6 +205,7 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
   let scale = 1;
   let destroyed = false;
   let loaded = false;
+  let runBusy = false; // a Run or Stop request is in flight
   let needsInitialFit = false;
 
   const sizes = new Map(); // nodeId -> { w, h }
@@ -606,9 +609,16 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
     pillEl.className = `fl-pill s-${st}`;
     setText(pillEl, statusLabel(st, run.iterations));
     pillEl.title = run.statusDetail || "";
-    setText(runBtn, run.active ? "Stop" : "Run flow");
-    runBtn.classList.toggle("accent", !run.active);
-    emptyEl.hidden = design.nodes.length > 0;
+    const btn = runButton({ loaded, active: run.active, agents: design.nodes.length, busy: runBusy });
+    setText(runBtn, btn.label);
+    runBtn.classList.toggle("accent", btn.accent);
+    runBtn.disabled = btn.disabled;
+    runBtn.title = btn.title;
+    // Before the load the canvas is not the user's flow yet: an edit there
+    // would be saved over it.
+    addBtn.disabled = !loaded;
+    tplSel.disabled = !loaded;
+    emptyEl.hidden = !loaded || design.nodes.length > 0;
   }
 
   function createNodeCard(node) {
@@ -1593,7 +1603,7 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
   // Topbar & control wiring
   // ---------------------------------------------------------------------------
   $(".fl-back").addEventListener("click", () => goBack(projectPath(ws)));
-  $(".fl-add-agent").addEventListener("click", addNode);
+  addBtn.addEventListener("click", addNode);
   $(".fl-layout").addEventListener("click", tidyLayout);
   $(".fl-insp-close").addEventListener("click", () => {
     selected = null;
@@ -1614,7 +1624,8 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
   $(".fl-start-blank").addEventListener("click", addNode);
 
   runBtn.addEventListener("click", async () => {
-    runBtn.disabled = true;
+    runBusy = true;
+    renderHeader();
     try {
       if (!run.active) await flushSaveNow();
       const res = await api("/api/app/flow", {
@@ -1628,7 +1639,8 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
     } catch (err) {
       showError(err);
     } finally {
-      runBtn.disabled = false;
+      runBusy = false;
+      renderHeader();
     }
   });
 

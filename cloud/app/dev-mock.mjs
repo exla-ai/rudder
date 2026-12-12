@@ -1379,6 +1379,8 @@ function flowMock(res, url, body) {
       return json(res, 400, { error: error.message });
     }
   } else if (body?.op === "run" || body?.op === "stop") {
+    // As the home refuses it (worker/flow-runner.mjs).
+    if (body.op === "run" && !flow.design.nodes.length) return json(res, 400, { error: "Add at least one agent to the canvas first." });
     flow.run = { ...flow.run, seq: flow.run.seq + 1, active: body.op === "run", status: body.op === "run" ? "running" : "idle", updatedAt: Date.now() };
   } else if (body?.op === "reset") {
     flow.run = { ...emptyFlow().run, seq: flow.run.seq + 1 };

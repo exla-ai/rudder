@@ -23,11 +23,14 @@
 //! - Linux only (rootless OverlayFS with `userxattr`). macOS uses jj's local
 //!   working copy.
 //! - Sparse patterns are not supported (always the whole tree).
-//! - Conflicted paths are left out of the lower directory; they stay conflicted
-//!   in snapshots until the agent writes the path. Conflict markers are not
-//!   materialized or parsed.
-//! - `check_out` swaps the lower directory, so the overlay must be remounted
-//!   by the caller afterwards (a live mount keeps its old lower).
+//! - Conflicted paths are left out of the lower directory (or, in a live
+//!   mount, removed through it); they stay conflicted in snapshots until the
+//!   agent writes the path. Conflict markers are not materialized or parsed.
+//! - Outside the fork's namespace, `check_out` swaps the lower directory and
+//!   resets the upper; the next mount shows the new tree. Inside it (an
+//!   agent's own `jj new`, `jj rebase`, `jj edit`), the overlay is live and
+//!   keeps the lower it was mounted with, so `check_out` writes the difference
+//!   through the mount instead and the upper records it.
 //! - The `.jj` and `.git` entries at the root of the upper layer are ignored.
 
 use std::fs;
@@ -282,22 +285,7 @@ pub async fn ensure_lower(lowers_root: &Path, tree: &MergedTree) -> anyhow::Resu
             if let Some(parent) = disk.parent() {
                 fs::create_dir_all(parent)?;
             }
-            match value {
-                TreeValue::File { id, executable, .. } => {
-                    let mut reader = store.read_file(&path, id).await?;
-                    let mut bytes = Vec::new();
-                    tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut bytes).await?;
-                    fs::write(&disk, &bytes)?;
-                    if *executable {
-                        fs::set_permissions(&disk, fs::Permissions::from_mode(0o755))?;
-                    }
-                }
-                TreeValue::Symlink(id) => {
-                    let target = store.read_symlink(&path, id).await?;
-                    std::os::unix::fs::symlink(target, &disk)?;
-                }
-                TreeValue::Tree(_) | TreeValue::GitSubmodule(_) => {}
-            }
+            write_value(&store, &path, value, &disk).await?;
         }
         anyhow::Ok(())
     }
@@ -318,6 +306,107 @@ pub async fn ensure_lower(lowers_root: &Path, tree: &MergedTree) -> anyhow::Resu
         }
         Err(err) => Err(err.into()),
     }
+}
+
+/// Writes one resolved tree value at `disk`, where nothing is. Trees and
+/// submodules have nothing to write.
+async fn write_value(store: &Store, path: &RepoPath, value: &TreeValue, disk: &Path) -> anyhow::Result<()> {
+    match value {
+        TreeValue::File { id, executable, .. } => {
+            let mut reader = store.read_file(path, id).await?;
+            let mut bytes = Vec::new();
+            tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut bytes).await?;
+            fs::write(disk, &bytes)?;
+            if *executable {
+                fs::set_permissions(disk, fs::Permissions::from_mode(0o755))?;
+            }
+        }
+        TreeValue::Symlink(id) => {
+            let target = store.read_symlink(path, id).await?;
+            std::os::unix::fs::symlink(target, disk)?;
+        }
+        TreeValue::Tree(_) | TreeValue::GitSubmodule(_) => {}
+    }
+    Ok(())
+}
+
+/// Whether the upper layer shows the agent wrote conflicted `path`, which a
+/// check-out never puts on disk: anything at it but a whiteout, or a
+/// whiteout, non-directory or opaque (recreated) directory above it.
+fn written_since_check_out(upper: &Path, path: &RepoPath) -> anyhow::Result<bool> {
+    let components: Vec<_> = path.components().collect();
+    let mut disk = upper.to_owned();
+    for (index, component) in components.iter().enumerate() {
+        disk.push(component.as_internal_str());
+        let meta = match fs::symlink_metadata(&disk) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(anyhow::Error::new(err).context(format!("read {}", disk.display()))),
+        };
+        let whiteout = meta.file_type().is_char_device() && meta.rdev() == 0;
+        if index + 1 == components.len() {
+            return Ok(!whiteout);
+        }
+        if !meta.is_dir() || is_opaque(&disk) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether this process sees an overlay mounted at `path`: true inside the
+/// namespace a fork's enter script makes, false outside it, where the
+/// workspace directory holds only `.jj`. Nothing is mounted at a path that
+/// does not exist yet.
+fn overlay_mounted_at(path: &Path) -> anyhow::Result<bool> {
+    let path = match fs::canonicalize(path) {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(anyhow::Error::new(err).context(format!("resolve {}", path.display()))),
+    };
+    let mountinfo = fs::read_to_string("/proc/self/mountinfo").context("read /proc/self/mountinfo")?;
+    Ok(mounted_overlay(&mountinfo, &path))
+}
+
+/// Whether a `/proc/self/mountinfo` listing has an overlay mounted at `path`.
+/// Field 5 is the mount point, with space, tab, newline and backslash written
+/// as octal escapes; the first field after ` - ` is the filesystem type.
+fn mounted_overlay(mountinfo: &str, path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    mountinfo.lines().any(|line| {
+        let Some((head, tail)) = line.split_once(" - ") else {
+            return false;
+        };
+        tail.split(' ').next() == Some("overlay")
+            && head
+                .split(' ')
+                .nth(4)
+                .is_some_and(|point| std::ffi::OsStr::from_bytes(&unescape_mount_field(point)) == path.as_os_str())
+    })
+}
+
+fn unescape_mount_field(field: &str) -> Vec<u8> {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let code = (bytes[i] == b'\\')
+            .then(|| bytes.get(i + 1..i + 4))
+            .flatten()
+            .filter(|digits| digits.iter().all(|d| (b'0'..=b'7').contains(d)))
+            .and_then(|digits| u8::from_str_radix(std::str::from_utf8(digits).ok()?, 8).ok());
+        match code {
+            Some(code) => {
+                out.push(code);
+                i += 4;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 fn reset_dir(path: &Path) -> anyhow::Result<()> {
@@ -673,8 +762,25 @@ impl LockedOverlayWorkingCopy {
         let lowers = lower_layers(&mount.lower);
         let ignores = options.base_ignores.chain_with_file("", ignore_file(&mount.upper, &lowers))?;
         walk.dir(&mount.upper, RepoPath::root(), &lowers, ignores).await?;
+        // Conflicted paths have no file on disk: one the agent has not written
+        // stays conflicted. A lower leaves it out; a live check-out removed it
+        // through the mount, which left a whiteout in the upper.
+        for (path, value) in self.wc.tree.conflicts() {
+            if !written_since_check_out(&mount.upper, &path)? {
+                walk.builder.set_or_remove(path, value?);
+            }
+        }
         let stats = walk.stats;
         let tree = walk.builder.write_tree().await?;
+        // The builder starts from the lower's tree, so conflicts kept from the
+        // working copy's tree lose their labels; a snapshot of an untouched
+        // conflicted check-out must equal that tree, labels included.
+        let labels = self.wc.tree.labels();
+        let tree = if labels.num_sides() == Some(tree.tree_ids().num_sides()) && tree.labels() != labels {
+            MergedTree::new(tree.store().clone(), tree.tree_ids().clone(), labels.clone())
+        } else {
+            tree
+        };
         Ok((tree, stats))
     }
 
@@ -684,6 +790,12 @@ impl LockedOverlayWorkingCopy {
         // holds): keep the warm lower and the upper as they are. Swapping the
         // lower would drop the snapshot's dependencies and build output.
         if tree_to_ids(&new_tree) == tree_to_ids(&self.wc.tree) {
+            self.set_tree(new_tree);
+            write_state(&self.wc.state_path, &self.wc.state)?;
+            return Ok(stats);
+        }
+        if overlay_mounted_at(&self.wc.state.working_copy_path)? {
+            let stats = self.write_through_mount(&new_tree).await?;
             self.set_tree(new_tree);
             write_state(&self.wc.state_path, &self.wc.state)?;
             return Ok(stats);
@@ -706,6 +818,85 @@ impl LockedOverlayWorkingCopy {
         self.set_tree(new_tree.clone());
         self.set_lower_tree(new_tree);
         write_state(&self.wc.state_path, &self.wc.state)?;
+        Ok(stats)
+    }
+
+    /// Check-out inside the fork's namespace, where the overlay is live. The
+    /// mount keeps the lower it was made with, and clearing the upper and work
+    /// directories under it would leave the agent on the old files with every
+    /// later write failing (ENOENT). So the lower stays and the difference
+    /// between the current and the new tree is written through the mount, the
+    /// way fork-add moves a fork onto its base (`MOVE_TO_BASE` in
+    /// src/warm-snapshot.ts). Snapshot then reads the new tree back from the
+    /// lower plus the upper. A path conflicted in the new tree is removed from
+    /// the view, as it is left out of a lower; snapshot keeps it conflicted.
+    async fn write_through_mount(&self, new_tree: &MergedTree) -> anyhow::Result<CheckoutStats> {
+        let root = &self.wc.state.working_copy_path;
+        let mut stats = CheckoutStats::default();
+        let mut removed = Vec::new();
+        let mut written = Vec::new();
+        let mut diff = self.wc.tree.diff_stream(new_tree, &EverythingMatcher);
+        while let Some(entry) = diff.next().await {
+            let values = entry.values?;
+            match values.after.as_resolved() {
+                Some(Some(value)) => written.push((entry.path, value.clone(), values.before.is_absent())),
+                Some(None) => {
+                    stats.removed_files += 1;
+                    removed.push(entry.path);
+                }
+                None => {
+                    if values.before.is_absent() {
+                        stats.added_files += 1;
+                    } else {
+                        stats.updated_files += 1;
+                    }
+                    removed.push(entry.path);
+                }
+            }
+        }
+        drop(diff);
+        // Removals first: a file the new tree turns into a directory must go
+        // before the directory's files are written.
+        for path in &removed {
+            let disk = path.to_fs_path(root)?;
+            match fs::remove_file(&disk) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(anyhow::Error::new(err).context(format!("remove {}", disk.display()))),
+            }
+            // As jj's local working copy does, drop directories this left
+            // empty; the first one that is not empty ends it.
+            let mut dir = disk.parent();
+            while let Some(parent) = dir.filter(|dir| *dir != root.as_path()) {
+                if fs::remove_dir(parent).is_err() {
+                    break;
+                }
+                dir = parent.parent();
+            }
+        }
+        let store = new_tree.store();
+        for (path, value, added) in &written {
+            let disk = path.to_fs_path(root)?;
+            match fs::symlink_metadata(&disk) {
+                // A directory the new tree has as a file: the removals emptied it.
+                Ok(meta) if meta.is_dir() => fs::remove_dir(&disk)
+                    .with_context(|| format!("replace directory {} with a file", disk.display()))?,
+                Ok(_) => fs::remove_file(&disk).with_context(|| format!("remove {}", disk.display()))?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(anyhow::Error::new(err).context(format!("read {}", disk.display()))),
+            }
+            if let Some(parent) = disk.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            write_value(store, path, value, &disk)
+                .await
+                .with_context(|| format!("write {}", disk.display()))?;
+            if *added {
+                stats.added_files += 1;
+            } else {
+                stats.updated_files += 1;
+            }
+        }
         Ok(stats)
     }
 

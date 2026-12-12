@@ -6,7 +6,8 @@ import path from "node:path";
 import test from "node:test";
 
 import { startCacheProxy } from "../cloud/worker/cache-proxy.mjs";
-import { createCleanupJob, pruneHomeToolCache } from "../cloud/worker/cleanup.mjs";
+import { createCleanupJob } from "../cloud/worker/cleanup.mjs";
+import * as toolCache from "../dist/tool-cache.js";
 import { pruneWarmSnapshots, warmDir } from "../dist/warm-snapshot.js";
 
 function tempDir(t, prefix = "rudder-cache-proxy-") {
@@ -281,7 +282,7 @@ test("cache-proxy returns 503 cleanly on upstream failure or timeout and caps re
   assert.equal(snap.recent[29].key, "item-34");
 });
 
-test("cleanup pruneHomeToolCache evicts LRU files over limit and hourly cleanup reports toolCacheFreedBytes", async (t) => {
+test("the tool cache pruner evicts LRU files over limit and hourly cleanup reports toolCacheFreedBytes", async (t) => {
   const dir = tempDir(t, "rudder-cleanup-cache-");
   const cacheRoot = path.join(dir, "tool-cache");
   const npmDir = path.join(cacheRoot, "npm");
@@ -297,11 +298,11 @@ test("cleanup pruneHomeToolCache evicts LRU files over limit and hourly cleanup 
     fs.utimesSync(file, when, when);
   }
 
-  const freed = pruneHomeToolCache({ RUDDER_TOOL_CACHE_DIR: cacheRoot }, { npm: 250 });
+  const freed = toolCache.pruneToolCache(cacheRoot, { npm: 250 });
   assert.equal(freed, 120);
   assert.deepEqual(fs.readdirSync(npmDir).sort(), ["link", "middle", "newest"]);
   assert.equal(fs.readFileSync(outside, "utf8"), "keep-me");
-  assert.equal(pruneHomeToolCache({ RUDDER_TOOL_CACHE_DIR: cacheRoot }, { npm: 250 }), 0);
+  assert.equal(toolCache.pruneToolCache(cacheRoot, { npm: 250 }), 0);
 
   // Hourly cleanup run records toolCacheFreedBytes in last.json.
   const proc = path.join(dir, "proc");
@@ -322,7 +323,7 @@ test("cleanup pruneHomeToolCache evicts LRU files over limit and hourly cleanup 
     return child;
   };
   const runs = [];
-  const job = createCleanupJob({ env: { HOME: home }, paths, spawnImpl, onRun: (r) => runs.push(r) });
+  const job = createCleanupJob({ env: { HOME: home }, paths, spawnImpl, onRun: (r) => runs.push(r), toolCache });
   assert.equal(job.runNow("hourly"), true);
   await new Promise((resolve) => setImmediate(resolve));
   const last = JSON.parse(fs.readFileSync(path.join(paths.rudderHome, "cleanup", "last.json"), "utf8"));

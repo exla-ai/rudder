@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -84,6 +85,65 @@ test("prune removes least recently used files until under the limit", (t) => {
   assert.equal(freed, 100);
   assert.deepEqual(fs.readdirSync(dir).sort(), ["mid", "new"]);
   assert.equal(pruneToolCache(root, { npm: 250 }), 0);
+});
+
+// Writes one cacache entry as npm does: the body under its sha512, then a line
+// in the key's index bucket. Returns the two files.
+function putCacache(cacache, key, body, minutesAgo) {
+  const digest = crypto.createHash("sha512").update(body).digest();
+  const hex = digest.toString("hex");
+  const blob = path.join(cacache, "content-v2", "sha512", hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
+  const keyHex = crypto.createHash("sha256").update(key).digest("hex");
+  const bucket = path.join(cacache, "index-v5", keyHex.slice(0, 2), keyHex.slice(2, 4), keyHex.slice(4));
+  const json = JSON.stringify({ key, integrity: `sha512-${digest.toString("base64")}`, time: Date.now(), size: body.length, metadata: {} });
+  fs.mkdirSync(path.dirname(blob), { recursive: true });
+  fs.mkdirSync(path.dirname(bucket), { recursive: true });
+  fs.writeFileSync(blob, body);
+  fs.writeFileSync(bucket, `${crypto.createHash("sha1").update(json).digest("hex")}\t${json}\n`);
+  const time = new Date(Date.now() - minutesAgo * 60_000);
+  for (const file of [blob, bucket]) fs.utimesSync(file, time, time);
+  return { blob, bucket };
+}
+
+// The old pruner deleted single files, leaving npm index buckets that point at
+// deleted bodies: `npm view` then fails with "Invalid response body ... ENOENT"
+// instead of fetching again.
+test("prune removes an npm cache entry whole, and buckets whose body is gone", (t) => {
+  const root = tempDir(t);
+  const cacache = path.join(root, "npm", "_cacache");
+  const old = putCacache(cacache, "make-fetch-happen:request-cache:https://registry.npmjs.org/old", Buffer.alloc(400, 1), 3);
+  const fresh = putCacache(cacache, "make-fetch-happen:request-cache:https://registry.npmjs.org/fresh", Buffer.alloc(400, 2), 1);
+  const broken = putCacache(cacache, "make-fetch-happen:request-cache:https://registry.npmjs.org/broken", Buffer.alloc(400, 3), 0);
+  fs.unlinkSync(broken.blob);
+
+  const freshBytes = fs.statSync(fresh.blob).size + fs.statSync(fresh.bucket).size;
+  pruneToolCache(root, { npm: freshBytes + 100 });
+  assert.equal(fs.existsSync(broken.bucket), false, "a bucket whose body is gone is removed at any size");
+  assert.equal(fs.existsSync(old.bucket), false);
+  assert.equal(fs.existsSync(old.blob), false);
+  assert.equal(fs.existsSync(fresh.bucket), true);
+  assert.equal(fs.existsSync(fresh.blob), true);
+});
+
+test("prune removes a uv unpacked wheel whole, never part of one", (t) => {
+  const root = tempDir(t);
+  const archive = path.join(root, "uv", "archive-v0");
+  const write = (rel, minutesAgo) => {
+    const file = path.join(archive, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, Buffer.alloc(100));
+    const time = new Date(Date.now() - minutesAgo * 60_000);
+    fs.utimesSync(file, time, time);
+  };
+  // File ages interleave across the two wheels; `used` was read most recently.
+  write("used/six.py", 4);
+  write("idle/pkg/__init__.py", 3);
+  write("idle/pkg-1.0.dist-info/RECORD", 2);
+  write("used/six-1.17.0.dist-info/RECORD", 1);
+
+  assert.equal(pruneToolCache(root, { uv: 250 }), 200);
+  assert.deepEqual(fs.readdirSync(archive), ["used"]);
+  assert.equal(fs.existsSync(path.join(archive, "used", "six.py")), true);
 });
 
 // Codex filters its shell tool's environment (`shell_environment_policy`,

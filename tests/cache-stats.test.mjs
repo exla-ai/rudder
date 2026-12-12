@@ -783,7 +783,7 @@ test("collect() caches disk walks for cacheTtlMs, honors refresh: true, and prun
   assert.equal(c4.toolCache.totalBytes, 500);
 
   // Prune over-limit npm cache (limit 250, current 500 -> should delete oldest 3 files = 300 bytes, leaving 200 <= 250)
-  const pruned = await collector.prune({ projects });
+  const pruned = await collector.prune({ projects, distDir: path.join(import.meta.dirname, "..", "dist") });
   assert.equal(pruned.ok, true);
   assert.equal(pruned.toolCacheFreedBytes, 300);
   assert.equal(pruned.warmFreedBytes, 0);

@@ -82,6 +82,8 @@ const { modelName } = await import(fromDist("models.js"));
 // Paths resolve from the agents' env: RUDDER_HOME here is a flag.
 const accounts = await import(fromDist("accounts.js"));
 const { writeJson } = await import(fromDist("util.js"));
+// The shared tool cache's pruner, for the hourly cleanup run.
+const toolCache = await import(fromDist("tool-cache.js"));
 // Each project's dashboard is rudder-native, started here with the env `rudder`
 // would give it. Not `rudder` itself: that left a ~70 MB Node process above
 // every dashboard for a board daemon nothing on a home reads (one bound its
@@ -455,7 +457,12 @@ void startHomeTelemetry({
 }).then((started) => { telemetry = started; }).catch((error) => log(`telemetry: ${error.message}`));
 // Hourly (and when memory runs short), a small model puts agents idle for
 // hours to sleep and stops processes they left behind (cloud/worker/cleanup.mjs).
-createCleanupJob({ env: cleanupEnv, log, onRun: (run) => telemetry.recordCleanupRun(run) }).start();
+createCleanupJob({
+  env: cleanupEnv,
+  log,
+  onRun: (run) => telemetry.recordCleanupRun(run),
+  toolCache,
+}).start();
 // Build pool leases for `rudder-burst`; the control plane answers 404 until
 // the pool is enabled there.
 startBurstBroker({ socketPath: BURST_SOCKET, cloudUrl, homeId, workerToken, log });

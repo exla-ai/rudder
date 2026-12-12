@@ -630,7 +630,7 @@ function defaultRunCommand(command, args, { cwd, env, timeoutMs = 2_000 } = {}) 
 }
 
 // ---------------------------------------------------------------------------
-// Tool cache root and local LRU pruner (matching src/tool-cache.ts).
+// Tool cache root (matching src/tool-cache.ts).
 // ---------------------------------------------------------------------------
 
 function resolveToolCacheRoot(home, env) {
@@ -638,49 +638,6 @@ function resolveToolCacheRoot(home, env) {
   const useXdg = !home || home === env.HOME;
   const base = (useXdg && env.XDG_CACHE_HOME) || path.join(home || env.HOME || os.homedir(), ".cache");
   return path.join(base, "rudder", "tool-cache");
-}
-
-function listPruneFiles(dir, out = []) {
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      listPruneFiles(full, out);
-    } else if (entry.isFile()) {
-      try {
-        const st = fs.lstatSync(full);
-        out.push({ file: full, size: st.size, atime: Math.max(st.atimeMs, st.mtimeMs) });
-      } catch {
-        // Raced.
-      }
-    }
-  }
-  return out;
-}
-
-function pruneToolCacheInline(root, limits) {
-  let freed = 0;
-  for (const [name, limit] of Object.entries(limits)) {
-    const files = listPruneFiles(path.join(root, name)).sort((a, b) => a.atime - b.atime);
-    let total = files.reduce((sum, item) => sum + item.size, 0);
-    for (const item of files) {
-      if (total <= limit) break;
-      try {
-        fs.unlinkSync(item.file);
-        total -= item.size;
-        freed += item.size;
-      } catch {
-        // In use or already deleted.
-      }
-    }
-  }
-  return freed;
 }
 
 // ---------------------------------------------------------------------------
@@ -1314,14 +1271,9 @@ export function createMachineStatsCollector({
     const effectiveEnv = callEnv ?? env;
     const tcRoot = resolveToolCacheRoot(resolvedHome, effectiveEnv);
 
-    let toolCacheFreedBytes = 0;
-    const distToolCache = distDir ? path.join(distDir, "tool-cache.js") : null;
-    if (distToolCache && fs.existsSync(distToolCache)) {
-      const mod = await import(pathToFileURL(distToolCache).href);
-      toolCacheFreedBytes = Math.max(0, Number(mod.pruneToolCache(tcRoot, limits)) || 0);
-    } else {
-      toolCacheFreedBytes = pruneToolCacheInline(tcRoot, limits);
-    }
+    if (!distDir) throw new Error("prune needs distDir, Rudder's dist/ with tool-cache.js");
+    const { pruneToolCache } = await import(pathToFileURL(path.join(distDir, "tool-cache.js")).href);
+    const toolCacheFreedBytes = pruneToolCache(tcRoot, limits);
 
     const projectList = Array.isArray(projects) ? projects : [];
     const warmDirs = projectList

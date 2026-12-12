@@ -214,18 +214,197 @@ export function toolCacheUsage(
 }
 
 /**
- * Deletes least recently used files until each cache dir is within its limit.
- * Symlinks (linked cargo config) are never followed or removed. Run from the
- * trusted builder or an idle maintenance pass. Returns bytes freed.
+ * What each tool reads as one cache entry: directories, as path segments under
+ * the tool's own directory (`*` is any one name). Pruning removes an entry
+ * whole or not at all, because a tool trusts what it finds: uv links an
+ * unpacked wheel that lost its modules into a venv and reports success, cargo
+ * builds an extracted crate that lost sources, npx runs a package that lost
+ * files. A file outside every pattern is an entry of its own (sccache, pip,
+ * pnpm's store, which checks its files before use). npm's `_cacache` is
+ * grouped by cacacheEntries.
+ */
+const ENTRY_DIRS: Record<string, string[][]> = {
+  npm: [["_npx", "*"]],
+  uv: [["*", "*"]],
+  cargo: [["registry", "src", "*", "*"], ["git", "checkouts", "*"], ["git", "db", "*"]],
+};
+
+interface CacheEntry { paths: string[]; size: number; atime: number }
+
+function cacheEntry(files: CacheFile[], paths: string[]): CacheEntry {
+  let size = 0;
+  let atime = 0;
+  for (const f of files) {
+    size += f.size;
+    if (f.atime > atime) atime = f.atime;
+  }
+  return { paths, size, atime };
+}
+
+// The hash cacache files content under: ssri's strongest algorithm.
+const SRI_STRENGTH = ["sha1", "sha256", "sha384", "sha512"];
+
+function cacacheBlob(cacache: string, integrity: string): string | null {
+  let best: { algo: string; digest: string } | null = null;
+  for (const item of integrity.trim().split(/\s+/)) {
+    const dash = item.indexOf("-");
+    const algo = item.slice(0, dash);
+    if (dash < 1 || !SRI_STRENGTH.includes(algo)) continue;
+    if (!best || SRI_STRENGTH.indexOf(algo) > SRI_STRENGTH.indexOf(best.algo)) best = { algo, digest: item.slice(dash + 1).split("?")[0] };
+  }
+  if (!best) return null;
+  const hex = Buffer.from(best.digest, "base64").toString("hex");
+  return path.join(cacache, "content-v2", best.algo, hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
+}
+
+/**
+ * npm's cacache: an index bucket (index-v5) maps keys to content blobs
+ * (content-v2). One entry is a bucket with the blobs its keys point at, and
+ * buckets that share a blob are one entry. A bucket whose blob is gone is
+ * already broken: npm fails on it ("Invalid response body ... ENOENT") rather
+ * than fetching again, so it comes back in `broken`, removed at any size.
+ */
+function cacacheEntries(cacache: string, files: CacheFile[]): { entries: CacheEntry[]; broken: CacheEntry[] } {
+  const index = path.join(cacache, "index-v5") + path.sep;
+  const content = path.join(cacache, "content-v2") + path.sep;
+  const blobs = new Map<string, CacheFile>();
+  const buckets: CacheFile[] = [];
+  const rest: CacheFile[] = [];
+  for (const f of files) {
+    if (f.file.startsWith(index)) buckets.push(f);
+    else if (f.file.startsWith(content)) blobs.set(f.file, f);
+    else rest.push(f);
+  }
+  const broken: CacheEntry[] = [];
+  const healthy: CacheFile[] = [];
+  const parent: number[] = [];
+  const find = (i: number): number => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  const owner = new Map<string, number>(); // blob -> a bucket in its entry
+  for (const bucket of buckets) {
+    let text: string;
+    try { text = fs.readFileSync(bucket.file, "utf8"); } catch { continue; /* raced */ }
+    // Append-only: a key's last line wins, and a null integrity deletes it.
+    const live = new Map<string, string | null>();
+    for (const line of text.split("\n")) {
+      const tab = line.indexOf("\t");
+      if (tab < 0) continue;
+      let row: { key?: unknown; integrity?: unknown };
+      try { row = JSON.parse(line.slice(tab + 1)); } catch { continue; }
+      if (typeof row.key === "string") live.set(row.key, typeof row.integrity === "string" ? row.integrity : null);
+    }
+    const refs = [...live.values()].flatMap((integrity) => {
+      const blob = integrity ? cacacheBlob(cacache, integrity) : null;
+      return blob ? [blob] : [];
+    });
+    // A blob written after the listing is not missing.
+    if (refs.some((blob) => !blobs.has(blob) && !fs.existsSync(blob))) {
+      broken.push(cacheEntry([bucket], [bucket.file]));
+      continue;
+    }
+    const i = healthy.push(bucket) - 1;
+    parent.push(i);
+    for (const blob of refs) {
+      const other = owner.get(blob);
+      if (other === undefined) owner.set(blob, i);
+      else parent[find(i)] = find(other);
+    }
+  }
+  const groups = new Map<number, { buckets: CacheFile[]; blobs: CacheFile[] }>();
+  const group = (i: number) => {
+    const root = find(i);
+    let found = groups.get(root);
+    if (!found) groups.set(root, found = { buckets: [], blobs: [] });
+    return found;
+  };
+  healthy.forEach((bucket, i) => group(i).buckets.push(bucket));
+  for (const [blob, i] of owner) {
+    const file = blobs.get(blob);
+    if (file) {
+      group(i).blobs.push(file);
+      blobs.delete(blob);
+    }
+  }
+  // Buckets first: once its bucket is gone npm no longer reads the blobs.
+  const entries = [...groups.values()].map(({ buckets: own, blobs: data }) =>
+    cacheEntry([...own, ...data], [...own, ...data].map((f) => f.file)));
+  for (const f of [...rest, ...blobs.values()]) entries.push(cacheEntry([f], [f.file]));
+  return { entries, broken };
+}
+
+function toolCacheEntries(dir: string, name: string): { entries: CacheEntry[]; broken: CacheEntry[] } {
+  let files = listFiles(dir);
+  let found: { entries: CacheEntry[]; broken: CacheEntry[] } = { entries: [], broken: [] };
+  if (name === "npm") {
+    const cacache = path.join(dir, "_cacache");
+    const inside = cacache + path.sep;
+    found = cacacheEntries(cacache, files.filter((f) => f.file.startsWith(inside)));
+    files = files.filter((f) => !f.file.startsWith(inside));
+  }
+  const patterns = ENTRY_DIRS[name] ?? [];
+  const dirs = new Map<string, CacheFile[]>();
+  for (const f of files) {
+    const parts = path.relative(dir, f.file).split(path.sep);
+    const pattern = patterns.find((p) => p.length < parts.length && p.every((part, i) => part === "*" || part === parts[i]));
+    if (!pattern) {
+      found.entries.push(cacheEntry([f], [f.file]));
+      continue;
+    }
+    const entryDir = path.join(dir, ...parts.slice(0, pattern.length));
+    const list = dirs.get(entryDir);
+    if (list) list.push(f);
+    else dirs.set(entryDir, [f]);
+  }
+  for (const [entryDir, list] of dirs) found.entries.push(cacheEntry(list, [entryDir]));
+  return { entries: found.entries, broken: found.broken };
+}
+
+let pruning = 0;
+
+function removeEntry(entry: CacheEntry): boolean {
+  try {
+    for (const target of entry.paths) {
+      const st = fs.lstatSync(target, { throwIfNoEntry: false });
+      if (!st) continue;
+      if (st.isDirectory()) {
+        // Out of the tool's sight in one step, then deleted.
+        const doomed = `${target}.rudder-pruning-${process.pid}-${pruning++}`;
+        fs.renameSync(target, doomed);
+        fs.rmSync(doomed, { recursive: true, force: true });
+      } else {
+        fs.unlinkSync(target);
+      }
+    }
+    return true;
+  } catch {
+    return false; // in use or gone
+  }
+}
+
+/**
+ * Deletes least recently used cache entries (ENTRY_DIRS, cacacheEntries)
+ * until each cache dir is within its limit, and npm index buckets whose
+ * content is gone at any size. Symlinks are never followed; one inside an
+ * entry directory goes with it. Run from the trusted builder or an idle
+ * maintenance pass. Returns bytes freed.
  */
 export function pruneToolCache(root: string = toolCacheRoot(), limits: Record<string, number> = TOOL_CACHE_LIMITS): number {
   let freed = 0;
   for (const [name, limit] of Object.entries(limits)) {
-    const files = listFiles(path.join(root, name)).sort((a, b) => a.atime - b.atime);
-    let total = files.reduce((sum, f) => sum + f.size, 0);
-    for (const f of files) {
+    const { entries, broken } = toolCacheEntries(path.join(root, name), name);
+    for (const entry of broken) {
+      if (removeEntry(entry)) freed += entry.size;
+    }
+    entries.sort((a, b) => a.atime - b.atime);
+    let total = entries.reduce((sum, entry) => sum + entry.size, 0);
+    for (const entry of entries) {
       if (total <= limit) break;
-      try { fs.unlinkSync(f.file); total -= f.size; freed += f.size; } catch { /* in use or gone */ }
+      if (removeEntry(entry)) {
+        total -= entry.size;
+        freed += entry.size;
+      }
     }
   }
   return freed;

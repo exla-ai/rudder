@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Tool cache pruning (2026-12-12):
+- `pruneToolCache` (src/tool-cache.ts) is the only pruner. The home's hourly cleanup and `pruneCaches` load it from dist. It deletes whole cache entries in LRU order: an npm index bucket with its content, an `_npx` install, a uv bucket entry such as an unpacked wheel, or an extracted cargo crate or git repo. Directories are renamed before they are removed. Index buckets whose content is gone are removed at any size.
+- The old pruner deleted single files, leaving entries the tools still trusted. `npm view` failed with "Invalid response body ... ENOENT", `npx prettier` failed with "Permission denied", and uv installed `imageio-ffmpeg` without its modules. The live home was repaired by hand on 12-12. Builders' caches from before then can still hold half-deleted uv, cargo or `_npx` entries.
+
 Overlay fork check-out (2026-12-12):
 - An agent's own `jj new`, `jj rebase` or `jj edit` in a Linux overlay fork used to swap the lower directory and delete the upper and work directories under its live mount. The agent kept seeing the old files and every new write failed with "No such file or directory". Since 12-09 every Self-RSI fixer forked from the user's checkout at 5.1.19, so each rebase onto main hit this.
 - Inside the fork's namespace (`/proc/self/mountinfo` lists an overlay at the workspace path), `check_out` now writes the difference through the mount and keeps the lower. Outside it, check-out still swaps the lower and resets the upper. A host-side check-out of a fork whose agent is still running would break that agent's mount in the same way.

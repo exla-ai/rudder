@@ -7,6 +7,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import * as toolCache from "../dist/tool-cache.js";
 
 import {
   actionsSince,
@@ -232,7 +233,7 @@ test("the job runs a small model limited to the cleanup command, one run at a ti
     return child;
   };
   const lines = [];
-  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line) });
+  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), toolCache });
   assert.equal(job.runNow("memory"), true);
   assert.equal(job.runNow("hourly"), false, "a second run waits for the first");
 
@@ -256,7 +257,7 @@ test("the job runs a small model limited to the cleanup command, one run at a ti
   assert.match(last.report, /run-idle/);
   assert.ok(lines.some((line) => line.includes("Put libra/run-idle to sleep")), lines.join("\n"));
 
-  const off = createCleanupJob({ env: { RUDDER_HOME_CLEANUP: "0" }, paths, spawnImpl, log: (line) => lines.push(line) });
+  const off = createCleanupJob({ env: { RUDDER_HOME_CLEANUP: "0" }, paths, spawnImpl, log: (line) => lines.push(line), toolCache });
   off.start();
   assert.ok(lines.includes("cleanup: off (RUDDER_HOME_CLEANUP=0)"));
   assert.doesNotMatch(cleanupPrompt({ trigger: "hourly" }), /memory is short right now/);
@@ -365,7 +366,7 @@ test("scratch goes once its run is finished, deleted or stale; live, recent and 
   const lines = [];
   const runs = [];
   dir(".tmpOld2", 30 * HOUR);
-  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), onRun: (entry) => runs.push(entry) });
+  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), onRun: (entry) => runs.push(entry), toolCache });
   assert.equal(job.runNow("memory"), true);
   await new Promise((resolve) => setImmediate(resolve));
   assert.ok(fs.existsSync(path.join(volume, ".tmpOld2")));

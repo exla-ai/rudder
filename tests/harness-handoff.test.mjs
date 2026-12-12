@@ -280,16 +280,20 @@ test("the files changed are the workspace's work main lacks and the other checko
     tool("Read", "/etc/hosts"),
   ];
   fs.mkdirSync(path.join(scratch, "sub"));
-  const record = { id: "run_x", workspace: { path: workspace, workspaceName: "rudder-run_x" } };
+  const record = { id: "run_x", workspace: { enabled: true, path: workspace, workspaceName: "rudder-run_x" } };
   const changes = await workChanges({ projectDir: repo, record, messages, cwd: workspace, home: path.join(root, "home") });
   assert.deepEqual(changes, {
     workspace: true,
     files: ["M a.txt", "A mine.txt"],
     checkouts: [{ dir: scratch, kind: "git", files: ["?? notes.md"] }],
   }, "not the main checkout's edit, nor the main checkout the workspace sits beside");
-  const main = await workChanges({ projectDir: repo, record: { id: "run_m" }, messages: [], cwd: repo, home: root });
-  assert.deepEqual(main.files, ["A theirs.txt"]);
-  await assert.rejects(workChanges({ projectDir: repo, record: { id: "run_y", workspace: { path: workspace } }, messages: [], cwd: workspace, home: root }), /names its workspace .* but not its jj workspace name/);
+  // A main-checkout chat's record as native writes it (gitio.rs): the
+  // checkout as its path, not isolated. Its move used to throw for want of a
+  // jj workspace name, so usage fallback could not carry it to another harness.
+  const mainRecord = { id: "run_m", mode: "main", workspace: { enabled: false, path: repo } };
+  const main = await workChanges({ projectDir: repo, record: mainRecord, messages: [], cwd: repo, home: root });
+  assert.deepEqual(main, { workspace: false, files: ["A theirs.txt"], checkouts: [] });
+  await assert.rejects(workChanges({ projectDir: repo, record: { id: "run_y", workspace: { enabled: true, path: workspace } }, messages: [], cwd: workspace, home: root }), /names its workspace .* but not its jj workspace name/);
 
   // Main moves on while the workspace stays on its old base: it takes the
   // workspace's a.txt as a commit of its own, and the workspace's files
@@ -374,7 +378,7 @@ test("workChanges snapshots a rudder-overlay fork with rudder-jj instead of stoc
   await assert.rejects(
     workChanges({
       projectDir: repo,
-      record: { id: "run_fork", workspace: { path: fork, workspaceName: "rudder-run_fork" } },
+      record: { id: "run_fork", workspace: { enabled: true, path: fork, workspaceName: "rudder-run_fork" } },
       messages: [],
       cwd: fork,
       home: path.join(root, "home"),
@@ -385,7 +389,7 @@ test("workChanges snapshots a rudder-overlay fork with rudder-jj instead of stoc
 
   const changes = await workChanges({
     projectDir: repo,
-    record: { id: "run_fork", workspace: { path: fork, workspaceName: "rudder-run_fork" } },
+    record: { id: "run_fork", workspace: { enabled: true, path: fork, workspaceName: "rudder-run_fork" } },
     messages: [],
     cwd: fork,
     home: path.join(root, "home"),

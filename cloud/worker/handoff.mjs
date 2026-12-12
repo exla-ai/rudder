@@ -168,13 +168,15 @@ export function handoffRefusal(credentials, backend, account, label, model = nul
  * counts (native agent_life.rs has_unmerged_work), after snapshotting the
  * workspace so edits it never committed count, less the files whose content
  * main has or had (notInMain). A chat in the main checkout
- * has its uncommitted changes. `checkouts` are the other repositories the
+ * has its uncommitted changes. Native writes every record's `workspace` with
+ * its cwd as `path`, the main checkout's too, so `enabled` alone says it is
+ * isolated (gitio.rs). `checkouts` are the other repositories the
  * old conversation `cd`ed into or edited files in, newest first, with a Git
  * checkout's uncommitted changes (a jj-only one is named without them: it is
  * another agent's workspace, and only its owner snapshots it).
  */
 export async function workChanges({ projectDir, record, messages, cwd, home, env }) {
-  const workspace = record.workspace?.path ? record.workspace : null;
+  const workspace = record.workspace?.enabled === true ? record.workspace : null;
   let files;
   if (workspace) {
     if (!workspace.workspaceName) {

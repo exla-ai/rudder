@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import { createEvalsManager } from "../cloud/worker/evals.mjs";
 import { createSelfRsiObserver } from "../cloud/worker/self-rsi-observer.mjs";
 import {
-  dispatchFindings, evalFailureFinding, evaluateActions, evaluateEvalResults, readProductEvaluation, readReleaseApproval,
+  dispatchFindings, evalFailureFinding, evaluateActions, evaluateEvalResults, fixerRequests, readEvalResults,
+  readProductEvaluation, readReleaseApproval,
 } from "../scripts/self-rsi-evaluation.mjs";
 import { inspectRudderPage } from "../scripts/self-rsi-ui.mjs";
 
@@ -179,6 +180,10 @@ test("every eval row since the last run is checked and a repeated failure is rep
 // 2026-12-12: a Claude fixer replayed the row it was sent (gone from the
 // 1500-row results file by then) and reproduced the bug it fixed. Both calls
 // opened the next Self-RSI request, which found nothing but its predecessor.
+// 2026-12-13: the worker stamp meant for that never reached the home, which
+// stays on its worker until the user updates it, and two more fixers each
+// opened the next request by printing their predecessor's transcript. The
+// monitor now reads the fixer's run record itself.
 test("a fixer's own failing calls stay graded and never open another request", async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-eval-fixer-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -228,22 +233,25 @@ test("a fixer's own failing calls stay graded and never open another request", a
 
   // The source row has rotated out of the results file before the fixer starts.
   fs.writeFileSync(resultsFile, "");
-  const fixer = await scan("fixer", instruction, [
+  // The dashboard frames the instruction as an objective and keeps it whole below.
+  const task = `Objective: ${instruction.slice(0, 160)}...\nDone when: the task is implemented and works as asked\n\n${instruction}`;
+  const fixer = await scan("fixer", task, [
     ["toolu_replay0001", "python3 -c \"print(open('replay.out').read())\"", `"exit_code": 1\n${diagnostic}`],
     ["toolu_repro00001", "npx -y prettier --version", "sh: 1: prettier: Permission denied\nexit=127"],
   ]);
   assert.equal(fixer.length, 2);
-  for (const row of fixer) {
-    assert.equal(row.pass, false, row.messageId);
-    assert.equal(row.selfRsiRequest, requestId, row.messageId);
-  }
+  for (const row of fixer) assert.equal(row.pass, false, row.messageId);
   const [later] = await scan("later", "Build the canvas again", [["toolu_later00001", "mkdir -p /mnt/data", diagnostic]]);
-  assert.equal(later.selfRsiRequest, undefined);
+  // The fixer's chat is closed on a dashboard before the monitor's next run.
+  fs.mkdirSync(path.join(home, ".rudder", "closed"));
+  fs.renameSync(path.join(home, ".rudder", "runs", "fixer"), path.join(home, ".rudder", "closed", "fixer"));
 
-  const next = evaluateEvalResults(fs.readFileSync(resultsFile, "utf8"), first.latestTs, first.seenFailures);
+  assert.equal(fixerRequests(home)("fixer"), requestId);
+  assert.equal(fixerRequests(home)("later"), null);
+  const next = readEvalResults(resultsFile, first.latestTs, first.seenFailures, home);
   assert.deepEqual([next.checked, next.failures, next.investigationMatches], [3, 3, 2]);
   assert.equal(evalFailureFinding(next), `1 new eval failure(s): no_silent_tool_failure via Bash (1). Recorded at ${new Date(later.ts).toISOString()} in ~/.rudder/evals/results.jsonl. Source rows: ${later.id}.`);
-  assert.equal(evalFailureFinding(evaluateEvalResults(fixer.map((row) => JSON.stringify(row)).join("\n"))), null);
+  assert.equal(evalFailureFinding(evaluateEvalResults(fixer.map((row) => JSON.stringify(row)).join("\n"), 0, [], fixerRequests(home))), null);
 });
 
 test("equal eval counts from separate scans keep their row times through the fixer cooldown", async (t) => {

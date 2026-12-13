@@ -177,11 +177,6 @@ export function evaluateToolCall(spec, ctx) {
   return result;
 }
 
-// A Self-RSI fixer's task starts with its request (scripts/self-rsi-evaluation.mjs
-// dispatchFindings). Its tool calls read, replay and reproduce the failures it
-// was sent, so its grades are stamped with the request and never open another.
-const SELF_RSI_REQUEST = /^Self-RSI request ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) for Rudder\./;
-
 export function parseJudgeJson(text) {
   const raw = String(text || "").trim();
   const match = raw.match(/\{[\s\S]*\}/);
@@ -374,7 +369,6 @@ export function createEvalsManager({
         for (let index = 0; index < limit; index += 1) {
           const agent = agents[index];
           if (!agent?.id) continue;
-          const selfRsiRequest = SELF_RSI_REQUEST.exec(agent.task || "")?.[1];
           await setImmediate();
           let messages;
           try {
@@ -419,7 +413,6 @@ export function createEvalsManager({
                 backend: agent.backend || "unknown",
                 model: agent.model || null,
                 snippet: { input: clip(input, 200), output: clip(output, 260) },
-                ...(selfRsiRequest ? { selfRsiRequest } : {}),
               };
 
               if (!tier1.pass) {
@@ -481,7 +474,6 @@ export function createEvalsManager({
                       backend: agent.backend || "unknown",
                       model: agent.model || null,
                       snippet: { input: "", output: clip(lastAssistant.text, 260) },
-                      ...(selfRsiRequest ? { selfRsiRequest } : {}),
                       ...tier1,
                       judgeMs: 0,
                     });

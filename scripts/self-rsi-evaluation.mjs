@@ -11,6 +11,9 @@ const ACTIONS = new Set(["send", "interrupt", "model_switch", "file_open"]);
 const OUTCOMES = new Set(["pending", "accepted", "confirmed", "rejected", "failed"]);
 const ID = /^[a-z0-9][a-z0-9_.-]{0,79}$/i;
 const REQUEST_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+// The first line of fixInstruction, which the dashboard keeps in the run's task.
+const FIXER_TASK = /^Self-RSI request ([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}) for Rudder\./m;
+const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 function optionalRead(file) {
   try {
@@ -23,10 +26,28 @@ function optionalRead(file) {
 
 const label = (value) => String(value || "").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 80);
 
+/** Looks up the Self-RSI request a run of the fixer project was started for,
+ * from the run's own record, or null for any other run. A chat closed on a
+ * dashboard keeps its record under .rudder/closed for a day. The home's
+ * worker version does not matter: the record is the dashboard's. */
+export function fixerRequests(projectDir) {
+  const known = new Map();
+  return (runId) => {
+    if (!RUN_ID.test(runId || "")) return null;
+    if (!known.has(runId)) {
+      const raw = optionalRead(path.join(projectDir, ".rudder", "runs", runId, "run.json")) ??
+        optionalRead(path.join(projectDir, ".rudder", "closed", runId, "run.json"));
+      known.set(runId, raw == null ? null : FIXER_TASK.exec(String(JSON.parse(raw).task ?? ""))?.[1] ?? null);
+    }
+    return known.get(runId);
+  };
+}
+
 /** Passive eval failures written since the last check. Every row newer than
  * the watermark is read. A failure the evals engine records again for the same
- * tool call is counted once, across runs. */
-export function evaluateEvalResults(text, lastTs = 0, seenFailures = []) {
+ * tool call is counted once, across runs. `fixerRequest(runId)` names the
+ * Self-RSI request a fixer run works on (fixerRequests). */
+export function evaluateEvalResults(text, lastTs = 0, seenFailures = [], fixerRequest = () => null) {
   const seen = new Set(seenFailures);
   const groups = new Map();
   let latestTs = lastTs;
@@ -70,7 +91,7 @@ export function evaluateEvalResults(text, lastTs = 0, seenFailures = []) {
     }
     failures += 1;
     // A fixer's own calls quote and reproduce what it was sent: graded, never a new finding.
-    if (REQUEST_ID.test(row.selfRsiRequest)) {
+    if (fixerRequest(row.runId)) {
       investigationMatches += 1;
       continue;
     }
@@ -98,8 +119,8 @@ export function evaluateEvalResults(text, lastTs = 0, seenFailures = []) {
   };
 }
 
-export function readEvalResults(file, lastTs, seenFailures) {
-  return evaluateEvalResults(optionalRead(file), lastTs, seenFailures);
+export function readEvalResults(file, lastTs, seenFailures, projectDir) {
+  return evaluateEvalResults(optionalRead(file), lastTs, seenFailures, fixerRequests(projectDir));
 }
 
 const utc = (ms) => new Date(ms).toISOString();

@@ -199,7 +199,7 @@ async function main() {
   ]);
   const issues = checkOpenIssues(state.seenIssues);
   const checkedAt = Date.now();
-  const evals = readEvalResults(EVALS_FILE, state.lastEvalTs, state.seenEvalFailures);
+  const evals = readEvalResults(EVALS_FILE, state.lastEvalTs, state.seenEvalFailures, FIX_PROJECT);
   const since = state.lastRunAt || checkedAt;
   const product = readProductEvaluation(STATE_DIR, since, checkedAt, state.lastTraceAt || since);
 

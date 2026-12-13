@@ -230,6 +230,21 @@ test("silent failure eval recognizes diagnostic output without alerting on sourc
     assert.equal(evaluate(output)?.pass, false, output);
   }
   assert.equal(evaluate("OK"), null);
+
+  // A Bash command that only reads returns file contents, as Read does. This
+  // log held the agent's own script's failure, and Self-RSI opened a paid
+  // fixer run for it (12-13).
+  const log = "run.sh: OK\n/workspace/home/r46/work/replay_catalogues.sh: line 8: /dev/shm/g5two/tmp.nFas3EJh9s/verify: Permission denied\nexit status 126";
+  const bash = (input) => evaluateToolCall(spec, { toolName: "Bash", isError: false, output: log, input });
+  assert.equal(bash("cat /workspace/home/r46/replay.txt | cut -c1-200 | tail -30; ls -la /workspace/home/r46/final/ | head -30"), null);
+  for (const input of [
+    "/workspace/home/r46/work/replay_catalogues.sh 2>&1 | tail -30",
+    "cat /workspace/home/r46/replay.txt; ./run.sh",
+    // Lines the transcript joined: `cd x` then `bash replay.sh`.
+    "cd /workspace/home/r46 bash replay.sh",
+  ]) {
+    assert.equal(bash(input)?.pass, false, input);
+  }
 });
 
 test("Custom Evals Tier 1 rules (web_search_worked), Tier 2 JSON parser, and spec persistence", async () => {

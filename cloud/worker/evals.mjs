@@ -168,11 +168,76 @@ export function runTier1Rules(spec, ctx) {
   return { pass: true, score: 1, stage: "rule", failedRule: null, reason: "All deterministic rules passed" };
 }
 
+// Programs whose output is what they read: a file's lines, a listing or a count.
+const SHELL_READERS = new Set(["cat", "head", "tail", "cut", "grep", "egrep", "fgrep", "rg", "ls", "wc", "sort", "uniq", "nl", "tac", "tr", "column", "jq", "stat", "file"]);
+
+/** Whether a Bash command, as its transcript shows it (one line, clipped with
+ * "…"), runs only programs that print what they read, as Read does. A clipped
+ * command, a substitution or a here-document can run anything, so it does not
+ * count. Neither does `echo x` or `cd x y`: joined lines read as their
+ * arguments. */
+export function shellOnlyReads(command) {
+  if (/\$\(|`|<\(|>\(|<<|…$/.test(command)) return false;
+  const segments = [[]];
+  let word = null;
+  let quote = null;
+  let redirect = false;
+  const endWord = () => {
+    if (word === null) return;
+    if (!redirect) segments.at(-1).push(word);
+    // `> file` and `2>&1` name no program: an operator alone takes the next word.
+    redirect = redirect && /[<>&]$/.test(word);
+    word = null;
+  };
+  for (let i = 0; i < command.length; i += 1) {
+    const c = command[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else word += c === "\\" && quote === '"' ? command[++i] ?? "" : c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      word ??= "";
+    } else if (c === "\\") {
+      word = (word ?? "") + (command[++i] ?? "");
+    } else if (c === ">" || c === "<") {
+      if (word !== null && !/^\d+$/.test(word)) endWord();
+      word = (word ?? "") + c;
+      while (/[<>&\d-]/.test(command[i + 1] ?? "")) word += command[++i];
+      redirect = true;
+    } else if (c === "|" || c === ";" || c === "&" || c === "\n") {
+      endWord();
+      redirect = false;
+      segments.push([]);
+    } else if (/\s/.test(c)) {
+      endWord();
+    } else {
+      word = (word ?? "") + c;
+    }
+  }
+  if (quote) return false;
+  endWord();
+  // Leading `NAME=value` words set variables; the next word is the program.
+  const programs = segments.map((words) => {
+    const at = words.findIndex((w) => !/^[A-Za-z_]\w*=/.test(w));
+    return at === -1 ? [] : words.slice(at);
+  });
+  return programs.some((words) => words.length) && programs.every((words) => {
+    if (!words.length) return true;
+    const name = words[0].replace(/^\/(?:usr\/)?bin\//, "");
+    if (name === "cd") return words.length <= 2;
+    if (name === "sed") return words.includes("-n") && !words.some((w) => /^-[a-zA-Z]*i|^--in-place/.test(w));
+    return SHELL_READERS.has(name);
+  });
+}
+
 export function evaluateToolCall(spec, ctx) {
   if (!matchesToolName(ctx.toolName, spec.match?.tools)) return null;
   const silentFailure = spec.id === "no_silent_tool_failure";
-  // Explicit errors are already visible, and file reads return file contents.
-  if (silentFailure && (ctx.isError || /^(?:read|read_file|readfile|view_file|viewfile)$/i.test(ctx.toolName))) return null;
+  // Explicit errors are already visible, and file reads return file contents,
+  // whether by Read or by a Bash command that only reads. Only Claude's Bash
+  // input is the whole command: Codex code mode shows a script's first one.
+  if (silentFailure && (ctx.isError || /^(?:read|read_file|readfile|view_file|viewfile)$/i.test(ctx.toolName) ||
+    (ctx.toolName === "Bash" && shellOnlyReads(String(ctx.input ?? ""))))) return null;
 
   const result = runTier1Rules(spec, ctx);
   // Omit routine short successes from the stats. A complete diagnostic such

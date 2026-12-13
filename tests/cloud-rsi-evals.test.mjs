@@ -210,6 +210,10 @@ test("silent failure eval recognizes diagnostic output without alerting on sourc
     '87: if (result.status === 500) throw new Error("HTTP 500");',
     'export const note = "HTTP 503 after an upstream timeout";',
     "How to fix ECONNREFUSED and permission denied errors",
+    // Self-RSI opened a paid fixer run for each of these (12-12, 12-13):
+    // an agent's own walk into kernel-kept paths, not a failed tool.
+    "drwxr-xr-x 2 rudder rudder 4096 Dec 12 13:04 /workspace/home/r46\nfind: ‘/workspace/lost+found’: Permission denied\n/workspace/home/r46_scratch/failover_g3_msg.txt",
+    "ls: cannot read symbolic link '/proc/432402/cwd': Permission denied",
   ]) {
     assert.equal(evaluate(output)?.pass, true, output);
   }
@@ -219,6 +223,8 @@ test("silent failure eval recognizes diagnostic output without alerting on sourc
     "curl: (22) The requested URL returned error: 403",
     "Error: connect ECONNREFUSED 127.0.0.1:8080",
     "bash: ./build.sh: Permission denied",
+    "find: ‘/workspace/lost+found’: Permission denied\nmkdir: cannot create directory ‘/mnt/data’: Permission denied",
+    "cat: /proc/self/environ: Permission denied",
     "Error: token expired",
   ]) {
     assert.equal(evaluate(output)?.pass, false, output);

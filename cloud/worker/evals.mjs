@@ -78,7 +78,11 @@ export const BUILTIN_EVALS = [
           String.raw`(?:HTTP(?:/\d(?:\.\d)?)?[ \t]+)?(?:401[ \t]+Unauthorized|403[ \t]+Forbidden)`,
           String.raw`HTTP(?:/\d(?:\.\d)?)?[ \t]+5\d\d`,
           String.raw`(?:Error:[ \t]+(?:connect[ \t]+)?)?ECONNREFUSED`,
-          String.raw`(?:[\w./-]+:[ \t]+[^\r\n]*:[ \t]+)?permission denied`,
+          // Not a walk into what the kernel keeps from every user: another
+          // process's /proc entries or a filesystem's lost+found. An agent's
+          // own `find /workspace` or `ls /proc/*/cwd` prints these on every
+          // home, and the rest of its output still counts.
+          String.raw`(?![^\r\n]*(?:/proc/\d+/|lost\+found))(?:[\w./-]+:[ \t]+[^\r\n]*:[ \t]+)?permission denied`,
           String.raw`(?:error:[ \t]+)?token expired`,
           String.raw`curl:[ \t]+\(\d+\)[ \t]+The requested URL returned error:[ \t]+(?:401|403|5\d\d)`,
         ].join("|")})\b`,

@@ -52,6 +52,8 @@ import { TailscaleRow } from "/app/tailscale-step.js";
 import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
+import { createBuildCheck } from "/app/build-check.js";
+import { unsavedFileEdits } from "/app/file-view.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
 import { FlowScreen } from "/app/flow-screen.js";
 import { ModeSwitcher, SlackChannelScreen, configureThreads, closeSlackThread, isSlackMode, openSlackThread, startConversationThread, threadsButton, updateSlackThread } from "/app/slack-mode.js";
@@ -6970,15 +6972,30 @@ function pollState() {
     pollState();
   }, [...fastPolls].some((f) => f()) ? 1500 : 4000);
 }
+// Back in view (a tab, the Mac window, the iPhone app's foreground through
+// rudderRefresh): a deploy since this page opened reloads it (build-check.js).
+const checkBuild = createBuildCheck({
+  current: document.querySelector('meta[name="rudder-build"]')?.content,
+  fetchShell: async () => {
+    const res = await fetch("/app", { cache: "no-cache", credentials: "same-origin" });
+    if (!res.ok) throw new Error(`shell ${res.status}`);
+    return res.text();
+  },
+  // The iPhone and Mac apps show no "leave page?" prompt: a file being
+  // edited holds the reload until it is saved or closed.
+  reload: () => location.reload(),
+  holds: unsavedFileEdits,
+});
 let lastWindowFocusRefreshAt = 0;
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) { lastWindowFocusRefreshAt = Date.now(); refreshState(); }
+  if (!document.hidden) { lastWindowFocusRefreshAt = Date.now(); refreshState(); void checkBuild(); }
   pollState();
 });
 window.addEventListener("focus", () => {
   if (document.hidden || Date.now() - lastWindowFocusRefreshAt < 1500) return;
   lastWindowFocusRefreshAt = Date.now();
   void refreshState();
+  void checkBuild();
   pollState();
 });
 // Re-render relative times every 30s even when data holds still.
@@ -7162,6 +7179,7 @@ window.rudderOpenPath = ({ path } = {}) => {
 
 window.rudderRefresh = () => {
   nativeSignInRequested = false;
+  void checkBuild();
   return refreshState().then(approvePendingComputer);
 };
 // A computer's approve code that waited for this phone to sign in.

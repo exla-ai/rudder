@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Open pages reload onto a new deploy (2026-12-13):
+- The iPhone and Mac apps keep one web page for days. Coming back to the foreground calls `rudderRefresh`, which refreshed data only, so a Cloud deploy reached them only when the system ended the app. GitHub #47 (12-12) came from a phone still running code from before f184ebef (12-09), which stopped filing urgent monitor toasts as UI errors. Self-RSI then took its own alert, filed as an issue, as a new finding.
+- The build writes its id into the shell (`<meta name="rudder-build">`, the same id as `sw.js` BUILD). On `visibilitychange`, window focus and `rudderRefresh`, at most once a minute, the page fetches `/app` and reloads when the served shell names another build (`cloud/app/build-check.js`). Drafts and sends waiting for a receipt survive the reload; a file with unsaved edits holds it, since the apps show no "leave page?" prompt. Tests: `tests/app-build-check.test.mjs`, `tests/cloud-app-build.test.mjs`.
+
 Harness moves in projects with no remote (2026-12-12):
 - With no remote `main`, jj's `trunk()` is the root commit. `notInMain` (cloud/worker/handoff.mjs) passed its all-zero id to `git log`, which failed with "bad object", so an isolated chat with changed files could not move to another harness, from the picker or by usage fallback. It now leaves out `root()`. Seen in rudder-all-agents and jev-backbone. Test: `tests/harness-handoff.test.mjs`.
 

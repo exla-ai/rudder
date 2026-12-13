@@ -1,6 +1,7 @@
 // The web app's build: the files Cloud serves under /app (cloud/dist/app).
 //   index.html  the shell, revalidated on every open (no-cache). Built from
-//               app/index.html: its stylesheets become one, theme.js goes inline.
+//               app/index.html: its stylesheets become one, theme.js goes inline,
+//               and it names the build's id (build-check.js).
 //   sw.js       the service worker (app/sw.js), with the build's id and the
 //               files it precaches written in front, so every build changes it.
 //   assets/     app.js with everything it imports as one module, lazy chunks
@@ -17,6 +18,8 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+
+import { buildMeta } from "../app/build-check.js";
 
 const CLOUD = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const APP = path.join(CLOUD, "app");
@@ -102,10 +105,11 @@ function appPaths(lazy) {
 const STYLESHEET = /^\s*<link rel="stylesheet" href="\/app\/([\w.-]+\.css)">\n/gm;
 const THEME = '<script src="/app/theme.js"></script>';
 const ENTRY = '<script type="module" src="/app/app.js"></script>';
+const CHARSET = '<meta charset="utf-8">';
 
 function sourceShell() {
   const html = fs.readFileSync(path.join(APP, "index.html"), "utf8");
-  for (const tag of [THEME, ENTRY]) {
+  for (const tag of [CHARSET, THEME, ENTRY]) {
     if (!html.includes(tag)) throw new Error(`cloud/app/index.html has no ${tag}`);
   }
   const styles = [...html.matchAll(STYLESHEET)].map((m) => m[1]);
@@ -179,13 +183,16 @@ export async function buildShell() {
     .replace(ENTRY, () => [...built.preload.map((p) => `<link rel="modulepreload" href="${p}">`), `<script type="module" src="${built.entry}"></script>`].join("\n  "));
   files.set("index.html", Buffer.from(shell));
   // The build's id: the shell and every asset it can load. A new id is a new
-  // service worker, which drops the caches of every earlier one.
+  // service worker, which drops the caches of every earlier one, and an open
+  // page that finds it in the served shell reloads onto it (build-check.js).
   const assets = [...files.keys()].filter((name) => name.startsWith("assets/") && !name.endsWith(".map")).sort();
-  const id = crypto.createHash("sha256");
-  for (const name of ["index.html", ...assets, ...COPIED]) id.update(name).update(files.get(name));
+  const hash = crypto.createHash("sha256");
+  for (const name of ["index.html", ...assets, ...COPIED]) hash.update(name).update(files.get(name));
+  const id = hash.digest("hex").slice(0, 16);
+  files.set("index.html", Buffer.from(shell.replace(CHARSET, () => `${CHARSET}\n  ${buildMeta(id)}`)));
   const precache = ["/app", ...assets.map((name) => `/app/${name}`), ...COPIED.map((name) => `/app/${name}`)];
   const sw = fs.readFileSync(path.join(APP, "sw.js"), "utf8");
-  files.set("sw.js", Buffer.from(`const BUILD = ${JSON.stringify(id.digest("hex").slice(0, 16))};\nconst PRECACHE = ${JSON.stringify(precache)};\n${sw}`));
+  files.set("sw.js", Buffer.from(`const BUILD = ${JSON.stringify(id)};\nconst PRECACHE = ${JSON.stringify(precache)};\n${sw}`));
   return files;
 }
 

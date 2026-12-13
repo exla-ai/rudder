@@ -40,4 +40,9 @@ test("the shell loads one hashed script and stylesheet, and the worker precaches
   assert.deepEqual(precache.filter((u) => u.startsWith("/app/assets/")).sort(), assets.map((name) => `/app/${name}`).sort());
   assert.ok(precache.includes("/app"));
   assert.match(sw, /^const BUILD = "[0-9a-f]{16}";$/m);
+
+  // An open page compares this id with the served shell's (build-check.js).
+  const { shellBuild } = await import(path.join(cloud, "app", "build-check.js"));
+  assert.equal(shellBuild(shell), /^const BUILD = "([0-9a-f]{16})";$/m.exec(sw)[1], "the shell names the build");
+  assert.match(shell, /^<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="rudder-build"/);
 });

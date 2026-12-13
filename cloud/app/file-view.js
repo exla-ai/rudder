@@ -159,7 +159,9 @@ export function FileTree({ source, onOpen, current = () => null, label = "Files"
 // ---------- The open file ----------
 
 const views = new Set();
-window.addEventListener("beforeunload", (e) => { if ([...views].some((v) => v.dirty())) e.preventDefault(); });
+/** A file open here has edits not saved yet. */
+export const unsavedFileEdits = () => [...views].some((v) => v.dirty());
+window.addEventListener("beforeunload", (e) => { if (unsavedFileEdits()) e.preventDefault(); });
 
 /** One open file: Markdown and HTML preview first with an Edit toggle, code
  * straight in the editor, explicit save, and a banner when an agent changed

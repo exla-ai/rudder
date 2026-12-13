@@ -63,6 +63,11 @@ import { createCoordinatorTools, startCoordinatorBroker, writeCoordinatorFiles }
 import { createMonitorManager } from "./monitors.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
 import { createFlowManager } from "./flow-runner.mjs";
+import { loadAutonomyPolicy, formatPolicyPrompt } from "./autonomy-policy.mjs";
+import { evaluateCompletionGate, resetCompletionGate } from "./completion-gate.mjs";
+import { readWorkLedger, updateWorkLedger, formatLedgerBrief } from "./work-ledger.mjs";
+import { createDurableDeliveryQueue } from "./delivery-queue.mjs";
+import { collectFleetMetrics } from "./fleet-metrics.mjs";
 import { createEvalsManager } from "./evals.mjs";
 import { createSelfRsiActions, RSI_RECEIPT } from "./self-rsi-actions.mjs";
 import { createSelfRsiObserver } from "./self-rsi-observer.mjs";
@@ -166,10 +171,122 @@ const usageFallback = createUsageFallback({
     runId, ...to, prompt: message,
   }, message ? "usage_fallback" : "usage_restore", switchChatModel),
   moveHarness: (project, runId, to, message) => observeUsageSwitch(project, "agentHarness", {
-    runId, ...to, instructions: message,
+    runId, ...to, instructions: message, midTask: true, usageFallback: true,
   }, "usage_fallback", moveChatHarness),
   log,
 });
+
+// Self-healing durable queue for user sends and model switches (delivery-queue.mjs).
+const deliveryQueue = createDurableDeliveryQueue({
+  deliverRaw: deliver,
+  dismissMenu: async (project, taskId) => {
+    if (!taskId) return;
+    await deliver(project, { kind: "keys", taskId, instruction: "esc" });
+  },
+  triggerUsageFallback: async (project, taskId) => {
+    if (!taskId) return { switched: false };
+    const before = readRunJson(path.join(project.dir, ".rudder", "runs", taskId, "run.json"));
+    await usageFallback.check([project]);
+    const after = readRunJson(path.join(project.dir, ".rudder", "runs", taskId, "run.json"));
+    const switched = Boolean(
+      before && after && (
+        before.backend !== after.backend
+        || before.model !== after.model
+        || before.account !== after.account
+        || after.pendingModelSwitch
+      ),
+    );
+    return { switched, taskId };
+  },
+  waitTurnSettled: async (project, taskId) => {
+    if (!taskId) return;
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline) {
+      const record = readRunJson(path.join(project.dir, ".rudder", "runs", taskId, "run.json"));
+      if (!record || !["working", "starting"].includes(phoneStatus(record))) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  },
+  storeDir: path.join(PERSIST_HOME, ".rudder", "delivery-queue"),
+  log,
+});
+
+const prevAgentStatus = new Map(); // `${workspaceId}:${runId}` -> status
+const completionGateInFlight = new Set(); // `${workspaceId}:${runId}`
+
+function safeAutonomyPolicy(repoDir) {
+  try {
+    return loadAutonomyPolicy(repoDir);
+  } catch (error) {
+    log(`autonomy-policy ${repoDir}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+
+function safeReadLedger(repoDir, runId) {
+  try {
+    return readWorkLedger(repoDir, runId);
+  } catch (error) {
+    log(`work-ledger ${runId}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+
+function observeCompletionTransition(project, agent) {
+  const key = `${project.workspaceId}:${agent.id}`;
+  const prev = prevAgentStatus.get(key);
+  prevAgentStatus.set(key, agent.status);
+  if (prev !== "working" || !["done", "review"].includes(agent.status)) return;
+  if (agent.asks?.length || agent.attention || agent.conflict) return;
+  if (completionGateInFlight.has(key)) return;
+  completionGateInFlight.add(key);
+  void (async () => {
+    try {
+      const record = readRunJson(path.join(project.dir, ".rudder", "runs", agent.id, "run.json"));
+      if (!record || record.parentRunId) return;
+      const existing = safeReadLedger(project.dir, agent.id);
+      updateWorkLedger(project.dir, agent.id, {
+        goal: userTask(record.task) || agent.title,
+        turns: (existing?.turns || 0) + 1,
+      });
+      const policy = safeAutonomyPolicy(project.dir);
+      if (!policy?.configured) return;
+      const workspaceDir = record.workspace?.path || project.dir;
+      const gate = await evaluateCompletionGate({
+        repoDir: project.dir,
+        workspaceDir,
+        runId: agent.id,
+        task: userTask(record.task) || agent.title || "",
+        policy,
+      });
+      if (gate.verified?.touchedFiles?.length || gate.verified?.headCommit || gate.verified?.liveUrl) {
+        updateWorkLedger(project.dir, agent.id, {
+          mode: gate.mode,
+          ...(gate.verified.touchedFiles?.length ? { touchedFiles: gate.verified.touchedFiles } : {}),
+          ...(gate.verified.headCommit ? { commits: [gate.verified.headCommit] } : {}),
+          ...(gate.verified.liveUrl ? { liveUrl: gate.verified.liveUrl } : {}),
+          ...(gate.verified.liveVersion ? { liveVersion: gate.verified.liveVersion } : {}),
+        });
+      }
+      if (gate.action === "continue" && gate.prompt && project.term) {
+        log(`completion-gate ${agent.id}: continuing (${gate.missing.join("; ")})`);
+        await deliveryQueue.send(project, {
+          kind: "steer",
+          taskId: agent.id,
+          instruction: gate.prompt,
+          requestId: randomUUID(),
+        });
+      } else if (gate.action === "escalate_blocker") {
+        log(`completion-gate ${agent.id}: circuit breaker tripped (${gate.missing.join("; ")})`);
+        updateWorkLedger(project.dir, agent.id, { openTier3Blockers: gate.missing });
+      }
+    } catch (error) {
+      log(`completion-gate ${agent.id}: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      completionGateInFlight.delete(key);
+    }
+  })();
+}
 
 // Set by configureGitCredentials, which runs during boot: declared up here so
 // boot never reaches it uninitialized (2.16.5 crashed on exactly that).
@@ -1056,6 +1173,9 @@ async function dispatchRpc(method, params) {
   if (method === "monitors") {
     return await monitors.handleMonitorRpc(params.action, params);
   }
+  if (method === "fleetMetrics") {
+    return collectFleetMetrics({ homeDir: HOME, codeDir: CODE_DIR });
+  }
   if (method === "models") {
     return await listModels(params);
   }
@@ -1379,10 +1499,12 @@ async function dispatchRpc(method, params) {
     // A message the dashboard refused is an answer about the message, not a
     // failed call: the app keeps it on its bubble, with the receipt's `code`
     // (menu_open, permission_prompt, ...) saying what it waited on.
-    const sent = await deliver(project, { kind, taskId: runId, instruction: text, requestId: params.requestId });
+    const sent = await deliveryQueue.send(project, { kind, taskId: runId, instruction: text, requestId: params.requestId });
     if (sent.status === "failed") return { ok: false, status: "refused", error: sent.error, code: sent.code };
-    // A new request: a used-up model it ran out on before may carry on again.
+    // A new request: a used-up model it ran out on before may carry on again,
+    // and the completion gate starts fresh for this user turn.
     usageFallback.userSent(project.dir, runId);
+    try { resetCompletionGate(project.dir, runId); } catch {}
     return sent;
   }
   if (method === "withdraw") {
@@ -1393,12 +1515,12 @@ async function dispatchRpc(method, params) {
     const decision = rememberThreadDecision(project.dir, params, () => decideThread({
       text: params.text,
       mode: params.mode,
-      threads: params.mode === "auto" && !/^[$/]/.test(params.text)
+      threads: !/^[$/]/.test(params.text)
         ? project.agents(threadRoutingContext).filter((agent) => !agent.pending)
         : [],
     }));
     const runId = decision.run;
-    const send = () => deliver(project, {
+    const send = () => deliveryQueue.send(project, {
       kind: runId ? "routed-steer" : "task",
       taskId: runId ?? "conductor",
       instruction: params.text,
@@ -1408,7 +1530,10 @@ async function dispatchRpc(method, params) {
       ? await selfRsiActions.observeRpc("send", { ...params, runId }, send, "thread_router")
       : await send();
     if (sent.status === "failed") return { ...sent, status: "refused", decision };
-    if (runId && sent.status === "delivered") usageFallback.userSent(project.dir, runId);
+    if (runId && sent.status === "delivered") {
+      usageFallback.userSent(project.dir, runId);
+      try { resetCompletionGate(project.dir, runId); } catch {}
+    }
     return { ...sent, ...(runId && { run: runId }), decision };
   }
   if (method === "task") {
@@ -1902,7 +2027,11 @@ async function switchChatModel(project, { runId, model, effort, account, prompt 
     throw Object.assign(new Error(refusal), { code: "routing_refused" });
   }
   const spec = `${model} ${effort} ${account}`;
-  return await steer(project, { kind: "model", taskId: runId, instruction: prompt ? `${spec}\n${prompt}` : spec });
+  const sent = await deliveryQueue.send(project, { kind: "model", taskId: runId, instruction: prompt ? `${spec}\n${prompt}` : spec });
+  if (sent.status === "failed") {
+    throw Object.assign(new Error(sent.error), { code: sent.code });
+  }
+  return sent;
 }
 
 // Move one chat to another harness (native deliver_harness_request): the
@@ -1918,10 +2047,16 @@ async function moveChatHarness(project, params) {
   return await steer(project, { kind: "harness", taskId: params.runId, instruction: await harnessHandoff(project, params.runId, params) });
 }
 // `<harness> <model> <effort>`, then the handoff the new harness starts on.
-async function harnessHandoff(project, runId, { backend, model, effort, account, instructions }) {
+async function harnessHandoff(project, runId, { backend, model, effort, account, instructions, midTask, usageFallback: isUsageFallback }) {
   const recent = recentConversation(project.dir, runId, { home: HOME });
   const { record } = recent;
   const cwd = record.workspace?.path || project.dir;
+  const policy = safeAutonomyPolicy(project.dir);
+  const ledger = safeReadLedger(project.dir, runId);
+  const ledgerBrief = ledger && (ledger.goal || ledger.commits?.length || ledger.touchedFiles?.length || ledger.liveUrl)
+    ? formatLedgerBrief(ledger)
+    : undefined;
+  const working = phoneStatus(record) === "working";
   const handoff = handoffPrompt({
     ...recent,
     goal: userTask(record.task),
@@ -1930,7 +2065,11 @@ async function harnessHandoff(project, runId, { backend, model, effort, account,
     from: modelWords(recent.backend, record.model ?? null),
     to: modelWords(backend, model),
     instructions,
-    working: phoneStatus(record) === "working",
+    working,
+    midTask: midTask === true || isUsageFallback === true || working,
+    usageFallback: isUsageFallback === true,
+    ledger: ledgerBrief,
+    policySummary: policy?.configured ? formatPolicyPrompt(policy) : undefined,
   });
   return `${backend} ${model} ${effort} ${account}\n${handoff}`;
 }
@@ -2133,6 +2272,7 @@ async function publishState() {
         // As this state read it: a change after the read is caught.
         watched.set(file, runSignature(runJsonCache.get(file)));
       }
+      if (!project.coordinator) observeCompletionTransition(project, agent);
     }
     list.push({
       workspaceId: project.workspaceId,
@@ -2266,8 +2406,14 @@ function threadRoutingContext(record, options, repoDir) {
   if (record.parentRunId || !["execute", "main", "one-off"].includes(record.mode)) return null;
   const agent = agentSummary(record, options, repoDir);
   const account = credentials?.[agent.backend]?.find((entry) => entry.id === agent.account);
+  const ledger = safeReadLedger(repoDir, record.id);
+  const touchedFiles = Array.isArray(ledger?.touchedFiles) ? ledger.touchedFiles : [];
   return {
     ...agent,
+    active: agent.status === "working",
+    hasOpenAsk: (agent.asks || []).length > 0,
+    touchedFiles,
+    ledger,
     routeReady: options.dashboardRunning && record.status === "completed"
       && (agent.status === "done" || agent.status === "review")
       && !!record.session?.nativeSessionId && !record.pendingModelSwitch

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { RunRecord, SpecContract, VerificationResult } from "./types.js";
@@ -5,7 +6,122 @@ import { currentBranch, currentCommit, runHasChanges, workspaceStatus } from "./
 import { pathExists, readJson, writeJson } from "./util.js";
 import { agentContextPath, specPath, verifierPath } from "./state.js";
 import { PROPAGATION_RULES } from "./surfaces.js";
-import { deriveGoal, deriveSuccess, extractSuccess, formatGoalPrompt } from "./goal.js";
+import {
+  classifyPromptMode,
+  DEFAULT_SHIP_SUCCESS,
+  deriveGoal,
+  deriveSuccess,
+  extractSuccess,
+  formatGoalPrompt,
+  type PromptMode,
+} from "./goal.js";
+
+export { classifyPromptMode, type PromptMode };
+
+export type RepoAutonomySummary = {
+  tier1AutoShip: boolean;
+  summary: string;
+  deployTarget: string | null;
+  tier3HardGates: string[];
+  highRiskPaths: string[];
+  hasDetails: boolean;
+};
+
+const POLICY_SUMMARY_MAX = 240;
+
+function readStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => entry.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+function readDeployTarget(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const obj = value as Record<string, unknown>;
+  const raw =
+    typeof obj.url === "string" && obj.url.trim()
+      ? obj.url
+      : typeof obj.healthUrl === "string" && obj.healthUrl.trim()
+        ? obj.healthUrl
+        : "";
+  const clean = raw.replace(/\s+/g, " ").trim();
+  return clean || null;
+}
+
+function clipPolicyText(value: string): string {
+  const clean = value.replace(/\s+/g, " ").trim();
+  if (clean.length <= POLICY_SUMMARY_MAX) {
+    return clean;
+  }
+  return `${clean.slice(0, POLICY_SUMMARY_MAX - 1).trimEnd()}…`;
+}
+
+/**
+ * Load optional `<repoRoot>/.rudder/policy.json` into a compact autonomy summary.
+ * Matches the schema in cloud/worker/autonomy-policy.mjs. Returns null when the
+ * file does not exist; throws on unreadable or invalid JSON.
+ * Mirrors `load_repo_autonomy_summary` in native/src/tasks.rs.
+ */
+export function loadRepoAutonomySummary(repoRoot: string): RepoAutonomySummary | null {
+  if (!repoRoot) {
+    return null;
+  }
+  const policyPath = path.join(repoRoot, ".rudder", "policy.json");
+  let raw: string;
+  try {
+    raw = fs.readFileSync(policyPath, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return null;
+    }
+    throw error;
+  }
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${policyPath} must be a JSON object`);
+  }
+  if (parsed.tier1AutoShip !== undefined && typeof parsed.tier1AutoShip !== "boolean") {
+    throw new Error(`${policyPath}: tier1AutoShip must be a boolean`);
+  }
+  const tier1AutoShip = parsed.tier1AutoShip === true;
+  const deployTarget = readDeployTarget(parsed.deployTarget);
+  const tier3HardGates = readStringList(parsed.tier3HardGates);
+  const highRiskPaths = readStringList(parsed.highRiskPaths);
+  const explicitSummary =
+    typeof parsed.summary === "string" ? parsed.summary.replace(/\s+/g, " ").trim() : "";
+  const hasDetails = Boolean(
+    explicitSummary || deployTarget || highRiskPaths.length > 0 || tier3HardGates.length > 0,
+  );
+  let summary = explicitSummary;
+  if (!summary) {
+    const parts = [tier1AutoShip ? "Tier-1 auto-ship enabled" : "Tier-1 auto-ship off"];
+    if (deployTarget) {
+      parts.push(`target: ${deployTarget}`);
+    }
+    if (highRiskPaths.length > 0) {
+      parts.push(`high-risk: ${highRiskPaths.slice(0, 4).join(", ")}`);
+    }
+    if (tier3HardGates.length > 0) {
+      parts.push(`Tier-3 gates: ${tier3HardGates.slice(0, 4).join(", ")}`);
+    }
+    summary = parts.join("; ");
+  }
+  return {
+    tier1AutoShip,
+    summary: clipPolicyText(summary),
+    deployTarget,
+    tier3HardGates,
+    highRiskPaths,
+    hasDetails,
+  };
+}
 
 const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md", "README.md"];
 const INSTRUCTION_FILE_LIMIT = 6_000;
@@ -65,18 +181,23 @@ export async function createSpec(run: RunRecord): Promise<SpecContract> {
   const instructionsFiles = await loadInstructionFiles(workspace, run.repoRoot);
 
   const task = run.currentPrompt ?? run.task;
-  const acceptanceCriteria = buildAcceptanceCriteria(task);
+  const policy = loadRepoAutonomySummary(run.repoRoot);
+  const mode = classifyPromptMode(task, { tier1AutoShip: policy?.tier1AutoShip });
+  const explicitSuccess = extractSuccess(task);
+  const isAnswer = mode === "Answer" && !explicitSuccess;
+  const acceptanceCriteria = isAnswer ? [] : buildAcceptanceCriteria(task);
   const spec: SpecContract = {
     runId: run.id,
     runtimeRole: run.workspace.enabled ? "isolated-worker" : "main-owner",
     task,
-    // The plain `rudder <task>` / TUI single-task spawn has no planner-supplied
-    // goal: the objective is the task statement, and the success condition is
-    // the acceptance criteria. renderContract leads with these in objective format.
-    // When the task is already an objective-formatted planner prompt, recover its
-    // explicit objective + done-when instead of re-deriving.
-    goal: deriveGoal(task),
-    success: extractSuccess(task) ?? deriveSuccess(acceptanceCriteria),
+    // Answer/read-only prompts skip the Goal/Done-when wrapper so casual questions
+    // are not framed as implementation work. Build/Ship tasks lead with objective
+    // format (recovering any explicit planner Objective + Done-when).
+    goal: isAnswer ? "" : deriveGoal(task),
+    success: isAnswer
+      ? ""
+      : explicitSuccess ??
+        (mode === "Ship" ? DEFAULT_SHIP_SUCCESS : deriveSuccess(acceptanceCriteria)),
     createdAt: new Date().toISOString(),
     repo: {
       root: workspace,
@@ -112,14 +233,39 @@ export const HELPER_RULE =
 export const CHAT_APP_RULE =
   "The user may follow this chat in Rudder's app rather than a terminal: name the app's controls (Edit on a sent message, the model picker, Stop) instead of terminal keys like Esc or Ctrl+C.";
 
-export function renderContract(spec: SpecContract): string {
+// Policy-aware ownership wording. Mirrors `TIER1_AUTOSHIP_OWNERSHIP` and
+// `DEFAULT_OWNERSHIP` in native/src/tasks.rs; keep the text in parity.
+export const TIER1_AUTOSHIP_OWNERSHIP =
+  "Own this end to end: verify with proportional checks, deploy reversible Tier-1 changes, and confirm the live target before reporting done.";
+
+export const DEFAULT_OWNERSHIP =
+  "Own this end to end; follow the repo's release workflow when shipping.";
+
+// Operational discipline: bias to action with clear Tier-3 guardrails, and
+// real-output verification with a clean stop. Mirrors `autonomy_rule!` and
+// `verify_stop_rule!` in native/src/tasks.rs; keep the text in parity (<400 chars combined).
+export const AUTONOMY_RULE =
+  "Act on low-risk ambiguity via repo conventions (1-line assumptions); pause only for Tier-3 irreversible actions (external emails/tweets/customer messages, destructive DB/DNS/billing, App Store submission, force-push, quota resets).";
+
+export const VERIFY_STOP_RULE =
+  "Verify real runtime output, stop once checks/deploy pass (no extra refactoring), and close with: Status | Changed | Proof | Open blockers (if any).";
+
+export function renderContract(
+  spec: SpecContract,
+  policy?: RepoAutonomySummary | null,
+): string {
+  const resolvedPolicy =
+    policy === undefined ? loadRepoAutonomySummary(spec.repo.root) : policy;
+  const tier1AutoShip = resolvedPolicy?.tier1AutoShip === true;
+  const ownership = tier1AutoShip ? TIER1_AUTOSHIP_OWNERSHIP : DEFAULT_OWNERSHIP;
+  const mode = classifyPromptMode(spec.task, { tier1AutoShip });
   const instructions = spec.instructionsFiles
     .map((file) => file.path)
     .join(", ");
   const body = [
     spec.runtimeRole === "main-owner"
-      ? "Rudder: you own this request in the user's checkout. Preserve unrelated edits. Never force-push."
-      : "Rudder: you work in your own jj workspace. Rudder integrates it at session end. When the user explicitly asks to ship, follow the project's release workflow.",
+      ? `Rudder: you own this request in the user's checkout. Preserve unrelated edits. ${ownership}`
+      : `Rudder: you work in your own jj workspace. Rudder integrates it at session end. ${ownership}`,
     spec.suggestedTests.length > 0
       ? `Checks if needed: ${spec.suggestedTests.join(", ")}.`
       : "",
@@ -127,17 +273,26 @@ export function renderContract(spec: SpecContract): string {
     `- ${WAIT_AND_READ_RULE}`,
     `- ${HELPER_RULE}`,
     spec.runtimeRole === "main-owner" ? `- ${CHAT_APP_RULE}` : "",
+    `- ${AUTONOMY_RULE}`,
+    `- ${VERIFY_STOP_RULE}`,
     ...PROPAGATION_RULES.map((rule) => `- ${rule}`),
-    "- End with a short summary of what changed and anything unfinished.",
+    resolvedPolicy?.hasDetails ? `Autonomy policy: ${resolvedPolicy.summary}.` : "",
     instructions ? `Repository rules: ${instructions}.` : "",
   ]
     .filter(Boolean)
     .join("\n");
+  const explicitSuccess = spec.success?.trim() || extractSuccess(spec.task);
+  if (mode === "Answer" && !explicitSuccess) {
+    return body;
+  }
+  const success =
+    explicitSuccess ||
+    (mode === "Ship" ? DEFAULT_SHIP_SUCCESS : deriveSuccess(spec.acceptanceCriteria));
   // Lead with the goal header so the backend sees the objective and verifiable
   // stopping condition before the body without invoking a slash command.
   return formatGoalPrompt({
     goal: spec.goal || deriveGoal(spec.task),
-    success: spec.success || deriveSuccess(spec.acceptanceCriteria),
+    success,
     body,
   });
 }
@@ -255,12 +410,7 @@ function extractCommands(text: string): string[] {
 }
 
 function expectsCodeChanges(task: string): boolean {
-  if (/\b(do not|don't|without|no)\s+(edit|change|modify|write|touch)\b/i.test(task)) {
-    return false;
-  }
-  return /\b(add|build|change|create|delete|edit|fix|implement|modify|patch|refactor|remove|rename|repair|replace|rewrite|ship|update|write)\b/i.test(
-    task,
-  );
+  return classifyPromptMode(task) !== "Answer";
 }
 
 function buildAcceptanceCriteria(task: string): string[] {

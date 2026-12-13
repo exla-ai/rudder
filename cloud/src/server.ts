@@ -935,6 +935,24 @@ const server = http.createServer({ noDelay: true }, async (req, res) => {
       sendJson(res, 200, await readReleases(url.searchParams.get("fresh") === "1") as unknown as Json);
       return;
     }
+    if (req.method === "GET" && url.pathname === "/api/admin/fleet-health") {
+      await requireAdminRequest(req);
+      const liveHomes = [...homeStates.keys()].filter(homeStateLive);
+      const checkedAt = new Date().toISOString();
+      if (!liveHomes.length) {
+        sendJson(res, 200, { checkedAt, connected: false, homeId: null, metrics: null, error: "No live home connected." });
+        return;
+      }
+      const targetHome = liveHomes[0]!;
+      try {
+        const metrics = await homeRpc(targetHome, "fleetMetrics", {}, 15_000);
+        sendJson(res, 200, { checkedAt, connected: true, homeId: targetHome, metrics, error: null });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        sendJson(res, 200, { checkedAt, connected: true, homeId: targetHome, metrics: null, error: message });
+      }
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/api/admin/voice/calls") {
       await requireAdminRequest(req);
       sendJson(res, 200, voiceCallsReport());

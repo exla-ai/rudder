@@ -30,12 +30,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { statusFields, pidAlive } from "./agent-status.mjs";
-import { readAsks, codexAsks } from "./asks.mjs";
+import { readAsks, codexAsks, isAskId } from "./asks.mjs";
 import { transcriptFile, userTask } from "./transcripts.mjs";
 import { opencodeUpdatedAt } from "./opencode.mjs";
 import { queueSteer, waitSteerReceipt } from "./steer-inbox.mjs";
 import { jjProgram } from "./jj-bin.mjs";
-import { readText, toMillis } from "./utils.mjs";
+import { readText, toMillis, writeFileAtomic } from "./utils.mjs";
 
 export const CLI_PATH = fileURLToPath(import.meta.url);
 const MINUTE = 60_000;
@@ -433,9 +433,12 @@ function appendAction(paths, entry) {
 
 const HOUR_MS = 60 * MINUTE;
 const TASK_SCRATCH_IDLE_MS = 3 * 24 * HOUR_MS;
+const DEFAULT_WORKSPACE_MAX_AGE_MS = 24 * HOUR_MS;
+const DEFAULT_ZOMBIE_STALE_MS = 2 * HOUR_MS;
 // Never source: skipped when looking for a workspace or for unsaved edits.
 const NOT_SOURCE = new Set([".jj", ".git", "target", "node_modules", "dist"]);
 const FINISHED_RUN = new Set(["merged", "completed", "cancelled"]);
+const REMOVABLE_WORKSPACE_STATUSES = new Set(["completed", "merged", "failed", "cancelled"]);
 const RUN_ID_RE = /^[A-Za-z0-9._-]+$/;
 
 /** run id -> { status, finishedAt, live } from every run.json under ~/code; null when ~/code is unreadable. */
@@ -703,6 +706,321 @@ export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = D
 }
 
 // ---------------------------------------------------------------------------
+// Stale workspace GC and zombie run reaping: fixed deterministic hourly rules.
+// ---------------------------------------------------------------------------
+
+function readProjectRuns(projectDir, alive) {
+  const runsDir = path.join(projectDir, ".rudder", "runs");
+  const byId = new Map();
+  const byWsPath = new Map();
+  const byWsName = new Map();
+  const unreadableIds = new Set();
+  let ids;
+  try {
+    ids = fs.readdirSync(runsDir);
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
+      return { byId, byWsPath, byWsName, unreadableIds, runsReadable: true };
+    }
+    return { byId, byWsPath, byWsName, unreadableIds, runsReadable: false };
+  }
+  for (const runId of ids) {
+    const runFile = path.join(runsDir, runId, "run.json");
+    if (!fs.existsSync(runFile)) continue;
+    let record;
+    try {
+      record = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    } catch {
+      unreadableIds.add(runId);
+      continue;
+    }
+    if (!record || typeof record !== "object") {
+      unreadableIds.add(runId);
+      continue;
+    }
+    const id = typeof record.id === "string" && record.id ? record.id : runId;
+    const pids = [record.process?.pid, record.process?.backendPid, record.process?.controllerPid]
+      .filter((pid) => Number.isInteger(pid) && pid > 1);
+    const wsPath = typeof record.workspace?.path === "string" && record.workspace.path.trim()
+      ? record.workspace.path.trim()
+      : null;
+    const wsName = typeof record.workspace?.workspaceName === "string" && record.workspace.workspaceName.trim()
+      ? record.workspace.workspaceName.trim()
+      : null;
+    const entry = {
+      id,
+      status: String(record.status ?? ""),
+      live: pids.some((pid) => alive(pid)),
+      workspacePath: wsPath,
+      workspaceName: wsName,
+    };
+    byId.set(id, entry);
+    if (runId !== id) byId.set(runId, entry);
+    if (wsPath) {
+      byWsPath.set(path.resolve(wsPath), entry);
+      const real = safe(() => fs.realpathSync(wsPath));
+      if (real) byWsPath.set(real, entry);
+    }
+    if (wsName) {
+      byWsName.set(wsName, entry);
+    }
+  }
+  return { byId, byWsPath, byWsName, unreadableIds, runsReadable: true };
+}
+
+/**
+ * Remove stale workspaces under `<codeDir>/<project>/.rudder-workspaces/*\/*`
+ * whose run in `.rudder/runs/<id>/run.json` is missing, completed, merged,
+ * failed, or cancelled. Never removes running or paused runs, live runs,
+ * workspaces used by a process, or directories modified within `maxAgeMs`.
+ * Runs `jj workspace forget <name>` best-effort before removing the directory.
+ */
+export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
+  if (!paths || typeof paths.codeDir !== "string" || !paths.codeDir.trim()) {
+    throw new Error("sweepStaleWorkspaces requires paths.codeDir");
+  }
+  const {
+    maxAgeMs = DEFAULT_WORKSPACE_MAX_AGE_MS,
+    now = Date.now(),
+    alive = pidAlive,
+    jj = runJj,
+    log = appendAction,
+  } = opts;
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+    throw new Error(`sweepStaleWorkspaces maxAgeMs must be a non-negative finite number, got ${maxAgeMs}`);
+  }
+  if (!Number.isFinite(now)) {
+    throw new Error(`sweepStaleWorkspaces now must be a finite number, got ${now}`);
+  }
+
+  const result = { removed: [], skipped: 0, errors: [] };
+  let projects;
+  try {
+    projects = fs.readdirSync(paths.codeDir);
+  } catch {
+    return result;
+  }
+
+  const cutoff = now - maxAgeMs;
+  for (const project of projects) {
+    const projectDir = path.join(paths.codeDir, project);
+    const wsRoot = path.join(projectDir, ".rudder-workspaces");
+    if (!isRealDir(wsRoot)) continue;
+
+    const projectRuns = readProjectRuns(projectDir, alive);
+    if (!projectRuns.runsReadable) continue;
+
+    let groups;
+    try {
+      groups = fs.readdirSync(wsRoot);
+    } catch {
+      continue;
+    }
+
+    for (const group of groups) {
+      const groupDir = path.join(wsRoot, group);
+      if (!isRealDir(groupDir)) continue;
+      // A checkout sitting directly under .rudder-workspaces is not a group dir.
+      if (fs.existsSync(path.join(groupDir, ".jj")) || fs.existsSync(path.join(groupDir, ".git"))) {
+        continue;
+      }
+
+      let entries;
+      try {
+        entries = fs.readdirSync(groupDir);
+      } catch {
+        continue;
+      }
+
+      const inUse = paths.procRoot ? scratchInUse(paths.procRoot, groupDir) : new Set();
+      for (const entry of entries) {
+        const wsDir = path.join(groupDir, entry);
+        if (!isRealDir(wsDir)) continue;
+
+        if (inUse.has(entry) || projectRuns.unreadableIds.has(entry)) {
+          result.skipped += 1;
+          continue;
+        }
+
+        const resolvedWs = path.resolve(wsDir);
+        const realWs = safe(() => fs.realpathSync(wsDir));
+        const run = projectRuns.byWsPath.get(resolvedWs)
+          ?? (realWs ? projectRuns.byWsPath.get(realWs) : undefined)
+          ?? projectRuns.byId.get(entry)
+          ?? projectRuns.byWsName.get(entry)
+          ?? projectRuns.byWsName.get(`rudder-${entry}`)
+          ?? null;
+
+        if (run) {
+          if (run.live || run.status === "running" || run.status === "paused" || !REMOVABLE_WORKSPACE_STATUSES.has(run.status)) {
+            result.skipped += 1;
+            continue;
+          }
+        }
+
+        if (touchedSince(wsDir, cutoff)) {
+          result.skipped += 1;
+          continue;
+        }
+
+        const workspaceName = run?.workspaceName
+          || (entry.startsWith("rudder-") ? entry : `rudder-${entry}`);
+        if (workspaceName && workspaceName !== "default") {
+          try {
+            jj(projectDir, ["--ignore-working-copy", "workspace", "forget", workspaceName]);
+          } catch {
+            // Best-effort: workspace may already be forgotten or not a jj workspace.
+          }
+        }
+
+        try {
+          const bytes = unlockAndMeasure(wsDir);
+          fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 2 });
+          result.removed.push(wsDir);
+          log(paths, {
+            action: "workspace",
+            project,
+            path: wsDir,
+            workspaceName,
+            runId: run?.id ?? entry,
+            reason: run ? `run ${run.status}, stale workspace` : "run missing, stale workspace",
+            bytes,
+          });
+        } catch (error) {
+          result.errors.push(`${wsDir}: ${error.message}`);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+function hasPendingAsk(record, runId, paths, alive) {
+  if (!RUN_ID_RE.test(runId)) return false;
+  if (paths.rudderHome) {
+    const asksDir = path.join(paths.rudderHome, "signals", `${runId}.asks`);
+    if (alive === pidAlive) {
+      if (readAsks(asksDir).length > 0) return true;
+    } else {
+      let names = [];
+      try {
+        names = fs.readdirSync(asksDir);
+      } catch {
+        names = [];
+      }
+      for (const name of names) {
+        const id = name.endsWith(".json") && !name.endsWith(".answer.json") ? name.slice(0, -5) : null;
+        if (!id || !isAskId(id) || fs.existsSync(path.join(asksDir, `${id}.answer.json`))) {
+          continue;
+        }
+        try {
+          const request = JSON.parse(fs.readFileSync(path.join(asksDir, name), "utf8"));
+          if (Number.isInteger(request?.pid) && alive(request.pid)) return true;
+        } catch {
+          // unreadable ask file
+        }
+      }
+    }
+  }
+  if (record.backend === "codex" && paths.home) {
+    if (codexAsks(record, transcriptFile(record, paths.home), { isAlive: alive }).length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Find `.rudder/runs/<id>/run.json` entries marked `status: "running"` whose
+ * PID is dead, whose run file and transcript have not updated for `staleMs`,
+ * and that have no active pending ask. Atomically marks them `status: "orphaned"`
+ * with `orphanedReason: "stale_dead_pid"`.
+ */
+export function reapZombieRuns(paths = cleanupPaths(), opts = {}) {
+  if (!paths || typeof paths.codeDir !== "string" || !paths.codeDir.trim()) {
+    throw new Error("reapZombieRuns requires paths.codeDir");
+  }
+  const {
+    staleMs = DEFAULT_ZOMBIE_STALE_MS,
+    now = Date.now(),
+    alive = pidAlive,
+    log = appendAction,
+  } = opts;
+  if (!Number.isFinite(staleMs) || staleMs < 0) {
+    throw new Error(`reapZombieRuns staleMs must be a non-negative finite number, got ${staleMs}`);
+  }
+  if (!Number.isFinite(now)) {
+    throw new Error(`reapZombieRuns now must be a finite number, got ${now}`);
+  }
+
+  const reaped = [];
+  let projects;
+  try {
+    projects = fs.readdirSync(paths.codeDir);
+  } catch {
+    return { reaped };
+  }
+
+  for (const project of projects) {
+    const runsDir = path.join(paths.codeDir, project, ".rudder", "runs");
+    let ids;
+    try {
+      ids = fs.readdirSync(runsDir);
+    } catch {
+      continue;
+    }
+    for (const runId of ids) {
+      const runFile = path.join(runsDir, runId, "run.json");
+      let stat;
+      let record;
+      try {
+        stat = fs.statSync(runFile);
+        record = JSON.parse(fs.readFileSync(runFile, "utf8"));
+      } catch {
+        continue;
+      }
+      if (!record || typeof record !== "object" || record.id !== runId) continue;
+      if (record.status !== "running") continue;
+
+      const pids = [record.process?.pid, record.process?.backendPid, record.process?.controllerPid]
+        .filter((pid) => Number.isInteger(pid) && pid > 1);
+      if (pids.some((pid) => alive(pid))) continue;
+
+      let transcriptAt = null;
+      if (paths.home) {
+        try {
+          if (record.backend === "opencode") {
+            transcriptAt = opencodeUpdatedAt(paths.home, record.session?.nativeSessionId);
+          } else {
+            const file = transcriptFile(record, paths.home);
+            if (file) transcriptAt = fs.statSync(file).mtimeMs;
+          }
+        } catch {
+          // no transcript yet
+        }
+      }
+
+      const lastUpdatedAt = Math.max(stat.mtimeMs, transcriptAt ?? 0, toMillis(record.updatedAt) ?? 0);
+      if (now - lastUpdatedAt < staleMs) continue;
+
+      if (hasPendingAsk(record, runId, paths, alive)) continue;
+
+      const updated = {
+        ...record,
+        status: "orphaned",
+        orphanedReason: "stale_dead_pid",
+        updatedAt: new Date(now).toISOString(),
+      };
+      const mode = (stat.mode & 0o777) || 0o600;
+      writeFileAtomic(runFile, `${JSON.stringify(updated, null, 2)}\n`, mode);
+      reaped.push({ project, runId });
+      log(paths, { action: "reap", project, runId, reason: "stale_dead_pid" });
+    }
+  }
+  return { reaped };
+}
+
+// ---------------------------------------------------------------------------
 // The job: a small model, once an hour or when memory is short.
 // ---------------------------------------------------------------------------
 
@@ -764,9 +1082,17 @@ export function createCleanupJob({
     const before = safe(() => readMachine(paths.procRoot));
     log(`cleanup: starting (${trigger}; ${before?.memAvailableMb ?? "?"} of ${before?.memTotalMb ?? "?"} MB free)`);
     // Disk, not memory: hourly only, so a memory-short run adds no IO.
+    const zombies = trigger === "hourly" ? safe(() => reapZombieRuns(paths)) : null;
+    if (zombies?.reaped.length) {
+      log(`cleanup: reaped ${zombies.reaped.length} zombie run(s)`);
+    }
     const scratch = trigger === "hourly" ? safe(() => sweepScratch({ paths })) : null;
     if (scratch && (scratch.removed.length || scratch.failed.length)) {
       log(`cleanup: scratch freed ${scratch.freedBytes} bytes (${scratch.removed.length} removed${scratch.failed.length ? `, ${scratch.failed.length} failed` : ""})`);
+    }
+    const workspaces = trigger === "hourly" ? safe(() => sweepStaleWorkspaces(paths)) : null;
+    if (workspaces && (workspaces.removed.length || workspaces.errors.length)) {
+      log(`cleanup: workspaces removed ${workspaces.removed.length}${workspaces.errors.length ? ` (${workspaces.errors.length} errors)` : ""}`);
     }
     const toolCacheFreedBytes = trigger === "hourly"
       ? (safe(() => toolCache.pruneToolCache(toolCache.toolCacheRoot({ ...env, HOME: paths.home }))) ?? 0)
@@ -826,6 +1152,8 @@ export function createCleanupJob({
         trigger, model, startedAt, finishedAt: new Date().toISOString(), exitCode: code,
         memAvailableMbBefore: before?.memAvailableMb ?? null, memAvailableMbAfter: after?.memAvailableMb ?? null,
         scratch: scratch ? { freedBytes: scratch.freedBytes, removed: scratch.removed, kept: scratch.kept, failed: scratch.failed } : null,
+        zombies: zombies ? { reaped: zombies.reaped } : null,
+        workspaces: workspaces ? { removed: workspaces.removed, skipped: workspaces.skipped, errors: workspaces.errors } : null,
         toolCacheFreedBytes,
         report,
       }, null, 2)));

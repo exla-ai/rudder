@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { createSpec, renderContract, verifyRun } from "./brain.js";
+import { createSpec, loadRepoAutonomySummary, renderContract, verifyRun } from "./brain.js";
 import { getBackend } from "./backends.js";
 import { efficiencyContext, learnIntegratedRun } from "./agent-efficiency/production.js";
 import { toolCacheEnv } from "./tool-cache.js";
@@ -647,7 +647,7 @@ async function runBackendPass(run: RunRecord): Promise<{ run: RunRecord; exitCod
     {
       run,
       prompt: run.currentPrompt ?? run.task,
-      contract: renderContract(spec) + await efficiencyContext(run).catch(()=>""),
+      contract: renderContract(spec, loadRepoAutonomySummary(run.repoRoot)) + await efficiencyContext(run).catch(()=>""),
     },
     async (event) => {
       await emit(run, event);

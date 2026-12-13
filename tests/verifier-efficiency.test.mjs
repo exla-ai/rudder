@@ -56,6 +56,7 @@ test("verifier uses one status decision without requesting a patch", async (t) =
     { name: "metadata-only", stdout: statuses.metadata, changed: false },
     { name: "failed-status", stdout: "", code: 1, changed: false },
     { name: "non-edit", stdout: "", task: "Explain the architecture", changed: false },
+    { name: "status-question", stdout: "", task: "hello is this updated?", changed: false },
     { name: "skipped-checks", stdout: statuses.changed, transcript: "I did not run any checks.", changed: true, skipped: true },
     { name: "missing-checks", stdout: statuses.changed, transcript: "Finished the task.", changed: true, missingChecks: true },
     { name: "small-edit-no-tests", stdout: statuses.changed, transcript: "Skipped tests for this small CSS tweak.", success: "Button padding updated.", changed: true, noExplicitCheck: true },

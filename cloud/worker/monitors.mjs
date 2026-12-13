@@ -20,6 +20,8 @@ const MAX_MONITORS = 200;
 const MAX_HISTORY = 50;
 const MAX_OUTPUT_CHARS = 240;
 const MAX_EVENT_LOG_BYTES = 2 * 1024 * 1024;
+const DEFAULT_MAX_THREAD_TICKS = 5;
+const MAX_ROLLING_STATE_TICKS = 20;
 const VALID_LEVELS = new Set(["info", "success", "warning", "urgent"]);
 const VALID_KINDS = new Set(["http", "command", "stream", "reminder"]);
 const VALID_NOTIFY_ON = new Set(["failure", "change", "always"]);
@@ -93,6 +95,7 @@ export function createMonitorManager(options = {}) {
 
   const monitorsFile = path.join(rudderDir, "monitors", "monitors.json");
   const historyFile = path.join(rudderDir, "monitors", "history.json");
+  const stateDir = path.join(rudderDir, "monitors", "state");
   const eventsFile = path.join(rudderDir, "notifications", "events.jsonl");
   const cursorFile = path.join(rudderDir, "notifications", "cursor.json");
 
@@ -124,6 +127,76 @@ export function createMonitorManager(options = {}) {
     writeJsonAtomic(historyFile, { history: list });
   }
 
+  function effectiveMaxThreadTicks(monitor) {
+    if (Number.isInteger(monitor?.maxThreadTicks) && monitor.maxThreadTicks >= 0) {
+      return monitor.maxThreadTicks;
+    }
+    if (monitor?.maxThreadTicks === null) {
+      return null;
+    }
+    if (typeof monitor?.runId === "string" && monitor.runId.trim()) {
+      return DEFAULT_MAX_THREAD_TICKS;
+    }
+    return null;
+  }
+
+  function resolveStateFilePath(monitor) {
+    if (typeof monitor?.stateFile === "string" && monitor.stateFile.trim()) {
+      return monitor.stateFile.trim();
+    }
+    if (monitor?.stateless === true && monitor?.id) {
+      return path.join(stateDir, `${monitor.id}.json`);
+    }
+    return null;
+  }
+
+  function writeRollingMonitorState(monitor, tickInfo) {
+    const filePath = resolveStateFilePath(monitor);
+    if (!filePath) return null;
+    const prev = readJsonSafe(filePath, null);
+    const recentTicks = Array.isArray(prev?.recentTicks) ? [...prev.recentTicks] : [];
+    recentTicks.push({
+      ts: tickInfo.checkedAt,
+      status: monitor.status,
+      latencyMs: tickInfo.latencyMs ?? null,
+      hash: tickInfo.hash ?? null,
+      output: tickInfo.output ?? null,
+      alerted: Boolean(tickInfo.alerted),
+      suppressed: Boolean(tickInfo.suppressed),
+    });
+    if (recentTicks.length > MAX_ROLLING_STATE_TICKS) {
+      recentTicks.splice(0, recentTicks.length - MAX_ROLLING_STATE_TICKS);
+    }
+    const payload = {
+      monitorId: monitor.id,
+      name: monitor.name,
+      kind: monitor.kind,
+      runId: monitor.runId || null,
+      stateless: Boolean(monitor.stateless),
+      status: monitor.status,
+      lastCheckedAt: monitor.lastCheckedAt ?? tickInfo.checkedAt,
+      lastLatencyMs: monitor.lastLatencyMs ?? null,
+      lastOutput: monitor.lastOutput ?? null,
+      lastHash: monitor.lastHash ?? null,
+      totalTicks: monitor.totalTicks || 0,
+      threadTicks: monitor.threadTicks || 0,
+      suppressedTicks: monitor.suppressedTicks || 0,
+      maxThreadTicks: effectiveMaxThreadTicks(monitor),
+      recentTicks,
+      updatedAt: tickInfo.checkedAt,
+    };
+    writeJsonAtomic(filePath, payload);
+    return payload;
+  }
+
+  function readMonitorState(id) {
+    const monitor = readMonitors().find((m) => m.id === id);
+    if (!monitor) return null;
+    const filePath = resolveStateFilePath(monitor);
+    if (!filePath) return null;
+    return readJsonSafe(filePath, null);
+  }
+
   function updateMonitorFields(id, mutator) {
     const monitors = readMonitors();
     const idx = monitors.findIndex((m) => m.id === id);
@@ -149,6 +222,7 @@ export function createMonitorManager(options = {}) {
       dedupeKey: optionalText(raw.dedupeKey, 160, true),
       source: typeof raw.source === "string" && raw.source ? raw.source : "monitor",
       monitorId: typeof raw.monitorId === "string" ? raw.monitorId : undefined,
+      ...(typeof raw.runId === "string" && raw.runId ? { runId: raw.runId } : {}),
     };
     fs.mkdirSync(path.dirname(eventsFile), { recursive: true });
     fs.appendFileSync(eventsFile, `${JSON.stringify(event)}\n`, "utf8");
@@ -243,6 +317,7 @@ export function createMonitorManager(options = {}) {
       dedupeKey: dedupeKey || undefined,
       source,
       monitorId: monitor.id,
+      runId: monitor.runId,
     });
     appendHistory({
       id: event.id,
@@ -257,30 +332,31 @@ export function createMonitorManager(options = {}) {
     return event;
   }
 
-  function evaluateCheckNotification(prev, nextStatus, nextHash, output, subtitle) {
+  function planCheckNotification(prev, nextStatus, nextHash, output, subtitle) {
     const notifyOn = prev.notifyOn || "failure";
     const prevStatus = prev.status || "pending";
     const urgentLevel = prev.urgent !== false ? "urgent" : "warning";
 
     if (notifyOn === "failure") {
       if (nextStatus === "failing" && prevStatus !== "failing") {
-        recordMonitorNotification(prev, {
+        return {
           title: `${prev.name} is failing`,
           body: output,
           subtitle,
           level: urgentLevel,
           dedupeKey: `mon:${prev.id}:failing`,
-        });
-      } else if (nextStatus === "healthy" && prevStatus === "failing") {
-        recordMonitorNotification(prev, {
+        };
+      }
+      if (nextStatus === "healthy" && prevStatus === "failing") {
+        return {
           title: `${prev.name} recovered`,
           body: output,
           subtitle,
           level: "success",
           dedupeKey: `mon:${prev.id}:recovered`,
-        });
+        };
       }
-      return;
+      return null;
     }
 
     if (notifyOn === "change") {
@@ -297,24 +373,26 @@ export function createMonitorManager(options = {}) {
           : prevStatus === "failing"
             ? `${prev.name} recovered`
             : `${prev.name} changed`;
-        recordMonitorNotification(prev, {
+        return {
           title,
           body: output,
           subtitle,
           level,
-        });
+        };
       }
-      return;
+      return null;
     }
 
     if (notifyOn === "always") {
-      recordMonitorNotification(prev, {
+      return {
         title: `${prev.name}: ${nextStatus}`,
         body: output,
         subtitle,
         level: nextStatus === "failing" ? urgentLevel : "info",
-      });
+      };
     }
+
+    return null;
   }
 
   async function executeHttpCheck(monitor) {
@@ -501,9 +579,30 @@ export function createMonitorManager(options = {}) {
       const subtitle = snapshot.kind === "http" ? "HTTP monitor" : "Command monitor";
 
       // Read fresh monitor state before writing so concurrent creates/deletes stay intact.
-      let previousForAlert = null;
+      let alertSpec = null;
+      let suppressed = false;
       const updated = updateMonitorFields(id, (curr) => {
-        previousForAlert = { ...curr };
+        const shouldEvaluate = force || curr.enabled;
+        const planned = shouldEvaluate
+          ? planCheckNotification(curr, result.status, result.hash, result.output, subtitle)
+          : null;
+        const cap = effectiveMaxThreadTicks(curr);
+        const currentThreadTicks = Number.isInteger(curr.threadTicks) && curr.threadTicks >= 0 ? curr.threadTicks : 0;
+        const currentSuppressed = Number.isInteger(curr.suppressedTicks) && curr.suppressedTicks >= 0 ? curr.suppressedTicks : 0;
+        const currentTotal = Number.isInteger(curr.totalTicks) && curr.totalTicks >= 0 ? curr.totalTicks : 0;
+
+        let nextThreadTicks = currentThreadTicks;
+        let nextSuppressed = currentSuppressed;
+        if (planned) {
+          if (cap !== null && currentThreadTicks >= cap) {
+            suppressed = true;
+            alertSpec = null;
+            nextSuppressed += 1;
+          } else {
+            alertSpec = planned;
+            nextThreadTicks += 1;
+          }
+        }
         return {
           ...curr,
           status: curr.enabled ? result.status : "paused",
@@ -511,10 +610,23 @@ export function createMonitorManager(options = {}) {
           lastLatencyMs: result.latencyMs,
           lastOutput: result.output,
           lastHash: result.hash,
+          totalTicks: currentTotal + 1,
+          threadTicks: nextThreadTicks,
+          suppressedTicks: nextSuppressed,
         };
       });
-      if (updated && previousForAlert && (force || previousForAlert.enabled)) {
-        evaluateCheckNotification(previousForAlert, result.status, result.hash, result.output, subtitle);
+      if (updated) {
+        if (alertSpec) {
+          recordMonitorNotification(updated, alertSpec);
+        }
+        writeRollingMonitorState(updated, {
+          checkedAt,
+          latencyMs: result.latencyMs,
+          hash: result.hash,
+          output: result.output,
+          alerted: Boolean(alertSpec),
+          suppressed,
+        });
       }
       return updated;
     } finally {
@@ -557,15 +669,50 @@ export function createMonitorManager(options = {}) {
     if (!line || stopped || state.stopping) return;
     const monitor = readMonitors().find((m) => m.id === monitorId);
     if (!monitor || !monitor.enabled) return;
-    state.lastEmitAt = Date.now();
+    const now = Date.now();
+    state.lastEmitAt = now;
     const body = count > 1 ? `${truncate(line, 420)} (+${count - 1} more lines)` : truncate(line, 500);
-    recordMonitorNotification(monitor, {
-      title: monitor.name,
-      body,
-      subtitle: "Stream monitor",
-      level: monitor.urgent !== false ? "urgent" : "info",
-      source: "monitor",
+
+    let suppressed = false;
+    const updated = updateMonitorFields(monitorId, (curr) => {
+      const cap = effectiveMaxThreadTicks(curr);
+      const currentThreadTicks = Number.isInteger(curr.threadTicks) && curr.threadTicks >= 0 ? curr.threadTicks : 0;
+      const currentSuppressed = Number.isInteger(curr.suppressedTicks) && curr.suppressedTicks >= 0 ? curr.suppressedTicks : 0;
+      const currentTotal = Number.isInteger(curr.totalTicks) && curr.totalTicks >= 0 ? curr.totalTicks : 0;
+      if (cap !== null && currentThreadTicks >= cap) {
+        suppressed = true;
+        return {
+          ...curr,
+          totalTicks: currentTotal + 1,
+          suppressedTicks: currentSuppressed + 1,
+        };
+      }
+      return {
+        ...curr,
+        totalTicks: currentTotal + 1,
+        threadTicks: currentThreadTicks + 1,
+      };
     });
+
+    if (updated && !suppressed) {
+      recordMonitorNotification(updated, {
+        title: updated.name,
+        body,
+        subtitle: "Stream monitor",
+        level: updated.urgent !== false ? "urgent" : "info",
+        source: "monitor",
+      });
+    }
+    if (updated) {
+      writeRollingMonitorState(updated, {
+        checkedAt: now,
+        latencyMs: null,
+        hash: sha256(body),
+        output: truncate(body),
+        alerted: !suppressed,
+        suppressed,
+      });
+    }
   }
 
   function handleStreamLine(monitorId, state, rawLine) {
@@ -833,6 +980,48 @@ export function createMonitorManager(options = {}) {
       ? params.urgent
       : (kind === "reminder" || kind === "stream" || notifyOn === "failure");
 
+    const runId = optionalText(params.runId ?? params.run_id, 160, true);
+    const workspacePath = optionalText(params.workspacePath ?? params.workspace_path, 1024, false);
+
+    let stateless;
+    if (params.stateless === undefined || params.stateless === null) {
+      stateless = kind === "command" || kind === "http";
+    } else if (typeof params.stateless !== "boolean") {
+      throw new Error("stateless must be a boolean");
+    } else {
+      stateless = params.stateless;
+    }
+
+    const rawStateFile = params.stateFile !== undefined ? params.stateFile : params.state_file;
+    let stateFile = null;
+    if (rawStateFile !== undefined && rawStateFile !== null && rawStateFile !== "") {
+      if (typeof rawStateFile !== "string") {
+        throw new Error("stateFile must be a string path");
+      }
+      const cleanedStateFile = optionalText(rawStateFile, 1024, false);
+      if (cleanedStateFile) {
+        stateFile = path.isAbsolute(cleanedStateFile)
+          ? cleanedStateFile
+          : path.resolve(cwd || homeDir, cleanedStateFile);
+      }
+    }
+
+    const rawMaxTicks = params.maxThreadTicks !== undefined
+      ? params.maxThreadTicks
+      : params.max_thread_ticks;
+    let maxThreadTicks;
+    if (rawMaxTicks === undefined) {
+      maxThreadTicks = runId ? DEFAULT_MAX_THREAD_TICKS : null;
+    } else if (rawMaxTicks === null) {
+      maxThreadTicks = null;
+    } else {
+      const parsedTicks = Number(rawMaxTicks);
+      if (!Number.isInteger(parsedTicks) || parsedTicks < 0) {
+        throw new Error("maxThreadTicks must be a non-negative integer");
+      }
+      maxThreadTicks = parsedTicks;
+    }
+
     return {
       id: shortId("mon"),
       name,
@@ -846,6 +1035,14 @@ export function createMonitorManager(options = {}) {
       contains,
       cwd,
       urgent,
+      stateless,
+      stateFile,
+      maxThreadTicks,
+      totalTicks: 0,
+      threadTicks: 0,
+      suppressedTicks: 0,
+      ...(runId ? { runId } : {}),
+      ...(workspacePath ? { workspacePath } : {}),
       enabled: true,
       status,
       createdAt: now,
@@ -934,6 +1131,13 @@ export function createMonitorManager(options = {}) {
         throw new Error(`Monitor ${id} not found`);
       }
       writeMonitors(filtered);
+      try {
+        fs.unlinkSync(path.join(stateDir, `${id}.json`));
+      } catch (error) {
+        if (!error || error.code !== "ENOENT") {
+          log(`monitors state cleanup: ${error.message}`);
+        }
+      }
       return { deleted: true, monitors: filtered, history: readHistory() };
     }
 
@@ -992,5 +1196,6 @@ export function createMonitorManager(options = {}) {
     handleMonitorRpc,
     readMonitors,
     readHistory,
+    readMonitorState,
   };
 }

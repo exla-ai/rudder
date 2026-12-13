@@ -1660,6 +1660,35 @@ const server = http.createServer(async (req, res) => {
   // An artifact's view link is its own authorization, as in Cloud.
   if (artifactRoutes?.serveView(req, res, url)) return;
 
+  if (p === "/api/admin/fleet-health" && req.method === "GET") {
+    await delay(150);
+    return json(res, 200, {
+      checkedAt: iso(now()),
+      connected: true,
+      homeId: "mock-home",
+      error: null,
+      metrics: {
+        collectedAt: iso(now()),
+        windowHours: 168,
+        delivery: {
+          steerTotal: 420,
+          steerDelivered: 416,
+          steerFailed: 4,
+          steerSuccessRate: 0.99,
+          topSteerErrors: [{ error: "menu_open", count: 2 }],
+          modelSwitchTotal: 48,
+          modelSwitchFailed: 1,
+          modelSwitchSuccessRate: 0.98,
+          fileOpenTotal: 15,
+          fileOpenFailed: 0,
+        },
+        contextHealth: { oversizedFiles: [], staleWorkspaces: 2, totalWorkspaces: 14, zombieRuns: 0 },
+        autonomy: { activeProjects: 5, autoShipProjects: 3, runsInWindow: 28, stuckRuns: 0 },
+        selfRsi: { fixerRunsInWindow: 1, stuckFixers: 0, batchedEvalCandidates: 4 },
+      },
+    });
+  }
+
   // Settings > Production releases (cloud/src/releases.ts), as an admin sees it.
   if (p === "/api/admin/releases" && req.method === "GET") {
     await delay(200);

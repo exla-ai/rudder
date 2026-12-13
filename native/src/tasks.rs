@@ -47,6 +47,167 @@ macro_rules! chat_app_rule {
 #[cfg(test)]
 pub(crate) const CHAT_APP_RULE: &str = chat_app_rule!();
 
+/// Policy-aware ownership wording. Mirrors `TIER1_AUTOSHIP_OWNERSHIP` and
+/// `DEFAULT_OWNERSHIP` in src/brain.ts; keep the text in parity.
+pub(crate) const TIER1_AUTOSHIP_OWNERSHIP: &str = "Own this end to end: verify with proportional checks, deploy reversible Tier-1 changes, and confirm the live target before reporting done.";
+
+pub(crate) const DEFAULT_OWNERSHIP: &str =
+    "Own this end to end; follow the repo's release workflow when shipping.";
+
+/// Operational discipline: bias to action with clear Tier-3 guardrails, and
+/// real-output verification with a clean stop. Mirrors `AUTONOMY_RULE` and
+/// `VERIFY_STOP_RULE` in src/brain.ts; keep the text in parity (<400 chars combined).
+macro_rules! autonomy_rule {
+    () => {
+        "- Act on low-risk ambiguity via repo conventions (1-line assumptions); pause only for Tier-3 irreversible actions (external emails/tweets/customer messages, destructive DB/DNS/billing, App Store submission, force-push, quota resets)."
+    };
+}
+#[cfg(test)]
+pub(crate) const AUTONOMY_RULE: &str = autonomy_rule!();
+
+macro_rules! verify_stop_rule {
+    () => {
+        "- Verify real runtime output, stop once checks/deploy pass (no extra refactoring), and close with: Status | Changed | Proof | Open blockers (if any)."
+    };
+}
+#[cfg(test)]
+pub(crate) const VERIFY_STOP_RULE: &str = verify_stop_rule!();
+
+/// Compact summary of optional `<repo_root>/.rudder/policy.json`.
+/// Matches the schema in cloud/worker/autonomy-policy.mjs and mirrors
+/// `RepoAutonomySummary` / `loadRepoAutonomySummary` in src/brain.ts.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RepoAutonomySummary {
+    pub(crate) tier1_auto_ship: bool,
+    pub(crate) summary: String,
+    pub(crate) deploy_target: Option<String>,
+    pub(crate) tier3_hard_gates: Vec<String>,
+    pub(crate) high_risk_paths: Vec<String>,
+    pub(crate) has_details: bool,
+}
+
+#[allow(dead_code)]
+const POLICY_SUMMARY_MAX: usize = 240;
+
+#[allow(dead_code)]
+fn read_policy_string_list(value: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(arr) = value.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(|entry| entry.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+#[allow(dead_code)]
+fn read_policy_deploy_target(value: Option<&serde_json::Value>) -> Option<String> {
+    let obj = value.and_then(serde_json::Value::as_object)?;
+    let raw = obj
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            obj.get("healthUrl")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })?;
+    let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!clean.is_empty()).then_some(clean)
+}
+
+#[allow(dead_code)]
+fn clip_policy_text(value: &str) -> String {
+    let clean = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= POLICY_SUMMARY_MAX {
+        return clean;
+    }
+    let truncated: String = clean.chars().take(POLICY_SUMMARY_MAX - 1).collect();
+    format!("{}…", truncated.trim_end())
+}
+
+/// Load optional `<repo_root>/.rudder/policy.json` into a compact autonomy summary.
+/// Returns `Ok(None)` when the file does not exist; returns `Err` on unreadable or
+/// invalid JSON. Mirrors `loadRepoAutonomySummary` in src/brain.ts.
+#[allow(dead_code)]
+pub(crate) fn load_repo_autonomy_summary(
+    repo_root: &Path,
+) -> Result<Option<RepoAutonomySummary>> {
+    if repo_root.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let policy_path = repo_root.join(".rudder").join("policy.json");
+    let raw = match fs::read_to_string(&policy_path) {
+        Ok(raw) => raw,
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                || err.kind() == io::ErrorKind::NotADirectory =>
+        {
+            return Ok(None);
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to read {}", policy_path.display()));
+        }
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("invalid JSON in {}", policy_path.display()))?;
+    let Some(obj) = parsed.as_object() else {
+        bail!("{} must be a JSON object", policy_path.display());
+    };
+    let tier1_auto_ship = match obj.get("tier1AutoShip") {
+        None => false,
+        Some(value) => match value.as_bool() {
+            Some(flag) => flag,
+            None => bail!("{}: tier1AutoShip must be a boolean", policy_path.display()),
+        },
+    };
+    let deploy_target = read_policy_deploy_target(obj.get("deployTarget"));
+    let tier3_hard_gates = read_policy_string_list(obj.get("tier3HardGates"));
+    let high_risk_paths = read_policy_string_list(obj.get("highRiskPaths"));
+    let explicit_summary = obj
+        .get("summary")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default();
+    let has_details = !explicit_summary.is_empty()
+        || deploy_target.is_some()
+        || !high_risk_paths.is_empty()
+        || !tier3_hard_gates.is_empty();
+    let summary = if !explicit_summary.is_empty() {
+        explicit_summary
+    } else {
+        let mut parts = vec![if tier1_auto_ship {
+            "Tier-1 auto-ship enabled".to_string()
+        } else {
+            "Tier-1 auto-ship off".to_string()
+        }];
+        if let Some(target) = deploy_target.as_deref() {
+            parts.push(format!("target: {target}"));
+        }
+        if !high_risk_paths.is_empty() {
+            let shown: Vec<&str> = high_risk_paths.iter().take(4).map(String::as_str).collect();
+            parts.push(format!("high-risk: {}", shown.join(", ")));
+        }
+        if !tier3_hard_gates.is_empty() {
+            let shown: Vec<&str> = tier3_hard_gates.iter().take(4).map(String::as_str).collect();
+            parts.push(format!("Tier-3 gates: {}", shown.join(", ")));
+        }
+        parts.join("; ")
+    };
+    Ok(Some(RepoAutonomySummary {
+        tier1_auto_ship,
+        summary: clip_policy_text(&summary),
+        deploy_target,
+        tier3_hard_gates,
+        high_risk_paths,
+        has_details,
+    }))
+}
+
 /// Short planner/orchestrator version: shape the DAG for parallelism.
 pub(crate) const PARALLEL_PLAN_RULE: &str = "Favor independent nodes joined by soft edges so workers run in parallel; add a hard edge only for a real code dependency, never as a default chain.";
 
@@ -55,16 +216,33 @@ pub(crate) const PARALLEL_PLAN_RULE: &str = "Favor independent nodes joined by s
 pub(crate) const PLANNING_OWNERSHIP_RULE: &str = "PLAN SCOPE: Plan only what the user asked for. Add a task only when the request cannot finish without it: no hardening, polish or follow-up phases. Keep the user's checkout, attachments and authorization as given; a changed plan is not new authority.";
 
 pub(crate) fn execution_prompt(task: &str) -> String {
+    execution_prompt_for_policy(task, None)
+}
+
+pub(crate) fn execution_prompt_for_policy(
+    task: &str,
+    policy: Option<&RepoAutonomySummary>,
+) -> String {
     let task = strip_rudder_prompt_wrappers(task);
-    const CONTEXT: &str = concat!(
-        "Rudder: you work in your own jj workspace. Rudder integrates it at session end. When the user explicitly asks to ship, follow the project's release workflow.\n",
+    let tier1_auto_ship = policy.is_some_and(|p| p.tier1_auto_ship);
+    let ownership = if tier1_auto_ship {
+        TIER1_AUTOSHIP_OWNERSHIP
+    } else {
+        DEFAULT_OWNERSHIP
+    };
+    let mut context = format!(
+        "Rudder: you work in your own jj workspace. Rudder integrates it at session end. {ownership}\n{}\n{}\n{}\n{}\n{}\n- Never write secrets into files.",
         parallel_work_rule!(),
-        "\n",
         wait_and_read_rule!(),
-        "\n",
         helper_rule!(),
-        "\n- Never write secrets into files. End with a short summary of what changed and anything unfinished."
+        autonomy_rule!(),
+        verify_stop_rule!(),
     );
+    if let Some(p) = policy {
+        if p.has_details {
+            context.push_str(&format!("\nAutonomy policy: {}.", p.summary));
+        }
+    }
     // Keep the objective block as the very first lines, but do NOT launch with a
     // leading `/goal` slash command or a literal `Goal:` header. Claude Code can route
     // goal-looking launch text through its goal condition machinery, so a long worker
@@ -72,31 +250,47 @@ pub(crate) fn execution_prompt(task: &str) -> String {
     // objective is short. User-typed `/goal` forwarding is still supported elsewhere.
     if starts_goal_prompt(task.trim_start()) {
         let (goal_block, rest) = split_leading_goal_block(&task);
-        return format!("{goal_block}\n\n{CONTEXT}\n\n{rest}");
+        return format!("{goal_block}\n\n{context}\n\n{rest}");
     }
-    format!("{task}\n\n{CONTEXT}")
+    format!("{task}\n\n{context}")
 }
 
 /// Prompt for the default end-to-end owner. Unlike an isolated Execute worker,
 /// Main runs in the user's real checkout and is allowed to finish repository and
-/// delivery operations when the request explicitly includes them.
+/// delivery operations.
 pub(crate) fn main_task_prompt(task: &str) -> String {
+    main_task_prompt_for_policy(task, None)
+}
+
+pub(crate) fn main_task_prompt_for_policy(
+    task: &str,
+    policy: Option<&RepoAutonomySummary>,
+) -> String {
     if task.starts_with(DISCUSSION_PROMPT_PREFIX) {
         return task.to_string();
     }
     let task = strip_rudder_prompt_wrappers(task);
-    const CONTEXT: &str = concat!(
-        "Rudder: you own this request in the user's checkout. Preserve unrelated edits.\n",
+    let tier1_auto_ship = policy.is_some_and(|p| p.tier1_auto_ship);
+    let ownership = if tier1_auto_ship {
+        TIER1_AUTOSHIP_OWNERSHIP
+    } else {
+        DEFAULT_OWNERSHIP
+    };
+    let mut context = format!(
+        "Rudder: you own this request in the user's checkout. Preserve unrelated edits. {ownership}\n{}\n{}\n{}\n{}\n{}\n{}",
         parallel_work_rule!(),
-        "\n",
         wait_and_read_rule!(),
-        "\n",
         helper_rule!(),
-        "\n",
         chat_app_rule!(),
-        "\n- Ship only when asked, using the repo's release workflow. End with a short summary of what changed and anything unfinished."
+        autonomy_rule!(),
+        verify_stop_rule!(),
     );
-    format!("{task}\n\n{CONTEXT}")
+    if let Some(p) = policy {
+        if p.has_details {
+            context.push_str(&format!("\nAutonomy policy: {}.", p.summary));
+        }
+    }
+    format!("{task}\n\n{context}")
 }
 
 /// The dashboard of the hidden project behind the app's "All agents" chat
@@ -1300,6 +1494,499 @@ fn parse_plan_deps(
 pub(crate) const DEFAULT_GOAL_SUCCESS: &str =
     "the task is implemented and works as asked";
 
+/// The default DONE-WHEN condition for Ship-mode prompts.
+/// Mirrors `DEFAULT_SHIP_SUCCESS` in src/goal.ts.
+pub(crate) const DEFAULT_SHIP_GOAL_SUCCESS: &str =
+    "the change is verified, shipped, and confirmed live";
+
+/// Deterministic intent mode for user prompts.
+/// Mirrors `PromptMode` / `classifyPromptMode` in src/goal.ts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptMode {
+    Answer,
+    Build,
+    Ship,
+}
+
+/// Deterministic prompt-intent classifier, mirrored 1:1 in src/goal.ts (`classifyPromptMode`).
+/// - `Answer`: greetings, status checks, questions, or read-only/no-edit requests.
+/// - `Ship`: prompt asks to ship/deploy/release/publish, OR `tier1_auto_ship` is true on a
+///   code-change task (unless shipping is explicitly forbidden).
+/// - `Build`: implementation/fix/refactor task without auto-ship.
+pub(crate) fn classify_prompt_mode(task: &str, tier1_auto_ship: bool) -> PromptMode {
+    let cleaned = strip_goal_boilerplate(task)
+        .replace('\u{2019}', "'")
+        .trim()
+        .to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return PromptMode::Answer;
+    }
+    let all_tokens = tokenize_prompt_words(&cleaned);
+    if all_tokens.is_empty() || has_read_only_guard(&all_tokens) {
+        return PromptMode::Answer;
+    }
+    let ship_forbidden = has_no_ship_guard(&all_tokens);
+    let mut has_build = false;
+    let mut has_ship = false;
+    for (clause, ends_with_question) in split_prompt_clauses(&cleaned) {
+        let (clause_build, clause_ship) =
+            classify_prompt_clause(clause, ends_with_question, ship_forbidden);
+        has_build |= clause_build;
+        has_ship |= clause_ship;
+    }
+    if !ship_forbidden && has_ship {
+        return PromptMode::Ship;
+    }
+    if has_build {
+        return if tier1_auto_ship && !ship_forbidden {
+            PromptMode::Ship
+        } else {
+            PromptMode::Build
+        };
+    }
+    PromptMode::Answer
+}
+
+fn strip_goal_boilerplate(task: &str) -> String {
+    let mut lines = task.trim_start().lines();
+    let Some(first_raw) = lines.next() else {
+        return String::new();
+    };
+    let first = first_raw.trim();
+    if !starts_goal_prompt(first) {
+        return task.to_string();
+    }
+    let lower_first = first.to_ascii_lowercase();
+    let heading = if lower_first == "/goal" {
+        ""
+    } else if lower_first.starts_with("/goal") {
+        first[5..].trim()
+    } else if lower_first.starts_with("objective:") {
+        first[10..].trim()
+    } else if lower_first.starts_with("goal:") {
+        first[5..].trim()
+    } else {
+        first
+    };
+    let mut rest: Vec<&str> = lines.collect();
+    if rest
+        .first()
+        .is_some_and(|line| line.trim_start().to_ascii_lowercase().starts_with("done when:"))
+    {
+        rest.remove(0);
+    }
+    let mut out: Vec<&str> = Vec::new();
+    if !heading.is_empty() {
+        out.push(heading);
+    }
+    for line in rest {
+        if !line.trim().is_empty() {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
+fn tokenize_prompt_words(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for i in 0..=bytes.len() {
+        let is_word =
+            i < bytes.len() && matches!(bytes[i], b'a'..=b'z' | b'0'..=b'9' | b'_' | b'\'');
+        if is_word {
+            if start.is_none() {
+                start = Some(i);
+            }
+        } else if let Some(s) = start.take() {
+            let tok = text[s..i].trim_matches('\'');
+            if !tok.is_empty() {
+                out.push(tok);
+            }
+        }
+    }
+    out
+}
+
+fn matches_phrase_at(tokens: &[&str], index: usize, phrase: &[&str]) -> bool {
+    tokens
+        .get(index..index + phrase.len())
+        .is_some_and(|slice| slice == phrase)
+}
+
+fn has_negated_target(tokens: &[&str], qualifiers: &[&str], targets: &[&str]) -> bool {
+    const NEGATORS: &[&str] = &["no", "without", "never", "don't", "dont"];
+    for i in 0..tokens.len() {
+        let mut next = if NEGATORS.contains(&tokens[i]) {
+            i + 1
+        } else if tokens[i] == "do" && tokens.get(i + 1) == Some(&"not") {
+            i + 2
+        } else {
+            continue;
+        };
+        if let Some(tok) = tokens.get(next) {
+            if qualifiers.contains(tok) {
+                next += 1;
+            }
+        }
+        if let Some(tok) = tokens.get(next) {
+            if targets.contains(tok) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_read_only_guard(tokens: &[&str]) -> bool {
+    const EDIT_QUALIFIERS: &[&str] = &["any", "code", "file", "files"];
+    const EDIT_TARGETS: &[&str] = &[
+        "edit",
+        "edits",
+        "change",
+        "changes",
+        "modify",
+        "modifications",
+        "write",
+        "touch",
+    ];
+    for i in 0..tokens.len() {
+        if tokens[i] == "readonly" {
+            return true;
+        }
+        if tokens[i] == "read" && tokens.get(i + 1) == Some(&"only") {
+            return true;
+        }
+    }
+    has_negated_target(tokens, EDIT_QUALIFIERS, EDIT_TARGETS)
+}
+
+fn has_no_ship_guard(tokens: &[&str]) -> bool {
+    const SHIP_QUALIFIERS: &[&str] = &["auto"];
+    const SHIP_NEGATION_TARGETS: &[&str] = &[
+        "ship",
+        "shipping",
+        "deploy",
+        "deploying",
+        "redeploy",
+        "redeploying",
+        "release",
+        "releasing",
+        "publish",
+        "publishing",
+        "push",
+        "pushing",
+    ];
+    has_negated_target(tokens, SHIP_QUALIFIERS, SHIP_NEGATION_TARGETS)
+}
+
+fn split_prompt_clauses(text: &str) -> Vec<(&str, bool)> {
+    let mut clauses = Vec::new();
+    let mut start = 0usize;
+    let mut iter = text.char_indices().peekable();
+    while let Some((i, ch)) = iter.next() {
+        let is_sentence_dot = ch == '.'
+            && match iter.peek() {
+                None => true,
+                Some(&(_, next_ch)) => next_ch.is_whitespace(),
+            };
+        if matches!(ch, '\n' | '\r' | '?' | '!' | ';') || is_sentence_dot {
+            let part = text[start..i].trim();
+            if !part.is_empty() {
+                clauses.push((part, ch == '?'));
+            }
+            start = i + ch.len_utf8();
+        }
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        clauses.push((tail, false));
+    }
+    clauses
+}
+
+fn classify_prompt_clause(
+    clause: &str,
+    ends_with_question: bool,
+    ship_forbidden: bool,
+) -> (bool, bool) {
+    const GREETING_SINGLE: &[&str] = &[
+        "hello", "hi", "hey", "yo", "hiya", "sup", "thanks", "thx", "ok", "okay", "alright",
+        "sure", "so", "well", "wait", "also", "and", "then", "now", "just", "btw", "actually",
+        "hmm", "um", "uh",
+    ];
+    const GREETING_MULTI: &[&[&str]] = &[
+        &["good", "morning"],
+        &["good", "afternoon"],
+        &["good", "evening"],
+        &["thank", "you"],
+        &["quick", "question"],
+    ];
+    const POLITE_SINGLE: &[&str] = &["please", "pls", "let's", "lets"];
+    const POLITE_MULTI: &[&[&str]] = &[
+        &["i", "need", "you", "to"],
+        &["i", "want", "you", "to"],
+        &["i'd", "like", "you", "to"],
+        &["id", "like", "you", "to"],
+        &["go", "ahead", "and"],
+        &["i", "need", "to"],
+        &["i", "want", "to"],
+        &["we", "need", "to"],
+        &["we", "should"],
+        &["can", "you"],
+        &["could", "you"],
+        &["would", "you"],
+        &["will", "you"],
+        &["can", "u"],
+        &["could", "u"],
+        &["would", "u"],
+        &["can", "we"],
+        &["could", "we"],
+        &["would", "we"],
+        &["help", "me"],
+        &["try", "to"],
+    ];
+    const POST_POLITE_FILLERS: &[&str] = &["just", "now", "also"];
+    const QUESTION_LEADS: &[&str] = &[
+        "why", "how", "what", "what's", "whats", "when", "where", "who", "who's", "whos", "which",
+        "is", "isn't", "isnt", "are", "aren't", "arent", "was", "wasn't", "wasnt", "were",
+        "weren't", "werent", "did", "didn't", "didnt", "does", "doesn't", "doesnt", "has",
+        "hasn't", "hasnt", "have", "haven't", "havent", "had", "hadn't", "hadnt", "am", "any",
+        "status",
+    ];
+    const DO_QUESTION_SUBJECTS: &[&str] = &[
+        "you", "u", "we", "i", "they", "it", "this", "that", "these", "those",
+    ];
+    const READ_ONLY_VERBS: &[&str] = &[
+        "answer",
+        "audit",
+        "check",
+        "compare",
+        "confirm",
+        "describe",
+        "diagnose",
+        "explain",
+        "find",
+        "grep",
+        "inspect",
+        "investigate",
+        "list",
+        "look",
+        "read",
+        "report",
+        "review",
+        "search",
+        "show",
+        "summarize",
+        "tell",
+        "trace",
+        "verify",
+    ];
+
+    let all = tokenize_prompt_words(clause);
+    let mut idx = 0usize;
+    while idx < all.len() {
+        if let Some(phrase) = GREETING_MULTI
+            .iter()
+            .find(|&&phrase| matches_phrase_at(&all, idx, phrase))
+        {
+            idx += phrase.len();
+            continue;
+        }
+        if GREETING_SINGLE.contains(&all[idx]) {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+    let mut had_polite_prefix = false;
+    while idx < all.len() {
+        if let Some(phrase) = POLITE_MULTI
+            .iter()
+            .find(|&&phrase| matches_phrase_at(&all, idx, phrase))
+        {
+            idx += phrase.len();
+            had_polite_prefix = true;
+            while idx < all.len() && POST_POLITE_FILLERS.contains(&all[idx]) {
+                idx += 1;
+            }
+            continue;
+        }
+        if POLITE_SINGLE.contains(&all[idx]) {
+            idx += 1;
+            had_polite_prefix = true;
+            while idx < all.len() && POST_POLITE_FILLERS.contains(&all[idx]) {
+                idx += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    let tokens = &all[idx..];
+    if tokens.is_empty() {
+        return (false, false);
+    }
+    if !had_polite_prefix {
+        if QUESTION_LEADS.contains(&tokens[0]) {
+            return (false, false);
+        }
+        if tokens[0] == "do"
+            && (ends_with_question
+                || tokens
+                    .get(1)
+                    .is_some_and(|next| DO_QUESTION_SUBJECTS.contains(next)))
+        {
+            return (false, false);
+        }
+    }
+    if READ_ONLY_VERBS.contains(&tokens[0]) {
+        let mut has_build = false;
+        let mut has_ship = false;
+        let mut seg_start: Option<usize> = None;
+        let mut check_segment = |seg: &[&str]| {
+            let mut s = 0usize;
+            while s < seg.len()
+                && (POST_POLITE_FILLERS.contains(&seg[s]) || POLITE_SINGLE.contains(&seg[s]))
+            {
+                s += 1;
+            }
+            let trimmed = &seg[s..];
+            if trimmed.is_empty()
+                || READ_ONLY_VERBS.contains(&trimmed[0])
+                || QUESTION_LEADS.contains(&trimmed[0])
+            {
+                return;
+            }
+            let (b, sh) = scan_action_tokens(trimmed, ship_forbidden);
+            has_build |= b;
+            has_ship |= sh;
+        };
+        for i in 1..tokens.len() {
+            if tokens[i] == "and" || tokens[i] == "then" {
+                if let Some(start) = seg_start {
+                    check_segment(&tokens[start..i]);
+                }
+                seg_start = Some(i + 1);
+            }
+        }
+        if let Some(start) = seg_start {
+            check_segment(&tokens[start..]);
+        }
+        return (has_build, has_ship);
+    }
+    scan_action_tokens(tokens, ship_forbidden)
+}
+
+fn scan_action_tokens(tokens: &[&str], ship_forbidden: bool) -> (bool, bool) {
+    const NOUN_MARKERS: &[&str] = &[
+        "the", "a", "an", "this", "that", "these", "those", "my", "our", "your", "its", "their",
+        "his", "her", "each", "every", "any", "some", "of", "about", "during", "after", "before",
+        "since", "latest", "last", "current", "existing", "previous",
+    ];
+    const SHIP_VERBS: &[&str] = &[
+        "ship", "deploy", "redeploy", "release", "publish", "rollout", "push",
+    ];
+    const BUILD_VERBS: &[&str] = &[
+        "add",
+        "build",
+        "change",
+        "clean",
+        "cleanup",
+        "commit",
+        "configure",
+        "convert",
+        "create",
+        "debug",
+        "delete",
+        "disable",
+        "document",
+        "edit",
+        "enable",
+        "extract",
+        "fix",
+        "implement",
+        "improve",
+        "install",
+        "integrate",
+        "make",
+        "merge",
+        "migrate",
+        "modify",
+        "move",
+        "optimize",
+        "patch",
+        "port",
+        "refactor",
+        "remove",
+        "rename",
+        "repair",
+        "replace",
+        "resolve",
+        "revert",
+        "rewrite",
+        "scaffold",
+        "setup",
+        "simplify",
+        "split",
+        "support",
+        "switch",
+        "update",
+        "upgrade",
+        "wire",
+        "write",
+    ];
+    const SHIP_PHRASES: &[&[&str]] = &[
+        &["cut", "a", "release"],
+        &["do", "a", "release"],
+        &["make", "a", "release"],
+        &["do", "a", "deploy"],
+        &["run", "a", "deploy"],
+        &["roll", "out"],
+        &["cut", "release"],
+        &["push", "live"],
+    ];
+    const BUILD_PHRASES: &[&[&str]] = &[
+        &["make", "a", "change"],
+        &["do", "a", "refactor"],
+        &["set", "up"],
+        &["clean", "up"],
+        &["wire", "up"],
+        &["hook", "up"],
+        &["rip", "out"],
+        &["swap", "out"],
+        &["turn", "on"],
+        &["turn", "off"],
+        &["make", "changes"],
+    ];
+
+    let mut has_build = false;
+    let mut has_ship = false;
+    for i in 0..tokens.len() {
+        if !ship_forbidden
+            && SHIP_PHRASES
+                .iter()
+                .any(|&phrase| matches_phrase_at(tokens, i, phrase))
+        {
+            has_ship = true;
+        }
+        if BUILD_PHRASES
+            .iter()
+            .any(|&phrase| matches_phrase_at(tokens, i, phrase))
+        {
+            has_build = true;
+        }
+        let after_noun_marker = i > 0 && NOUN_MARKERS.contains(&tokens[i - 1]);
+        if !after_noun_marker {
+            if !ship_forbidden && SHIP_VERBS.contains(&tokens[i]) {
+                has_ship = true;
+            } else if BUILD_VERBS.contains(&tokens[i]) {
+                has_build = true;
+            }
+        }
+    }
+    (has_build, has_ship)
+}
+
 /// Collapse a value to a single launch objective line, trimmed for prompt budget.
 fn one_line(value: &str) -> String {
     let joined = value.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1404,12 +2091,20 @@ pub(crate) fn rudder_plan_worker_prompt(
     )
 }
 
-/// Wrap a manual single-task spawn (no planner) in the canonical objective format.
-/// The objective is the task statement's first line; the success condition is
-/// the canonical default stopping condition. Idempotent: a prompt that already has
-/// a goal block is returned with any legacy `/goal` or `Goal:` prefix normalized to
-/// `Objective:`.
+/// Wrap a manual single-task spawn (no planner) in the canonical objective format
+/// when the prompt asks to build or ship. Casual questions, greetings, status checks,
+/// and read-only prompts (`PromptMode::Answer`) are returned unwrapped instead of
+/// getting a bogus `Done when: the task is implemented and works as asked` header.
+/// Idempotent: a prompt that already has a goal block is returned with any legacy
+/// `/goal` or `Goal:` prefix normalized to `Objective:`.
 pub(crate) fn manual_goal_prompt(task: &str) -> String {
+    manual_goal_prompt_for_policy(task, None)
+}
+
+pub(crate) fn manual_goal_prompt_for_policy(
+    task: &str,
+    policy: Option<&RepoAutonomySummary>,
+) -> String {
     let trimmed = task.trim_start();
     if starts_goal_prompt(trimmed) {
         let (goal_block, rest) = split_leading_goal_block(trimmed);
@@ -1419,6 +2114,12 @@ pub(crate) fn manual_goal_prompt(task: &str) -> String {
             format!("{goal_block}\n\n{rest}")
         };
     }
+    let tier1_auto_ship = policy.is_some_and(|p| p.tier1_auto_ship);
+    let success = match classify_prompt_mode(trimmed, tier1_auto_ship) {
+        PromptMode::Answer => return task.to_string(),
+        PromptMode::Build => DEFAULT_GOAL_SUCCESS,
+        PromptMode::Ship => DEFAULT_SHIP_GOAL_SUCCESS,
+    };
     let objective = task
         .lines()
         .map(str::trim)
@@ -1427,7 +2128,7 @@ pub(crate) fn manual_goal_prompt(task: &str) -> String {
         .filter(|line| !line.is_empty())
         .map(cap_goal_line)
         .unwrap_or_else(|| "complete the task".to_string());
-    format!("Objective: {objective}\nDone when: {DEFAULT_GOAL_SUCCESS}\n\n{task}")
+    format!("Objective: {objective}\nDone when: {success}\n\n{task}")
 }
 
 pub(crate) fn rudder_plan_worker_title_from_prompt(task: &str) -> Option<String> {

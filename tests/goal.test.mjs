@@ -1,8 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DEFAULT_SUCCESS, deriveGoal, deriveSuccess, extractSuccess, formatGoalPrompt } from "../dist/goal.js";
-import { CHAT_APP_RULE, createSpec, HELPER_RULE, PARALLEL_WORK_RULE, renderContract, suggestTests, WAIT_AND_READ_RULE } from "../dist/brain.js";
+import {
+  classifyPromptMode,
+  DEFAULT_SHIP_SUCCESS,
+  DEFAULT_SUCCESS,
+  deriveGoal,
+  deriveSuccess,
+  extractSuccess,
+  formatGoalPrompt,
+} from "../dist/goal.js";
+import {
+  AUTONOMY_RULE,
+  CHAT_APP_RULE,
+  createSpec,
+  DEFAULT_OWNERSHIP,
+  HELPER_RULE,
+  loadRepoAutonomySummary,
+  PARALLEL_WORK_RULE,
+  renderContract,
+  suggestTests,
+  TIER1_AUTOSHIP_OWNERSHIP,
+  VERIFY_STOP_RULE,
+  WAIT_AND_READ_RULE,
+} from "../dist/brain.js";
 import { nativeAgentCommand } from "../dist/native-agents.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -136,7 +157,11 @@ test("renderContract leads with the Objective + Done-when header", () => {
   assert.ok(!contract.includes("Task: add a dark mode toggle"));
   assert.ok(contract.includes("Checks if needed: npm test."));
   assert.ok(!/rudder done|evidence|followups/i.test(contract));
-  assert.ok(contract.length < 1200, `contract stays short (${contract.length})`);
+  assert.ok(!contract.includes("When the user explicitly asks to ship"));
+  assert.ok(contract.includes(DEFAULT_OWNERSHIP));
+  assert.ok(contract.includes(`- ${AUTONOMY_RULE}`));
+  assert.ok(contract.includes(`- ${VERIFY_STOP_RULE}`));
+  assert.ok(contract.length < 1600, `contract stays short (${contract.length})`);
 });
 
 test("renderContract derives goal/success when the spec omits them", () => {
@@ -221,21 +246,144 @@ test("renderContract asks the worker to parallelize, in parity with the native p
   assert.ok(tasksRs.includes(`"- ${WAIT_AND_READ_RULE}"`), "native wait_and_read_rule! drifted from TS");
   assert.ok(contract.includes(`- ${HELPER_RULE}`));
   assert.ok(tasksRs.includes(`"- ${HELPER_RULE}"`), "native helper_rule! drifted from TS");
+  assert.ok(contract.includes(`- ${AUTONOMY_RULE}`));
+  assert.ok(tasksRs.includes(`"- ${AUTONOMY_RULE}"`), "native autonomy_rule! drifted from TS");
+  assert.ok(contract.includes(`- ${VERIFY_STOP_RULE}`));
+  assert.ok(tasksRs.includes(`"- ${VERIFY_STOP_RULE}"`), "native verify_stop_rule! drifted from TS");
+  assert.ok(tasksRs.includes(`"${TIER1_AUTOSHIP_OWNERSHIP}"`), "native TIER1_AUTOSHIP_OWNERSHIP drifted from TS");
+  assert.ok(tasksRs.includes(`"${DEFAULT_OWNERSHIP}"`), "native DEFAULT_OWNERSHIP drifted from TS");
+  assert.ok(
+    AUTONOMY_RULE.length + VERIFY_STOP_RULE.length < 400,
+    `operational discipline stays < 400 chars (${AUTONOMY_RULE.length + VERIFY_STOP_RULE.length})`,
+  );
+  for (const text of [AUTONOMY_RULE, VERIFY_STOP_RULE, TIER1_AUTOSHIP_OWNERSHIP, DEFAULT_OWNERSHIP]) {
+    assert.ok(!text.includes("—"), `no em dashes in ${text}`);
+  }
   const nativeExecutionPrompt = [
     "x\n",
-    "Rudder: you work in your own jj workspace. Rudder integrates it at session end. When the user explicitly asks to ship, follow the project's release workflow.",
+    `Rudder: you work in your own jj workspace. Rudder integrates it at session end. ${DEFAULT_OWNERSHIP}`,
     `- ${PARALLEL_WORK_RULE}`,
     `- ${WAIT_AND_READ_RULE}`,
     `- ${HELPER_RULE}`,
-    "- Never write secrets into files. End with a short summary of what changed and anything unfinished.",
+    `- ${AUTONOMY_RULE}`,
+    `- ${VERIFY_STOP_RULE}`,
+    "- Never write secrets into files.",
   ].join("\n");
-  assert.ok(Buffer.byteLength(nativeExecutionPrompt) < 800, `native execution_prompt stays < 800 bytes (${Buffer.byteLength(nativeExecutionPrompt)})`);
+  assert.ok(Buffer.byteLength(nativeExecutionPrompt) < 1200, `native execution_prompt stays < 1200 bytes (${Buffer.byteLength(nativeExecutionPrompt)})`);
   // The main owner, who the user chats with in the app, is told where they read it.
   assert.ok(!contract.includes(CHAT_APP_RULE));
   const main = renderContract({ runId: "r2", runtimeRole: "main-owner", task: "add a toggle", goal: "", success: "", createdAt: "2026-01-01T00:00:00.000Z",
     repo: { root: "/tmp/repo", branch: "main", baseCommit: "abc", status: [] }, instructionsFiles: [], acceptanceCriteria: ["Do it."], suggestedTests: [] });
   assert.ok(main.includes(`- ${CHAT_APP_RULE}`));
   assert.ok(tasksRs.includes(`"- ${CHAT_APP_RULE}"`), "native chat_app_rule! drifted from TS");
+});
+
+test("classifyPromptMode distinguishes Answer, Build, and Ship prompts deterministically", () => {
+  for (const prompt of [
+    "",
+    "hello",
+    "hello is this updated?",
+    "how is the deploy going?",
+    "check again",
+    "why is the build failing?",
+    "read only: inspect the deploy script",
+    "read-only review of tasks.rs",
+    "do not edit anything, check status",
+    "Explain the architecture",
+    "can you check if it shipped?",
+  ]) {
+    assert.equal(classifyPromptMode(prompt), "Answer", `Answer: ${prompt}`);
+    assert.equal(classifyPromptMode(prompt, { tier1AutoShip: true }), "Answer", `Answer even with tier1AutoShip: ${prompt}`);
+  }
+
+  for (const prompt of [
+    "fix the flaky login test",
+    "add a dark mode toggle",
+    "refactor the scheduler",
+    "can you fix the parser?",
+    "why is CI failing? please fix it",
+    "check the logs and fix the crash",
+  ]) {
+    assert.equal(classifyPromptMode(prompt), "Build", `Build: ${prompt}`);
+    assert.equal(classifyPromptMode(prompt, { tier1AutoShip: true }), "Ship", `Auto-ship promotes Build: ${prompt}`);
+  }
+
+  for (const prompt of [
+    "ship it",
+    "deploy the app",
+    "release v4.1.0",
+    "publish to npm",
+    "fix the header and deploy",
+    "can you ship this?",
+  ]) {
+    assert.equal(classifyPromptMode(prompt), "Ship", `Ship: ${prompt}`);
+  }
+
+  assert.equal(classifyPromptMode("fix the bug, do not deploy", { tier1AutoShip: true }), "Build");
+  assert.equal(classifyPromptMode("do not deploy", { tier1AutoShip: true }), "Answer");
+});
+
+test("Answer prompts skip Objective/Done-when framing and policy.json enables Tier-1 auto-ship wording", async (t) => {
+  const repo = await fs.promises.mkdtemp(path.join(os.tmpdir(), "rudder-policy-contract-"));
+  t.after(() => fs.promises.rm(repo, { recursive: true, force: true }));
+
+  assert.equal(loadRepoAutonomySummary(repo), null);
+
+  const answerContract = renderContract({
+    runId: "r-answer",
+    task: "hello is this updated?",
+    goal: "",
+    success: "",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    repo: { root: repo, branch: "main", baseCommit: "abc", status: [] },
+    instructionsFiles: [],
+    acceptanceCriteria: [],
+    suggestedTests: [],
+  });
+  assert.ok(!answerContract.startsWith("Objective:"), `no Objective wrapper on Answer: ${answerContract}`);
+  assert.ok(!answerContract.includes("Done when:"), `no Done-when wrapper on Answer: ${answerContract}`);
+
+  await fs.promises.mkdir(path.join(repo, ".rudder"), { recursive: true });
+  await fs.promises.writeFile(
+    path.join(repo, ".rudder", "policy.json"),
+    JSON.stringify({
+      tier1AutoShip: true,
+      deployTarget: { url: "https://rudder.exla.ai/app", healthUrl: "https://rudder.exla.ai/health" },
+      tier3HardGates: ["external_send", "force_push"],
+    }),
+  );
+
+  const policy = loadRepoAutonomySummary(repo);
+  assert.equal(policy?.tier1AutoShip, true);
+  assert.equal(policy?.deployTarget, "https://rudder.exla.ai/app");
+  assert.deepEqual(policy?.tier3HardGates, ["external_send", "force_push"]);
+  assert.ok(policy?.summary.includes("https://rudder.exla.ai/app"));
+
+  const shipContract = renderContract({
+    runId: "r-ship",
+    task: "fix the sidebar alignment",
+    goal: "",
+    success: "",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    repo: { root: repo, branch: "main", baseCommit: "abc", status: [] },
+    instructionsFiles: [],
+    acceptanceCriteria: [],
+    suggestedTests: [],
+  });
+  assert.ok(shipContract.startsWith("Objective: fix the sidebar alignment\n"));
+  assert.ok(shipContract.includes(`Done when: ${DEFAULT_SHIP_SUCCESS}`));
+  assert.ok(shipContract.includes(TIER1_AUTOSHIP_OWNERSHIP));
+  assert.ok(shipContract.includes("Autonomy policy:"));
+
+  const answerSpec = await createSpec({
+    id: "r-spec-answer",
+    repoRoot: repo,
+    task: "how is the deploy going?",
+    baseCommit: "abc",
+    workspace: { enabled: true, path: repo },
+  });
+  assert.equal(answerSpec.goal, "");
+  assert.equal(answerSpec.success, "");
 });
 
 test("suggestTests and createSpec detect Makefile in a workspace without .git", async (t) => {

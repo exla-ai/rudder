@@ -116,8 +116,11 @@ create, read-only ones included.
 ## Shipping
 
 An explicit push/ship/publish/install/deploy request authorizes the documented
-workflow; preserve that authorization across turns. Ordinary edits alone do not
-authorize unrelated deployment. Never force-push.
+workflow; preserve that authorization across turns. In repos with
+`.rudder/policy.json` setting `"tier1AutoShip": true`, reversible Tier-1 changes
+own end-to-end verification and live deployment by default; irreversible Tier-3
+actions (external messages, destructive DB/DNS/billing, App Store submit,
+force-push, quota resets) still require explicit approval. Never force-push.
 
 Pushing `main` needs no release. A release ships one version to npm, Cloud
 and the Mac app from one commit, and GitHub builds and tests nothing. In

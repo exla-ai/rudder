@@ -44,6 +44,8 @@ const REPLY_MAX = 8_000;
 const SUMMARY_MAX = 16_000;
 const CARRIED_MAX = 8_000;
 const CARRIED_SUMMARY_MAX = 5_000;
+const LEDGER_MAX = 2_000;
+const POLICY_MAX = 1_000;
 const MESSAGE_MAX = 1_600;
 const TOOL_MAX = 100;
 const TOOLS_PER_STEP = 6;
@@ -56,6 +58,9 @@ const CHECKOUT_FILES_MAX = 10;
 // Paths in one Git command, well within what a command line holds.
 const PATHS_PER_CALL = 500;
 const SUMMARY_FIRST = "Before you run anything, write the user a short summary, at most 8 lines: the goal, decisions made, the current state, files touched and next steps. Follow the user's instructions above, if any.";
+const MID_TASK_RESUME = "Write a brief handoff note (at most 3 lines) and immediately continue finishing the active task without waiting for the user.";
+const USAGE_SWITCH_HINT = /usage ran out|usage limit|usage window reset|quota reached|rate.?limit|continue the last request/i;
+const MID_TASK_WHERE_HINT = /interrupted|stopped its last turn|failed|error|quota|rate.?limit|usage limit|mid-work|middle of a turn/i;
 const HARNESSES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
 const ATTENTIONS = new Set(["error", "permission", "interrupted", "input"]);
 // Tools whose files are ones they changed, in every harness's naming.
@@ -80,30 +85,57 @@ const quote = (text) => String(text || "").replace(/^#{1,2}(?= )/gm, "###");
  * `asked` and `conversations` are the old conversation as transcripts.mjs
  * recentConversation reads it; `changes` the files changed (workChanges);
  * `goal` what the chat started with; `from` and `to` the harness and model
- * in words ("Claude · Opus 5.5"); `working` whether the old one was mid-turn.
+ * in words ("Claude · Opus 5.5"); `working` whether the old one was mid-turn;
+ * `midTask`, `usageFallback`, `activeGoal` and `where` optionally mark active
+ * mid-task auto-resume handoffs; `ledger` and `policySummary` add compact
+ * work-ledger and autonomy-policy sections within PROMPT_MAX.
  */
-export function handoffPrompt({ record, goal, messages, earlier, asked, conversations, changes, cwd, from, to, instructions, working }) {
+export function handoffPrompt({
+  record,
+  goal,
+  messages,
+  earlier,
+  asked,
+  conversations,
+  changes,
+  cwd,
+  from,
+  to,
+  instructions,
+  working,
+  midTask,
+  usageFallback,
+  activeGoal,
+  where,
+  ledger,
+  policySummary,
+}) {
   const fromHarness = from.split(" · ")[0];
   const latest = asked.at(-1) ?? null;
   const lastReply = messages.findLast((m) => m.role === "assistant" && String(m.text || "").trim()) ?? null;
   const summary = messages.findLast((m) => m.kind === "compact" && m.compact?.summary)?.compact.summary ?? "";
   const previous = (record.turns ?? []).map((turn) => handoffShown(turn.prompt)).find(Boolean) ?? null;
   const state = stopState(record, working);
+  const whereText = String(where || "").trim() ? quote(clip(where, 600)) : stopped(state, messages, cwd);
+  const active = isMidTaskHandoff({ record, working, state, midTask, usageFallback, activeGoal, where, instructions });
   const section = (heading, body) => (body ? [`## ${heading}\n${body}`] : []);
   const head = [
     `${HEADER}${from}.\nYou are ${to}. You are taking over this chat from another coding agent, and you have not seen its conversation, so this is what it knew. You work in the same workspace and files.`,
     ...section("Goal", goalText(latest, goal)),
+    ...section("Autonomy policy", quote(clip(policySummary, POLICY_MAX))),
     ...section("The user's instructions for this handoff", quote(clip(instructions, INSTRUCTIONS_MAX))),
-    ...section("Where it stopped", stopped(state, messages, cwd)),
+    ...section("Where it stopped", whereText),
+    ...section("Work ledger", quote(clip(ledger, LEDGER_MAX))),
     ...changesSections(changes),
     ...section("Carried from earlier moves", carried(previous, fromHarness)),
     ...section(`Earlier context, as ${fromHarness} summarized it when its context filled up`, quote(clip(withoutReminders(summary), SUMMARY_MAX))),
     ...section("What the user asked earlier, oldest first", askedEarlier(asked.slice(0, -1), earlier)),
   ];
+  const nextStep = active ? MID_TASK_RESUME : `${SUMMARY_FIRST} ${state.next}`;
   const tail = [
     ...section("Its last reply", lastReply ? quote(clip(lastReply.text, REPLY_MAX)) : ""),
     ...section("This chat's conversations, oldest first", conversationList(conversations)),
-    `${NEXT.trim()}\n${SUMMARY_FIRST} ${state.next}`,
+    `${NEXT.trim()}\n${nextStep}`,
   ];
   const fixed = [...head, ...tail].join("\n\n").length + "\n\n## Recent conversation, oldest first\n\n".length;
   const conversation = recent(messages, { fromHarness, cwd, lastReply, earlier, budget: Math.min(CONVERSATION_MAX, PROMPT_MAX - fixed) });
@@ -368,24 +400,82 @@ function stopState(record, working) {
   const wait = "Then wait for the user's next message.";
   if (attention === "error") {
     const detail = String(record.attentionDetail || "").trim();
-    return { text: detail ? `Its last turn failed. Its harness said: "${clip(detail, 300)}"` : "Its last turn failed.", steps: true, next: carryOn };
+    return {
+      text: detail ? `Its last turn failed. Its harness said: "${clip(detail, 300)}"` : "Its last turn failed.",
+      steps: true,
+      midTask: true,
+      waitingOnUser: false,
+      next: carryOn,
+    };
   }
   if (record.backend === "codex" && record.codexRateLimitMenu) {
-    return { text: `Codex stopped it with its "Approaching rate limits" menu, which offered to switch to ${record.codexRateLimitMenu.model}.`, steps: true, next: carryOn };
+    return {
+      text: `Codex stopped it with its "Approaching rate limits" menu, which offered to switch to ${record.codexRateLimitMenu.model}.`,
+      steps: true,
+      midTask: true,
+      waitingOnUser: false,
+      next: carryOn,
+    };
   }
   if (attention === "permission") {
-    return { text: "It was waiting for the user to approve a step when the chat moved.", steps: true, next: "Then say what it was waiting to do, and wait for the user's next message." };
+    return {
+      text: "It was waiting for the user to approve a step when the chat moved.",
+      steps: true,
+      midTask: false,
+      waitingOnUser: true,
+      next: "Then say what it was waiting to do, and wait for the user's next message.",
+    };
   }
   if (attention === "interrupted") {
-    return { text: "The user stopped its last turn.", steps: true, next: wait };
+    return {
+      text: "The user stopped its last turn.",
+      steps: true,
+      midTask: true,
+      waitingOnUser: false,
+      next: wait,
+    };
   }
   if (attention === "input") {
-    return { text: "It had asked the user a question and was waiting for the answer.", steps: false, next: wait };
+    return {
+      text: "It had asked the user a question and was waiting for the answer.",
+      steps: false,
+      midTask: false,
+      waitingOnUser: true,
+      next: wait,
+    };
   }
   if (working) {
-    return { text: "It was in the middle of a turn when the chat moved, and it was stopped there.", steps: true, next: "Then say what it was doing when it stopped, and carry on with that work." };
+    return {
+      text: "It was in the middle of a turn when the chat moved, and it was stopped there.",
+      steps: true,
+      midTask: true,
+      waitingOnUser: false,
+      next: "Then say what it was doing when it stopped, and carry on with that work.",
+    };
   }
-  return { text: "It had finished its last turn and was waiting for the user.", steps: false, next: wait };
+  return {
+    text: "It had finished its last turn and was waiting for the user.",
+    steps: false,
+    midTask: false,
+    waitingOnUser: false,
+    next: wait,
+  };
+}
+
+function isMidTaskHandoff({ record, working, state, midTask, usageFallback, activeGoal, where, instructions }) {
+  if (typeof midTask === "boolean") {
+    return midTask;
+  }
+  if (state.waitingOnUser) {
+    return false;
+  }
+  if (state.midTask || working || usageFallback || activeGoal || record?.activeGoal === true) {
+    return true;
+  }
+  if (where && MID_TASK_WHERE_HINT.test(String(where))) {
+    return true;
+  }
+  return USAGE_SWITCH_HINT.test(String(instructions || ""));
 }
 
 // The stop, then the last step it took for the latest request: a step from
@@ -419,7 +509,9 @@ function carried(previous, fromHarness) {
   const summary = pick("Earlier context");
   const pieces = [
     ["Goal", pick("Goal")?.[1]],
+    ["Autonomy policy", pick("Autonomy policy")?.[1] ? clip(pick("Autonomy policy")[1], POLICY_MAX) : ""],
     ["The user's instructions for that move", pick("The user's instructions")?.[1]],
+    ["Work ledger", pick("Work ledger")?.[1] ? clip(pick("Work ledger")[1], LEDGER_MAX) : ""],
     ["What the user asked before that", pick("What the user asked")?.[1]],
     [summary?.[0], summary ? clip(summary[1], CARRIED_SUMMARY_MAX) : ""],
     ["Carried from earlier moves", pick("Carried from earlier moves")?.[1]],
@@ -489,6 +581,9 @@ function conversationList(conversations) {
 // lines together stay within TOOLS_MAX. The last reply is in full in its own
 // section.
 function recent(messages, { fromHarness, cwd, lastReply, earlier, budget }) {
+  if (budget <= 0) {
+    return "";
+  }
   const blocks = [];
   let tools = [];
   const flush = () => {

@@ -8649,7 +8649,8 @@ impl App {
         // Lead the launch prompt with the canonical Objective + Done-when block so
         // every spawned agent has a clear objective and verifiable stopping condition.
         // Idempotent: an already objective-formatted worker prompt is normalized and kept.
-        let goal_prompt = manual_goal_prompt(input);
+        let policy = load_repo_autonomy_summary(&self.cwd).ok().flatten();
+        let goal_prompt = manual_goal_prompt_for_policy(input, policy.as_ref());
 
         // The row goes in now, in the dashboard checkout with no workspace, no
         // session and no process; finish_task_launch fills those in.
@@ -8955,7 +8956,8 @@ impl App {
         if let Err(error) = self.write_rudder_context_timed(None) {
             self.notice = Some(format!("context warning: {error}"));
         }
-        let mut command = agent_command(
+        let mut command = agent_command_for_repo(
+            &self.cwd,
             backend,
             &model,
             effort,
@@ -10162,7 +10164,8 @@ impl App {
                 (Backend::Antigravity, None) => antigravity_resume_command(run, session),
             }
         } else {
-            agent_command(
+            agent_command_for_repo(
+                &self.cwd,
                 backend,
                 &model,
                 effort,
@@ -19061,7 +19064,8 @@ impl App {
                     "Continue your task: {}. New direction: {new_goal}. Your prior edits are in this workspace; run `jj diff` to see them.",
                     run.task
                 );
-                let command = agent_command(
+                let command = agent_command_for_repo(
+                    &self.cwd,
                     backend,
                     &run.model,
                     run.effort,

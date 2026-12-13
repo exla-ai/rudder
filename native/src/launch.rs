@@ -398,7 +398,7 @@ pub(crate) fn agent_command(
     mode: AgentMode,
     session_id: Option<&str>,
 ) -> TerminalCommand {
-    agent_command_with_orchestrator_mode(
+    agent_command_with_orchestrator_mode_for_policy(
         backend,
         model,
         effort,
@@ -406,6 +406,29 @@ pub(crate) fn agent_command(
         mode,
         session_id,
         interactive_orchestrator(),
+        None,
+    )
+}
+
+pub(crate) fn agent_command_for_repo(
+    repo_root: &Path,
+    backend: Backend,
+    model: &str,
+    effort: Option<EffortLevel>,
+    task: &str,
+    mode: AgentMode,
+    session_id: Option<&str>,
+) -> TerminalCommand {
+    let policy = load_repo_autonomy_summary(repo_root).ok().flatten();
+    agent_command_with_orchestrator_mode_for_policy(
+        backend,
+        model,
+        effort,
+        task,
+        mode,
+        session_id,
+        interactive_orchestrator(),
+        policy.as_ref(),
     )
 }
 
@@ -417,8 +440,18 @@ pub(crate) fn launch_prompt(
     mode: AgentMode,
     orchestrator_interactive: bool,
 ) -> Option<String> {
+    launch_prompt_for_policy(backend, task, mode, orchestrator_interactive, None)
+}
+
+pub(crate) fn launch_prompt_for_policy(
+    backend: Backend,
+    task: &str,
+    mode: AgentMode,
+    orchestrator_interactive: bool,
+    policy: Option<&RepoAutonomySummary>,
+) -> Option<String> {
     match mode {
-        AgentMode::Execute => Some(execution_prompt(task)),
+        AgentMode::Execute => Some(execution_prompt_for_policy(task, policy)),
         AgentMode::Plan => Some(plan_prompt(task)),
         AgentMode::RudderPlan if orchestrator_interactive && backend == Backend::Claude => {
             Some(rudder_orchestrator_prompt(task))
@@ -437,7 +470,7 @@ pub(crate) fn launch_prompt(
             } else if all_agents_dashboard() {
                 Some(all_agents_task_prompt(task))
             } else {
-                Some(main_task_prompt(task))
+                Some(main_task_prompt_for_policy(task, policy))
             }
         }
         AgentMode::OneOff => Some(oneoff_prompt(task)),
@@ -453,7 +486,29 @@ pub(crate) fn agent_command_with_orchestrator_mode(
     session_id: Option<&str>,
     orchestrator_interactive: bool,
 ) -> TerminalCommand {
-    let prompt = launch_prompt(backend, task, mode, orchestrator_interactive);
+    agent_command_with_orchestrator_mode_for_policy(
+        backend,
+        model,
+        effort,
+        task,
+        mode,
+        session_id,
+        orchestrator_interactive,
+        None,
+    )
+}
+
+pub(crate) fn agent_command_with_orchestrator_mode_for_policy(
+    backend: Backend,
+    model: &str,
+    effort: Option<EffortLevel>,
+    task: &str,
+    mode: AgentMode,
+    session_id: Option<&str>,
+    orchestrator_interactive: bool,
+    policy: Option<&RepoAutonomySummary>,
+) -> TerminalCommand {
+    let prompt = launch_prompt_for_policy(backend, task, mode, orchestrator_interactive, policy);
     match backend {
         Backend::Claude => {
             let mut args = match mode {

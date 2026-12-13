@@ -1546,6 +1546,16 @@ fn every_agent_prompt_asks_for_parallel_work() {
     for prompt in [execution_prompt("fix the bug"), main_task_prompt("fix the bug")] {
         assert!(prompt.contains(PARALLEL_WORK_RULE), "{prompt}");
         assert!(prompt.contains(WAIT_AND_READ_RULE), "{prompt}");
+        assert!(prompt.contains(AUTONOMY_RULE), "{prompt}");
+        assert!(prompt.contains(VERIFY_STOP_RULE), "{prompt}");
+    }
+    // Operational discipline stays concise (< 400 chars combined) and em-dash free.
+    assert!(
+        AUTONOMY_RULE.len() + VERIFY_STOP_RULE.len() < 400,
+        "operational discipline stays < 400 chars"
+    );
+    for text in [AUTONOMY_RULE, VERIFY_STOP_RULE, TIER1_AUTOSHIP_OWNERSHIP, DEFAULT_OWNERSHIP] {
+        assert!(!text.contains('—'), "no em dashes in {text}");
     }
     // The main owner is who the user chats with in the app.
     assert!(main_task_prompt("x").contains(CHAT_APP_RULE));
@@ -1558,7 +1568,7 @@ fn every_agent_prompt_asks_for_parallel_work() {
             assert!(!prompt.contains(banned), "{banned} in {prompt}");
         }
     }
-    assert!(execution_prompt("x").len() < 800, "worker context stays short");
+    assert!(execution_prompt("x").len() < 1_200, "worker context stays short");
     // Planners and orchestrators shape the DAG for parallelism.
     assert!(rudder_plan_prompt("x").contains(PARALLEL_PLAN_RULE));
     assert!(orchestrator_system_prompt().contains(PARALLEL_PLAN_RULE));
@@ -1570,7 +1580,9 @@ fn execution_prompt_tells_the_worker_it_is_a_jj_runtime() {
     let prompt = execution_prompt("add a feature");
     assert!(prompt.starts_with("add a feature"), "goal comes first: {prompt}");
     assert!(prompt.contains("jj workspace"), "names the VCS: {prompt}");
-    assert!(prompt.contains("When the user explicitly asks to ship"));
+    assert!(!prompt.contains("When the user explicitly asks to ship"));
+    assert!(prompt.contains(DEFAULT_OWNERSHIP));
+    assert!(prompt.contains("Status | Changed | Proof | Open blockers (if any)"));
     assert!(prompt.contains("Never write secrets"));
     for removed in ["rudder done", "followup", "evidence", "DECISIONS.md", "hunk"] {
         assert!(!prompt.to_lowercase().contains(&removed.to_lowercase()), "no {removed}: {prompt}");
@@ -1644,6 +1656,66 @@ fn manual_goal_prompt_leads_with_objective_and_done_when() {
     assert!(prompt.contains("Done when: the task is implemented and works as asked"));
     // The full task body follows the header.
     assert!(prompt.contains("fix the flaky login test"));
+}
+
+#[test]
+fn manual_goal_prompt_skips_goal_wrapper_for_answer_prompts() {
+    for ask in [
+        "hello is this updated?",
+        "how is the deploy going?",
+        "check again",
+        "why is the build failing?",
+        "read only: inspect the deploy script",
+        "do not edit anything",
+    ] {
+        assert_eq!(classify_prompt_mode(ask, false), PromptMode::Answer, "{ask}");
+        assert_eq!(classify_prompt_mode(ask, true), PromptMode::Answer, "{ask}");
+        assert_eq!(manual_goal_prompt(ask), ask, "no Objective/Done-when on Answer: {ask}");
+    }
+    assert_eq!(classify_prompt_mode("fix the login bug", false), PromptMode::Build);
+    assert_eq!(classify_prompt_mode("fix the login bug", true), PromptMode::Ship);
+    assert_eq!(classify_prompt_mode("deploy the app", false), PromptMode::Ship);
+    assert_eq!(classify_prompt_mode("fix the bug, do not deploy", true), PromptMode::Build);
+    let ship_prompt = manual_goal_prompt("deploy the app");
+    assert!(ship_prompt.starts_with("Objective: deploy the app\n"));
+    assert!(ship_prompt.contains(&format!("Done when: {DEFAULT_SHIP_GOAL_SUCCESS}")));
+}
+
+#[test]
+fn policy_json_enables_tier1_autoship_ownership_wording() {
+    let repo = unique_test_repo("autonomy-policy");
+    assert_eq!(load_repo_autonomy_summary(&repo).unwrap(), None);
+
+    fs::create_dir_all(repo.join(".rudder")).unwrap();
+    fs::write(
+        repo.join(".rudder").join("policy.json"),
+        r#"{"tier1AutoShip":true,"deployTarget":{"url":"https://rudder.exla.ai/app","healthUrl":"https://rudder.exla.ai/health"},"tier3HardGates":["external_send","force_push"]}"#,
+    )
+    .unwrap();
+    let policy = load_repo_autonomy_summary(&repo)
+        .unwrap()
+        .expect("loads policy.json");
+    assert!(policy.tier1_auto_ship);
+    assert_eq!(policy.deploy_target.as_deref(), Some("https://rudder.exla.ai/app"));
+    assert_eq!(policy.tier3_hard_gates, vec!["external_send", "force_push"]);
+    assert!(policy.summary.contains("https://rudder.exla.ai/app"));
+
+    let worker = execution_prompt_for_policy("fix the sidebar", Some(&policy));
+    assert!(worker.contains(TIER1_AUTOSHIP_OWNERSHIP), "{worker}");
+    assert!(worker.contains("Autonomy policy:"), "{worker}");
+
+    let main = main_task_prompt_for_policy("fix the sidebar", Some(&policy));
+    assert!(main.contains(TIER1_AUTOSHIP_OWNERSHIP), "{main}");
+    assert!(main.contains("Autonomy policy:"), "{main}");
+
+    let goal = manual_goal_prompt_for_policy("fix the sidebar", Some(&policy));
+    assert!(goal.contains(&format!("Done when: {DEFAULT_SHIP_GOAL_SUCCESS}")));
+    assert_eq!(
+        manual_goal_prompt_for_policy("hello is this updated?", Some(&policy)),
+        "hello is this updated?"
+    );
+
+    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
@@ -10169,14 +10241,17 @@ fn main_prompt_is_an_end_to_end_delivery_contract() {
     let prompt = main_task_prompt("deploy the app");
     assert!(prompt.starts_with("deploy the app"), "goal comes first");
     assert!(prompt.contains("Preserve unrelated edits"));
-    assert!(prompt.contains("Ship only when asked"));
+    assert!(!prompt.contains("Ship only when asked"));
+    assert!(prompt.contains(DEFAULT_OWNERSHIP));
     assert!(!prompt.contains("Never force-push or write secrets into files"));
-    assert!(prompt.contains("End with a short summary"));
+    assert!(prompt.contains(AUTONOMY_RULE));
+    assert!(prompt.contains(VERIFY_STOP_RULE));
+    assert!(prompt.contains("Status | Changed | Proof | Open blockers (if any)"));
     for removed in ["rudder done", "followup", "evidence", "DECISIONS.md", "verifiedAt"] {
         assert!(!prompt.to_lowercase().contains(&removed.to_lowercase()), "no {removed}");
     }
-    assert!(prompt.len() < 1_000, "startup instructions should stay compact");
-    assert!(execution_prompt("fix one bug").len() < 1_000);
+    assert!(prompt.len() < 1_400, "startup instructions should stay compact");
+    assert!(execution_prompt("fix one bug").len() < 1_200);
 }
 
 /// The All agents chat talks to agents and owns no change, so it starts with

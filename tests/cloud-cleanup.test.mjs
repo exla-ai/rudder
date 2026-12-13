@@ -17,8 +17,10 @@ import {
   memoryIsShort,
   parkAgent,
   readMachine,
+  reapZombieRuns,
   stopRefusal,
   sweepScratch,
+  sweepStaleWorkspaces,
 } from "../cloud/worker/cleanup.mjs";
 
 const MIN = 60_000;
@@ -458,4 +460,235 @@ test("a detached worker on a Linux home gets its own scratch and TMPDIR; anywher
     assert.deepEqual(homeScratchEnv(bad, env, "linux"), {}, JSON.stringify(bad));
   }
   fs.rmSync(volume, { recursive: true, force: true });
+});
+
+test("sweepStaleWorkspaces removes stale finished/missing workspaces and skips live, paused, recent, and in-use ones", () => {
+  const { root, paths, addProcess } = fakeMachine();
+  const HOUR = 60 * MIN;
+  const projectDir = path.join(paths.codeDir, "libra");
+  const groupDir = path.join(projectDir, ".rudder-workspaces", "libra-1234abcd");
+  const ageTree = (file, ageMs) => {
+    const stat = fs.lstatSync(file);
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(file)) ageTree(path.join(file, name), ageMs);
+    }
+    const when = new Date(NOW - ageMs);
+    fs.lutimesSync(file, when, when);
+  };
+  const makeWorkspace = (name, ageMs) => {
+    const wsDir = path.join(groupDir, name);
+    fs.mkdirSync(path.join(wsDir, "src"), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, "src", "index.ts"), "export const ok = true;\n");
+    ageTree(wsDir, ageMs);
+    return wsDir;
+  };
+  const makeRun = (runId, status, { pid = null, wsPath = null, wsName = null } = {}) => {
+    const runDir = path.join(projectDir, ".rudder", "runs", runId);
+    fs.mkdirSync(runDir, { recursive: true });
+    const record = {
+      id: runId,
+      status,
+      ...(pid ? { process: { pid } } : {}),
+      ...(wsPath || wsName ? { workspace: { enabled: true, ...(wsPath ? { path: wsPath } : {}), ...(wsName ? { workspaceName: wsName } : {}) } } : {}),
+    };
+    fs.writeFileSync(path.join(runDir, "run.json"), JSON.stringify(record));
+  };
+
+  try {
+    const mergedWs = makeWorkspace("run-merged", 30 * HOUR);
+    makeRun("run-merged", "merged", { pid: 81001, wsPath: mergedWs, wsName: "rudder-custom-merged" });
+
+    const completedWs = makeWorkspace("run-completed", 30 * HOUR);
+    makeRun("run-completed", "completed", { wsPath: completedWs });
+
+    const failedWs = makeWorkspace("run-failed", 30 * HOUR);
+    makeRun("run-failed", "failed", { pid: 81002, wsPath: failedWs });
+
+    const cancelledWs = makeWorkspace("run-cancelled", 30 * HOUR);
+    makeRun("run-cancelled", "cancelled", { wsPath: cancelledWs });
+
+    const missingWs = makeWorkspace("run-missing", 30 * HOUR);
+
+    const runningWs = makeWorkspace("run-running", 30 * HOUR);
+    makeRun("run-running", "running", { pid: 81003, wsPath: runningWs });
+
+    const pausedWs = makeWorkspace("run-paused", 30 * HOUR);
+    makeRun("run-paused", "paused", { wsPath: pausedWs });
+
+    const liveCompletedWs = makeWorkspace("run-completed-live", 30 * HOUR);
+    makeRun("run-completed-live", "completed", { pid: 81004, wsPath: liveCompletedWs });
+
+    const recentWs = makeWorkspace("run-recent", 2 * HOUR);
+    makeRun("run-recent", "merged", { wsPath: recentWs });
+
+    const inUseWs = makeWorkspace("run-in-use", 30 * HOUR);
+    addProcess({ pid: 81005, ppid: 1, comm: "bash", cmdline: "bash", ageMin: 10, rssMb: 10, cwd: inUseWs });
+
+    const mappedRunningWs = makeWorkspace("hash-dir-deadbeef", 30 * HOUR);
+    makeRun("different-run-id", "running", { wsPath: mappedRunningWs });
+
+    const jjCalls = [];
+    const jj = (cwd, args) => {
+      jjCalls.push({ cwd, args, stillExists: fs.existsSync(mergedWs) });
+      // Simulate jj failing for already-forgotten workspace; removal must still proceed.
+      if (args.includes("rudder-run-missing")) {
+        throw new Error("no such workspace");
+      }
+      return "";
+    };
+
+    const result = sweepStaleWorkspaces(paths, {
+      maxAgeMs: 24 * HOUR,
+      now: NOW,
+      alive: (pid) => pid === 81004 || pid === 81005,
+      jj,
+    });
+
+    assert.deepEqual(
+      result.removed.map((dir) => path.basename(dir)).sort(),
+      ["run-cancelled", "run-completed", "run-failed", "run-merged", "run-missing"],
+    );
+    assert.equal(result.skipped, 6);
+    assert.deepEqual(result.errors, []);
+
+    const forgetNames = jjCalls.map((call) => call.args.at(-1)).sort();
+    assert.deepEqual(forgetNames, [
+      "rudder-custom-merged",
+      "rudder-run-cancelled",
+      "rudder-run-completed",
+      "rudder-run-failed",
+      "rudder-run-missing",
+    ]);
+    assert.ok(jjCalls.every((call) => call.cwd === projectDir));
+    const mergedForget = jjCalls.find((call) => call.args.at(-1) === "rudder-custom-merged");
+    assert.equal(mergedForget.stillExists, true, "jj workspace forget runs before rmSync");
+
+    for (const kept of [runningWs, pausedWs, liveCompletedWs, recentWs, inUseWs, mappedRunningWs]) {
+      assert.ok(fs.existsSync(kept), `${path.basename(kept)} stays`);
+    }
+    for (const gone of [mergedWs, completedWs, failedWs, cancelledWs, missingWs]) {
+      assert.ok(!fs.existsSync(gone), `${path.basename(gone)} removed`);
+    }
+
+    assert.throws(() => sweepStaleWorkspaces({}, { now: NOW }));
+    assert.throws(() => sweepStaleWorkspaces(paths, { maxAgeMs: -1, now: NOW }));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("reapZombieRuns atomically marks stale dead-pid running runs orphaned and skips live, fresh, or ask-blocked runs", () => {
+  const { root, paths, addRun } = fakeMachine();
+  const HOUR = 60 * MIN;
+  const setMtime = (file, whenMs) => fs.utimesSync(file, new Date(whenMs), new Date(whenMs));
+  const runFileOf = (runId) => path.join(paths.codeDir, "libra", ".rudder", "runs", runId, "run.json");
+
+  try {
+    addRun({ project: "libra", runId: "zombie-old", pid: 90001, status: "running", sessionId: "s-z1", lastInputAt: NOW - 4 * HOUR, transcriptAt: NOW - 3 * HOUR });
+    setMtime(runFileOf("zombie-old"), NOW - 3 * HOUR);
+
+    addRun({ project: "libra", runId: "live-old", pid: 90002, status: "running", sessionId: "s-z2", lastInputAt: NOW - 4 * HOUR, transcriptAt: NOW - 3 * HOUR });
+    setMtime(runFileOf("live-old"), NOW - 3 * HOUR);
+
+    addRun({ project: "libra", runId: "fresh-runfile", pid: 90003, status: "running", sessionId: "s-z3", lastInputAt: NOW - 4 * HOUR, transcriptAt: NOW - 3 * HOUR });
+    setMtime(runFileOf("fresh-runfile"), NOW - 30 * MIN);
+
+    addRun({ project: "libra", runId: "fresh-transcript", pid: 90004, status: "running", sessionId: "s-z4", lastInputAt: NOW - 4 * HOUR, transcriptAt: NOW - 30 * MIN });
+    setMtime(runFileOf("fresh-transcript"), NOW - 3 * HOUR);
+
+    addRun({ project: "libra", runId: "pending-ask", pid: 90005, status: "running", sessionId: "s-z5", lastInputAt: NOW - 4 * HOUR, transcriptAt: NOW - 3 * HOUR });
+    setMtime(runFileOf("pending-ask"), NOW - 3 * HOUR);
+    const asksDir = path.join(paths.rudderHome, "signals", "pending-ask.asks");
+    fs.mkdirSync(asksDir, { recursive: true });
+    fs.writeFileSync(path.join(asksDir, "1700000000-abcdef01.json"), JSON.stringify({ pid: 90006, ts: NOW - 3 * HOUR, tool: "AskUserQuestion", input: {} }));
+
+    addRun({ project: "libra", runId: "already-completed", pid: 90007, status: "completed", sessionId: "s-z6", lastInputAt: NOW - 4 * HOUR, transcriptAt: NOW - 3 * HOUR });
+    setMtime(runFileOf("already-completed"), NOW - 3 * HOUR);
+
+    const result = reapZombieRuns(paths, {
+      staleMs: 2 * HOUR,
+      now: NOW,
+      alive: (pid) => pid === 90002 || pid === 90006,
+    });
+
+    assert.deepEqual(result, { reaped: [{ project: "libra", runId: "zombie-old" }] });
+
+    const reapedRecord = JSON.parse(fs.readFileSync(runFileOf("zombie-old"), "utf8"));
+    assert.equal(reapedRecord.status, "orphaned");
+    assert.equal(reapedRecord.orphanedReason, "stale_dead_pid");
+    assert.equal(reapedRecord.id, "zombie-old");
+    assert.equal(reapedRecord.session.nativeSessionId, "s-z1");
+    assert.deepEqual(fs.readdirSync(path.dirname(runFileOf("zombie-old"))), ["run.json"], "atomic write leaves no temp files");
+
+    for (const untouched of ["live-old", "fresh-runfile", "fresh-transcript", "pending-ask"]) {
+      const rec = JSON.parse(fs.readFileSync(runFileOf(untouched), "utf8"));
+      assert.equal(rec.status, "running", `${untouched} stays running`);
+      assert.equal(rec.orphanedReason, undefined);
+    }
+    assert.equal(JSON.parse(fs.readFileSync(runFileOf("already-completed"), "utf8")).status, "completed");
+
+    assert.throws(() => reapZombieRuns({}, { now: NOW }));
+    assert.throws(() => reapZombieRuns(paths, { staleMs: -1, now: NOW }));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("hourly cleanup job runs zombie reaping and stale workspace GC; memory-short runs skip both", async () => {
+  const { root, paths, addRun } = fakeMachine();
+  const HOUR = 60 * MIN;
+  const nowMs = Date.now();
+  const projectDir = path.join(paths.codeDir, "libra");
+  const runFile = path.join(projectDir, ".rudder", "runs", "zombie-hourly", "run.json");
+  const wsDir = path.join(projectDir, ".rudder-workspaces", "libra-abcd1234", "stale-hourly-ws");
+
+  try {
+    // Use an impossible PID (999999999) so real pidAlive returns false.
+    addRun({
+      project: "libra",
+      runId: "zombie-hourly",
+      pid: 999_999_999,
+      status: "running",
+      sessionId: "s-hourly",
+      lastInputAt: nowMs - 4 * HOUR,
+      transcriptAt: nowMs - 4 * HOUR,
+    });
+    fs.utimesSync(runFile, new Date(nowMs - 4 * HOUR), new Date(nowMs - 4 * HOUR));
+
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.writeFileSync(path.join(wsDir, "note.txt"), "stale");
+    const oldDate = new Date(nowMs - 30 * HOUR);
+    fs.utimesSync(path.join(wsDir, "note.txt"), oldDate, oldDate);
+    fs.utimesSync(wsDir, oldDate, oldDate);
+
+    const spawnImpl = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      setImmediate(() => child.emit("close", 0));
+      return child;
+    };
+    const lines = [];
+    const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), toolCache });
+
+    assert.equal(job.runNow("memory"), true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(JSON.parse(fs.readFileSync(runFile, "utf8")).status, "running", "memory trigger does not reap");
+    assert.ok(fs.existsSync(wsDir), "memory trigger does not sweep workspaces");
+
+    assert.equal(job.runNow("hourly"), true);
+    await new Promise((resolve) => setImmediate(resolve));
+    const reaped = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    assert.equal(reaped.status, "orphaned");
+    assert.equal(reaped.orphanedReason, "stale_dead_pid");
+    assert.ok(!fs.existsSync(wsDir), "hourly trigger removes stale workspace");
+    assert.ok(lines.some((line) => line.includes("cleanup: reaped 1 zombie run(s)")), lines.join("\n"));
+    assert.ok(lines.some((line) => line.includes("cleanup: workspaces removed 1")), lines.join("\n"));
+    const last = JSON.parse(fs.readFileSync(path.join(paths.rudderHome, "cleanup", "last.json"), "utf8"));
+    assert.deepEqual(last.zombies.reaped, [{ project: "libra", runId: "zombie-hourly" }]);
+    assert.deepEqual(last.workspaces.removed, [wsDir]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -67,7 +67,8 @@ test("a handoff carries the user's requests, the last reply in full and why the 
   const toolChars = conversation.split("\n\n").filter((block) => block.startsWith("(Claude ran")).join("").length;
   assert.ok(toolChars <= 2_000, `${toolChars} characters of tool lines`);
   assert.ok(text.length <= 60_000, `${text.length} characters`);
-  assert.match(text, /\n## What to do now\nBefore you run anything, write the user a short summary[^\n]*Then say where it stopped, and carry on with the latest request\.$/);
+  assert.match(text, /\n## What to do now\nWrite a brief handoff note \(at most 3 lines\) and immediately continue finishing the active task without waiting for the user\.$/);
+  assert.doesNotMatch(text, /Before you run anything|Then wait for the user's next message/);
 });
 
 test("where it stopped comes from the record, and the step from the latest request's turn", () => {
@@ -78,7 +79,7 @@ test("where it stopped comes from the record, and the step from the latest reque
   };
   const [working, next] = stop({ attention: null }, true);
   assert.equal(working, "It was in the middle of a turn when the chat moved, and it was stopped there. It had not started on the latest request.", "npm test was the turn before");
-  assert.match(next, /Then say what it was doing when it stopped, and carry on with that work\.$/);
+  assert.equal(next, "Write a brief handoff note (at most 3 lines) and immediately continue finishing the active task without waiting for the user.");
   assert.equal(stop({ backend: "claude", attention: null, codexRateLimitMenu: { opened_at: "1", model: "gpt-mini" } })[0], "It had finished its last turn and was waiting for the user.", "a menu left on a chat that has since left Codex");
   assert.match(stop({ backend: "codex", attention: null, codexRateLimitMenu: { opened_at: "1", model: "gpt-mini" } })[0], /^Codex stopped it with its "Approaching rate limits" menu, which offered to switch to gpt-mini\./);
   assert.match(stop({ attention: "error" })[0], /^Its last turn failed\. It had not started/);
@@ -86,11 +87,78 @@ test("where it stopped comes from the record, and the step from the latest reque
   assert.match(permission, /^It was waiting for the user to approve a step/);
   assert.match(ask, /Then say what it was waiting to do, and wait for the user's next message\.$/);
   assert.equal(stop({ attention: "input" })[0], "It had asked the user a question and was waiting for the answer.");
-  assert.match(stop({ attention: "interrupted" })[0], /^The user stopped its last turn\./);
+  const [interrupted, interruptedNext] = stop({ attention: "interrupted" });
+  assert.match(interrupted, /^The user stopped its last turn\./);
+  assert.equal(interruptedNext, "Write a brief handoff note (at most 3 lines) and immediately continue finishing the active task without waiting for the user.");
   const [done, wait] = stop({ attention: null });
   assert.equal(done, "It had finished its last turn and was waiting for the user.");
-  assert.match(wait, /Then wait for the user's next message\.$/);
+  assert.match(wait, /Before you run anything, write the user a short summary[^\n]*Then wait for the user's next message\.$/);
   assert.throws(() => stop({ attention: "asleep" }), /attention the handoff does not know: asleep/);
+});
+
+test("mid-task auto-resume vs settled handoffs and Work ledger / Autonomy policy sections", () => {
+  const autoResume = "Write a brief handoff note (at most 3 lines) and immediately continue finishing the active task without waiting for the user.";
+  const settled = handoffPrompt(prompt({ record: { id: "run_x", turns: [], attention: null }, working: false }));
+  assert.match(section(settled, "What to do now"), /^Before you run anything, write the user a short summary[\s\S]*Then wait for the user's next message\.$/);
+  assert.ok(!settled.includes("## Work ledger"));
+  assert.ok(!settled.includes("## Autonomy policy"));
+
+  // Waiting for user input or permission stays settled.
+  const waitingInput = handoffPrompt(prompt({ record: { id: "run_x", turns: [], attention: "input" } }));
+  assert.match(section(waitingInput, "What to do now"), /Then wait for the user's next message\.$/);
+
+  // Active mid-task signals auto-resume immediately without waiting for the user.
+  for (const over of [
+    { midTask: true },
+    { usageFallback: true },
+    { activeGoal: true },
+    { record: { id: "run_x", turns: [], attention: null, activeGoal: true } },
+    { instructions: "Usage ran out on Opus 5.5. Continue the last request from where it stopped." },
+    { record: { id: "run_x", backend: "codex", turns: [], attention: null, codexRateLimitMenu: { model: "gpt-mini" } } },
+    { where: "Interrupted mid-work while verifying deployment" },
+  ]) {
+    const text = handoffPrompt(prompt(over));
+    assert.equal(section(text, "What to do now"), autoResume, JSON.stringify(over));
+    assert.ok(!text.includes("Before you run anything"), JSON.stringify(over));
+  }
+
+  // Explicit midTask: false overrides auto-detection when a caller wants a pause.
+  const forcedSettled = handoffPrompt(prompt({
+    record: { id: "run_x", turns: [], attention: "error", attentionDetail: "quota reached" },
+    midTask: false,
+  }));
+  assert.match(section(forcedSettled, "What to do now"), /^Before you run anything, write the user a short summary/);
+
+  // Optional ledger and policySummary render as compact sections and stay within PROMPT_MAX.
+  const withExtras = handoffPrompt(prompt({
+    midTask: true,
+    ledger: "## Done\n- Updated src/brain.ts\n- Pending: deploy worker",
+    policySummary: "# Policy\nTier-1 auto-ship enabled; targets: https://rudder.exla.ai/app",
+  }));
+  assert.equal(section(withExtras, "Work ledger"), "### Done\n- Updated src/brain.ts\n- Pending: deploy worker");
+  assert.equal(section(withExtras, "Autonomy policy"), "### Policy\nTier-1 auto-ship enabled; targets: https://rudder.exla.ai/app");
+
+  // Even oversized ledger and policySummary stay clipped within PROMPT_MAX.
+  const long = (n) => "z".repeat(n);
+  const asked = Array.from({ length: 40 }, (_, i) => say("user", `ask ${i} ${long(2000)}`));
+  const messages = [{ role: "system", kind: "compact", compact: { summary: long(40_000) } }, ...Array.from({ length: 200 }, (_, i) => say(i % 2 ? "assistant" : "user", long(2000)))];
+  const conversations = Array.from({ length: 60 }, (_, i) => ({ id: `s${i}`, backend: "claude", file: `/h/.claude/projects/${long(120)}/s${i}.jsonl`, at: i, current: i === 59 }));
+  const maxed = handoffPrompt(prompt({
+    midTask: true,
+    messages,
+    asked,
+    conversations,
+    earlier: true,
+    instructions: long(9000),
+    goal: long(5000),
+    ledger: long(5000),
+    policySummary: long(3000),
+    changes: { workspace: true, files: Array.from({ length: 80 }, (_, i) => `M src/${long(100)}${i}.ts`), checkouts: [] },
+  }));
+  assert.ok(maxed.length <= 60_000, `${maxed.length} characters`);
+  assert.ok(section(maxed, "Work ledger").length <= 2_000);
+  assert.ok(section(maxed, "Autonomy policy").length <= 1_000);
+  assert.ok(section(maxed, "Recent conversation, oldest first").length > 2_000, "recent conversation keeps room");
 });
 
 test("a handoff carries the compaction's summary whole, the files changed and every conversation", () => {

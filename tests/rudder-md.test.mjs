@@ -6,7 +6,11 @@ import test from "node:test";
 
 import { loadInstructionFiles } from "../dist/brain.js";
 import {
+  INSTRUCTION_FILE_LIMIT_BYTES,
+  lintContextFiles,
+  MAX_IDLE_PLAN_BLOCK_BYTES,
   mergeGeneratedRudderMd,
+  RUDDER_MD_LIMIT_BYTES,
   rudderMdLockPath,
   withRudderMdLock,
 } from "../dist/rudder-md.js";
@@ -92,6 +96,102 @@ test("mergeGeneratedRudderMd: single-block round-trip stays byte-identical", () 
   const once = mergeGeneratedRudderMd(existing, "fresh\n");
   const twice = mergeGeneratedRudderMd(once, "fresh\n");
   assert.equal(twice, once);
+});
+
+test("mergeGeneratedRudderMd: strips oversized zombie RUDDER_PLAN_TASKS blocks by default", () => {
+  const hugePlan = [
+    "RUDDER_PLAN_TASKS_START",
+    JSON.stringify({ tasks: [{ id: "n0", prompt: "x".repeat(MAX_IDLE_PLAN_BLOCK_BYTES + 500) }] }),
+    "RUDDER_PLAN_TASKS_END",
+  ].join("\n");
+  const existing = [
+    START,
+    "old generated",
+    END,
+    "",
+    "## Orchestrator-authored plan",
+    "",
+    hugePlan,
+    "",
+    "## Orchestrator notes",
+    "- keep",
+  ].join("\n");
+
+  const merged = mergeGeneratedRudderMd(existing, "fresh\n");
+  assert.doesNotMatch(merged, /RUDDER_PLAN_TASKS_START/);
+  assert.doesNotMatch(merged, /## Orchestrator-authored plan/);
+  assert.match(merged, /## Orchestrator notes\n- keep/);
+  assert.equal(mergeGeneratedRudderMd(merged, "fresh\n"), merged);
+
+  // Without generated markers, oversized plan blocks are also dropped by default.
+  const noMarkers = `# Notes\n\n${hugePlan}\n`;
+  const mergedNoMarkers = mergeGeneratedRudderMd(noMarkers, "fresh\n");
+  assert.doesNotMatch(mergedNoMarkers, /RUDDER_PLAN_TASKS_START/);
+});
+
+test("mergeGeneratedRudderMd: honors hasActivePlan for retaining or clearing plan blocks", () => {
+  const smallPlan = [
+    "RUDDER_PLAN_TASKS_START",
+    JSON.stringify({ tasks: [{ id: "n0", title: "small" }] }),
+    "RUDDER_PLAN_TASKS_END",
+  ].join("\n");
+  const hugePlan = [
+    "RUDDER_PLAN_TASKS_START",
+    JSON.stringify({ tasks: [{ id: "n0", prompt: "y".repeat(MAX_IDLE_PLAN_BLOCK_BYTES + 500) }] }),
+    "RUDDER_PLAN_TASKS_END",
+  ].join("\n");
+
+  const withSmall = [START, "old", END, "", "## Orchestrator-authored plan", "", smallPlan].join("\n");
+  const cleared = mergeGeneratedRudderMd(withSmall, "fresh\n", { hasActivePlan: false });
+  assert.doesNotMatch(cleared, /RUDDER_PLAN_TASKS_START/);
+  assert.doesNotMatch(cleared, /## Orchestrator-authored plan/);
+
+  const clearedNoMarkers = mergeGeneratedRudderMd(smallPlan, "fresh\n", { hasActivePlan: false });
+  assert.doesNotMatch(clearedNoMarkers, /RUDDER_PLAN_TASKS_START/);
+
+  const withHuge = [START, "old", END, "", "## Orchestrator-authored plan", "", hugePlan].join("\n");
+  const kept = mergeGeneratedRudderMd(withHuge, "fresh\n", { hasActivePlan: true });
+  assert.match(kept, /RUDDER_PLAN_TASKS_START/);
+  assert.match(kept, /## Orchestrator-authored plan/);
+
+  const keptNoMarkers = mergeGeneratedRudderMd(hugePlan, "fresh\n", { hasActivePlan: true });
+  assert.match(keptNoMarkers, /RUDDER_PLAN_TASKS_START/);
+
+  assert.throws(() => mergeGeneratedRudderMd("", "fresh\n", { maxPlanBlockBytes: -1 }));
+});
+
+test("lintContextFiles: flags RUDDER.md > 4096 bytes and AGENTS.md / CLAUDE.md > 16384 bytes", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "rudder-lint-ctx-"));
+  try {
+    assert.deepEqual(await lintContextFiles(dir), { warnings: [] });
+
+    await writeFile(path.join(dir, "RUDDER.md"), "a".repeat(RUDDER_MD_LIMIT_BYTES), "utf8");
+    await writeFile(path.join(dir, "AGENTS.md"), "b".repeat(INSTRUCTION_FILE_LIMIT_BYTES), "utf8");
+    await writeFile(path.join(dir, "CLAUDE.md"), "c".repeat(INSTRUCTION_FILE_LIMIT_BYTES), "utf8");
+    assert.deepEqual(await lintContextFiles(dir), { warnings: [] });
+
+    await writeFile(path.join(dir, "RUDDER.md"), "a".repeat(RUDDER_MD_LIMIT_BYTES + 1), "utf8");
+    await writeFile(path.join(dir, "AGENTS.md"), "b".repeat(INSTRUCTION_FILE_LIMIT_BYTES + 10), "utf8");
+    await writeFile(path.join(dir, "CLAUDE.md"), "c".repeat(INSTRUCTION_FILE_LIMIT_BYTES + 20), "utf8");
+    const result = await lintContextFiles(dir);
+    assert.equal(result.warnings.length, 3);
+    assert.deepEqual(
+      result.warnings.map(({ file, bytes, limitBytes }) => ({ file, bytes, limitBytes })),
+      [
+        { file: "RUDDER.md", bytes: RUDDER_MD_LIMIT_BYTES + 1, limitBytes: RUDDER_MD_LIMIT_BYTES },
+        { file: "AGENTS.md", bytes: INSTRUCTION_FILE_LIMIT_BYTES + 10, limitBytes: INSTRUCTION_FILE_LIMIT_BYTES },
+        { file: "CLAUDE.md", bytes: INSTRUCTION_FILE_LIMIT_BYTES + 20, limitBytes: INSTRUCTION_FILE_LIMIT_BYTES },
+      ],
+    );
+    for (const warning of result.warnings) {
+      assert.ok(warning.message.includes(warning.file));
+      assert.ok(!warning.message.includes("\u2014"));
+    }
+
+    await assert.rejects(() => lintContextFiles(""));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------------------

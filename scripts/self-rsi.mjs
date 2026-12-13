@@ -23,8 +23,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  actionFindingSignals, dispatchFindings, evalFailureFinding, readEvalResults, readProductEvaluation, readReleaseApproval,
+  actionFindingSignals, appendBatchedCandidates, dispatchFindings, evalFailureFinding, readEvalResults,
+  readProductEvaluation, readReleaseApproval, triageFindings,
 } from "./self-rsi-evaluation.mjs";
 import { benchmarkSamples, readBenchmark, recordBenchmarks } from "./self-rsi-benchmark.mjs";
 import { runRegressionCases } from "./self-rsi-regressions.mjs";
@@ -52,6 +54,19 @@ const MAX_SHOT_DIRS = 24;
 const MAX_SEEN_ISSUES = 500;
 const WORKER_DIR = process.env.SELF_RSI_WORKER_DIR || "/opt/rudder-worker";
 const FIX_PROJECT = process.env.SELF_RSI_PROJECT_DIR || "/workspace/code/exla-ai-rudder";
+const CODE_DIR = process.env.SELF_RSI_CODE_DIR || "/workspace/code";
+
+async function loadFleetMetrics(now) {
+  const candidates = [
+    fileURLToPath(new URL("../cloud/worker/fleet-metrics.mjs", import.meta.url)),
+    path.join(WORKER_DIR, "fleet-metrics.mjs"),
+    path.join(FIX_PROJECT, "cloud", "worker", "fleet-metrics.mjs"),
+  ];
+  const modulePath = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!modulePath) return null;
+  const { collectFleetMetrics } = await import(pathToFileURL(modulePath).href);
+  return collectFleetMetrics({ homeDir: HOME, codeDir: CODE_DIR, now });
+}
 
 fs.mkdirSync(SHOTS_DIR, { recursive: true });
 
@@ -250,17 +265,25 @@ async function main() {
     findings.push(`${product.traces.newProviderRefusals} provider model refusal(s) in recent traces`);
   }
 
+  const triaged = triageFindings(findings);
+  if (triaged.batched.length) {
+    appendBatchedCandidates(STATE_DIR, triaged.batched, { now: checkedAt });
+  }
+  const fleetMetrics = await loadFleetMetrics(checkedAt).catch(() => null);
+  const actionableFindings = [...triaged.immediate, ...triaged.deferred];
+
   const releaseApproved = AUTO_FIX && readReleaseApproval(
     path.join(STATE_DIR, "release-approval.json"), FIX_PROJECT, REPO,
   );
   const report = {
     at: new Date().toISOString(),
-    ok: findings.length === 0,
+    ok: actionableFindings.length === 0,
     health,
     browser,
     issues: { ok: issues.ok, total: issues.total, fresh: issues.fresh },
     evals: { coverage: evals.coverage, checked: evals.checked, newFailures: evals.failures, investigationMatches: evals.investigationMatches, repeats: evals.repeats, malformed: evals.malformed },
     product,
+    fleetMetrics,
     notifications,
     iphone: { at: iphone?.at ?? null, coverage: samples.find(({ suite }) => suite === "browser.iphone-app").coverage, shots: iphone?.shots?.length ?? 0 },
     panels: { at: panels?.at ?? null, coverage: panelCoverage, shots: panels?.shots?.length ?? 0 },
@@ -268,13 +291,14 @@ async function main() {
     benchmarks: samples.map(({ suite, coverage, at }) => ({ suite, coverage, at })),
     benchmarkError,
     findings,
+    triage: triaged,
     dispatch: null,
     releaseApproved,
   };
   writeJson(LATEST_FILE, report);
 
   const dispatch = !AUTO_FIX ? null : await dispatchFindings({
-    state, findings, projectDir: FIX_PROJECT, workerDir: WORKER_DIR, releaseApproved,
+    state, findings: triaged.immediate, projectDir: FIX_PROJECT, workerDir: WORKER_DIR, stateDir: STATE_DIR, releaseApproved,
     saveState: () => writeJson(STATE_FILE, state),
   }).catch((error) => {
     const code = /^[A-Z0-9_]+$/.test(error.code || "") ? error.code : "request";
@@ -294,11 +318,11 @@ async function main() {
   writeJson(LATEST_FILE, report);
 
   if (!report.ok) {
-    console.log(`self-RSI ALERT: ${[...findings, ...(dispatch ? [dispatch] : [])].join(" | ")} (shots: ${browser.shots.join(", ") || "none"})`);
+    console.log(`self-RSI ALERT: ${[...actionableFindings, ...(dispatch ? [dispatch] : [])].join(" | ")} (shots: ${browser.shots.join(", ") || "none"})`);
     process.exit(1);
   }
   const account = [...new Set((browser.views || []).map((view) => view.state))].join("/") || "unobserved";
-  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}), actions=${product.actions.coverage}, traces=${product.traces.coverage}, memory=${memoryEval.report.coverage}, notifications=${notifications.coverage}, panelShots=${panels?.shots?.length ?? 0} (${panelCoverage}), benchmarkHistory=${benchmarkError || "recorded"}`);
+  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}, batchedNoise=${triaged.batched.length}), actions=${product.actions.coverage}, traces=${product.traces.coverage}, memory=${memoryEval.report.coverage}, notifications=${notifications.coverage}, panelShots=${panels?.shots?.length ?? 0} (${panelCoverage}), benchmarkHistory=${benchmarkError || "recorded"}`);
 }
 
 main().catch((err) => {

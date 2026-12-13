@@ -49,8 +49,16 @@ export const BUILTIN_EVALS = [
       {
         kind: "not_regex",
         // Results quote pages about CAPTCHAs, rate limits and access errors.
-        // Only a notice that starts a line is the search itself blocked.
-        pattern: String.raw`^[ \t]*(?:captcha|verify you are human|access denied|403 forbidden|429 too many|rate[ -]limit(?:ed|[ \t]+(?:exceeded|reached))|no results found)`,
+        // Only a line-start block or error notice means the search itself failed.
+        pattern: String.raw`^[ \t]*(?:error:[ \t]+)?(?:${[
+          String.raw`captcha(?=[ \t]*(?:$|[:!.\-]|(?:challenge[ \t]+)?(?:required|verification|blocked|failed|error|detected)\b))`,
+          String.raw`(?:please[ \t]+)?verify you are human\b`,
+          String.raw`access denied(?=[ \t]*(?:$|[.!:,;\-]|by\b|to\b|for\b|please\b))`,
+          String.raw`403 forbidden(?=[ \t]*(?:$|[.!:,;\-]))`,
+          String.raw`429 too many(?:[ \t]+requests?)?(?=[ \t]*(?:$|[.!:,;\-]))`,
+          String.raw`rate[ -]limit(?:ed|[ \t]+(?:exceeded|reached))(?=[ \t]*(?:$|[.!:,;\-]|please\b|try\b|wait\b|retry\b))`,
+          String.raw`no results found(?=[ \t]*(?:$|[.!:,;\-]|for\b))`,
+        ].join("|")})`,
         flags: "im",
         label: "Not blocked by CAPTCHA / 403 / rate limit",
       },
@@ -80,11 +88,10 @@ export const BUILTIN_EVALS = [
           String.raw`(?:HTTP(?:/\d(?:\.\d)?)?[ \t]+)?(?:401[ \t]+Unauthorized|403[ \t]+Forbidden)`,
           String.raw`HTTP(?:/\d(?:\.\d)?)?[ \t]+5\d\d`,
           String.raw`(?:Error:[ \t]+(?:connect[ \t]+)?)?ECONNREFUSED`,
-          // Not a walk into what the kernel keeps from every user: another
-          // process's /proc entries or a filesystem's lost+found. An agent's
-          // own `find /workspace` or `ls /proc/*/cwd` prints these on every
-          // home, and the rest of its output still counts.
-          String.raw`(?![^\r\n]*(?:/proc/\d+/|lost\+found))(?:[\w./-]+:[ \t]+[^\r\n]*:[ \t]+)?permission denied`,
+          // Not a walk into what the kernel keeps from every user (/proc/<pid>/,
+          // lost+found), non-fatal `ls:` directory listing permissions, or
+          // `rsync: [receiver] mkstemp ...` temp-file permission diagnostics.
+          String.raw`(?!(?:[^\r\n]*(?:/proc/\d+/|lost\+found)|(?:(?:/usr)?/bin/)?ls:[ \t]+|(?:(?:/usr)?/bin/)?rsync:[ \t]+(?:\[[^\]]+\][ \t]+)?mkstemp\b))(?:[\w./-]+:[ \t]+[^\r\n]*:[ \t]+)?permission denied`,
           String.raw`(?:error:[ \t]+)?token expired`,
           String.raw`curl:[ \t]+\(\d+\)[ \t]+The requested URL returned error:[ \t]+(?:401|403|5\d\d)`,
         ].join("|")})\b`,

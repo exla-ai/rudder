@@ -214,6 +214,9 @@ test("silent failure eval recognizes diagnostic output without alerting on sourc
     // an agent's own walk into kernel-kept paths, not a failed tool.
     "drwxr-xr-x 2 rudder rudder 4096 Dec 12 13:04 /workspace/home/r46\nfind: ‘/workspace/lost+found’: Permission denied\n/workspace/home/r46_scratch/failover_g3_msg.txt",
     "ls: cannot read symbolic link '/proc/432402/cwd': Permission denied",
+    "ls: cannot open directory '/root': Permission denied\ntotal 48",
+    "/bin/ls: cannot access '/var/lib/private': Permission denied",
+    'rsync: [receiver] mkstemp "/dev/shm/r46_cache/.r34_1.g6.vf0kEt" failed: Permission denied (13)\nsent 128 bytes  received 35 bytes',
   ]) {
     assert.equal(evaluate(output)?.pass, true, output);
   }
@@ -224,6 +227,9 @@ test("silent failure eval recognizes diagnostic output without alerting on sourc
     "Error: connect ECONNREFUSED 127.0.0.1:8080",
     "bash: ./build.sh: Permission denied",
     "find: ‘/workspace/lost+found’: Permission denied\nmkdir: cannot create directory ‘/mnt/data’: Permission denied",
+    "ls: cannot open directory '/root': Permission denied\nmkdir: cannot create directory '/mnt/data': Permission denied",
+    'rsync: [receiver] mkstemp "/dev/shm/r46_cache/.tmp.1" failed: Permission denied\nbash: ./build.sh: Permission denied',
+    'rsync: send_files failed to open "/etc/shadow": Permission denied',
     "cat: /proc/self/environ: Permission denied",
     "Error: token expired",
   ]) {
@@ -273,10 +279,24 @@ test("Custom Evals Tier 1 rules (web_search_worked), Tier 2 JSON parser, and spe
     "* **The Core Product:** Cloud browser infrastructure that lets AI agents interact with the web, handle CAPTCHAs, proxies, and sessions securely[16].",
     'They write long, contextual prompts: *"How do I handle rate limiting asynchronously in Python?"*',
     "Rate limits on the free tier are 20 RPM, per the provider docs.",
+    "CAPTCHA challenges are commonly used to differentiate bots from browsers [4].",
+    "CAPTCHAs on checkout flows can reduce automated abuse according to the guide.",
+    "Rate-limited requests return HTTP 429 with a Retry-After header.",
+    "Rate limit exceeded errors in REST APIs should be retried with exponential backoff.",
+    "403 Forbidden is an HTTP status code indicating authorization failed.",
+    "Access denied errors in cloud storage usually point to missing IAM rules.",
   ]) {
     assert.equal(runTier1Rules(webSearch, { isError: false, output: summary(text) }).pass, true, text);
   }
-  for (const text of ["No results found for `\"MacAgentBench\" arxiv 2026`.", "Rate limit exceeded. Try again later.", "Access Denied"]) {
+  for (const text of [
+    "No results found for `\"MacAgentBench\" arxiv 2026`.",
+    "Rate limit exceeded. Try again later.",
+    "Access Denied",
+    "CAPTCHA required to continue.",
+    "CAPTCHA: please complete the challenge",
+    "Error: rate limit reached",
+    "429 Too Many Requests",
+  ]) {
     assert.equal(runTier1Rules(webSearch, { isError: false, output: summary(text) }).pass, false, text);
   }
 

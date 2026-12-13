@@ -14,6 +14,7 @@ import { UpdateNow } from "/app/home-update.js";
 import { NotificationsCard, refreshNotificationStatus } from "/app/notifications.js";
 import { SpendDashboardCard } from "/app/spend-panel.js";
 import { ReleasesCard } from "/app/releases.js";
+import { FleetHealthCard } from "/app/fleet-health.js";
 
 const ROLE_LABEL = { admin: "Admin", member: "Member" };
 const SCOPE_KEY = "rudder.org";
@@ -156,11 +157,21 @@ export function SettingsScreen() {
   const releasesSec = section("Production releases");
   releasesSec.el.hidden = true;
   let releasesCard = null;
+  const fleetSec = section("Fleet autonomy");
+  fleetSec.el.hidden = true;
+  let fleetCard = null;
   const paintReleases = () => {
-    if (releasesCard || !app.store?.state?.admin) return;
-    releasesCard = ReleasesCard();
-    releasesSec.body.appendChild(releasesCard.el);
-    releasesSec.el.hidden = false;
+    if (!app.store?.state?.admin) return;
+    if (!releasesCard) {
+      releasesCard = ReleasesCard();
+      releasesSec.body.appendChild(releasesCard.el);
+      releasesSec.el.hidden = false;
+    }
+    if (!fleetCard) {
+      fleetCard = FleetHealthCard();
+      fleetSec.body.appendChild(fleetCard.el);
+      fleetSec.el.hidden = false;
+    }
   };
   // Appearance: this device follows the system, or stays light or dark (theme.js).
   // Each choice is a card with a small drawing of the app in that theme.
@@ -236,7 +247,7 @@ export function SettingsScreen() {
   const orgSec = section("Organization");
   const intSec = section("Integrations");
   const more = h(`<div class="section set-foot"></div>`);
-  body.append(updateSec.el, account.el, releasesSec.el, look.el, notifSec.el, spendSec.el, agentsSec.el, tailscaleSec.el, scopeSec.el, orgSec.el, intSec.el, more);
+  body.append(updateSec.el, account.el, releasesSec.el, fleetSec.el, look.el, notifSec.el, spendSec.el, agentsSec.el, tailscaleSec.el, scopeSec.el, orgSec.el, intSec.el, more);
   if (location.hash === "#spend") {
     requestAnimationFrame(() => spendSec.el.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
@@ -658,6 +669,7 @@ export function SettingsScreen() {
       notifCard.destroy();
       spendCard.destroy();
       releasesCard?.destroy();
+      fleetCard?.destroy();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     },

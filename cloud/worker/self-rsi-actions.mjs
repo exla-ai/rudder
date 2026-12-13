@@ -12,7 +12,7 @@ const REQUEST_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 const REJECTION_CODES = new Set([
   "menu_open", "permission_prompt", "rate_limit_prompt", "goal_menu", "composer_not_empty",
-  "chat_closed", "not_found", "refused", "routing_refused", "bad_request", "project_unavailable",
+  "chat_closed", "not_found", "usage_limit", "refused", "routing_refused", "bad_request", "project_unavailable",
   "interrupt_prompt_open", "interrupt_terminal_required", "withdrawn",
 ]);
 const FILE_CODES = new Set(["denied", "invalid", "missing", "changed", "large", "busy", "unsupported"]);

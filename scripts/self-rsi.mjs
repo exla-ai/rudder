@@ -23,7 +23,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { dispatchFindings, evalFailureFinding, readEvalResults, readProductEvaluation, readReleaseApproval } from "./self-rsi-evaluation.mjs";
+import {
+  actionFindingSignals, dispatchFindings, evalFailureFinding, readEvalResults, readProductEvaluation, readReleaseApproval,
+} from "./self-rsi-evaluation.mjs";
 import { benchmarkSamples, readBenchmark, recordBenchmarks } from "./self-rsi-benchmark.mjs";
 import { runRegressionCases } from "./self-rsi-regressions.mjs";
 import { memoryEvalSummary } from "./self-rsi-memory-eval.mjs";
@@ -242,9 +244,7 @@ async function main() {
     findings.push(`Self-RSI benchmark regression: ${regressionSignature}`);
   }
 
-  const actionSignals = Object.entries(product.actions.anomalies)
-    // A missing file or unobserved receipt merits review, without assuming the product is broken.
-    .filter(([key]) => !key.startsWith("file_open:") && key !== "send:receipt_unobserved" && key !== "send:withdrawn");
+  const actionSignals = actionFindingSignals(product.actions.anomalies);
   if (actionSignals.length) findings.push(`Product actions: ${actionSignals.slice(0, 5).map(([key, count]) => `${key} (${count})`).join(", ")}`);
   if (product.traces.newProviderRefusals) {
     findings.push(`${product.traces.newProviderRefusals} provider model refusal(s) in recent traces`);

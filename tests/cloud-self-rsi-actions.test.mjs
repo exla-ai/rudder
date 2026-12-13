@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { createSelfRsiActions, rsiRunId, RSI_RECEIPT } from "../cloud/worker/self-rsi-actions.mjs";
+import { actionFindingSignals, evaluateActions } from "../scripts/self-rsi-evaluation.mjs";
 
 const workspaceId = "private-workspace-id";
 const runId = "private-run-title";
@@ -53,6 +54,27 @@ test("a queued send keeps one pending observation and records the dashboard's la
   assert.notEqual(rsiRunId(workspaceId, runId), rsiRunId("other-workspace", runId));
   assert.doesNotMatch(saved, /private/);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
+// 12-11 to 12-13: every send:refused row was the dashboard refusing a chat
+// whose provider usage limit was spent on every signed-in account, and three
+// of them started paid Self-RSI fixer runs.
+test("a provider usage limit is recorded as its own rejection and is not a product finding", async (t) => {
+  const { observeRpc, pollReceipts, receipt, read } = fixture(t);
+  const params = { workspaceId, runId, requestId, text: "a private prompt" };
+  await observeRpc("send", params, () => ({ status: "queued", requestId }));
+  receipt({ status: "failed", code: "usage_limit", error: "This account has reached its usage limit." });
+  pollReceipts();
+  await observeRpc("send", { ...params, requestId: undefined }, () => ({ ok: false, status: "refused", code: "refused", error: "private" }));
+  const rows = read().trim().split("\n").map(JSON.parse);
+  assert.deepEqual(rows.map(({ outcome, reason }) => [outcome, reason]), [
+    ["pending", "receipt_pending"],
+    ["rejected", "usage_limit"],
+    ["rejected", "refused"],
+  ]);
+  const { anomalies } = evaluateActions(read(), 0, Date.now() + 1000);
+  assert.deepEqual(anomalies, { "send:usage_limit": 1, "send:refused": 1 });
+  assert.deepEqual(actionFindingSignals(anomalies), [["send:refused", 1]]);
 });
 
 test("interrupt and model receipts keep their observed phase, and file failures keep only their code", async (t) => {

@@ -7691,6 +7691,7 @@ impl App {
         let preferred = config::load_rudder_config().as_ref()
             .and_then(|config| config::config_account(config, self.backend));
         if let Err(error) = config::usage_account_route(self.backend, preferred.as_deref(), &self.model) {
+            let error = error.to_string();
             if self.task_input.is_empty() {
                 self.replace_task_input(input.to_string());
             }
@@ -14930,7 +14931,7 @@ impl App {
                     return self.switch_model_request(task_id, &spec, Some(&instruction));
                 }
                 Ok(None) => {}
-                Err(error) => return SteerDelivery::Failed(FailCode::Refused, error),
+                Err(error) => return SteerDelivery::Failed(error.fail_code(), error.to_string()),
             }
         }
         // OpenCode uses the first Enter to complete a bare prompt command.

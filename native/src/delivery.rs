@@ -47,6 +47,9 @@ pub(crate) enum FailCode {
     ChatClosed,
     /// No chat has that id.
     NotFound,
+    /// The chat's account has reached its provider usage limit and no other
+    /// signed-in account can take the message.
+    UsageLimit,
     /// Not acted on: the request is invalid or the chat cannot take it now.
     Refused,
 }
@@ -64,6 +67,7 @@ impl FailCode {
             Self::AgentExited => "agent_exited",
             Self::ChatClosed => "chat_closed",
             Self::NotFound => "not_found",
+            Self::UsageLimit => "usage_limit",
             Self::Refused => "refused",
         }
     }

@@ -197,6 +197,16 @@ export function evaluateActions(lines, since, now = Date.now()) {
   return { coverage: observed ? "observed" : "no-observations", counts, anomalies, automaticModelSwitches, malformed };
 }
 
+// Action anomalies that merit review without assuming the product is broken:
+// a missing file, an unobserved receipt, a message the user took back, and a
+// provider usage limit on every signed-in account.
+const NOT_PRODUCT_FAILURES = new Set(["send:receipt_unobserved", "send:withdrawn", "send:usage_limit"]);
+
+/** The action anomalies that are product findings, as [key, count] pairs. */
+export function actionFindingSignals(anomalies) {
+  return Object.entries(anomalies).filter(([key]) => !key.startsWith("file_open:") && !NOT_PRODUCT_FAILURES.has(key));
+}
+
 export function readProductEvaluation(dir, since, now = Date.now(), traceSince = since) {
   const actions = evaluateActions(optionalRead(path.join(dir, "actions.jsonl")), since, now);
   const raw = optionalRead(path.join(dir, "traces.json"));

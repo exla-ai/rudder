@@ -162,7 +162,7 @@ fn select_usage_account<'a>(
     current: &str,
     model: &str,
     now: u64,
-) -> Result<Option<&'a str>, String> {
+) -> Result<Option<&'a str>, UsageRouteError> {
     let exhausted = |row: &AccountAvailability| {
         row.usage_limit.as_ref().is_some_and(|limit| limit.active(now))
     };
@@ -180,14 +180,42 @@ fn select_usage_account<'a>(
     });
     match replacement {
         Some(row) => Ok(Some(row.id.as_str())),
-        None if exhausted(here) => Err("This account has reached its usage limit. Wait for the reset or add another account in Settings.".to_string()),
+        None if exhausted(here) => Err(UsageRouteError::UsageLimit),
         None => Ok(None),
+    }
+}
+
+/// Why a chat cannot run on its account now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UsageRouteError {
+    /// The provider's allowance is spent on this account and on every other
+    /// signed-in one. A provider limit, not a Rudder failure.
+    UsageLimit,
+    /// The supervisor's account snapshot could not be read.
+    Snapshot(String),
+}
+
+impl UsageRouteError {
+    pub(crate) fn fail_code(&self) -> crate::delivery::FailCode {
+        match self {
+            Self::UsageLimit => crate::delivery::FailCode::UsageLimit,
+            Self::Snapshot(_) => crate::delivery::FailCode::Refused,
+        }
+    }
+}
+
+impl std::fmt::Display for UsageRouteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UsageLimit => f.write_str("This account has reached its usage limit. Wait for the reset or add another account in Settings."),
+            Self::Snapshot(error) => f.write_str(error),
+        }
     }
 }
 
 /// The cloud supervisor owns the account snapshot. Local dashboards without
 /// that supervisor keep using their configured account.
-pub(crate) fn usage_account_route(backend: Backend, current: Option<&str>, model: &str) -> Result<Option<String>, String> {
+pub(crate) fn usage_account_route(backend: Backend, current: Option<&str>, model: &str) -> Result<Option<String>, UsageRouteError> {
     if !matches!(backend, Backend::Claude | Backend::Codex) {
         return Ok(None);
     }
@@ -198,10 +226,10 @@ pub(crate) fn usage_account_route(backend: Backend, current: Option<&str>, model
         Ok(raw) => raw,
         // The supervisor is still running its first credential check.
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("Could not read agent account availability: {error}")),
+        Err(error) => return Err(UsageRouteError::Snapshot(format!("Could not read agent account availability: {error}"))),
     };
     let availability: std::collections::HashMap<String, Vec<AccountAvailability>> =
-        serde_json::from_slice(&raw).map_err(|error| format!("Invalid agent account availability: {error}"))?;
+        serde_json::from_slice(&raw).map_err(|error| UsageRouteError::Snapshot(format!("Invalid agent account availability: {error}")))?;
     let Some(rows) = availability.get(backend.as_str()) else {
         return Ok(None);
     };
@@ -225,7 +253,7 @@ mod account_rotation_tests {
         assert_eq!(select_usage_account(&rows, MAIN_ACCOUNT, "claude-opus-5-5", 800).unwrap(), Some("newer"));
         assert_eq!(select_usage_account(&rows, MAIN_ACCOUNT, "claude-opus-5-5", 900).unwrap(), Some("older"));
         assert_eq!(select_usage_account(&rows, MAIN_ACCOUNT, "claude-opus-5-5", 1000).unwrap(), None);
-        assert!(select_usage_account(&rows[..4], MAIN_ACCOUNT, "claude-opus-5-5", 899).is_err());
+        assert_eq!(select_usage_account(&rows[..4], MAIN_ACCOUNT, "claude-opus-5-5", 899), Err(UsageRouteError::UsageLimit));
         assert_eq!(select_usage_account(&rows, "outage", "claude-opus-5-5", 800).unwrap(), None);
         assert_eq!(select_usage_account(&rows, "expired", "claude-opus-5-5", 800).unwrap(), None);
         assert_eq!(select_usage_account(&rows, "newer", "claude-opus-5-5", 800).unwrap(), None);

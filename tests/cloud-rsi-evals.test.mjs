@@ -266,6 +266,20 @@ test("Custom Evals Tier 1 rules (web_search_worked), Tier 2 JSON parser, and spe
   });
   assert.equal(captchaRes.pass, false);
 
+  // Self-RSI opened a paid fixer run for real results that only mention
+  // CAPTCHAs and rate limits (12-13).
+  const summary = (text) => `The search for "query" returned the following summary:\n${text}\nSee https://example.com/source for details.`;
+  for (const text of [
+    "* **The Core Product:** Cloud browser infrastructure that lets AI agents interact with the web, handle CAPTCHAs, proxies, and sessions securely[16].",
+    'They write long, contextual prompts: *"How do I handle rate limiting asynchronously in Python?"*',
+    "Rate limits on the free tier are 20 RPM, per the provider docs.",
+  ]) {
+    assert.equal(runTier1Rules(webSearch, { isError: false, output: summary(text) }).pass, true, text);
+  }
+  for (const text of ["No results found for `\"MacAgentBench\" arxiv 2026`.", "Rate limit exceeded. Try again later.", "Access Denied"]) {
+    assert.equal(runTier1Rules(webSearch, { isError: false, output: summary(text) }).pass, false, text);
+  }
+
   const judge = parseJudgeJson('Here is my verdict:\n{"pass": true, "score": 0.9, "reason": "Grounded in cited docs."}');
   assert.deepEqual(judge, { pass: true, score: 0.9, reason: "Grounded in cited docs." });
 

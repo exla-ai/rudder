@@ -48,8 +48,10 @@ export const BUILTIN_EVALS = [
       { kind: "min_output_chars", value: 120, label: "Non-empty result (>=120 chars)" },
       {
         kind: "not_regex",
-        pattern: "captcha|verify you are human|access denied|403 forbidden|429 too many|rate limit|no results found",
-        flags: "i",
+        // Results quote pages about CAPTCHAs, rate limits and access errors.
+        // Only a notice that starts a line is the search itself blocked.
+        pattern: String.raw`^[ \t]*(?:captcha|verify you are human|access denied|403 forbidden|429 too many|rate[ -]limit(?:ed|[ \t]+(?:exceeded|reached))|no results found)`,
+        flags: "im",
         label: "Not blocked by CAPTCHA / 403 / rate limit",
       },
       { kind: "regex", pattern: "https?://[^\\s)]+", label: "Contains citation URL" },

@@ -1660,6 +1660,29 @@ const server = http.createServer(async (req, res) => {
   // An artifact's view link is its own authorization, as in Cloud.
   if (artifactRoutes?.serveView(req, res, url)) return;
 
+  // Settings > Production releases (cloud/src/releases.ts), as an admin sees it.
+  if (p === "/api/admin/releases" && req.method === "GET") {
+    await delay(200);
+    const release = { version: "5.2.0", commit: "9c41d07be2f3a1c5d6e7f8091a2b3c4d5e6f7a8b" };
+    const row = (id, name, where, version, status, extra = {}) => ({ id, name, where, version, commit: status === "live" ? release.commit : null, at: iso(now() - 3 * 60 * MIN), status, error: null, note: null, ...extra });
+    return json(res, 200, {
+      checkedAt: iso(now()),
+      release,
+      releaseError: null,
+      surfaces: [
+        row("cli", "CLI", "npm @exla/rudder", "5.2.0", "live", { at: iso(now() - 40 * MIN) }),
+        row("mac", "Mac app", "GitHub release and Sparkle appcast", "5.2.0", "live", { at: iso(now() - 25 * MIN) }),
+        row("iphone", "iPhone app", "App Store", "5.1.3", "behind", { at: iso(now() - 14 * 24 * 60 * MIN) }),
+        row("cloud", "Cloud", "Web app and control plane", "5.2.0", "live", { at: iso(now() - 55 * MIN) }),
+        row("homes", "Cloud machines", "Worker image", "5.2.0", "live", {
+          at: null,
+          homes: [{ version: "5.2.0", count: 3 }, { version: "5.1.49", count: 1 }],
+          note: "1 home has not updated yet",
+        }),
+      ],
+    });
+  }
+
   if (p.startsWith("/api/app/")) {
     await delay(120 + Math.random() * 180);
     if (signedOut) return json(res, 401, { error: "Not signed in" });
@@ -1669,7 +1692,7 @@ const server = http.createServer(async (req, res) => {
       const a1 = projects[0].agents[0];
       a1.updatedAt = now() - 20_000;
       return json(res, 200, {
-        email: "viraat@example.com", home: home(),
+        email: "viraat@example.com", admin: true, home: home(),
         projects: homeMode === "none" ? [] : freshProjects ?? projects,
         coordinator: allMode === "lost" ? null : coordinator,
         github: { connected: githubConnected, source: githubConnected ? "sync" : null, updatedAt: null },

@@ -53,6 +53,7 @@ import { ArtifactRoutes } from "./artifact-routes.js";
 import { startControlTelemetry, type ControlSnapshot, type ControlTelemetry } from "./telemetry.js";
 import { createBuilderRelay } from "./builder-relay.js";
 import { BuilderPoolError, builderPolicy, createBuilderPool, type BuilderFly, type BuilderPool } from "./builders.js";
+import { imageVersion, releaseBoard } from "./releases.js";
 import { externalHomeImage, externalHomeNeedsUpdate, externalHomeRefusal, HOME_HOST_OFFLINE, homeHostEnv, homeHostKind, parseHomeHostKind, type HomeHostKind } from "./home-host.js";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -852,6 +853,8 @@ const server = http.createServer({ noDelay: true }, async (req, res) => {
         remoteCache: Boolean(remoteCacheHttp),
         fly: Boolean(flyApiToken && flyAppName && flyWorkerImage),
         workerImage: flyWorkerImage,
+        version: process.env.RUDDER_VERSION ?? null,
+        commit: process.env.RUDDER_COMMIT ?? null,
         byoVm: Boolean(snapshotBucket && flyWorkerImage),
         state: Boolean(snapshotBucket && persistStateToS3),
         secrets: Boolean(secretsKeyBase64),
@@ -925,6 +928,11 @@ const server = http.createServer({ noDelay: true }, async (req, res) => {
     }
     if (req.method === "POST" && url.pathname === "/api/admin/workspace/gc") {
       await handleAdminWorkspaceGc(req, res, url);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/admin/releases") {
+      await requireAdminRequest(req);
+      sendJson(res, 200, await readReleases(url.searchParams.get("fresh") === "1") as unknown as Json);
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/admin/voice/calls") {
@@ -5816,6 +5824,13 @@ const homeRpcSessions = new HomeControlSessions<WebSocket, Json>({
   send: (socket, data) => sendSocket(socket, data),
 });
 const homeStarts = new Map<string, Promise<Workspace>>();
+// Settings > Production releases (releases.ts): what each surface runs now.
+const readReleases = releaseBoard({
+  fetch,
+  cloud: { version: process.env.RUDDER_VERSION, commit: process.env.RUDDER_COMMIT, startedAt: new Date().toISOString() },
+  workerImage: flyWorkerImage,
+  homeImages: () => [...homeStates.keys()].filter(homeStateLive).map((id) => optionalString(homeStates.get(id)?.host?.image) ?? null),
+});
 
 const listHomeRepoRows = database.prepare(
   "select * from rudder_workspaces where home_id = ? and source_kind = 'home-repo' and status <> 'deleting' order by repo_name",
@@ -7111,15 +7126,10 @@ function transcriptPollAnswer(homeId: string, result: Json): { etag: string; not
   return { etag, notModified: notModified === true, body };
 }
 
-// The Rudder version a worker image is tagged with (`...:5.0.10`), or null.
-function rudderVersion(image: string | null | undefined): string | null {
-  return image?.split("@")[0]?.match(/:(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/)?.[1] ?? null;
-}
-
 // What a home's Rudder is, as the app says it: "Rudder 5.0.5", from the worker
 // image the home reports (home.mjs hostInfo).
 function homeRunsLabel(homeId: string): string {
-  const version = rudderVersion(optionalString(homeStates.get(homeId)?.host?.image));
+  const version = imageVersion(optionalString(homeStates.get(homeId)?.host?.image));
   return version ? `Rudder ${version}` : "an older Rudder";
 }
 
@@ -7505,8 +7515,8 @@ function homeSummary(home: Workspace | null): JsonRecord | null {
     // The app's Update now (home-update.js): the Rudder it runs, the one Cloud
     // would move it to (null when it already runs that), and whether an update
     // is on its way until the machine connects on the new version.
-    version: rudderVersion(image),
-    updateTo: target && target !== image ? rudderVersion(target) : null,
+    version: imageVersion(image),
+    updateTo: target && target !== image ? imageVersion(target) : null,
     updating: homeUpdateFlights.has(home.id) || homeUpdatePending(findWorkspaceById.get(home.id) as Record<string, unknown> | undefined),
     updateError: home.updateError ?? null,
   };
@@ -8208,6 +8218,8 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     // polls find it unchanged (a 304).
     await sendAppPoll(req, res, {
       email: account.email ?? null,
+      // Rudder's own admins see Settings > Production releases.
+      admin: Boolean(account.email && adminEmails.has(account.email.toLowerCase())),
       home: homeSummary(home),
       projects: home ? homeProjects(home) : [],
       // The "All agents" chat's project, once it was opened.

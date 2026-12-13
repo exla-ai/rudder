@@ -1,5 +1,11 @@
 # Rudder v4 handoff (2026-11-04)
 
+Production releases and minor versions (2026-12-13):
+- Settings > Production releases, shown to admins only (`state.admin`, the `RUDDER_ADMIN_EMAILS` list), reads every surface live through `GET /api/admin/releases` (cloud/src/releases.ts, cloud/app/releases.js). Rows: CLI (npm `latest`), Mac app (latest GitHub release `mac-v*`), iPhone app (App Store public lookup), Cloud (the build's `RUDDER_VERSION` and `RUDDER_COMMIT`) and Cloud machines (the worker image pin plus the Rudder each connected home reports). Each row is Live, Behind or Not tagged yet against the newest `vX.Y.Z` tag. GitHub, npm and the App Store are asked at most once a minute (GitHub allows 60 unauthenticated calls an hour).
+- `cloud/Dockerfile` refuses to build without `--build-arg RUDDER_VERSION` and `RUDDER_COMMIT`; `/health` reports both.
+- Not shown yet: the iPhone app's next version and its App Review state. That needs the App Store Connect key on Cloud (only the repo secrets have it).
+- Versions: any new feature or visible change bumps the minor, fixes alone the patch (AGENTS.md, Shipping). 5.2.0 is the first under that rule.
+
 Open pages reload onto a new deploy (2026-12-13):
 - The iPhone and Mac apps keep one web page for days. Coming back to the foreground calls `rudderRefresh`, which refreshed data only, so a Cloud deploy reached them only when the system ended the app. GitHub #47 (12-12) came from a phone still running code from before f184ebef (12-09), which stopped filing urgent monitor toasts as UI errors. Self-RSI then took its own alert, filed as an issue, as a new finding.
 - The build writes its id into the shell (`<meta name="rudder-build">`, the same id as `sw.js` BUILD). On `visibilitychange`, window focus and `rudderRefresh`, at most once a minute, the page fetches `/app` and reloads when the served shell names another build (`cloud/app/build-check.js`). Drafts and sends waiting for a receipt survive the reload; a file with unsaved edits holds it, since the apps show no "leave page?" prompt. Tests: `tests/app-build-check.test.mjs`, `tests/cloud-app-build.test.mjs`.

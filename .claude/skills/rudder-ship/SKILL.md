@@ -26,6 +26,11 @@ checks their hashes and publishes.
 
 ## 1. Version commit and release-check push
 
+Pick the version from what the release changes (AGENTS.md, Shipping): any new
+feature or visible change bumps the minor (5.1.60 to 5.2.0), a release of only
+fixes bumps the patch (5.2.0 to 5.2.1). Read
+`git -C /workspace/code/exla-ai-rudder log --oneline v<last>..main` once to decide. The major changes only when the user says so.
+
 Release from a scratch jj workspace, never the user's checkout or an isolated
 worker's workspace. Commit whole files.
 
@@ -34,7 +39,7 @@ v=X.Y.Z
 jj workspace add /workspace/rudder-scratch/release/ws -r main   # once
 cd /workspace/rudder-scratch/release/ws
 npm version $v --no-git-tag-version
-jj commit package.json package-lock.json mac/project.yml cloud/fly.toml -m "$v"
+jj commit package.json package-lock.json mac/project.yml ios/project.yml cloud/fly.toml -m "$v"
 jj bookmark set main -r @-
 jj git export
 sha="$(jj log -r main --no-graph -T commit_id)"
@@ -133,8 +138,12 @@ export FLY_NO_UPDATE_CHECK=1
 flyctl auth whoami          # must print an account
 cd /workspace/rudder-scratch/release/src
 node scripts/worker-image.mjs $v
-(cd cloud && flyctl deploy --remote-only)
+(cd cloud && flyctl deploy --remote-only \
+  --build-arg RUDDER_VERSION=$v --build-arg RUDDER_COMMIT="$(git rev-parse HEAD)")
 ```
+
+The two build args are the release Cloud reports in `/health` and Settings >
+Production releases; `cloud/Dockerfile` refuses to build without them.
 
 `worker-image.mjs` checks the tarball against `.release/npm.json`, builds on
 Fly's builder, pushes `registry.fly.io/rudder-workers-exla:$v` and copies it to
@@ -159,8 +168,9 @@ Verify:
   (rudder.exla.ai/app/<file> is the Vercel site, always 404).
 - `flyctl releases -a rudder-cloud-control | head -3` shows the new release
   with the expected image and a current UTC time.
-- `curl -s https://rudder.exla.ai/health` reports `workerImage` as the new pin.
-  The tag's Mac release waits for exactly this.
+- `curl -s https://rudder.exla.ai/health` reports `workerImage` as the new pin
+  and `version` and `commit` as this release. The tag's Mac release waits for
+  the pin.
 - A signed-in smoke check of the app passes (projects list, one agent's chat).
 
 ## 4. Tag and publish
@@ -199,7 +209,9 @@ Re-running the npm job in that window fails on npm's "cannot publish over"
 answer; wait for the 200 instead.
 
 Report the verified deploy, npm and the Mac release separately. They are
-separate facts.
+separate facts. Settings > Production releases in the app (admins) reads every
+surface live: each row should say Live at the new version once the tag run
+finishes (the iPhone app moves only with an App Store release).
 
 ### The Mac release
 

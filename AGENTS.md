@@ -130,6 +130,11 @@ push `main` and the tag. The tag run only checks hashes and publishes; never
 `npm publish` by hand. The `rudder-ship` skill has the exact commands. Docs-only
 pushes need no version.
 
+Pick the version by what the release changes. Any new feature or visible
+change bumps the minor (5.1.60 to 5.2.0); a release of only fixes bumps the
+patch (5.2.0 to 5.2.1). The major changes only when the user says so. Admins
+see what every surface runs in Settings > Production releases.
+
 ```sh
 # Always verify build/bundle integrity (`stage` also runs build-native + npm run build):
 npm run check

@@ -16,6 +16,16 @@ COPY editor ./editor
 COPY scripts ./scripts
 RUN npm run build
 
+# The release this image is, for /health and Settings > Production releases
+# (src/releases.ts). The rudder-ship skill passes both; a build without them
+# stops here.
+ARG RUDDER_VERSION
+ARG RUDDER_COMMIT
+RUN test -n "$RUDDER_VERSION" && test -n "$RUDDER_COMMIT" \
+  || { echo "build with --build-arg RUDDER_VERSION=<version> --build-arg RUDDER_COMMIT=<commit> (see the rudder-ship skill)" >&2; exit 1; }
+ENV RUDDER_VERSION=$RUDDER_VERSION
+ENV RUDDER_COMMIT=$RUDDER_COMMIT
+
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV RUDDER_CLOUD_DATA_DIR=/data

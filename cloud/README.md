@@ -239,8 +239,13 @@ Deploy with:
 
 ```bash
 cd cloud
-flyctl deploy --remote-only
+flyctl deploy --remote-only \
+  --build-arg RUDDER_VERSION="$(node -p 'require("../package.json").version')" \
+  --build-arg RUDDER_COMMIT="$(git rev-parse HEAD)"
 ```
+
+The Dockerfile refuses to build without both: they are the release `/health`
+and Settings > Production releases report.
 
 `fly.toml` carries the env block; secrets (`BETTER_AUTH_SECRET`,
 `FLY_API_TOKEN`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_SECRET`,

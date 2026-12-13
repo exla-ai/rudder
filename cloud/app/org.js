@@ -13,6 +13,7 @@ import { TailscaleCard } from "/app/tailscale-step.js";
 import { UpdateNow } from "/app/home-update.js";
 import { NotificationsCard, refreshNotificationStatus } from "/app/notifications.js";
 import { SpendDashboardCard } from "/app/spend-panel.js";
+import { ReleasesCard } from "/app/releases.js";
 
 const ROLE_LABEL = { admin: "Admin", member: "Member" };
 const SCOPE_KEY = "rudder.org";
@@ -150,6 +151,17 @@ export function SettingsScreen() {
   updateSec.body.appendChild(updateCard);
   let updateNow = null;
   const account = section("Account");
+  // Rudder's own admins: what every surface runs now (releases.js). Shown once
+  // the app state says this account is an admin.
+  const releasesSec = section("Production releases");
+  releasesSec.el.hidden = true;
+  let releasesCard = null;
+  const paintReleases = () => {
+    if (releasesCard || !app.store?.state?.admin) return;
+    releasesCard = ReleasesCard();
+    releasesSec.body.appendChild(releasesCard.el);
+    releasesSec.el.hidden = false;
+  };
   // Appearance: this device follows the system, or stays light or dark (theme.js).
   // Each choice is a card with a small drawing of the app in that theme.
   const look = section("Appearance");
@@ -224,7 +236,7 @@ export function SettingsScreen() {
   const orgSec = section("Organization");
   const intSec = section("Integrations");
   const more = h(`<div class="section set-foot"></div>`);
-  body.append(updateSec.el, account.el, look.el, notifSec.el, spendSec.el, agentsSec.el, tailscaleSec.el, scopeSec.el, orgSec.el, intSec.el, more);
+  body.append(updateSec.el, account.el, releasesSec.el, look.el, notifSec.el, spendSec.el, agentsSec.el, tailscaleSec.el, scopeSec.el, orgSec.el, intSec.el, more);
   if (location.hash === "#spend") {
     requestAnimationFrame(() => spendSec.el.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
@@ -621,10 +633,11 @@ export function SettingsScreen() {
 
   function update() {
     paintAccount();
+    paintReleases();
     const fresh = app.store?.state?.orgs;
     if (Array.isArray(fresh) && JSON.stringify(fresh) !== JSON.stringify(orgs)) { orgs = fresh; paintScopes(); }
   }
-  paintAccount(); paintScopes(); paintOrg(); paintIntegrations();
+  paintAccount(); paintReleases(); paintScopes(); paintOrg(); paintIntegrations();
   loadOrgs();
   // A Connect can finish in another window (the Mac app hands OAuth to the
   // default browser), so look again when this one comes back.
@@ -644,6 +657,7 @@ export function SettingsScreen() {
       updateNow?.destroy();
       notifCard.destroy();
       spendCard.destroy();
+      releasesCard?.destroy();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     },

@@ -21,19 +21,20 @@
 // after a reload. Phones have no shell, and no tabs.
 //
 // The + button opens a tab. In the Mac app the bar appears with the second
-// tab, and Cmd+T opens a tab even with the bar hidden. Cmd+W closes it (the
-// last one leaves Cmd+W to the window). Control+Tab and Control+Shift+Tab
-// step through the tabs in sight, as do Cmd+Shift+[ and Cmd+Shift+]. Cmd+1 to
-// Cmd+8 jump to one and Cmd+9 to the last. Cmd+Option+[ and Cmd+Option+] go to
-// the previous and next project, to the tab last used there. Cmd+click on a
-// link opens it in a tab at the end of its project's group. A browser keeps
-// those keys for its own tabs.
+// tab, and Cmd+T opens a tab even with the bar hidden. Cmd+, focuses an open
+// Settings tab or opens Settings in a new tab to the left of the current one.
+// Cmd+W closes a tab (the last one leaves Cmd+W to the window). Control+Tab
+// and Control+Shift+Tab step through the tabs in sight, as do Cmd+Shift+[ and
+// Cmd+Shift+]. Cmd+1 to Cmd+8 jump to one and Cmd+9 to the last. Cmd+Option+[
+// and Cmd+Option+] go to the previous and next project, to the tab last used
+// there. Cmd+click on a link opens it in a tab at the end of its project's
+// group. A browser keeps those keys for its own tabs.
 // Drag a tab to reorder it within its group, or a chip to move its project's
 // group, its tabs with it, among the other projects'.
 import { h, icon, setText, reconcile } from "/app/render.js";
 import { ls, PLATFORM } from "/app/core.js";
 import { tabDragPosition } from "/app/tab-drag.js";
-import { COLORS, arrange, groupColors, groupsOf, moveGroup, ownColor, placeFor, regroup } from "/app/tab-groups.js";
+import { COLORS, arrange, groupColors, groupsOf, moveGroup, ownColor, placeFor, placeLeftOf, regroup } from "/app/tab-groups.js";
 import { rowMenu, showAgentMenu } from "/app/agent-menu.js";
 import { teamAgent } from "/app/team.js";
 import { artifactTitle } from "/app/artifacts.js";
@@ -205,6 +206,24 @@ export function Tabs({ main, park, loadSplit, canSplit, navigate, parseRoute, pr
     if (behind) { paint(); return; }
     select(t.id);
     main.querySelector(".dsk-pane > .screen:not(.tab-off) .composer textarea")?.focus();
+  }
+  // Focus Settings if a tab already holds it, else open Settings in a new tab
+  // to the left of where it was invoked.
+  function openSettingsTab() {
+    const here = cur();
+    const isSettings = (t) => parseRoute(t.path).name === "settings";
+    const existing = isSettings(here) ? here : tabs.find(isSettings);
+    if (existing) {
+      if (existing.id !== active) select(existing.id);
+      return;
+    }
+    endDrag(false, false);
+    const positions = collapsed.has(groupOf(here)) ? null : tabPositions();
+    const t = { id: newId(), path: "/app/settings", split: null, kept: null, focus: null };
+    tabs.splice(placeLeftOf(tabs, null, here, groupOf), 0, t);
+    save();
+    select(t.id);
+    if (positions) settle(positions);
   }
   // The tab that takes the place of the tabs `gone` (side by side) when they
   // close: the next one in sight to the right, as in a browser, or else to
@@ -502,6 +521,16 @@ export function Tabs({ main, park, loadSplit, canSplit, navigate, parseRoute, pr
     step(e.shiftKey ? -1 : 1);
   }, { capture: true, signal: life.signal });
 
+  // Cmd+, focuses an open Settings tab or opens Settings in a new tab to the
+  // left of the current one. (The Mac app menu routes Cmd+, through
+  // window.rudderOpenPath -> openSettingsTab as well.)
+  document.addEventListener("keydown", (e) => {
+    if (e.repeat || !e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || (e.code !== "Comma" && e.key !== ",") || document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openSettingsTab();
+  }, { capture: true, signal: life.signal });
+
   if (MAC) {
     // The Mac window catches Control+Tab even if focus is in an iframe.
     document.addEventListener("rudder:cycle-tab", (e) => {
@@ -638,6 +667,7 @@ export function Tabs({ main, park, loadSplit, canSplit, navigate, parseRoute, pr
   return {
     el,
     focusChat,
+    openSettingsTab,
     revive,
     split: () => cur().split,
     // A project's color: its group's while it has one in the strip.

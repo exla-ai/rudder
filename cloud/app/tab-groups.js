@@ -27,6 +27,20 @@ export function placeFor(tabs, key, keyOf) {
 }
 
 /**
+ * Where a new tab of group `key` goes when opened to the left of `activeTab`
+ * while keeping every group contiguous: immediately before `activeTab` if it
+ * is in the same group, else at the end of `key`'s group (for `null`, to the
+ * left of all project groups).
+ */
+export function placeLeftOf(tabs, key, activeTab, keyOf) {
+  if (activeTab && keyOf(activeTab) === key) {
+    const i = tabs.indexOf(activeTab);
+    if (i >= 0) return i;
+  }
+  return placeFor(tabs, key, keyOf);
+}
+
+/**
  * `tab` of an arranged list now shows another page. It goes to the end of its
  * project's group, or, as that project's first tab, stays near where it was.
  */

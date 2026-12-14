@@ -733,6 +733,10 @@ function openAddProject() {
 // Settings is a screen (/app/settings) so the Slack OAuth round trip can
 // land back on it.
 function openSettings() { navigate("/app/settings"); }
+function openSettingsTab() {
+  if (desktop?.openSettingsTab) { desktop.openSettingsTab(); return; }
+  navigate("/app/settings");
+}
 function openMachine() { navigate("/app/machine"); }
 app.openMachine = openMachine;
 app.openMcp = openMcpPanel;
@@ -2181,6 +2185,7 @@ function DesktopShell() {
     el, update,
     show,
     focusChat: tabs.focusChat,
+    openSettingsTab: tabs.openSettingsTab,
     destroy() {
       life.abort();
       // A row lifted as the layout changes: its stand-in lives on the body.
@@ -7197,9 +7202,11 @@ document.addEventListener("keydown", (e) => {
 // The iOS shell's 9:01 notification, tapped: open the newest digest.
 window.rudderOpenDigest = () => { if (!store.signedOut) navigate(digestPath(null)); };
 // The Mac shell opening a page (a notification, the menu bar, Cmd+,): move
-// within the app, never reload it.
+// within the app, never reload it. Settings focuses an open Settings tab or
+// opens one to the left of the current tab.
 window.rudderOpenPath = ({ path } = {}) => {
   if (store.signedOut || typeof path !== "string" || !/^\/app(\/|\?|$)/.test(path)) return;
+  if (path === "/app/settings") { openSettingsTab(); return; }
   navigate(path);
 };
 

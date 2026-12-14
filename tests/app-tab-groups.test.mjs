@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { COLORS, arrange, groupColors, groupsOf, moveGroup, ownColor, placeFor, regroup } from "../cloud/app/tab-groups.js";
+import { COLORS, arrange, groupColors, groupsOf, moveGroup, ownColor, placeFor, placeLeftOf, regroup } from "../cloud/app/tab-groups.js";
 
 // A tab is its id; its group is the letter before the digit, "-" for no project.
 const tab = (id) => ({ id });
@@ -19,6 +19,27 @@ test("a new tab goes to the end of its group, a new project's to the end of the 
   assert.equal(placeFor(tabs, "c", keyOf), 4);
   assert.equal(placeFor(tabs, null, keyOf), 1);
   assert.equal(placeFor(list("a1"), null, keyOf), 0);
+});
+
+test("placeLeftOf opens ungrouped tabs immediately left of an ungrouped opener, or left of project groups", () => {
+  const onlyProject = list("a1 a2");
+  assert.equal(placeLeftOf(onlyProject, null, onlyProject[0], keyOf), 0);
+  assert.equal(placeLeftOf(onlyProject, null, onlyProject[1], keyOf), 0);
+
+  const mixed = list("-1 -2 a1 a2 b1");
+  assert.equal(placeLeftOf(mixed, null, mixed[0], keyOf), 0);
+  assert.equal(placeLeftOf(mixed, null, mixed[1], keyOf), 1);
+  assert.equal(placeLeftOf(mixed, null, mixed[2], keyOf), 2);
+  assert.equal(placeLeftOf(mixed, null, mixed[4], keyOf), 2);
+
+  // Inserting at placeLeftOf always keeps groups contiguous (arrange is a no-op).
+  for (const active of mixed) {
+    const next = [...mixed];
+    const at = placeLeftOf(next, null, active, keyOf);
+    next.splice(at, 0, tab("-s"));
+    assert.equal(ids(arrange(next, keyOf)), ids(next));
+    assert.ok(next.indexOf(active) > at);
+  }
 });
 
 test("a tab that goes to another project's page joins the end of that group", () => {

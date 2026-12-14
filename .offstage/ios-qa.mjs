@@ -92,7 +92,7 @@ try {
     : [[{ panels: "panels", watch: "watch" }[pass] ?? "run", {}]]
   code = 0
   for (const [stage, extra] of [["build", null], ...runs]) {
-    const envs = stage === "build" && pass === "panels" ? { QA_DEVICE: "iPhone 18 Pro" } : {}
+    const envs = stage !== "build" ? {} : pass === "panels" ? { QA_DEVICE: "iPhone 18 Pro" } : pass === "watch" ? { QA_WATCH: "1" } : {}
     if (extra) Object.assign(envs, extra, { QA_PAIR_CODE: await pairCode(), QA_SERVER: server })
     const run = await sandbox.commands.run(`bash ios/scripts/qa.sh ${stage}`, { cwd: "src", envs, timeoutMs: 30 * 60_000 })
     process.stdout.write(run.stdout)

@@ -52,19 +52,43 @@ else:
     sys.exit("no available simulator for %s; available: %s" % (requested or "iPhone", ", ".join(sorted({name for name, _ in names}))))' "${1:-}"
 }
 
-# A watch simulator, the largest kind first (Ultra, then 46 mm).
+# A watch simulator, the largest kind first (Ultra, then 46 mm). Offstage
+# Macs come with iOS simulators only: the first watch run downloads the
+# watchOS platform (a few GB) and makes the device.
 watch_simulator() {
-  xcrun simctl list devices available -j | python3 -c '
+  if ! xcrun simctl list runtimes | grep -q watchOS; then
+    quiet "$out/watch-runtime.log" xcodebuild -downloadPlatform watchOS >&2
+  fi
+  local udid
+  udid=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
 devices = json.load(sys.stdin)["devices"]
 names = [(d["name"], d["udid"]) for runtime, ds in sorted(devices.items(), reverse=True) if "watchOS" in runtime for d in ds]
-if not names:
-    sys.exit("no watchOS simulator; runtimes: %s" % ", ".join(sorted(devices)))
 for prefer in ("Ultra", "46mm", ""):
     for name, udid in names:
         if prefer in name:
             print(udid)
-            sys.exit(0)'
+            sys.exit(0)')
+  if [ -z "$udid" ]; then
+    local runtime devicetype
+    runtime=$(xcrun simctl list runtimes -j | python3 -c '
+import json, sys
+watch = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "watchOS" and r["isAvailable"]]
+if not watch:
+    sys.exit("no watchOS runtime after the download")
+print(watch[-1]["identifier"])')
+    devicetype=$(xcrun simctl list devicetypes -j | python3 -c '
+import json, sys
+types = [t for t in json.load(sys.stdin)["devicetypes"] if t.get("productFamily") == "Apple Watch"]
+for prefer in ("Ultra", "46mm", ""):
+    for t in reversed(types):
+        if prefer in t["name"]:
+            print(t["identifier"])
+            sys.exit(0)
+sys.exit("no Apple Watch device type")')
+    udid=$(xcrun simctl create "Rudder QA Watch" "$devicetype" "$runtime")
+  fi
+  echo "$udid"
 }
 
 case "$stage" in
@@ -81,6 +105,12 @@ case "$stage" in
     quiet "$out/build.log" xcodebuild build-for-testing -project Rudder.xcodeproj -scheme Rudder -configuration Debug \
       -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived"
     echo "built for $(xcrun simctl list devices | grep "$udid" | sed 's/ (.*//' | xargs)"
+    # The watch pass: get the watch simulator ready here, so the pair code
+    # its stage is given is still fresh after the download.
+    if [[ -n "${QA_WATCH:-}" ]]; then
+      watch_simulator > "$out/watch-udid"
+      echo "watch simulator ready: $(xcrun simctl list devices | grep "$(cat "$out/watch-udid")" | sed 's/ (.*//' | xargs)"
+    fi
     ;;
   run|panels)
     : "${QA_PAIR_CODE:?QA_PAIR_CODE is not set}" "${QA_SERVER:?QA_SERVER is not set}"
@@ -157,7 +187,8 @@ print(next(runtime + "-" + device["name"] for runtime, ds in devices.items()
       echo "build made no watch app at $app"
       exit 1
     fi
-    wudid=$(watch_simulator)
+    wudid=$(cat "$out/watch-udid")
+    xcrun simctl boot "$wudid" 2>/dev/null || true
     xcrun simctl bootstatus "$wudid" -b > /dev/null
     xcrun simctl uninstall "$wudid" "$WATCH_BUNDLE_ID" 2>/dev/null || true
     quiet "$out/watch-install.log" xcrun simctl install "$wudid" "$app"

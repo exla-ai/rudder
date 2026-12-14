@@ -29,6 +29,7 @@ import { searchChats } from "./transcript-search.mjs";
 import { loadWorkspaceDiff } from "./diff.mjs";
 import { handoffPrompt, handoffRefusal, workChanges } from "./handoff.mjs";
 import { createUsageFallback } from "./usage-fallback.mjs";
+import { createModelReconnect, opencodeConfigs, recentRuns, serverAnswers, WAIT_MS as MODEL_RECONNECT_WAIT_MS } from "./model-reconnect.mjs";
 import { activeUsageLimit, antigravityAllPoolsLimit, antigravityError, antigravityModelPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
 import { listSubagents } from "./subagents.mjs";
 import { agentProcesses, watchOutsideAgents } from "./outside-agents.mjs";
@@ -209,6 +210,19 @@ const deliveryQueue = createDurableDeliveryQueue({
     }
   },
   storeDir: path.join(PERSIST_HOME, ".rudder", "delivery-queue"),
+  log,
+});
+
+// When an OpenCode chat's model server could not be reached (model-reconnect.mjs):
+// once it answers again, the chat is told to carry on.
+const MODEL_RECONNECT_MS = 15_000;
+const modelReconnect = createModelReconnect({
+  runs: (project) => recentRuns(project.dir, MODEL_RECONNECT_WAIT_MS, readRunJson),
+  settled: (record) => !["working", "starting"].includes(phoneStatus(record)),
+  configs: (project) => opencodeConfigs(process.env.XDG_CONFIG_HOME?.trim() || path.join(HOME, ".config"), project.dir),
+  probe: serverAnswers,
+  send: (project, runId, text) => deliveryQueue.send(project, { kind: "steer", taskId: runId, instruction: text }),
+  now: Date.now,
   log,
 });
 
@@ -614,6 +628,7 @@ setInterval(() => void checkCredentials(), 30 * 60 * 1000);
 setInterval(() => void publishState().catch((error) => log(`state: ${error.message}`)), STATE_INTERVAL_MS);
 setInterval(() => selfRsiActions.pollReceipts(), 5000).unref();
 setInterval(() => void usageFallback.check([...projects.values()].filter((project) => project.status === "running" && project.term)), USAGE_FALLBACK_MS);
+setInterval(() => void modelReconnect.check([...projects.values()].filter((project) => project.status === "running" && project.term)), MODEL_RECONNECT_MS);
 setInterval(() => {
   try {
     runWatch.check();

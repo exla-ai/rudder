@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+OpenCode chats carry on when their model comes back (2026-12-14):
+- A chat on a model served from this machine or through a tunnel (OpenCode provider with `options.baseURL`, such as the Qwen4 model on a Colab G4 behind 127.0.0.1:8090) failed its turn with "Cannot connect to API" whenever the server was down, and the user had to send the message again. `cloud/worker/model-reconnect.mjs` (checked every 15 s from `home.mjs`) finds OpenCode runs whose turn failed that way within the last 30 minutes, probes `<baseURL>/models` from the global and project `opencode.json`, and once anything answers sends the chat one carry-on message through the delivery queue. Providers without a baseURL are left alone.
+- The Colab model itself is kept up outside the repo: `/workspace/tools/bin/qwen4-colab watch` runs as the home stream monitor "Qwen4 model on Colab". It runs a kernel cell every 10 minutes (Colab ends sessions whose kernel is idle, and the SSH-served model never touches it), reopens a dropped tunnel, and starts a new session when Colab ends one, with an alert on the user's devices. `qwen4-colab stop` leaves it off until `start`.
+
 Apple Watch app (2026-12-14):
 - `ios/Watch` is a watchOS 10 app (`RudderWatch`, `ai.exla.rudder.watchkitapp`) embedded in the iPhone app (`ios/project.yml`, Embed Watch Content). It lists what needs you and what is working (`/api/app/state`), and an agent screen allows or denies a permission, approves a plan, picks a question's option, sends a dictated or scribbled reply (`/api/app/send`, `/api/app/answer`) or opens Talk to Rudder about that agent. `ios/Shared/RudderClient.swift` is the API client both apps compile.
 - Sign-in: the iPhone app sends its bearer token (and server) to the watch as the WatchConnectivity application context (`ios/App/WatchLink.swift`); the watch keeps it in its own Keychain. Signing out on the phone sends a context without a token. A 401 on the watch forgets it.

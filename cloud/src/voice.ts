@@ -91,7 +91,8 @@ const STARTED_FOCUS_MS = 10 * 60_000;
 export type VoiceToolResult = { output: string; end?: boolean };
 
 // "call": a phone call to Rudder's number (cloud/src/voice-call.ts), usually from a car.
-export type VoiceSurface = "carplay" | "phone" | "call";
+// "watch": push to talk on an Apple Watch (cloud/src/voice-turns.ts).
+export type VoiceSurface = "carplay" | "phone" | "call" | "watch";
 
 type ToolDef = {
   type: "function";
@@ -251,7 +252,9 @@ export function voiceInstructions(projects: VoiceProject[], surface: VoiceSurfac
       ? "The user is DRIVING and talking to you through CarPlay. Keep every reply short (one to three spoken sentences), never read out code, file paths, long ids or URLs, and never ask them to look at a screen."
       : surface === "call"
         ? "The user PHONED you, most likely while DRIVING. Keep every reply short (one to three spoken sentences), never read out code, file paths, long ids or URLs, and never ask them to look at a screen. Ending the conversation hangs up the call."
-        : "The user is talking to you on their phone. Keep replies short and spoken; never read out code, file paths, long ids or URLs.",
+        : surface === "watch"
+          ? "The user is talking to you on their Apple Watch, one turn at a time: you answer once they stop talking. Keep every reply to one or two short spoken sentences, never read out code, file paths, long ids or URLs, and never ask them to look at a bigger screen."
+          : "The user is talking to you on their phone. Keep replies short and spoken; never read out code, file paths, long ids or URLs.",
     "Speak naturally, like a sharp colleague giving a status update. Summarize; lead with what needs the user. Say agent names by their short title, never their id.",
     "Always call get_overview or get_agent before describing current state; the snapshot below may be stale. Do what the user asks right away without asking for confirmation, then say in a few words what you did and to which agent and project, so the user knows exactly where it went. The one exception is delete: name the agent and project and get a yes first. If a request is ambiguous between agents or projects, ask one short question.",
     "When the user dictates a message or task, pass on their own words: do not reinterpret, expand or add steps. A follow-up right after you started a task is for that new agent (agent \"just started\"), not an older one.",
@@ -279,9 +282,11 @@ export function voiceSessionConfig(options: {
   language?: string | null;
   /** A phone call: SIP negotiates the audio format, so none is named. */
   sip?: boolean;
+  /** The watch: the client commits each turn itself, and the microphone is on the wrist. */
+  pushToTalk?: boolean;
 }): Record<string, unknown> {
   const input: Record<string, unknown> = {
-    turn_detection: { type: "semantic_vad" },
+    turn_detection: options.pushToTalk ? null : { type: "semantic_vad" },
   };
   const output: Record<string, unknown> = { voice: options.voice };
   if (!options.sip) {
@@ -289,8 +294,8 @@ export function voiceSessionConfig(options: {
     output.format = { type: "audio/pcm", rate: 24000 };
   }
   if (!options.minimal) {
-    // A car is a far-field microphone; transcripts feed the phone's captions.
-    input.noise_reduction = { type: "far_field" };
+    // A car is a far-field microphone, a wrist a near one; transcripts feed the captions.
+    input.noise_reduction = { type: options.pushToTalk ? "near_field" : "far_field" };
     if (options.transcribeModel) {
       input.transcription = options.language
         ? { model: options.transcribeModel, language: options.language }

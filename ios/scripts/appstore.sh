@@ -2,8 +2,9 @@
 # The iPhone app's App Store upload, one stage per call, run on an Offstage
 # Mac by .offstage/ios-appstore.mjs from the checkout's root (which holds ios/):
 #
-#   archive  xcodegen, then a Release archive for iOS devices, built unsigned
-#            and then signed ad hoc with the app's entitlements, and
+#   archive  xcodegen, then a Release archive for iOS devices (the Apple Watch
+#            app inside), built unsigned and then signed ad hoc with each
+#            app's entitlements, and
 #            build/upload.env with the version and build number in it
 #   upload   Xcode signs the archive for App Store distribution with the
 #            team's cloud-managed certificate, once into build/check to see
@@ -87,11 +88,26 @@ case "$stage" in
       -destination 'generic/platform=iOS' -archivePath build/Rudder.xcarchive \
       CODE_SIGNING_ALLOWED=NO
     app=build/Rudder.xcarchive/Products/Applications/Rudder.app
+    watch_app="$app/Watch/RudderWatch.app"
+    if [ ! -d "$watch_app" ]; then
+      echo "the archived app has no Apple Watch app at Watch/RudderWatch.app"
+      exit 1
+    fi
+    watch_bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$watch_app/Info.plist")
+    if [ "$watch_bundle" != "$WATCH_BUNDLE_ID" ]; then
+      echo "the archived watch app is $watch_bundle, not $WATCH_BUNDLE_ID"
+      exit 1
+    fi
     # At upload Xcode keeps the entitlements it reads from the archived app's
     # signature, and an unsigned app has none. So the archived app is signed
     # ad hoc with the project's entitlements plus the two every signed app has.
     # (Asking xcodebuild for the ad hoc signature fails: "has entitlements that
-    # require signing with a development certificate".)
+    # require signing with a development certificate".) The watch app inside
+    # goes first: the iPhone app's signature seals what it contains.
+    rm -f build/watch.entitlements
+    /usr/libexec/PlistBuddy -c "Add :application-identifier string $TEAM_ID.$WATCH_BUNDLE_ID" \
+      -c "Add :com.apple.developer.team-identifier string $TEAM_ID" build/watch.entitlements
+    run_logged adhoc-sign-watch.log codesign --force --sign - --entitlements build/watch.entitlements "$watch_app"
     cp App/Rudder.entitlements build/archive.entitlements
     /usr/libexec/PlistBuddy -c "Add :application-identifier string $TEAM_ID.$BUNDLE_ID" \
       -c "Add :com.apple.developer.team-identifier string $TEAM_ID" build/archive.entitlements
@@ -104,6 +120,10 @@ case "$stage" in
     bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
     if [ "$bundle" != "$BUNDLE_ID" ]; then
       echo "the archived app is $bundle, not $BUNDLE_ID"
+      exit 1
+    fi
+    if [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$watch_app/Info.plist")" != "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" ]; then
+      echo "the watch app's build number is not the iPhone app's"
       exit 1
     fi
     {

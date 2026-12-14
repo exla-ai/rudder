@@ -19,6 +19,7 @@ import { callerIdTrusted, callerNumber, incomingCall, parseVoicePhones, runVoice
 import { TwilioWatch, type RudderCallRecord } from "./twilio-watch.js";
 import { composeDigest, DEFAULT_DIGEST_TIME_ZONE, digestDueDay, digestPreview, digestWindow, validTimeZone, zonedClock, type Digest, type DigestRawProject } from "./digest.js";
 import { runVoiceTool, voiceGreeting, voiceInstructions, voiceSessionConfig, voiceUpdateMessage, voiceUpdates, type VoiceContext, type VoiceMemory, type VoiceProject } from "./voice.js";
+import { pcmFromWav, WatchVoice } from "./voice-turns.js";
 import {
   formatOutputForSlack,
   parseSlackCommand,
@@ -8435,6 +8436,16 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, await runVoiceTool(voiceContext(account.accountId, surface, requestPlatform(req)), name, args ?? null));
     return;
   }
+  // The Apple Watch: push to talk, one request per turn, the realtime session
+  // held here because watchOS gives the app no socket (cloud/src/voice-turns.ts).
+  if (req.method === "POST" && url.pathname === "/api/app/voice/turn") {
+    await handleVoiceTurn(req, res, url, account, home, requestPlatform(req));
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/app/voice/turn/end") {
+    sendJson(res, 200, { ended: watchVoice.end(account.accountId, url.searchParams.get("conversation") ?? "") });
+    return;
+  }
   if (req.method === "POST" && url.pathname === "/api/app/voice/updates") {
     // Polled every few seconds during a conversation; null `seen` starts the watch.
     const body = await readJsonBody(req);
@@ -9679,9 +9690,105 @@ function voiceProjects(accountId: string): VoiceProject[] {
 // agent whether it came over a call or the app's voice screen.
 const voiceMemories = new Map<string, VoiceMemory>();
 
-// `surface` is where the conversation happens (phone app, CarPlay or a phone
-// call); every tool the assistant uses is counted under it.
-function voiceContext(accountId: string, surface: "phone" | "carplay" | "call", platform: string): VoiceContext {
+// Each session is billed to us; a phone opens a handful an hour. False when
+// the account has used its sessions for this hour.
+function takeVoiceMint(accountId: string): boolean {
+  const recent = (voiceMints.get(accountId) ?? []).filter((at) => Date.now() - at < 3_600_000);
+  if (recent.length >= VOICE_MINTS_PER_HOUR) {
+    return false;
+  }
+  recent.push(Date.now());
+  voiceMints.set(accountId, recent);
+  return true;
+}
+
+// A realtime client secret with the session already configured, good for
+// opening one socket within two minutes.
+function mintVoiceSecret(apiKey: string, accountId: string, session: Record<string, unknown>): Promise<Response> {
+  return fetch(`${OPENAI_BASE_URL}/v1/realtime/client_secrets`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      "content-type": "application/json",
+      "openai-safety-identifier": createHash("sha256").update(accountId).digest("hex").slice(0, 32),
+    },
+    body: JSON.stringify({
+      // Only needed to open the socket; a connected session keeps going.
+      expires_after: { anchor: "created_at", seconds: 120 },
+      session,
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+}
+
+const watchVoice = new WatchVoice({
+  baseUrl: OPENAI_BASE_URL,
+  model: VOICE_MODEL,
+  log: (line) => console.log(line),
+});
+// About 80 seconds of 24 kHz speech.
+const WATCH_TURN_MAX_BYTES = 4 * 1024 * 1024;
+
+async function handleVoiceTurn(req: IncomingMessage, res: ServerResponse, url: URL, account: { accountId: string }, home: Workspace | null, platform: string): Promise<void> {
+  const apiKey = openAiApiKey();
+  if (!apiKey) {
+    sendJson(res, 503, { error: "voice is not set up on this server (OPENAI_API_KEY is missing)" });
+    return;
+  }
+  if (!home || home.status === "deleting") {
+    sendJson(res, 404, { error: "you need a cloud machine first: add a project in the app" });
+    return;
+  }
+  const recording = await readBodyBytes(req, WATCH_TURN_MAX_BYTES);
+  const pcm = recording.length ? pcmFromWav(recording) : null;
+  const focus = (url.searchParams.get("focus") ?? "").trim().slice(0, 300) || undefined;
+  touchHome(home.id);
+  if (!isOpen(homeControls.get(home.id))) {
+    wakeHomeInBackground(account.accountId);
+  }
+  const turn = await watchVoice.turn({
+    accountId: account.accountId,
+    conversation: url.searchParams.get("conversation") || null,
+    pcm,
+    start: async () => {
+      if (!takeVoiceMint(account.accountId)) {
+        throw httpError(429, "too many voice sessions this hour; try again later");
+      }
+      captureProductEvent(account.accountId, "voice_session_started", { surface: "watch", platform });
+      const projects = voiceProjects(account.accountId);
+      const session = voiceSessionConfig({
+        model: VOICE_MODEL,
+        voice: VOICE_NAME,
+        instructions: voiceInstructions(projects, "watch", focus),
+        transcribeModel: VOICE_TRANSCRIBE_MODEL,
+        language: VOICE_LANGUAGE,
+        pushToTalk: true,
+      });
+      const response = await mintVoiceSecret(apiKey, account.accountId, session);
+      const minted = (await response.json().catch(() => null)) as { value?: unknown; error?: { message?: unknown } } | null;
+      if (!response.ok || typeof minted?.value !== "string") {
+        const reason = typeof minted?.error?.message === "string" ? minted.error.message : `OpenAI answered ${response.status}`;
+        throw httpError(502, `could not start a voice session: ${reason}`);
+      }
+      return {
+        secret: minted.value,
+        ctx: voiceContext(account.accountId, "watch", platform),
+        opening: focus ? voiceGreeting(projects, focus) : null,
+      };
+    },
+  });
+  sendJson(res, 200, {
+    conversation: turn.conversation,
+    heard: turn.heard,
+    said: turn.said,
+    audio: turn.audio.toString("base64"),
+    end: turn.end,
+  });
+}
+
+// `surface` is where the conversation happens (phone app, CarPlay, a phone
+// call or the watch); every tool the assistant uses is counted under it.
+function voiceContext(accountId: string, surface: "phone" | "carplay" | "call" | "watch", platform: string): VoiceContext {
   let memory = voiceMemories.get(accountId);
   if (!memory) {
     memory = {};
@@ -9723,14 +9830,10 @@ async function handleVoiceSession(res: ServerResponse, account: { accountId: str
     sendJson(res, 404, { error: "you need a cloud machine first: add a project in the app" });
     return;
   }
-  // Each session is billed to us; a phone opens a handful an hour.
-  const recent = (voiceMints.get(account.accountId) ?? []).filter((at) => Date.now() - at < 3_600_000);
-  if (recent.length >= VOICE_MINTS_PER_HOUR) {
+  if (!takeVoiceMint(account.accountId)) {
     sendJson(res, 429, { error: "too many voice sessions this hour; try again later" });
     return;
   }
-  recent.push(Date.now());
-  voiceMints.set(account.accountId, recent);
   const surface = stringField(body, "surface") === "carplay" ? "carplay" : "phone";
   captureProductEvent(account.accountId, "voice_session_started", { surface, platform });
   const focus = (stringField(body, "focus") ?? "").trim().slice(0, 300) || undefined;
@@ -9741,20 +9844,8 @@ async function handleVoiceSession(res: ServerResponse, account: { accountId: str
   }
   const projects = voiceProjects(account.accountId);
   const instructions = voiceInstructions(projects, surface, focus);
-  const mint = async (minimal: boolean) => fetch(`${OPENAI_BASE_URL}/v1/realtime/client_secrets`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${apiKey}`,
-      "content-type": "application/json",
-      "openai-safety-identifier": createHash("sha256").update(account.accountId).digest("hex").slice(0, 32),
-    },
-    body: JSON.stringify({
-      // Only needed to open the socket; a connected session keeps going.
-      expires_after: { anchor: "created_at", seconds: 120 },
-      session: voiceSessionConfig({ model: VOICE_MODEL, voice: VOICE_NAME, instructions, transcribeModel: VOICE_TRANSCRIBE_MODEL, language: VOICE_LANGUAGE, minimal }),
-    }),
-    signal: AbortSignal.timeout(20_000),
-  });
+  const mint = (minimal: boolean) => mintVoiceSecret(apiKey, account.accountId,
+    voiceSessionConfig({ model: VOICE_MODEL, voice: VOICE_NAME, instructions, transcribeModel: VOICE_TRANSCRIBE_MODEL, language: VOICE_LANGUAGE, minimal }));
   let response = await mint(false);
   if (response.status === 400) {
     // An option this model does not take (noise reduction, the transcription
@@ -9856,13 +9947,10 @@ async function answerVoiceCall(call: IncomingCall): Promise<void> {
     await reject("no cloud machine", 480);
     return;
   }
-  const recent = (voiceMints.get(accountId) ?? []).filter((at) => Date.now() - at < 3_600_000);
-  if (recent.length >= VOICE_MINTS_PER_HOUR) {
+  if (!takeVoiceMint(accountId)) {
     await reject("too many sessions this hour", 486);
     return;
   }
-  recent.push(Date.now());
-  voiceMints.set(accountId, recent);
   touchHome(home.id);
   if (!isOpen(homeControls.get(home.id))) {
     wakeHomeInBackground(accountId);

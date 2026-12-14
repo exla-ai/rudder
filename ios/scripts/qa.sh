@@ -9,12 +9,15 @@
 #   shots    one App Store screenshot set: ios/UITests/appstore.json on the
 #            simulator named QA_DEVICE, signed in with QA_PAIR_CODE (a demo
 #            account), saved as JPEG in qa-out/appstore/QA_DISPLAY_TYPE
+#   watch    the Apple Watch app (built with the iPhone app by build) on a
+#            watch simulator, signed in with QA_PAIR_CODE: its home, an agent
+#            and Talk to Rudder, as PNG in qa-out/watch
 #   collect  ../out.tgz: clickthrough.mp4, the screenshots, the trees and logs
 #
 # Nothing from the signed-in account is printed: it goes to files only.
 set -euo pipefail
 
-stage="${1:?usage: ios/scripts/qa.sh build|run|panels|shots|collect}"
+stage="${1:?usage: ios/scripts/qa.sh build|run|panels|shots|watch|collect}"
 root="$PWD"
 tools="$root/../tools"
 out="$root/../qa-out"
@@ -47,6 +50,21 @@ for name, udid in names:
         break
 else:
     sys.exit("no available simulator for %s; available: %s" % (requested or "iPhone", ", ".join(sorted({name for name, _ in names}))))' "${1:-}"
+}
+
+# A watch simulator, the largest kind first (Ultra, then 46 mm).
+watch_simulator() {
+  xcrun simctl list devices available -j | python3 -c '
+import json, sys
+devices = json.load(sys.stdin)["devices"]
+names = [(d["name"], d["udid"]) for runtime, ds in sorted(devices.items(), reverse=True) if "watchOS" in runtime for d in ds]
+if not names:
+    sys.exit("no watchOS simulator; runtimes: %s" % ", ".join(sorted(devices)))
+for prefer in ("Ultra", "46mm", ""):
+    for name, udid in names:
+        if prefer in name:
+            print(udid)
+            sys.exit(0)'
 }
 
 case "$stage" in
@@ -131,6 +149,37 @@ print(next(runtime + "-" + device["name"] for runtime, ds in devices.items()
     xcrun simctl shutdown "$udid"
     echo "$QA_DISPLAY_TYPE: $(ls "$dest" | grep -c '\.jpg$') screenshots on $QA_DEVICE, $(grep -c '^MISS' "$dest/log.txt" || true) steps missed"
     exit "$code"
+    ;;
+  watch)
+    : "${QA_PAIR_CODE:?QA_PAIR_CODE is not set}"
+    app="$derived/Build/Products/Debug-watchsimulator/RudderWatch.app"
+    if [ ! -d "$app" ]; then
+      echo "build made no watch app at $app"
+      exit 1
+    fi
+    wudid=$(watch_simulator)
+    xcrun simctl bootstatus "$wudid" -b > /dev/null
+    xcrun simctl uninstall "$wudid" "$WATCH_BUNDLE_ID" 2>/dev/null || true
+    quiet "$out/watch-install.log" xcrun simctl install "$wudid" "$app"
+    xcrun simctl privacy "$wudid" grant microphone "$WATCH_BUNDLE_ID" 2>/dev/null || true
+    dest="$out/watch"
+    rm -rf "$dest"
+    mkdir -p "$dest"
+    shot() {
+      xcrun simctl launch --terminate-running-process "$wudid" "$WATCH_BUNDLE_ID" "$@" > /dev/null
+      sleep 14
+    }
+    # The first launch signs in with the pair code; the token stays in the
+    # simulator's Keychain for the next two.
+    shot -pairCode "$QA_PAIR_CODE"
+    xcrun simctl io "$wudid" screenshot "$dest/01-home.png" > /dev/null
+    shot -qaOpen agent
+    xcrun simctl io "$wudid" screenshot "$dest/02-agent.png" > /dev/null
+    shot -qaOpen talk
+    xcrun simctl io "$wudid" screenshot "$dest/03-talk.png" > /dev/null
+    xcrun simctl spawn "$wudid" log show --last 3m --predicate 'process == "RudderWatch"' --style compact > "$dest/log.txt" 2>&1 || true
+    xcrun simctl shutdown "$wudid"
+    echo "watch: $(ls "$dest" | grep -c '\.png$') screenshots on $(xcrun simctl list devices | grep "$wudid" | sed 's/ (.*//' | xargs)"
     ;;
   collect)
     cd "$root/.."

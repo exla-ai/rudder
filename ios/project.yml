@@ -14,6 +14,7 @@ options:
   bundleIdPrefix: ai.exla
   deploymentTarget:
     iOS: "17.0"
+    watchOS: "10.0"
 
 settings:
   base:
@@ -32,6 +33,15 @@ targets:
         - RudderUITests
     sources:
       - path: App
+      - path: Shared
+    dependencies:
+      # The Apple Watch app ships inside the iPhone app, where watchOS
+      # installs it from (Xcode's "Embed Watch Content").
+      - target: RudderWatch
+        embed: true
+        copy:
+          destination: productsDirectory
+          subpath: $(CONTENTS_FOLDER_PATH)/Watch
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.exla.rudder
@@ -43,6 +53,24 @@ targets:
         # Sign in with Apple. ios/scripts/appstore.mjs enables the matching
         # capability on the bundle id from the keys in this file.
         CODE_SIGN_ENTITLEMENTS: App/Rudder.entitlements
+
+  # Rudder on the Apple Watch: agents that need you, notification buttons and
+  # Talk to Rudder one turn at a time (cloud/src/voice-turns.ts). Signed in
+  # by the iPhone app over WatchConnectivity, so it has no entitlements.
+  RudderWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Watch
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.exla.rudder.watchkitapp
+        PRODUCT_NAME: RudderWatch
+        INFOPLIST_FILE: Watch/Info.plist
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
   # The simulator click-through (ios/scripts/qa.sh, the rudder-ios-qa skill).
   RudderUITests:

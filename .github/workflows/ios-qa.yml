@@ -19,9 +19,9 @@ on:
         description: "Unique run identifier for a caller collecting the sealed output"
         type: string
       pass:
-        description: "clickthrough, panels, or appstore"
+        description: "clickthrough, panels, appstore, or watch"
         type: choice
-        options: [clickthrough, panels, appstore]
+        options: [clickthrough, panels, appstore, watch]
         default: clickthrough
 
 permissions:

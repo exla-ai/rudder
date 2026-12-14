@@ -40,6 +40,9 @@ function deliver(session: ClientHttp2Session, auth: string, config: Config, devi
       alert: { title: item.title, subtitle: item.subtitle ?? undefined },
       sound: device.sound ? "default" : undefined,
       "thread-id": item.source.startsWith("agent-") ? "rudder.agents" : "rudder.monitors",
+      // Reply and Talk buttons, on the iPhone and on the Apple Watch
+      // (ios/App/DigestReminder.swift, ios/Watch/WatchNotifications.swift).
+      category: item.source.startsWith("agent-") ? "rudder.agent.needs" : undefined,
     },
     notificationId: item.id,
     path: item.url?.startsWith("/app/") ? item.url : "/app",

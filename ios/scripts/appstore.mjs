@@ -7,7 +7,8 @@
 //   check                    checks ios/appstore against Apple's limits (no network, no key)
 //   status                   the app's App Store versions, latest builds and review
 //                            submissions, or that the app record does not exist yet
-//   identity                 registers the bundle id if it is missing, checks the key
+//   identity                 registers the bundle ids (the iPhone app's and the Apple
+//                            Watch app's) if they are missing, checks the key
 //                            belongs to the project's team, enables the capabilities the
 //                            app's entitlements need (none today) and checks the app record
 //                            exists (only the App Store Connect website creates it)
@@ -102,19 +103,22 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
  * The Apple team, bundle id and entitlement keys of the Rudder target in
- * ios/project.yml (ios/scripts/identity.sh reads the same lines).
+ * ios/project.yml, and the bundle id of the Apple Watch app inside it
+ * (ios/scripts/identity.sh reads the same lines).
  */
 export function appIdentity(root = ROOT) {
   const text = readFileSync(path.join(root, "ios/project.yml"), "utf8")
   const team = /^    DEVELOPMENT_TEAM: (\S+)$/m.exec(text)?.[1]
-  const target = /^  Rudder:\n((?:(?: {3,}.*)?\n)*)/m.exec(text)?.[1] ?? ""
+  const block = (name) => new RegExp(`^  ${name}:\\n((?:(?: {3,}.*)?\\n)*)`, "m").exec(text)?.[1] ?? ""
+  const target = block("Rudder")
   const bundleId = /PRODUCT_BUNDLE_IDENTIFIER: (\S+)/.exec(target)?.[1]
-  if (!team || !bundleId) throw new Error("ios/project.yml has no DEVELOPMENT_TEAM or no PRODUCT_BUNDLE_IDENTIFIER for the Rudder target")
+  const watchBundleId = /PRODUCT_BUNDLE_IDENTIFIER: (\S+)/.exec(block("RudderWatch"))?.[1]
+  if (!team || !bundleId || !watchBundleId) throw new Error("ios/project.yml has no DEVELOPMENT_TEAM or no PRODUCT_BUNDLE_IDENTIFIER for the Rudder or RudderWatch target")
   const entitlementsFile = /CODE_SIGN_ENTITLEMENTS: (\S+)/.exec(target)?.[1]
   const entitlements = entitlementsFile
     ? [...readFileSync(path.join(root, "ios", entitlementsFile), "utf8").matchAll(/<key>([^<]+)<\/key>/g)].map((match) => match[1])
     : []
-  return { team, bundleId, entitlements }
+  return { team, bundleId, entitlements, watchBundleId }
 }
 
 /** The version and build this checkout ships: Rudder's, in every versioned file. */
@@ -330,7 +334,10 @@ function dryClient(context) {
   const versionState = { prepare: null, submit: "PREPARE_FOR_SUBMISSION", release: "PENDING_DEVELOPER_RELEASE" }[context.command]
   const answers = {
     apps: () => [one("apps", "app", { bundleId: context.bundleId, name: "Rudder" })],
-    bundleIds: () => [one("bundleIds", "bundle-id", { identifier: context.bundleId, platform: "IOS", seedId: context.team })],
+    bundleIds: () => [
+      one("bundleIds", "bundle-id", { identifier: context.bundleId, platform: "IOS", seedId: context.team }),
+      one("bundleIds", "watch-bundle-id", { identifier: context.watchBundleId, platform: "IOS", seedId: context.team }),
+    ],
     bundleIdCapabilities: () => [],
     appStoreVersions: () => versionState ? [one("appStoreVersions", "version", { platform: "IOS", versionString: context.version, appVersionState: versionState })] : [],
     appStoreVersionLocalizations: () => [one("appStoreVersionLocalizations", "version-localization", { locale: "en-US" })],
@@ -427,10 +434,10 @@ async function uploadScreenshot(client, setId, file) {
  * enables the capability each entitlement needs.
  */
 export async function ensureBundleId(client, context) {
-  const { team, bundleId, entitlements } = context
+  const { team, bundleId, entitlements, name = "Rudder" } = context
   let bundle = (await client.api("GET", `/v1/bundleIds?filter[identifier]=${bundleId}&filter[platform]=IOS`)).data.find((b) => b.attributes.identifier === bundleId)
   if (!bundle) {
-    bundle = (await client.api("POST", "/v1/bundleIds", { data: { type: "bundleIds", attributes: { identifier: bundleId, name: "Rudder", platform: "IOS" } } })).data
+    bundle = (await client.api("POST", "/v1/bundleIds", { data: { type: "bundleIds", attributes: { identifier: bundleId, name, platform: "IOS" } } })).data
     console.log(`registered ${bundleId}`)
   }
   // A bundle id's App ID prefix is its team: this catches another team's key.
@@ -461,8 +468,14 @@ export async function ensureBundleId(client, context) {
   console.log(`${bundleId} on team ${team}: entitlements ${entitlements.join(", ") || "none"}; capabilities ${[...enabled].join(", ") || "none"}`)
 }
 
-async function identity(client, context) {
+/** The iPhone app's bundle id and the Apple Watch app's (no entitlements: the phone signs it in). */
+async function ensureBundleIds(client, context) {
   await ensureBundleId(client, context)
+  await ensureBundleId(client, { team: context.team, bundleId: context.watchBundleId, entitlements: [], name: "Rudder Watch" })
+}
+
+async function identity(client, context) {
+  await ensureBundleIds(client, context)
   // The upload needs the app record, which only the website creates.
   const app = await findApp(client, context)
   console.log(`app record ${app.attributes.name} (${app.id})`)
@@ -490,7 +503,7 @@ async function prepare(client, context) {
   const listing = loadListing()
   const sets = checkListing(listing)
   const review = reviewDetails(client.dryRun)
-  await ensureBundleId(client, context)
+  await ensureBundleIds(client, context)
   const app = await findApp(client, context)
   const versions = await iosVersions(client, app)
   const plan = planVersion(versions, version)

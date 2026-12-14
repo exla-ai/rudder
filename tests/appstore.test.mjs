@@ -92,8 +92,8 @@ test("checkListing names wrong sizes and alpha, and hashes good sets in name ord
 
 test("appIdentity and identity.sh read the same team and bundle id, and entitlements come from the target's file", () => {
   const real = appIdentity()
-  const shell = execFileSync("bash", ["-c", 'source ios/scripts/identity.sh && echo "$TEAM_ID $BUNDLE_ID"'], { encoding: "utf8" }).trim()
-  assert.equal(shell, `${real.team} ${real.bundleId}`)
+  const shell = execFileSync("bash", ["-c", 'source ios/scripts/identity.sh && echo "$TEAM_ID $BUNDLE_ID $WATCH_BUNDLE_ID"'], { encoding: "utf8" }).trim()
+  assert.equal(shell, `${real.team} ${real.bundleId} ${real.watchBundleId}`)
   assert.deepEqual(real.entitlements, ["aps-environment", "com.apple.developer.applesignin"])
 
   const root = mkdtempSync(path.join(tmpdir(), "appstore-identity-"))
@@ -102,11 +102,12 @@ test("appIdentity and identity.sh read the same team and bundle id, and entitlem
     writeFileSync(path.join(root, "ios/project.yml"), [
       "settings:", "  base:", "    DEVELOPMENT_TEAM: TEAM123", "targets:", "  Rudder:", "    settings:", "      base:",
       "        PRODUCT_BUNDLE_IDENTIFIER: ai.example.app", "", "        CODE_SIGN_ENTITLEMENTS: App/Rudder.entitlements",
+      "  RudderWatch:", "    settings:", "      base:", "        PRODUCT_BUNDLE_IDENTIFIER: ai.example.app.watchkitapp", "",
       "  # tests", "  RudderUITests:", "    settings:", "      base:", "        PRODUCT_BUNDLE_IDENTIFIER: ai.example.app.uitests", "",
     ].join("\n"))
     writeFileSync(path.join(root, "ios/App/Rudder.entitlements"),
       "<plist><dict><key>aps-environment</key><string>production</string><key>com.apple.developer.associated-domains</key><array/></dict></plist>")
-    assert.deepEqual(appIdentity(root), { team: "TEAM123", bundleId: "ai.example.app", entitlements: ["aps-environment", "com.apple.developer.associated-domains"] })
+    assert.deepEqual(appIdentity(root), { team: "TEAM123", bundleId: "ai.example.app", entitlements: ["aps-environment", "com.apple.developer.associated-domains"], watchBundleId: "ai.example.app.watchkitapp" })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

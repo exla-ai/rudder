@@ -2,9 +2,9 @@
 # The iPhone click-through, or the App Store screenshots, from this machine:
 # starts the "iOS click-through" workflow (an Offstage Mac does the work),
 # waits, and opens the sealed output into the directory given.
-# Usage: scripts/ios-qa.sh <out-dir> [git ref] [clickthrough|panels|appstore]
+# Usage: scripts/ios-qa.sh <out-dir> [git ref] [clickthrough|panels|appstore|watch]
 set -euo pipefail
-out="${1:?usage: scripts/ios-qa.sh <out-dir> [git ref] [clickthrough|panels|appstore]}"
+out="${1:?usage: scripts/ios-qa.sh <out-dir> [git ref] [clickthrough|panels|appstore|watch]}"
 ref="${2:-main}"
 pass="${3:-clickthrough}"
 key="$(mktemp -d)"

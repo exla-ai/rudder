@@ -21,6 +21,7 @@ struct RudderApp: App {
                 .onOpenURL { url in session.handle(url: url) }
                 .task(id: session.token) {
                     appDelegate.session = session
+                    WatchLink.shared.update(token: session.token, server: session.server)
                     await session.registerForPush(requestPermission: true)
                 }
                 .onChange(of: scenePhase) { _, phase in

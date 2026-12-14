@@ -9,6 +9,8 @@
 //   QA_PASS=appstore      ios/UITests/appstore.json on each App Store
 //                         screenshot device below, as the demo account behind
 //                         RUDDER_DEMO_TOKEN: appstore/<display type>/*.jpg
+//   QA_PASS=watch         the Apple Watch app on a watch simulator, as the
+//                         demo account: watch/*.png
 //
 //   OFFSTAGE_API_KEY  the team key
 //   RUDDER_QA_TOKEN, RUDDER_DEMO_TOKEN  rdr_ tokens; only the ten-minute pair
@@ -30,7 +32,7 @@ const STORE_DEVICES = [
 ]
 
 const pass = process.env.QA_PASS
-if (!["clickthrough", "panels", "appstore"].includes(pass)) throw new Error("QA_PASS must be clickthrough, panels, or appstore")
+if (!["clickthrough", "panels", "appstore", "watch"].includes(pass)) throw new Error("QA_PASS must be clickthrough, panels, appstore, or watch")
 // The App Store screenshots are public: they always come from the demo account.
 const tokenName = pass === "clickthrough" ? "RUDDER_QA_TOKEN" : "RUDDER_DEMO_TOKEN"
 const token = process.env[tokenName]?.trim()
@@ -87,7 +89,7 @@ try {
   // Each run stage gets its own pair code, minted just before it starts.
   const runs = pass === "appstore"
     ? STORE_DEVICES.map(([type, device]) => ["shots", { QA_DEVICE: device, QA_DISPLAY_TYPE: type }])
-    : [[pass === "panels" ? "panels" : "run", {}]]
+    : [[{ panels: "panels", watch: "watch" }[pass] ?? "run", {}]]
   code = 0
   for (const [stage, extra] of [["build", null], ...runs]) {
     const envs = stage === "build" && pass === "panels" ? { QA_DEVICE: "iPhone 18 Pro" } : {}

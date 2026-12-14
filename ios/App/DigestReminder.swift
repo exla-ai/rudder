@@ -18,6 +18,8 @@ final class DigestReminder: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let identifier = "rudder.digest"
     nonisolated static let categoryNeeds = "rudder.agent.needs"
     nonisolated static let actionOpen = "rudder.action.open"
+    /// Typed (or, on the watch, dictated) straight to the agent from the notification.
+    nonisolated static let actionReply = "rudder.action.reply"
 
     /// Set by the app at launch; a tap on a notification opens its target path.
     weak var session: Session?
@@ -26,7 +28,14 @@ final class DigestReminder: NSObject, UNUserNotificationCenterDelegate {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         let openAction = UNNotificationAction(identifier: Self.actionOpen, title: "Open Chat", options: [.foreground])
-        let category = UNNotificationCategory(identifier: Self.categoryNeeds, actions: [openAction], intentIdentifiers: [], options: [])
+        let replyAction = UNTextInputNotificationAction(
+            identifier: Self.actionReply,
+            title: "Reply",
+            options: [],
+            textInputButtonTitle: "Send",
+            textInputPlaceholder: "Message the agent"
+        )
+        let category = UNNotificationCategory(identifier: Self.categoryNeeds, actions: [replyAction, openAction], intentIdentifiers: [], options: [])
         center.setNotificationCategories([category])
     }
 
@@ -149,10 +158,29 @@ final class DigestReminder: NSObject, UNUserNotificationCenterDelegate {
         let id = response.notification.request.identifier
         let path = response.notification.request.content.userInfo["path"] as? String
         let notificationId = response.notification.request.content.userInfo["notificationId"] as? String
+        if response.actionIdentifier == Self.actionReply, let reply = response as? UNTextInputNotificationResponse {
+            // Answered in the background: the app does not open.
+            await sendReply(reply.userText, path: path)
+            return
+        }
         if id == Self.identifier {
             await MainActor.run { self.session?.openDigest() }
         } else {
             await MainActor.run { self.session?.openNotification(path: path, id: notificationId) }
+        }
+    }
+
+    /// The notification's Reply: the text goes to the agent the notification is about.
+    private nonisolated func sendReply(_ text: String, path: String?) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let agent = AgentRef(path: path), let token = Keychain.read() else { return }
+        let server = await MainActor.run { Session.resolvedServer() }
+        do {
+            try await RudderClient(server: server, token: token, platform: "ios").send(trimmed, to: agent)
+        } catch {
+            await MainActor.run {
+                self.post(title: "Your reply was not sent", body: error.localizedDescription, path: path)
+            }
         }
     }
 }

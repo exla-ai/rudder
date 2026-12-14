@@ -1660,6 +1660,11 @@ const server = http.createServer(async (req, res) => {
   // An artifact's view link is its own authorization, as in Cloud.
   if (artifactRoutes?.serveView(req, res, url)) return;
 
+  if (p === "/api/app/agents/recheck" && req.method === "POST") {
+    await delay(250);
+    return json(res, 200, { ok: true, checkedAt: iso(now()) });
+  }
+
   if (p === "/api/admin/fleet-health" && req.method === "GET") {
     await delay(150);
     return json(res, 200, {

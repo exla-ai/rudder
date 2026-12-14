@@ -2849,15 +2849,21 @@ function accountView(home, agent, account) {
   } else if (st.kind === "ok" || st.kind === "error") {
     const usage = accountUsageLabel(account);
     Object.assign(view, { state: "Signed in", cls: "s-done", plan: planText(account.plan) });
-    if (st.kind === "error") Object.assign(view, { cls: "s-failed", note: account.detail || "The last sign-in check failed.", noteCls: "err" });
-    else if (usage) Object.assign(view, { cls: "s-needs", note: usage, noteCls: "warn" });
-    else if (st.endsBy) Object.assign(view, { cls: "s-needs", note: `Sign-in ends by ${st.endsBy}`, noteCls: "warn" });
-    if (st.expiring) Object.assign(view, { action: "in", actionLabel: "Sign in again" });
-    else if (SIGN_OUT_SUPPORTED.has(agent.id)) Object.assign(view, { action: "out", actionLabel: "Sign out" });
+    if (st.kind === "error") {
+      Object.assign(view, { cls: "s-failed", note: account.detail || "The last sign-in check failed.", noteCls: "err", action: "recheck", actionLabel: "Check again" });
+    } else if (usage) {
+      Object.assign(view, { cls: "s-needs", note: usage, noteCls: "warn" });
+    } else if (st.endsBy) {
+      Object.assign(view, { cls: "s-needs", note: `Sign-in ends by ${st.endsBy}`, noteCls: "warn" });
+    }
+    if (st.expiring) Object.assign(view, { action: "in", actionLabel: agent.id === "opencode" ? "Connect ChatGPT" : "Sign in again" });
+    else if (st.kind !== "error" && SIGN_OUT_SUPPORTED.has(agent.id)) Object.assign(view, { action: "out", actionLabel: "Sign out" });
   } else if (st.kind === "out") {
-    if (st.expired) Object.assign(view, { state: "Sign-in expired", cls: "s-failed", action: "in", actionLabel: "Sign in again" });
+    const signInLabel = agent.id === "opencode" ? "Connect ChatGPT" : "Sign in";
+    const signInAgainLabel = agent.id === "opencode" ? "Connect ChatGPT" : "Sign in again";
+    if (st.expired) Object.assign(view, { state: "Sign-in expired", cls: "s-failed", action: "in", actionLabel: signInAgainLabel });
     else if (!home?.connected) Object.assign(view, { state: "Not checked yet" });
-    else Object.assign(view, { state: "Signed out", action: "in", actionLabel: "Sign in" });
+    else Object.assign(view, { state: "Signed out", action: "in", actionLabel: signInLabel });
     if (st.err && !st.expired) Object.assign(view, { note: st.sub, noteCls: "err" });
   } else {
     view.state = "Checking";
@@ -2892,6 +2898,7 @@ function AccountsCard() {
       const now = current(agent, account.id);
       if (!now) return;
       if (btn.dataset.act === "out") void confirmSignOut(agent, now);
+      else if (btn.dataset.act === "recheck") void recheckAgentCredentials(btn);
       else openAgentSignIn(agent.id, account.id);
     });
     const more = row.querySelector(".aa-more");
@@ -2968,6 +2975,22 @@ function AccountsCard() {
   return { el, update };
 }
 
+async function recheckAgentCredentials(btn = null) {
+  if (btn) {
+    btn.disabled = true;
+    setText(btn, "Checking...");
+  }
+  try {
+    await api("/api/app/agents/recheck", { method: "POST", body: {} });
+    await refreshState();
+    toast("Agent accounts checked");
+  } catch (err) {
+    showError(err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function changeAgentAccount(agent, id, action, done) {
   try {
     await api("/api/app/agent-account", { method: "POST", body: { provider: agent.id, account: id, action } });
@@ -3000,8 +3023,11 @@ function accountMenuItems(agent, list, account, view) {
   if (MULTI_ACCOUNT.has(agent.id) && list.length > 1 && !account.default) {
     items.push({ label: "Make default", icon: "check", run: () => changeAgentAccount(agent, account.id, "default", `New ${agent.label} agents start on ${who}`) });
   }
+  if (view.action !== "recheck") {
+    items.push({ label: "Check again", icon: "refresh", run: () => void recheckAgentCredentials() });
+  }
   if (view.signedIn && view.action !== "in" && agent.id !== "antigravity" && !accountUsageLabel(account)) {
-    items.push({ label: "Sign in again", icon: "refresh", run: () => openAgentSignIn(agent.id, account.id) });
+    items.push({ label: agent.id === "opencode" ? "Connect ChatGPT" : "Sign in again", icon: "refresh", run: () => openAgentSignIn(agent.id, account.id) });
   }
   if (view.signedIn && agent.id === "antigravity") {
     items.push({ label: "Use another Google account", icon: "refresh", run: async () => {

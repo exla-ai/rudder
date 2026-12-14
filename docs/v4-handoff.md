@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+OpenCode credit checks and on-demand credential recheck (2026-12-14):
+- `checkOpencode` in `cloud/worker/home.mjs` now sets `signedIn: !expired` so credit/billing failures (like OpenRouter 402) stay signed-in errors instead of marking OpenCode signed out and pushing users into ChatGPT OAuth, and retries billing/credit failures after 2 minutes instead of waiting 30 minutes.
+- Added `recheckCredentials` home RPC + `POST /api/app/agents/recheck` + a **Check again** action on failed account rows and in every account's `...` menu in Settings > Agents (`cloud/app/app.js`), and labeled OpenCode's OAuth button explicitly as **Connect ChatGPT**.
+
 Completion gate fixes and OpenCode error attribution (2026-12-14):
 - Fixed five live dogfooding bugs found immediately after 5.3.0: `completion-gate.mjs` now compares `deployTarget.versionField` against `package.json` `version` (not a git commit SHA), skips stale pre-existing workspace diffs when `treeHash === baselineTreeHash` and the turn did not ask to ship, and matches chained shell command receipts. `home.mjs` now passes the latest user turn's prompt, captures turn-start `baselineTreeHash`, and extracts passing shell tool receipts from the turn's transcript instead of empty `[]`. `checkOpencode` prefixes probe failures with the configured default `opencode.json` model so Settings names which provider failed.
 

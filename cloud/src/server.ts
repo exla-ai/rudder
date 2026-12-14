@@ -8375,6 +8375,11 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, await homeRpc(live.id, "agentAccount", { provider, account: agentAccount, action }, 45_000));
     return;
   }
+  if (req.method === "POST" && url.pathname === "/api/app/agents/recheck") {
+    const live = await homeWithControl(account.accountId);
+    sendJson(res, 200, await homeRpc(live.id, "recheckCredentials", {}, 130_000));
+    return;
+  }
   if (req.method === "POST" && url.pathname === "/api/app/login/finish") {
     const body = await readJsonBody(req);
     const provider = loginProvider(body);

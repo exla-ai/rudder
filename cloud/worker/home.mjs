@@ -1385,6 +1385,10 @@ async function dispatchRpc(method, params) {
   if (method === "agentAccount") {
     return await changeAccount(String(params.provider || ""), String(params.account || ""), String(params.action || ""));
   }
+  if (method === "recheckCredentials") {
+    await checkCredentials();
+    return { ok: true, checkedAt: credentials?.checkedAt ?? null };
+  }
   if (method === "loginFinish") {
     return await logins.finish(String(params.provider || ""), String(params.id || ""), {
       callback: typeof params.callback === "string" ? params.callback : undefined,
@@ -2873,6 +2877,9 @@ async function checkCredentials() {
     // look again shortly instead of reporting a broken login for 30 minutes.
     if ([github, ...claude, ...codex, ...opencode, ...antigravity, aws].some((check) => /ENOENT/.test(check.detail || ""))) {
       setTimeout(() => void checkCredentials(), 60_000).unref();
+    } else if ([...opencode].some((check) => !check.ok && check.signedIn && /credit|payment|quota|402/i.test(check.detail || ""))) {
+      // Credit or billing failures clear quickly once topped up; recheck sooner than 30m.
+      setTimeout(() => void checkCredentials(), 2 * 60_000).unref();
     }
     await publishAccountAvailability();
     void refreshModelLimits().catch((error) => log(`model limits: ${error.code || error.name}`));
@@ -3120,10 +3127,11 @@ async function checkOpencode(env) {
     const cfg = JSON.parse(fs.readFileSync(path.join(env.XDG_CONFIG_HOME?.trim() || path.join(HOME, ".config"), "opencode", "opencode.json"), "utf8"));
     if (typeof cfg?.model === "string" && cfg.model.trim()) defaultModel = `${cfg.model.trim()}: `;
   } catch {}
-  const detail = /refresh token|401|unauthorized|log ?in again|expired/i.test(text)
+  const expired = /refresh token|401|unauthorized|log ?in again|expired/i.test(text);
+  const detail = expired
     ? `${defaultModel}login expired`
     : `${defaultModel}${firstLine(text) || `exit ${probe.code}`}`;
-  return { ok: false, account, plan: null, detail };
+  return { ok: false, signedIn: !expired, account, plan: null, detail };
 }
 
 // agy explicitly asks for sign-in when its model list needs a Google account.

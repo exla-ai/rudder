@@ -64,7 +64,7 @@ import { createMonitorManager } from "./monitors.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
 import { createFlowManager } from "./flow-runner.mjs";
 import { loadAutonomyPolicy, formatPolicyPrompt } from "./autonomy-policy.mjs";
-import { evaluateCompletionGate, resetCompletionGate } from "./completion-gate.mjs";
+import { evaluateCompletionGate, inspectWorkspaceDefault, resetCompletionGate } from "./completion-gate.mjs";
 import { readWorkLedger, updateWorkLedger, formatLedgerBrief } from "./work-ledger.mjs";
 import { createDurableDeliveryQueue } from "./delivery-queue.mjs";
 import { collectFleetMetrics } from "./fleet-metrics.mjs";
@@ -213,6 +213,68 @@ const deliveryQueue = createDurableDeliveryQueue({
 
 const prevAgentStatus = new Map(); // `${workspaceId}:${runId}` -> status
 const completionGateInFlight = new Set(); // `${workspaceId}:${runId}`
+const activeTurnContext = new Map(); // `${workspaceId}:${runId}` -> { text, startedAt, baselineTreeHash }
+
+function captureTurnBaseline(project, runId, text) {
+  const key = `${project.workspaceId}:${runId}`;
+  const record = /^[A-Za-z0-9._-]+$/.test(runId)
+    ? readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json"))
+    : null;
+  const workspaceDir = record?.workspace?.path || project.dir;
+  let baselineTreeHash = null;
+  try {
+    baselineTreeHash = inspectWorkspaceDefault(workspaceDir)?.treeHash ?? null;
+  } catch {}
+  activeTurnContext.set(key, {
+    text: typeof text === "string" && text.trim() ? text.trim() : null,
+    startedAt: Date.now(),
+    baselineTreeHash,
+  });
+}
+
+function extractTurnCommandReceipts(projectDir, runId, turnStartedAt) {
+  try {
+    const recent = recentConversation(projectDir, runId, { home: HOME });
+    const messages = recent?.messages || [];
+    let startIdx = 0;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === "user") {
+        startIdx = i + 1;
+        break;
+      }
+    }
+    const receipts = [];
+    for (let i = startIdx; i < messages.length; i += 1) {
+      const m = messages[i];
+      if (m?.role !== "tool" || !m.tool || m.tool.isError || m.tool.output == null) continue;
+      const name = String(m.tool.name || "").toLowerCase();
+      if (!/(bash|command|shell|exec|terminal)/.test(name)) continue;
+      const inp = m.tool.input;
+      const cmd = typeof inp === "string"
+        ? inp
+        : (inp?.command || inp?.CommandLine || inp?.cmd || "");
+      if (!cmd || typeof cmd !== "string") continue;
+      const at = Number.isFinite(m.at) ? m.at : Math.max(Date.now(), turnStartedAt || 0);
+      receipts.push({ command: cmd.trim(), exitCode: 0, finishedAt: at });
+    }
+    return receipts;
+  } catch {
+    return [];
+  }
+}
+
+function latestUserPromptForRun(record, turnCtx) {
+  if (turnCtx?.text) return turnCtx.text;
+  if (Array.isArray(record?.turns) && record.turns.length) {
+    for (let i = record.turns.length - 1; i >= 0; i -= 1) {
+      const t = record.turns[i];
+      if (t?.source === "user" && typeof t.prompt === "string" && t.prompt.trim()) {
+        return userTask(t.prompt);
+      }
+    }
+  }
+  return userTask(record?.task) || "";
+}
 
 function safeAutonomyPolicy(repoDir) {
   try {
@@ -236,14 +298,20 @@ function observeCompletionTransition(project, agent) {
   const key = `${project.workspaceId}:${agent.id}`;
   const prev = prevAgentStatus.get(key);
   prevAgentStatus.set(key, agent.status);
+  if (prev && prev !== "working" && agent.status === "working" && !activeTurnContext.has(key)) {
+    captureTurnBaseline(project, agent.id, null);
+  }
   if (prev !== "working" || !["done", "review"].includes(agent.status)) return;
   if (agent.asks?.length || agent.attention || agent.conflict) return;
   if (completionGateInFlight.has(key)) return;
   completionGateInFlight.add(key);
+  const turnCtx = activeTurnContext.get(key) || null;
+  activeTurnContext.delete(key);
   void (async () => {
     try {
       const record = readRunJson(path.join(project.dir, ".rudder", "runs", agent.id, "run.json"));
       if (!record || record.parentRunId) return;
+      const latestPrompt = latestUserPromptForRun(record, turnCtx) || agent.title || "";
       const existing = safeReadLedger(project.dir, agent.id);
       updateWorkLedger(project.dir, agent.id, {
         goal: userTask(record.task) || agent.title,
@@ -251,13 +319,18 @@ function observeCompletionTransition(project, agent) {
       });
       const policy = safeAutonomyPolicy(project.dir);
       if (!policy?.configured) return;
+      // Never re-trigger completion gate on its own previous continuation prompt.
+      if (latestPrompt.startsWith("Completion gate requires verification before stopping")) return;
       const workspaceDir = record.workspace?.path || project.dir;
+      const commandReceipts = extractTurnCommandReceipts(project.dir, agent.id, turnCtx?.startedAt || 0);
       const gate = await evaluateCompletionGate({
         repoDir: project.dir,
         workspaceDir,
         runId: agent.id,
-        task: userTask(record.task) || agent.title || "",
+        task: latestPrompt,
         policy,
+        commandReceipts,
+        baselineTreeHash: turnCtx?.baselineTreeHash ?? null,
       });
       if (gate.verified?.touchedFiles?.length || gate.verified?.headCommit || gate.verified?.liveUrl) {
         updateWorkLedger(project.dir, agent.id, {
@@ -1504,6 +1577,7 @@ async function dispatchRpc(method, params) {
     // A new request: a used-up model it ran out on before may carry on again,
     // and the completion gate starts fresh for this user turn.
     usageFallback.userSent(project.dir, runId);
+    captureTurnBaseline(project, runId, text);
     try { resetCompletionGate(project.dir, runId); } catch {}
     return sent;
   }
@@ -1532,6 +1606,7 @@ async function dispatchRpc(method, params) {
     if (sent.status === "failed") return { ...sent, status: "refused", decision };
     if (runId && sent.status === "delivered") {
       usageFallback.userSent(project.dir, runId);
+      captureTurnBaseline(project, runId, params.text);
       try { resetCompletionGate(project.dir, runId); } catch {}
     }
     return { ...sent, ...(runId && { run: runId }), decision };
@@ -3040,7 +3115,14 @@ async function checkOpencode(env) {
   }
   const error = events.find((event) => event.type === "error")?.error;
   const text = String(error?.data?.message ?? error?.name ?? "") || `${probe.stdout}\n${probe.stderr}`;
-  const detail = /refresh token|401|unauthorized|log ?in again|expired/i.test(text) ? "login expired" : firstLine(text) || `exit ${probe.code}`;
+  let defaultModel = "";
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(env.XDG_CONFIG_HOME?.trim() || path.join(HOME, ".config"), "opencode", "opencode.json"), "utf8"));
+    if (typeof cfg?.model === "string" && cfg.model.trim()) defaultModel = `${cfg.model.trim()}: `;
+  } catch {}
+  const detail = /refresh token|401|unauthorized|log ?in again|expired/i.test(text)
+    ? `${defaultModel}login expired`
+    : `${defaultModel}${firstLine(text) || `exit ${probe.code}`}`;
   return { ok: false, account, plan: null, detail };
 }
 

@@ -606,6 +606,74 @@ test("completion-gate: anti-Termination-Lag circuit breaker and resetCompletionG
   }
 });
 
+test("completion-gate: versionField matches package.json version, baselineTreeHash skips untouched turns, and chained commands satisfy checks", async () => {
+  const dir = makeTempDir("gate-dogfood-fixes");
+  try {
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "demo", version: "5.3.0" }), "utf8");
+    const policy = {
+      configured: true,
+      tier1AutoShip: true,
+      deployTarget: { healthUrl: "https://app.example.com/health", commitField: "commit", versionField: "version" },
+      checkCommands: [{ command: "npm run check", paths: ["src/**"] }],
+      highRiskPaths: [],
+      tier3HardGates: [...DEFAULT_TIER3_GATES],
+      maxAutoContinuations: 2,
+    };
+
+    // 1. Untouched workspace turn (treeHash === baselineTreeHash) skips pre-existing dirty files
+    const skipped = await evaluateCompletionGate({
+      repoDir: dir,
+      workspaceDir: dir,
+      runId: "run-untouched",
+      task: "fix the opencode config in ~/.config/opencode",
+      policy,
+      baselineTreeHash: "same-tree-hash",
+      inspectWorkspace: () => ({
+        dirtyFiles: ["src/old.ts"],
+        headCommit: "abcdef1234567890",
+        treeHash: "same-tree-hash",
+        unpushedCommits: 0,
+        touchedFiles: ["src/old.ts"],
+        lastEditAt: 1000,
+      }),
+    });
+    assert.equal(skipped.action, "allow_stop");
+    assert.equal(skipped.reason, "no_workspace_changes");
+
+    // 2. versionField compares against package.json version (5.3.0), not commit SHA, and chained receipt passes
+    const verified = await evaluateCompletionGate({
+      repoDir: dir,
+      workspaceDir: dir,
+      runId: "run-version-match",
+      task: "implement and ship src/app.ts",
+      policy,
+      baselineTreeHash: "old-tree",
+      commandReceipts: [{ command: "cd /repo && npm run check && echo ok", exitCode: 0, finishedAt: 2000 }],
+      inspectWorkspace: () => ({
+        dirtyFiles: [],
+        headCommit: "9a2e46e20f6b0b4de6d6333e28313a4b185611bb",
+        treeHash: "new-tree",
+        unpushedCommits: 0,
+        touchedFiles: ["src/app.ts"],
+        lastEditAt: 1500,
+      }),
+      probeHealth: async () => ({
+        ok: true,
+        status: 200,
+        url: "https://app.example.com/health",
+        commit: "9a2e46e20f6b0b4de6d6333e28313a4b185611bb",
+        version: "5.3.0",
+        body: { commit: "9a2e46e20f6b0b4de6d6333e28313a4b185611bb", version: "5.3.0" },
+      }),
+    });
+    assert.equal(verified.action, "allow_stop");
+    assert.equal(verified.reason, "verified");
+    assert.deepEqual(verified.missing, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("completion-gate: default git workspace inspection detects dirty edits, ignores .rudder/runs, and tracks treeHash", async () => {
   const dir = makeTempDir("gate-git-real");
   try {

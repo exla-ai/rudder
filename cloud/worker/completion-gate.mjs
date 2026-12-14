@@ -517,11 +517,35 @@ function isReceiptFresh(receipt, ws) {
   if (receiptTree && !wsTree) {
     return false;
   }
-  if (Number.isFinite(receipt.finishedAt) && Number.isFinite(ws.lastEditAt)) {
-    return receipt.finishedAt >= ws.lastEditAt;
+  if (Number.isFinite(receipt.finishedAt)) {
+    if (Number.isFinite(ws.lastEditAt)) {
+      return receipt.finishedAt >= ws.lastEditAt;
+    }
+    return true;
   }
   return false;
 }
+
+function readPackageVersion(dir) {
+  if (!dir) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    return typeof parsed?.version === "string" && parsed.version.trim() ? parsed.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function receiptMatchesCommand(receiptCommand, requiredCommand) {
+  const actual = String(receiptCommand ?? "").trim();
+  const required = String(requiredCommand ?? "").trim();
+  if (!actual || !required) return false;
+  if (actual === required) return true;
+  // Allow chained shell invocations like `cd /repo && npm run check && ...`.
+  return actual.includes(required);
+}
+
+const EXPLICIT_SHIP_VERB_RE = /\b(?:ship|deploy|release|publish|push)\b/i;
 
 function formatMissingLine(code) {
   if (code.startsWith("dirty_files:")) {
@@ -552,7 +576,7 @@ function formatMissingLine(code) {
     return "Live health response is missing the configured version field";
   }
   if (code.startsWith("health_version_mismatch:")) {
-    return `Live deployed version does not match HEAD (${code.slice("health_version_mismatch:".length)})`;
+    return `Live deployed version does not match package version (${code.slice("health_version_mismatch:".length)})`;
   }
   return code;
 }
@@ -576,6 +600,9 @@ export async function evaluateCompletionGate({
   task,
   policy,
   commandReceipts = [],
+  baselineTreeHash = null,
+  expectedCommit = null,
+  expectedVersion = null,
   probeHealth,
   inspectWorkspace,
   now = Date.now(),
@@ -617,6 +644,30 @@ export async function evaluateCompletionGate({
     lastEditAt: Number.isFinite(rawWs?.lastEditAt) ? rawWs.lastEditAt : null,
   };
 
+  // If the workspace tree did not change at all during this turn and the user
+  // did not explicitly ask to ship/deploy, do not nag over pre-existing files.
+  const baseline = typeof baselineTreeHash === "string" && baselineTreeHash.trim() ? baselineTreeHash.trim() : null;
+  if (baseline && ws.treeHash && ws.treeHash === baseline && !EXPLICIT_SHIP_VERB_RE.test(String(task || ""))) {
+    return {
+      action: "allow_stop",
+      mode,
+      reason: "no_workspace_changes",
+      missing: [],
+      prompt: null,
+      verified: {
+        headCommit: ws.headCommit,
+        treeHash: ws.treeHash,
+        dirtyFiles: ws.dirtyFiles,
+        unpushedCommits: ws.unpushedCommits,
+        touchedFiles: [],
+        matchedChecks: [],
+        passedChecks: [],
+        health: null,
+        continuations: 0,
+      },
+    };
+  }
+
   const missing = [];
 
   // Condition 1: workspace cleanliness and push status for ship mode
@@ -656,7 +707,7 @@ export async function evaluateCompletionGate({
   const passedChecks = [];
 
   for (const cmd of matchedChecks) {
-    const forCmd = receipts.filter((r) => String(r?.command ?? "").trim() === cmd);
+    const forCmd = receipts.filter((r) => receiptMatchesCommand(r?.command, cmd));
     if (forCmd.length === 0) {
       missing.push(`check_missing:${cmd}`);
       continue;
@@ -719,24 +770,30 @@ export async function evaluateCompletionGate({
       error: probe?.error || (statusOk ? null : `HTTP ${probe?.status ?? "unknown"}`),
     };
 
+    const targetCommit = (typeof expectedCommit === "string" && expectedCommit.trim() ? expectedCommit.trim() : null)
+      || ws.headCommit;
+    const targetVersion = (typeof expectedVersion === "string" && expectedVersion.trim() ? expectedVersion.trim() : null)
+      || readPackageVersion(resolvedWorkspaceDir)
+      || readPackageVersion(resolvedRepoDir);
+
     if (!statusOk) {
       const detail = healthResult.error
         ? String(healthResult.error).replace(/\s+/g, "_").slice(0, 80)
         : `http_${healthResult.status ?? "error"}`;
       missing.push(`health_probe_failed:${detail}`);
-    } else if (ws.headCommit) {
-      if (target.commitField) {
+    } else {
+      if (target.commitField && targetCommit) {
         if (!liveCommit) {
           missing.push("health_commit_missing");
-        } else if (!commitsMatch(liveCommit, ws.headCommit)) {
-          missing.push(`health_commit_mismatch:${liveCommit}!=${ws.headCommit.slice(0, 12)}`);
+        } else if (!commitsMatch(liveCommit, targetCommit)) {
+          missing.push(`health_commit_mismatch:${liveCommit}!=${targetCommit.slice(0, 12)}`);
         }
       }
-      if (target.versionField) {
+      if (target.versionField && targetVersion) {
         if (!liveVersion) {
           missing.push("health_version_missing");
-        } else if (!commitsMatch(liveVersion, ws.headCommit)) {
-          missing.push(`health_version_mismatch:${liveVersion}!=${ws.headCommit.slice(0, 12)}`);
+        } else if (String(liveVersion).trim() !== targetVersion) {
+          missing.push(`health_version_mismatch:${liveVersion}!=${targetVersion}`);
         }
       }
     }

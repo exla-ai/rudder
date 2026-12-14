@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { rsiRunId } from "./self-rsi-actions.mjs";
+import { createSkillUsageTracker } from "./skill-telemetry.mjs";
 import { writeFileAtomic } from "./utils.mjs";
 
 const RECENT_MS = 60 * 60 * 1000;
@@ -13,6 +14,7 @@ const UNSUPPORTED_MODEL = /\bmodel_not_found\b|\b(?:model .*?(?:not supported|do
 /** Read normalized traces locally. The report carries only counts and typed evidence. */
 export function createSelfRsiObserver({ home, log = () => {} }) {
   const reportFile = path.join(home, ".rudder", "self-rsi", "traces.json");
+  const skillUsage = createSkillUsageTracker({ home, log });
   // Findings from the last hour, keyed by type, run and message time. A scan
   // reads only each agent's newest messages and the monitor reads only the
   // latest report, so a finding stays here after its message leaves that
@@ -48,7 +50,9 @@ export function createSelfRsiObserver({ home, log = () => {} }) {
       return;
     }
     if (messages.length) scan.traces += 1;
-    inspectMessages(messages, rsiRunId(snapshot.workspaceId, agent.id), now);
+    const runId = rsiRunId(snapshot.workspaceId, agent.id);
+    inspectMessages(messages, runId, now);
+    skillUsage.observeMessages(messages, runId, now);
   }
 
   function inspectMessages(messages, runId, now) {
@@ -107,6 +111,7 @@ export function createSelfRsiObserver({ home, log = () => {} }) {
     } catch (error) {
       log(`self-rsi: could not write trace report (${error.code || "write-error"})`);
     }
+    skillUsage.flush(now);
   }
 
   return { observeTrace, finishScan };

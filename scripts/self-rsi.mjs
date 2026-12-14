@@ -45,6 +45,7 @@ const IPHONE_EVAL_FILE = path.join(STATE_DIR, "iphone.json");
 const PANEL_EVAL_FILE = path.join(STATE_DIR, "panels.json");
 const PROMPT_EVAL_FILE = path.join(STATE_DIR, "prompt-eval.json");
 const MEMORY_EVAL_FILE = path.join(STATE_DIR, "memory-eval.json");
+const SKILLS_REPORT_FILE = path.join(STATE_DIR, "skills.json");
 const EVALS_FILE = path.join(HOME, ".rudder", "evals", "results.jsonl");
 const REPO = process.env.SELF_RSI_REPO || "exla-ai/rudder";
 const APP_URL = process.env.SELF_RSI_APP_URL || "https://rudder.exla.ai/app";
@@ -56,16 +57,28 @@ const WORKER_DIR = process.env.SELF_RSI_WORKER_DIR || "/opt/rudder-worker";
 const FIX_PROJECT = process.env.SELF_RSI_PROJECT_DIR || "/workspace/code/exla-ai-rudder";
 const CODE_DIR = process.env.SELF_RSI_CODE_DIR || "/workspace/code";
 
-async function loadFleetMetrics(now) {
+function resolveWorkerModule(filename) {
   const candidates = [
-    fileURLToPath(new URL("../cloud/worker/fleet-metrics.mjs", import.meta.url)),
-    path.join(WORKER_DIR, "fleet-metrics.mjs"),
-    path.join(FIX_PROJECT, "cloud", "worker", "fleet-metrics.mjs"),
+    fileURLToPath(new URL(`../cloud/worker/${filename}`, import.meta.url)),
+    path.join(WORKER_DIR, filename),
+    path.join(FIX_PROJECT, "cloud", "worker", filename),
   ];
-  const modulePath = candidates.find((candidate) => fs.existsSync(candidate));
+  return candidates.find((candidate) => fs.existsSync(candidate)) || null;
+}
+
+async function loadFleetMetrics(now) {
+  const modulePath = resolveWorkerModule("fleet-metrics.mjs");
   if (!modulePath) return null;
   const { collectFleetMetrics } = await import(pathToFileURL(modulePath).href);
   return collectFleetMetrics({ homeDir: HOME, codeDir: CODE_DIR, now });
+}
+
+async function loadSkillTelemetry(now) {
+  const modulePath = resolveWorkerModule("skill-telemetry.mjs");
+  if (!modulePath) return null;
+  const { collectSkillTelemetry, skillSprawlFindings } = await import(pathToFileURL(modulePath).href);
+  const telemetry = collectSkillTelemetry({ homeDir: HOME, codeDir: CODE_DIR, now });
+  return { telemetry, findings: skillSprawlFindings(telemetry) };
 }
 
 fs.mkdirSync(SHOTS_DIR, { recursive: true });
@@ -265,6 +278,12 @@ async function main() {
     findings.push(`${product.traces.newProviderRefusals} provider model refusal(s) in recent traces`);
   }
 
+  const skillAudit = await loadSkillTelemetry(checkedAt).catch(() => null);
+  if (skillAudit?.telemetry) {
+    writeJson(SKILLS_REPORT_FILE, skillAudit.telemetry);
+    for (const finding of skillAudit.findings) findings.push(finding);
+  }
+
   const triaged = triageFindings(findings);
   if (triaged.batched.length) {
     appendBatchedCandidates(STATE_DIR, triaged.batched, { now: checkedAt });
@@ -283,6 +302,7 @@ async function main() {
     issues: { ok: issues.ok, total: issues.total, fresh: issues.fresh },
     evals: { coverage: evals.coverage, checked: evals.checked, newFailures: evals.failures, investigationMatches: evals.investigationMatches, repeats: evals.repeats, malformed: evals.malformed },
     product,
+    skills: skillAudit?.telemetry ? { observationDays: skillAudit.telemetry.observationDays, observationReady: skillAudit.telemetry.observationReady, totals: skillAudit.telemetry.totals } : null,
     fleetMetrics,
     notifications,
     iphone: { at: iphone?.at ?? null, coverage: samples.find(({ suite }) => suite === "browser.iphone-app").coverage, shots: iphone?.shots?.length ?? 0 },
@@ -322,7 +342,9 @@ async function main() {
     process.exit(1);
   }
   const account = [...new Set((browser.views || []).map((view) => view.state))].join("/") || "unobserved";
-  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}, batchedNoise=${triaged.batched.length}), actions=${product.actions.coverage}, traces=${product.traces.coverage}, memory=${memoryEval.report.coverage}, notifications=${notifications.coverage}, panelShots=${panels?.shots?.length ?? 0} (${panelCoverage}), benchmarkHistory=${benchmarkError || "recorded"}`);
+  const sk = skillAudit?.telemetry?.totals;
+  const skillsSummary = sk ? `${sk.uniqueSkills} (${sk.usedInWindow} used, ${sk.brokenSymlinks} broken, ${sk.unused} unused)` : "unavailable";
+  console.log(`self-RSI OK: health=${health.ms}ms (${health.workerImage || "ok"}), shots=${browser.shots.length}, account=${account}, openIssues=${issues.ok ? issues.total : "unavailable"}, evalFailures=${evals.failures} (${evals.checked} rows, ${evals.coverage}, batchedNoise=${triaged.batched.length}), actions=${product.actions.coverage}, traces=${product.traces.coverage}, skills=${skillsSummary}, memory=${memoryEval.report.coverage}, notifications=${notifications.coverage}, panelShots=${panels?.shots?.length ?? 0} (${panelCoverage}), benchmarkHistory=${benchmarkError || "recorded"}`);
 }
 
 main().catch((err) => {

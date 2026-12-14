@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { pidAlive } from "./agent-status.mjs";
+import { collectSkillTelemetry } from "./skill-telemetry.mjs";
 import { toMillis } from "./utils.mjs";
 
 const HOUR_MS = 60 * 60_000;
@@ -356,6 +357,7 @@ export function collectFleetMetrics({
     .map(([error, count]) => ({ error, count }));
 
   const actions = readActionsMetrics(homeDir, cutoff, now);
+  const skills = collectSkillTelemetry({ homeDir, codeDir, now });
   const steerSuccessRate = steerTotal > 0 ? steerDelivered / steerTotal : null;
   const modelSwitchSuccessRate = actions.modelSwitchTotal > 0
     ? (actions.modelSwitchTotal - actions.modelSwitchFailed) / actions.modelSwitchTotal
@@ -393,6 +395,17 @@ export function collectFleetMetrics({
       stuckFixers,
       batchedEvalCandidates: readBatchedCandidateCount(homeDir),
     },
+    skills: {
+      observationDays: skills.observationDays,
+      observationReady: skills.observationReady,
+      totals: skills.totals,
+      highTaxHarnesses: skills.highTaxHarnesses,
+      brokenSymlinks: skills.brokenSymlinks.slice(0, 5),
+      oversizedSkills: skills.oversizedSkills.slice(0, 5),
+      driftedDuplicates: skills.driftedDuplicates.slice(0, 5),
+      unusedSkills: skills.unusedSkills.slice(0, 5),
+      topUsedSkills: skills.topUsedSkills.slice(0, 5),
+    },
   };
 }
 
@@ -405,16 +418,19 @@ export function formatFleetMetricsSummary(metrics) {
   const ctx = metrics?.contextHealth ?? {};
   const autonomy = metrics?.autonomy ?? {};
   const selfRsi = metrics?.selfRsi ?? {};
+  const skillTotals = metrics?.skills?.totals ?? {};
   const hours = metrics?.windowHours ?? 0;
 
   const topErr = Array.isArray(delivery.topSteerErrors) && delivery.topSteerErrors.length
     ? `, top error: ${delivery.topSteerErrors[0].error}=${delivery.topSteerErrors[0].count}`
     : "";
   const modelOk = (delivery.modelSwitchTotal ?? 0) - (delivery.modelSwitchFailed ?? 0);
+  const maxTaxKb = ((skillTotals.maxHarnessPromptTaxBytes ?? 0) / 1024).toFixed(1);
 
   return [
     `Fleet KPIs (${hours}h): steer ${formatPct(delivery.steerSuccessRate)} (${delivery.steerDelivered ?? 0}/${delivery.steerTotal ?? 0}${topErr}), model switches ${formatPct(delivery.modelSwitchSuccessRate)} (${modelOk}/${delivery.modelSwitchTotal ?? 0}), file opens ${delivery.fileOpenTotal ?? 0} (${delivery.fileOpenFailed ?? 0} failed)`,
     `Context health: ${ctx.oversizedFiles?.length ?? 0} oversized files, ${ctx.staleWorkspaces ?? 0}/${ctx.totalWorkspaces ?? 0} stale workspaces, ${ctx.zombieRuns ?? 0} zombie runs`,
     `Autonomy: ${autonomy.activeProjects ?? 0} active projects (${autonomy.autoShipProjects ?? 0} auto-ship), ${autonomy.runsInWindow ?? 0} runs (${autonomy.stuckRuns ?? 0} stuck), Self-RSI ${selfRsi.fixerRunsInWindow ?? 0} fixers (${selfRsi.stuckFixers ?? 0} stuck, ${selfRsi.batchedEvalCandidates ?? 0} batched evals)`,
+    `Skills: ${skillTotals.uniqueSkills ?? 0} unique (${skillTotals.usedInWindow ?? 0} used / ${skillTotals.invocationsInWindow ?? 0} calls), max prompt tax ${maxTaxKb} KB, ${skillTotals.brokenSymlinks ?? 0} broken, ${skillTotals.oversized ?? 0} oversized, ${skillTotals.driftedDuplicates ?? 0} drifted, ${skillTotals.unused ?? 0} unused`,
   ].join("\n");
 }

@@ -316,6 +316,9 @@ export function classifyFinding(finding) {
   if (/^(?:eval:)?(?:web_search_worked|no_silent_tool_failure)\b/i.test(text)) {
     return "eval_noise";
   }
+  if (/^Skill hygiene:/i.test(text)) {
+    return "skill_hygiene";
+  }
 
   return "product_bug";
 }
@@ -336,7 +339,7 @@ export function triageFindings(findings = []) {
     const immediateDispatch = severity === "p0_outage" || NEW_GITHUB_ISSUE_RE.test(String(finding ?? "").trim());
     classified.push({ finding, severity, immediate: immediateDispatch });
     if (immediateDispatch) immediate.push(finding);
-    else if (severity === "eval_noise") batched.push(finding);
+    else if (severity === "eval_noise" || severity === "skill_hygiene") batched.push(finding);
     else deferred.push(finding);
   }
   return { classified, immediate, deferred, batched };
@@ -486,6 +489,7 @@ export function fixInstruction({ id, findings, observedFrom, createdAt }, releas
     ...findings.map((finding) => `- ${finding}`),
     "~/.rudder/self-rsi/latest.json holds only the most recent monitor run, which can be newer than these signals. Check that a signal still reproduces, then identify the highest-impact reproducible Rudder bug.",
     "Distinguish product failures from normal provider limits, missing files, and unconfirmed actions.",
+    "Follow the 3-tier Self-RSI priority ladder: (1) Fix Rudder itself first (bugs, reliability, UI errors, regressions) and never write a skill as a workaround for a Rudder bug. (2) Keep skills lean using ~/.rudder/self-rsi/skills.json: fix broken symlinks, trim oversized frontmatter/bodies, resolve drifted cross-harness copies, retire unused Rudder-managed skills via RETIRED_AGENT_SKILLS in src/agent-skills.ts, and surface unused user-owned skills for review instead of deleting user files silently. (3) Only propose or add a new skill under assets/skills/<name>/SKILL.md when a recurring workflow friction appears across 3+ distinct runs and cannot be solved in Rudder code or a deterministic tool; keep frontmatter description <= 300 bytes and SKILL.md <= 4 KB.",
     "Never cut a standalone release solely to tweak regex filters in evals.mjs or self-rsi scripts; batch eval-filter refinements for review.",
     "Review the pertinent owning code and prompt, add a regression check for a confirmed bug, and report what changed.",
     "Use unchanged benchmark fixtures and graders to compare the prior and candidate behavior. Record what had complete coverage, what improved, and any existing cases that regressed. A new synthetic reproduction can accompany a fix as a candidate for review. It is not evidence that the same fix improved the active benchmark.",

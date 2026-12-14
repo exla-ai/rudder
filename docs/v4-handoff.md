@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Cmd+, Settings tab and Self-RSI skill telemetry/hygiene (2026-12-14):
+- `Cmd+,` (and Mac menu Settings via `window.rudderOpenPath({ path: "/app/settings" })`) now focuses an already-open Settings tab or opens Settings in a new tab to the left of the current tab while keeping project tab groups contiguous (`cloud/app/tab-groups.js`, `cloud/app/tabs.js`, `cloud/app/app.js`).
+- Self-RSI skill telemetry and sprawl hygiene: `cloud/worker/skill-telemetry.mjs` passively tracks skill invocations from normalized transcripts (Claude `Skill` tool + `SKILL.md` reads) in `~/.rudder/self-rsi/skills-usage.json`, inventories installed skills across Claude/Codex/Antigravity and project repos, measures per-harness prompt tax (frontmatter description bytes), and flags broken symlinks, drifted cross-harness copies, oversized skills, and unused global skills (gated by a 7-day observation window). Wired into `self-rsi-observer.mjs`, `fleet-metrics.mjs`, Settings > Fleet autonomy (`cloud/app/fleet-health.js`), `scripts/self-rsi.mjs` (`~/.rudder/self-rsi/skills.json`), and `scripts/self-rsi-evaluation.mjs` (batches `skill_hygiene` findings and encodes the 3-tier Self-RSI ladder: Rudder bugs first, skill hygiene second, gated earned skill creation third).
+
 OpenCode credit checks and on-demand credential recheck (2026-12-14):
 - `checkOpencode` in `cloud/worker/home.mjs` now sets `signedIn: !expired` so credit/billing failures (like OpenRouter 402) stay signed-in errors instead of marking OpenCode signed out and pushing users into ChatGPT OAuth, and retries billing/credit failures after 2 minutes instead of waiting 30 minutes.
 - Added `recheckCredentials` home RPC + `POST /api/app/agents/recheck` + a **Check again** action on failed account rows and in every account's `...` menu in Settings > Agents (`cloud/app/app.js`), and labeled OpenCode's OAuth button explicitly as **Connect ChatGPT**.

@@ -63,6 +63,8 @@ export function FleetHealthCard() {
     const c = m.contextHealth || {};
     const a = m.autonomy || {};
     const r = m.selfRsi || {};
+    const sk = m.skills || {};
+    const skt = sk.totals || {};
 
     const steerRate = d.steerSuccessRate;
     const switchRate = d.modelSwitchSuccessRate;
@@ -83,6 +85,15 @@ export function FleetHealthCard() {
 
     const autoStatus = (a.stuckRuns || 0) > 0 ? "behind" : "live";
     const rsiStatus = (r.stuckFixers || 0) > 0 ? "behind" : "live";
+
+    const skillAlerts = (skt.brokenSymlinks || 0) + (skt.oversized || 0) + (skt.driftedDuplicates || 0) + (skt.unused || 0) + (skt.highTaxHarnesses || 0);
+    const skillStatus = (skt.brokenSymlinks || 0) > 0 ? "error" : skillAlerts > 0 ? "behind" : "live";
+    const skillNotes = [];
+    if (sk.brokenSymlinks?.length) skillNotes.push(`Broken: ${sk.brokenSymlinks.slice(0, 2).map((s) => `${s.scope}:${s.name}`).join(", ")}`);
+    if (sk.highTaxHarnesses?.length) skillNotes.push(`High tax: ${sk.highTaxHarnesses.map((h) => `${h.harness} (${h.count} skills, ${kb(h.descriptionBytes)})`).join(", ")}`);
+    if (sk.driftedDuplicates?.length) skillNotes.push(`Drifted: ${sk.driftedDuplicates.slice(0, 2).map((s) => s.name).join(", ")}`);
+    if (sk.unusedSkills?.length) skillNotes.push(`Unused 14d+: ${sk.unusedSkills.slice(0, 3).map((s) => s.name).join(", ")}`);
+    const skillTaxKb = ((skt.maxHarnessPromptTaxBytes || 0) / 1024).toFixed(1);
 
     rows.replaceChildren(
       metricRow({
@@ -110,6 +121,14 @@ export function FleetHealthCard() {
           : null,
         value: `${a.autoShipProjects || 0} auto-ship`,
         status: autoStatus === "behind" || rsiStatus === "behind" ? "behind" : "live",
+      }),
+      metricRow({
+        ic: icon("file"),
+        name: "Skills & prompt tax",
+        where: `${skt.uniqueSkills || 0} skills · ${skt.usedInWindow || 0} used (${skt.invocationsInWindow || 0} calls) · ${skillTaxKb} KB max prompt tax`,
+        note: skillNotes.length ? skillNotes.join(" · ") : (sk.observationReady === false ? `Observing usage (${Math.floor((sk.observationDays || 0) * 24)}h collected; unused flags after 7d)` : null),
+        value: skillAlerts ? `${skillAlerts} sprawl` : `${skt.usedInWindow || 0} active`,
+        status: skillStatus,
       }),
     );
     paintFoot();

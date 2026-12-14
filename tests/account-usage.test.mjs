@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   activeUsageLimit, accountReady, antigravityAllPoolsLimit, antigravityError, antigravityModelPools, antigravityPoolOf, antigravityPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, checkedAccount,
-  claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh,
+  claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, liftedAccount, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh,
 } from "../cloud/worker/account-usage.mjs";
 import { handoffRefusal } from "../cloud/worker/handoff.mjs";
 import { parseClaudeQuota, parseCodexQuota } from "../dist/usage.js";
@@ -67,6 +67,21 @@ test("a confirmed cap survives inconclusive checks and expires at the reset boun
   assert.equal(activeUsageLimit(checkedAccount(confirmed, { ...temporarilyUnavailable, account: "another@example.com" }, 800), 800), null);
   assert.match(handoffRefusal({ claude: [capped("main", null)] }, "claude", "main", "Claude Code"), /weekly usage limit/);
   assert.equal(handoffRefusal({ claude: [confirmed] }, "claude", "main", "Claude Code"), null);
+});
+
+test("a stored usage limit lifts before its reset when the account's own quota shows room", () => {
+  // A Codex Pro account after a usage reset: Rudder still held the old weekly
+  // limit (reset Dec 19) while Codex reported 1% used, and refused every send.
+  const now = Date.UTC(2026, 11, 14, 23);
+  const stored = { id: "main", ok: false, signedIn: true, account: "a@example.com", usageLimit: { window: "weekly", resetsAt: Date.UTC(2026, 11, 19, 10) }, detail: "Reached the weekly usage limit" };
+  const window = (used_percent, reset_at) => ({ used_percent, limit_window_seconds: 604800, reset_at: reset_at / 1000 });
+  const refilled = parseCodexQuota({ plan_type: "pro", rate_limit: { allowed: true, limit_reached: false, primary_window: window(1, Date.UTC(2026, 11, 21, 22)) } });
+  const spent = parseCodexQuota({ plan_type: "plus", rate_limit: { allowed: false, limit_reached: true, primary_window: window(100, Date.UTC(2026, 11, 19, 7)) } });
+
+  assert.deepEqual(liftedAccount(stored, refilled, now), { id: "main", ok: true, signedIn: true, account: "a@example.com", detail: null });
+  assert.equal(liftedAccount(stored, spent, now), null);
+  assert.equal(liftedAccount(stored, { error: "could not reach chatgpt.com" }, now), null);
+  assert.equal(liftedAccount({ id: "main", ok: true }, refilled, now), null);
 });
 
 test("the routing probe is refreshed after more input or a provider failure", () => {

@@ -30,7 +30,7 @@ import { loadWorkspaceDiff } from "./diff.mjs";
 import { handoffPrompt, handoffRefusal, workChanges } from "./handoff.mjs";
 import { createUsageFallback } from "./usage-fallback.mjs";
 import { createModelReconnect, opencodeConfigs, recentRuns, serverAnswers, WAIT_MS as MODEL_RECONNECT_WAIT_MS } from "./model-reconnect.mjs";
-import { activeUsageLimit, antigravityAllPoolsLimit, antigravityError, antigravityModelPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
+import { activeUsageLimit, antigravityAllPoolsLimit, antigravityError, antigravityModelPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, liftedAccount, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
 import { listSubagents } from "./subagents.mjs";
 import { agentProcesses, watchOutsideAgents } from "./outside-agents.mjs";
 import { readAsks, askDecision, isAskId, codexAsks, codexAskSteps, codexTypedAnswer, antigravityAsks, antigravityAskSteps, createCodexAnswerQueue } from "./asks.mjs";
@@ -1285,6 +1285,7 @@ async function dispatchRpc(method, params) {
     const { fetchQuota, redeemUsageReset } = await import(fromDist("usage.js"));
     const result = await redeemUsageReset({ provider: params.provider, account: params.account, resetId: params.resetId, env: baseChildEnv });
     log(`usage reset ${params.provider}:${params.account}: ${result.ok ? "used" : "not used"}`);
+    if (result.ok && accounts.isAccountBackend(params.provider)) await liftUsageLimits(params.provider);
     if (result.ok) void checkCredentials();
     const report = await fetchQuota({ env: baseChildEnv });
     const agyQuota = report.accounts.find((account) => account.provider === "antigravity");
@@ -2751,6 +2752,28 @@ async function refreshModelLimits() {
 }
 setInterval(() => void refreshModelLimits().catch((error) => log(`model limits: ${error.code || error.name}`)), MODEL_LIMITS_CHECK_MS).unref();
 
+// A stored Claude or Codex usage limit is trusted until its reset time, so a
+// limit that lifts early (a usage reset, a refill) would keep refusing work on
+// an account with room. Each limited account's own quota read (no model call)
+// clears it: every few minutes for new chats native starts from the snapshot,
+// before an app send on a limited account, and after a reset is used here.
+const USAGE_LIFT_CHECK_MS = 3 * 60 * 1000;
+
+async function liftUsageLimits(backend) {
+  const limited = (credentials?.[backend] ?? []).filter((row) => activeUsageLimit(row));
+  const lifted = (await Promise.all(limited.map(async (row) => {
+    const quota = await readAccountQuota(backend, row.id, loginEnv(backend, row.id));
+    const next = liftedAccount(row, quota);
+    return next ? { row, next } : null;
+  }))).filter((entry) => entry && credentials?.[backend]?.includes(entry.row));
+  // A login, removal or credential check may have replaced a row meanwhile.
+  if (!lifted.length) return;
+  credentials[backend] = credentials[backend].map((row) => lifted.find((entry) => entry.row === row)?.next ?? row);
+  for (const { row } of lifted) log(`account ${backend} ${row.id}: usage limit lifted before its reset`);
+  await publishAccountAvailability();
+}
+setInterval(() => void Promise.all(["claude", "codex"].map(liftUsageLimits)).catch((error) => log(`usage limits: ${error.code || error.name}`)), USAGE_LIFT_CHECK_MS).unref();
+
 async function publishAccountAvailability() {
   const rows = (backend) => (credentials?.[backend] ?? []).map(({ id, ok, signedIn, usageLimit }) => ({
     id, ok, signedIn, usageLimit, modelLimits: modelLimits.get(`${backend}:${id}`) ?? [],
@@ -2841,6 +2864,10 @@ async function refreshRoutingQuota(record) {
   }
   if (!accounts.isAccountBackend(record?.backend)) return;
   const backend = record.backend;
+  const own = credentials?.[backend]?.find((entry) => entry.id === (record.account ?? accounts.MAIN_ACCOUNT));
+  // Native routing refuses or moves this send by the stored limits: correct any
+  // that lifted early first, on every account it could move to.
+  if (activeUsageLimit(own)) await liftUsageLimits(backend);
   // Claude's StopFailure already indicates a failure. Codex does not save
   // terminal provider errors in its rollout, so check its allowance on the
   // next send when alternatives exist.

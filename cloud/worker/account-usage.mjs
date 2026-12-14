@@ -131,6 +131,16 @@ export function activeUsageLimit(account, now = Date.now()) {
   return limit && (limit.resetsAt === null || limit.resetsAt > now) ? limit : null;
 }
 
+// A stored limit can lift before its reset time: a usage reset used here or in
+// the provider's own app, or a refill from the provider. The account's own
+// quota read decides. Returns the row usable again when that read shows room,
+// else null; a failed read decides nothing.
+export function liftedAccount(row, quota, now = Date.now()) {
+  if (!activeUsageLimit(row, now) || !quota || quota.error || activeUsageLimit(quota, now)) return null;
+  const { usageLimit: _, ...rest } = row;
+  return { ...rest, ok: true, detail: null };
+}
+
 export function routingQuotaCheckFresh(checkedAt, record, now = Date.now()) {
   // The last send can have been rejected after a probe still showed capacity.
   // Native records store both input and lifecycle times in epoch milliseconds.

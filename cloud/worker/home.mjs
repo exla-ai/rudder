@@ -54,6 +54,7 @@ import { BUCK2_CACHE_HOST, removeBuck2CacheConfig, startBuck2Cache } from "./buc
 import { agentWorkspaceMode, createMachineStatsCollector, projectWarmBadge } from "./cache-stats.mjs";
 import { ensureCodexTrust } from "./codex-trust.mjs";
 import { createMcpHub } from "./mcp-hub.mjs";
+import { createWrapped, planMonthlyUsd } from "./wrapped.mjs";
 import { artifactsRpc } from "./artifacts.mjs";
 import { askBtw } from "./btw.mjs";
 import { createSlashCommands } from "./slash-commands.mjs";
@@ -506,6 +507,8 @@ if (process.env.RUDDER_REMOTE_CACHE !== "0") {
 } else {
   await removeBuck2CacheConfig(HOME);
 }
+// Settings > Your Wrapped: the year, read from the agents' logs (wrapped.mjs).
+const wrapped = createWrapped({ homeDir: HOME, codeDir: CODE_DIR, log });
 const machineStats = createMachineStatsCollector({
   home: HOME,
   env: baseChildEnv,
@@ -1287,6 +1290,19 @@ async function dispatchRpc(method, params) {
       credentials,
       quotaReport,
     });
+  }
+  if (method === "wrapped") {
+    // Settings > Your Wrapped (cloud/app/wrapped.js): the year in the
+    // viewer's time zone, built from this machine's agent logs in the background.
+    const result = await wrapped.get({
+      year: Number(params.year),
+      tz: String(params.tz || ""),
+      refresh: params.refresh === true,
+      plans: planMonthlyUsd(credentials),
+    });
+    if (result.state !== "ready") return result;
+    const models = result.profile.models.map((m) => ({ ...m, modelName: nameModel(m.harness, m.model) }));
+    return { ...result, profile: { ...result.profile, models } };
   }
   if (method === "machineStats") {
     const list = [...projects.values()]

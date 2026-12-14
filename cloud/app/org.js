@@ -15,6 +15,7 @@ import { NotificationsCard, refreshNotificationStatus } from "/app/notifications
 import { SpendDashboardCard } from "/app/spend-panel.js";
 import { ReleasesCard } from "/app/releases.js";
 import { FleetHealthCard } from "/app/fleet-health.js";
+import { WrappedCard } from "/app/wrapped.js";
 
 const ROLE_LABEL = { admin: "Admin", member: "Member" };
 const SCOPE_KEY = "rudder.org";
@@ -247,7 +248,10 @@ export function SettingsScreen() {
   const orgSec = section("Organization");
   const intSec = section("Integrations");
   const more = h(`<div class="section set-foot"></div>`);
-  body.append(updateSec.el, account.el, releasesSec.el, fleetSec.el, look.el, notifSec.el, spendSec.el, agentsSec.el, tailscaleSec.el, scopeSec.el, orgSec.el, intSec.el, more);
+  // Your Wrapped: the year with your agents, full screen (wrapped.js).
+  const wrappedSec = h(`<div class="section set-wrapped"></div>`);
+  wrappedSec.appendChild(WrappedCard().el);
+  body.append(updateSec.el, wrappedSec, account.el, releasesSec.el, fleetSec.el, look.el, notifSec.el, spendSec.el, agentsSec.el, tailscaleSec.el, scopeSec.el, orgSec.el, intSec.el, more);
   if (location.hash === "#spend") {
     requestAnimationFrame(() => spendSec.el.scrollIntoView({ behavior: "smooth", block: "start" }));
   }

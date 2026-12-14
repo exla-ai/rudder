@@ -19,6 +19,8 @@
 // /app/__mock/file-ref/<ok|old> (files a chat message names, or a home too old to open them),
 // /app/__mock/all/<ok|old|stuck|lost|codex> (the All agents chat and the ways it fails to start),
 // /app/__mock/update/<ok|fail> (how the next Update now of an old machine goes: home-update.js),
+// /app/__mock/wrapped/<ready|building|asleep|old|empty> (Settings > Your Wrapped: a made-up year, the first
+// read in progress for a few polls, a sleeping machine, a home too old to make one, or a year with no work),
 // /app/__mock/fresh (a brand new account: no GitHub, no agent login, no repos),
 // /app/__mock/computer (prints a code to approve, as `rudder login` would),
 // /app/__mock/tailscale/<on|off|login|approval|connecting|error|expired> (the Tailscale step's states), and
@@ -140,6 +142,8 @@ let allMode = "ok";
 const CLOUD_VERSION = "5.0.10";
 let homeVersion = CLOUD_VERSION;
 let updateMode = "ok";
+let wrappedMode = "ready";
+let wrappedPolls = 0;
 let updating = false;
 let updateError = null;
 let restarting = false;
@@ -1511,6 +1515,57 @@ async function vibeprintMock(req, res, url) {
   return json(res, 400, { error: "Unknown canvas request" });
 }
 
+// A made-up year for Settings > Your Wrapped, shaped as cloud/worker/wrapped.mjs
+// buildProfile returns it.
+function mockWrappedProfile(year) {
+  let seed = 7;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const days = [];
+  for (let t = Date.UTC(year, 2, 3); t <= Date.UTC(year, 11, 12); t += 86_400_000) {
+    if (rand() < 0.3) continue;
+    const prompts = Math.round(4 + rand() * 120);
+    days.push({ day: new Date(t).toISOString().slice(0, 10), prompts, calls: prompts * 30, tokens: prompts * 2_400_000, cost: prompts * 1.9, sessions: Math.ceil(prompts / 12) });
+  }
+  const hours = [120, 60, 30, 12, 8, 10, 40, 160, 420, 760, 980, 1040, 860, 1010, 1180, 1220, 1080, 900, 640, 520, 610, 700, 520, 300];
+  return {
+    year, tz: "America/Los_Angeles", generatedAt: iso(now()), firstDay: days[0].day, lastDay: days.at(-1).day,
+    totals: {
+      prompts: 3412, words: 118_904, questions: 802, please: 214, thanks: 131, longestPrompt: 590, calls: 96_210,
+      sessions: 412, subagents: 233, background: 1804, linesWritten: 61_380, cost: 4321.7, tokens: { total: 9_830_000_000 },
+      tools: { shell: 41_022, read: 18_340, edit: 9_115, agent: 640, web: 1_280, mcp: 410, plan: 120, other: 2_900 },
+      toolCalls: 73_827, activeDays: days.length, presentHours: 612, agentHours: 1490,
+    },
+    harness: {
+      claude: { sessions: 230, prompts: 2010, calls: 61_000, tokens: 6.1e9, cost: 3100 },
+      codex: { sessions: 140, prompts: 1210, calls: 31_000, tokens: 3.4e9, cost: 1180 },
+      antigravity: { sessions: 42, prompts: 192, calls: 4_210, tokens: 0.33e9, cost: 41.7 },
+    },
+    models: [
+      { harness: "claude", model: "claude-opus-5-5", modelName: "Opus 5.5", tokens: 5.2e9, cost: 2800, calls: 52_000 },
+      { harness: "codex", model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", tokens: 3.1e9, cost: 1100, calls: 29_000 },
+    ],
+    days, months: Array.from({ length: 12 }, () => ({ prompts: 0, calls: 0, tokens: 0, cost: 0 })),
+    hours, promptHours: hours.map((n) => Math.round(n / 9)), weekdays: [900, 2100, 2300, 2250, 2200, 2050, 1100],
+    peakHour: 15, weekendShare: 0.16, streak: 23,
+    peakParallel: { count: 9, day: `${year}-09-17`, hour: 14 }, avgParallel: 2.4,
+    biggestDay: { day: `${year}-10-02`, prompts: 214, calls: 6020, tokens: 420_000_000, cost: 188.2, sessions: 19 },
+    longestSession: { minutes: 412, project: "checkout-api", harness: "claude", day: `${year}-08-21` },
+    projects: [
+      { name: "checkout-api", minutes: 18_200, sessions: 120, prompts: 1400, tokens: 4e9 },
+      { name: "mobile-app", minutes: 9_400, sessions: 88, prompts: 900, tokens: 2e9 },
+      { name: "infra", minutes: 4_100, sessions: 40, prompts: 410, tokens: 1e9 },
+      { name: "docs-site", minutes: 1_900, sessions: 22, prompts: 160, tokens: 0.3e9 },
+    ],
+    projectCount: 9,
+    words: [{ word: "tests", count: 612 }, { word: "deploy", count: 488 }, { word: "checkout", count: 402 }, { word: "fix", count: 377 }, { word: "branch", count: 290 }],
+    firstPrompt: { at: Date.UTC(year, 2, 3, 17), text: "set up the repo and get the tests passing", harness: "claude", project: "checkout-api", day: `${year}-03-03` },
+    git: { identity: "set", commits: 1840, coAuthored: 990, repos: 6, days: {} },
+    plans: { monthlyUsd: 220, plans: [] },
+    archetype: { time: "Daylight", style: "Conductor", name: "The Daylight Conductor" },
+    fingerprint: [0.6, 0.35, 0.05, 0, 0.3, 0.2, 0.4, 0.3, 0.2, 0.3, 0.7, 0.4, 0.5, 0.1, 0.1, 0.1],
+  };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const p = url.pathname;
@@ -1546,6 +1601,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(302, { Location: "/app/p/wsp_rudder/a/run_a1" });
     return res.end();
   }
+  if (p.startsWith("/app/__mock/wrapped/")) { wrappedMode = p.split("/").pop(); wrappedPolls = 0; res.writeHead(302, { Location: "/app/settings" }); return res.end(); }
   if (p.startsWith("/app/__mock/update/")) { updateMode = p.split("/").pop(); res.writeHead(302, { Location: "/app/all/new" }); return res.end(); }
   if (p.startsWith("/app/__mock/send/")) { sendMode = p.split("/").pop(); res.writeHead(302, { Location: "/app" }); return res.end(); }
   if (p.startsWith("/app/__mock/close/")) { closeMode = p.split("/").pop(); res.writeHead(302, { Location: "/app" }); return res.end(); }
@@ -1720,6 +1776,19 @@ const server = http.createServer(async (req, res) => {
   if (p.startsWith("/api/app/")) {
     await delay(120 + Math.random() * 180);
     if (signedOut) return json(res, 401, { error: "Not signed in" });
+
+    if (p === "/api/app/wrapped" && req.method === "GET") {
+      const year = Number(url.searchParams.get("year"));
+      if (wrappedMode === "asleep") return json(res, 503, { error: "Your cloud machine is asleep. Open a chat to wake it, then try again.", asleep: true });
+      if (wrappedMode === "old") return json(res, 400, { error: `Your cloud machine runs Rudder 5.3.2, which does not have this yet.`, needsUpdate: true });
+      if (wrappedMode === "building" && wrappedPolls < 4) {
+        wrappedPolls += 1;
+        return json(res, 200, { state: "building", done: wrappedPolls * 3100, total: wrappedPolls > 1 ? 16_371 : 0 });
+      }
+      const profile = mockWrappedProfile(year);
+      if (wrappedMode === "empty") profile.totals.activeDays = 0;
+      return json(res, 200, { state: "ready", profile, joinedAt: iso(Date.UTC(year, 1, 20)) });
+    }
 
     if (p === "/api/app/state" && req.method === "GET") {
       // Living data: the working agent's message ticks forward.

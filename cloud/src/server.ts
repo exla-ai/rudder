@@ -442,6 +442,8 @@ database.exec(`
 // Orgs (admins and members) and product analytics for the web app. Each
 // module owns its tables; see cloud/src/*.ts.
 const orgStore = createOrgStore(database);
+// When an account signed up, for Your Wrapped.
+const joinedAtStmt = database.prepare('select createdAt from "user" where id = ?');
 // Team view + private agents (cloud/src/team.ts): visibility per home-repo
 // workspace and run id, never in the dashboard's run.json.
 const visibilityStore = createVisibilityStore(database);
@@ -8483,6 +8485,28 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     const result = await homeRpc(home.id, "usageReset", { provider, account: agentAccount, resetId }, 60_000);
     captureProductEvent(account.accountId, "usage_reset_used", { platform: requestPlatform(req), provider, ok: (result as JsonRecord)?.ok === true });
     sendJson(res, 200, result);
+    return;
+  }
+  // Settings > Your Wrapped (cloud/app/wrapped.js): the year, read from the
+  // home's agent logs in the viewer's time zone (cloud/worker/wrapped.mjs),
+  // plus the day this account joined Rudder. The home answers
+  // { state: "building", done, total } until its first read of the logs ends.
+  if (req.method === "GET" && url.pathname === "/api/app/wrapped") {
+    if (!home) {
+      sendJson(res, 404, { error: "Your Wrapped is made on your cloud machine, and you don't have one yet." });
+      return;
+    }
+    if (!isOpen(homeControls.get(home.id))) {
+      sendJson(res, 503, { error: "Your cloud machine is asleep. Open a chat to wake it, then try again.", asleep: true });
+      return;
+    }
+    const year = Number(url.searchParams.get("year"));
+    const tz = url.searchParams.get("tz") || "";
+    if (!Number.isInteger(year)) throw badRequest("year is required");
+    if (!tz) throw badRequest("tz is required");
+    const result = await homeRpc(home.id, "wrapped", { year, tz, refresh: url.searchParams.get("refresh") === "1" }, 60_000);
+    const joined = joinedAtStmt.get(account.accountId) as { createdAt?: string | number } | undefined;
+    sendJson(res, 200, { ...(result as JsonRecord), joinedAt: joined?.createdAt ?? null });
     return;
   }
   // Detailed spend & token breakdown across models, accounts, and subscriptions (cloud/app/spend-panel.js).

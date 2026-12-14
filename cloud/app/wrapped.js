@@ -48,36 +48,36 @@ export function WrappedCard() {
   return { el };
 }
 
-// Full screen for the story. The Mac app puts its whole window in macOS full
-// screen (mac/App/AppWebView.swift `windowFullScreen`) and answers each change
-// with rudderWindowFullScreen; a browser takes the overlay itself full screen.
-// An iPhone's web view has neither, and the overlay already covers it.
-function fullScreen(root, changed) {
+// Wrapped is always full screen. It goes there inside the click that opened
+// it, and while it is open any tap or key finds it out of full screen (the
+// browser refused, Esc or the green button took it out) and goes back in.
+// The Mac app puts its whole window in macOS full screen
+// (mac/App/AppWebView.swift `windowFullScreen`) and answers each change with
+// rudderWindowFullScreen; a browser takes the overlay itself full screen. An
+// iPhone's web view has neither, and the overlay already covers it.
+function fullScreen(root) {
   if (window.RUDDER_NATIVE?.windowFullScreen === true) {
     let on = false;
+    let asked = false; // a request is in flight: macOS animates into full screen
     const post = (body) => window.webkit.messageHandlers.rudder.postMessage({ type: "windowFullScreen", ...body });
-    window.rudderWindowFullScreen = (state) => { on = state.on === true; changed(); };
+    window.rudderWindowFullScreen = (state) => { on = state.on === true; asked = false; };
     return {
-      available: true,
-      get on() { return on; },
-      enter: () => post({ on: true }),
-      toggle: () => post({ on: !on }),
+      ensure: () => {
+        if (on || asked) return;
+        asked = true;
+        post({ on: true });
+      },
       // Out of a full screen Wrapped made; one the window was already in stays.
       leave: () => { delete window.rudderWindowFullScreen; post({ on: false, restore: true }); },
     };
   }
-  const request = () => root.requestFullscreen({ navigationUI: "hide" });
-  document.addEventListener("fullscreenchange", changed);
   return {
-    available: document.fullscreenEnabled,
-    get on() { return document.fullscreenElement === root; },
-    enter: () => request().catch(() => changed()),
-    toggle: () => {
-      if (document.fullscreenElement) void document.exitFullscreen();
-      else request().catch((err) => toast(err?.message || "Full screen is not available here", { error: true }));
+    ensure: () => {
+      if (!document.fullscreenEnabled || document.fullscreenElement === root) return;
+      // Refused without a gesture to go on; the next tap or key asks again.
+      root.requestFullscreen({ navigationUI: "hide" }).catch(() => {});
     },
     leave: () => {
-      document.removeEventListener("fullscreenchange", changed);
       if (document.fullscreenElement === root) void document.exitFullscreen();
     },
   };
@@ -97,7 +97,6 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
       <div class="wr-progress" aria-hidden="true"></div>
       <div class="wr-tools">
         <button type="button" class="wr-tool wr-mute" aria-label="Mute"></button>
-        <button type="button" class="wr-tool wr-full" aria-label="Full screen"></button>
         <button type="button" class="wr-tool wr-close" aria-label="Close">${icon("x")}</button>
       </div>
     </div>
@@ -109,7 +108,6 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
   const stage = root.querySelector(".wr-stage");
   const progress = root.querySelector(".wr-progress");
   const muteBtn = root.querySelector(".wr-mute");
-  const fullBtn = root.querySelector(".wr-full");
   document.body.appendChild(root);
   document.documentElement.classList.add("wr-open");
   requestAnimationFrame(() => root.classList.add("on"));
@@ -130,16 +128,8 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
   };
   paintMute();
   muteBtn.addEventListener("click", () => { muted = !muted; music.setMuted(muted); paintMute(); });
-  const full = fullScreen(root, () => paintFull());
-  const paintFull = () => {
-    fullBtn.innerHTML = full.on ? SHRINK : EXPAND;
-    fullBtn.setAttribute("aria-label", full.on ? "Leave full screen" : "Full screen");
-  };
-  paintFull();
-  fullBtn.hidden = !full.available;
-  fullBtn.addEventListener("click", () => full.toggle());
-  // Straight to full screen, inside the click that opened it.
-  if (full.available) full.enter();
+  const full = fullScreen(root);
+  full.ensure();
   root.querySelector(".wr-close").addEventListener("click", () => close());
 
   let story = null;
@@ -258,7 +248,8 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
     if (!first) music.accent("whoosh");
     bg.setTheme(spec.theme);
     root.dataset.slide = spec.id;
-    [...progress.children].forEach((seg, i) => seg.classList.toggle("done", i < n));
+    // Every bar, both ways: going back (or Watch again) empties the ones ahead.
+    [...progress.children].forEach((seg, i) => { seg.firstChild.style.transform = `scaleX(${i < n ? 1 : 0})`; });
     const el = renderSlide(spec);
     swap(el);
     if (spec.id === "summary") track("wrapped_finished", { year });
@@ -328,8 +319,11 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
   };
   stage.addEventListener("pointerup", release);
   stage.addEventListener("pointercancel", release);
+  // After the buttons' own handlers, so a click that closes it stays closed.
+  root.addEventListener("click", () => { if (!closed) full.ensure(); });
   const onKey = (e) => {
     if (e.key === "Escape") { e.preventDefault(); close(); return; }
+    full.ensure();
     if (!story) return;
     if (e.key === "ArrowRight" || e.key === " ") {
       if (e.target.closest?.("button") && e.key === " ") return;
@@ -891,5 +885,3 @@ function wrap(g, text, x, y, width, lineHeight) {
 
 const SPEAKER_ON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6"/><path d="M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>`;
 const SPEAKER_OFF = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M16 10l4 4M20 10l-4 4"/></svg>`;
-const SHRINK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>`;
-const EXPAND = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>`;

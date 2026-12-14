@@ -71,7 +71,6 @@ html.wr-open, html.wr-open body { overflow: hidden; }
 .wr-progress { display: flex; gap: 4px; max-width: 760px; width: 100%; margin: 0 auto; }
 .wr-progress span { flex: 1; height: 3px; border-radius: 3px; background: rgba(255, 255, 255, 0.26); overflow: hidden; }
 .wr-progress i { display: block; height: 100%; background: #fff; transform-origin: left; transform: scaleX(0); }
-.wr-progress span.done i { transform: scaleX(1) !important; }
 .wr-tools { display: flex; justify-content: flex-end; gap: 6px; max-width: 760px; width: 100%; margin: 0 auto; }
 .wr-tool {
   display: grid; place-items: center; width: 38px; height: 38px; padding: 0;

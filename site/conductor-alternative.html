@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Conductor Alternative for Claude Code &amp; Codex (2026) · Rudder</title>
+    <meta name="description" content="Compare Conductor (conductor.build) and Rudder for parallel coding agents: warm copy-on-write jj workspaces vs cold git worktrees, 4 coding harnesses, laptop-closed Cloud machines, 5-hour quota auto-return, and native iPhone app." />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <link rel="canonical" href="https://rudder.exla.ai/conductor-alternative" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <link rel="alternate" type="application/rss+xml" href="https://rudder.exla.ai/blog/rss.xml" title="Rudder Engineering Blog" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/conductor-alternative" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Rudder vs Conductor · Warm jj Workspaces, Cloud Persistence, and iPhone App" />
+    <meta property="og:description" content="Compare Conductor (conductor.build) and Rudder for parallel coding agents: warm copy-on-write jj workspaces vs cold git worktrees, 4 coding harnesses, laptop-closed Cloud machines, 5-hour quota auto-return, and native iPhone app." />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Rudder vs Conductor · Warm jj Workspaces, Cloud Persistence, and iPhone App" />
+    <meta name="twitter:description" content="Compare Conductor (conductor.build) and Rudder for parallel coding agents: warm copy-on-write jj workspaces vs cold git worktrees, 4 coding harnesses, laptop-closed Cloud machines, 5-hour quota auto-return, and native iPhone app." />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/docs.css" />
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://exla.ai/#organization",
+      "name": "Exla",
+      "url": "https://exla.ai",
+      "logo": "https://rudder.exla.ai/favicon.svg",
+      "sameAs": [
+        "https://libra.exla.ai",
+        "https://offstage.cloud",
+        "https://rudder.exla.ai",
+        "https://github.com/exla-ai/rudder",
+        "https://www.npmjs.com/package/@exla/rudder"
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Rudder",
+          "item": "https://rudder.exla.ai/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Guides",
+          "item": "https://rudder.exla.ai/guides"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Conductor Alternative for Parallel Coding Agents",
+          "item": "https://rudder.exla.ai/conductor-alternative"
+        }
+      ]
+    },
+    {
+      "@type": "TechArticle",
+      "headline": "Conductor Alternative for Parallel Coding Agents",
+      "description": "Compare Conductor (conductor.build) and Rudder for parallel coding agents: warm copy-on-write jj workspaces vs cold git worktrees, 4 coding harnesses, laptop-closed Cloud machines, 5-hour quota auto-return, and native iPhone app.",
+      "datePublished": "2026-12-14",
+      "dateModified": "2026-12-14",
+      "author": {
+        "@id": "https://exla.ai/#organization"
+      },
+      "publisher": {
+        "@id": "https://exla.ai/#organization"
+      },
+      "mainEntityOfPage": "https://rudder.exla.ai/conductor-alternative",
+      "image": "https://rudder.exla.ai/og.png"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://rudder.exla.ai/#software",
+      "name": "Rudder",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "macOS, Linux, iOS, Web",
+      "url": "https://rudder.exla.ai/conductor-alternative",
+      "downloadUrl": "https://rudder.exla.ai/download/mac",
+      "installUrl": "https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068",
+      "author": {
+        "@id": "https://exla.ai/#organization"
+      },
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD",
+        "description": "Free local CLI, Mac app, and iPhone app using your existing Claude, ChatGPT, OpenRouter, and Gemini subscriptions."
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Do I need to learn Jujutsu (jj) commands to use Rudder?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Rudder manages colocated jj workspaces behind the scenes and keeps your Git branches, commits, and pushes standard. You review diffs and merge with m, or undo with u."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can Rudder run purely locally on my Mac like Conductor without using Cloud?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Local execution is free and works offline with your local repo and CLIs. Rudder Cloud is optional for 24/7 laptop-closed runs, burst builds, and iPhone previews."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How does Rudder avoid hitting Claude Code 5-hour rate limits across parallel agents?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Rudder supports multiple Claude and Codex accounts, routes overflow to backup accounts or Codex/OpenCode/Gemini automatically, and returns to your primary plan when the 5-hour window resets. Model your setup with the Claude Pro vs Max Calculator."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Rudder support /btw side questions without interrupting an active agent?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Type /btw to ask a workspace-grounded question in a side panel using an ephemeral run that never pauses the main turn or bloats its context window."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I use Rudder alongside Conductor on the same repository?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Because Rudder stores isolated workspaces under .rudder-workspaces/ and keeps Git colocated cleanly, you can try Rudder on an existing repo without breaking your current Git workflow."
+          }
+        }
+      ]
+    }
+  ]
+}
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/guides" aria-current="page">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="/login">Sign in</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs">
+      <nav class="docs-nav" aria-label="Guides and comparisons">
+        <h2>tools</h2>
+        <ul>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+        </ul>
+        <h2>guides</h2>
+        <ul>
+          <li><a href="/guides">All guides &amp; comparisons</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on your phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode</a></li>
+        </ul>
+        <h2>compare</h2>
+        <ul>
+          <li><a href="/t3-code-alternative">Rudder vs T3 Code</a></li>
+          <li><a href="/conductor-alternative" aria-current="page">Rudder vs Conductor</a></li>
+          <li><a href="/claude-squad-alternative">Rudder vs Claude Squad &amp; Superset</a></li>
+          <li><a href="/claude-code-gui">Claude Code GUI &amp; Codex Mac App</a></li>
+          <li><a href="/claude-code-usage-limit">Claude Code Usage Limits &amp; Alerts</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">Full 5-tool matrix</a></li>
+        </ul>
+        <h2>engineering</h2>
+        <ul>
+          <li><a href="/blog">Engineering blog</a></li>
+          <li><a href="/docs">Documentation</a></li>
+          <li><a href="/docs/workspaces">jj workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#matrix">Rudder vs Conductor comparison</a></li>
+          <li><a href="#worktrees-vs-jj">Warm jj forks vs cold git worktrees</a></li>
+          <li><a href="#cloud-mobile">Cloud persistence and native iPhone steering</a></li>
+          <li><a href="#when-conductor-fits">When Conductor is the better fit</a></li>
+          <li><a href="#start">Switch in one command</a></li>
+          <li><a href="#faq">Frequently asked questions</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <h1>Conductor Alternative for Parallel Coding Agents</h1>
+        <p class="docs-lede">Conductor popularized running parallel Claude Code and Codex sessions in a Mac app backed by git worktrees. Rudder solves the bottlenecks that show up once you run parallel agents every day: cold worktree rebuilds, laptop-sleep pauses, single-platform macOS lock-in, and 5-hour rate-limit stalls.</p>
+<h2 id="matrix">Rudder vs Conductor comparison</h2>
+<div class="table-wrap">
+  <table class="docs-table">
+    <thead>
+      <tr>
+        <th>Dimension</th>
+        <th>Conductor (conductor.build)</th>
+        <th>Rudder</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Platforms</td>
+        <td>macOS desktop app</td>
+        <td>Native Mac app, native iPhone app, browser app, and macOS/Linux TUI</td>
+      </tr>
+      <tr>
+        <td>Harnesses</td>
+        <td>Claude Code and Codex</td>
+        <td>Claude Code, OpenAI Codex, OpenCode (incl. OpenRouter), and Google Antigravity (Gemini)</td>
+      </tr>
+      <tr>
+        <td>Workspace isolation</td>
+        <td>Local <code>git worktree</code> directories</td>
+        <td>Colocated Jujutsu (<code>jj</code>) + warm Linux OverlayFS / macOS APFS clones</td>
+      </tr>
+      <tr>
+        <td>Build &amp; dependency startup</td>
+        <td>Setup scripts run per fresh worktree</td>
+        <td>Warm forks inherit compiled caches; optional 16-CPU remote burst builds (<code>rudder-burst</code>)</td>
+      </tr>
+      <tr>
+        <td>Runs with laptop closed</td>
+        <td>No (local Mac processes pause on sleep)</td>
+        <td>Yes (move live session to Cloud or launch directly on Rudder Cloud)</td>
+      </tr>
+      <tr>
+        <td>Quota &amp; multi-account routing</td>
+        <td>Manual account/model changes</td>
+        <td>Multi-account rotation, cross-harness fallback, 5-hour auto-return, Usage &amp; Spend view</td>
+      </tr>
+      <tr>
+        <td>Side questions &amp; edits</td>
+        <td>Standard thread input</td>
+        <td><code>/btw</code> workspace-grounded side drawer, edit queued messages, native trajectory rewind/fork</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="worktrees-vs-jj">Warm jj forks vs cold git worktrees</h2>
+<p>
+  Every <code>git worktree</code> starts with an empty build directory and shares one mutable <code>.git/</code> metadata directory. On medium-to-large TypeScript, Rust, Swift, or Python repositories, running <code>npm ci</code> or compiling <code>target/</code> inside four separate worktrees burns minutes of wall-clock time and tens of gigabytes of SSD space, and concurrent Git commands collide on <code>.git/index.lock</code>.
+</p>
+<p>
+  Rudder isolates every agent inside a colocated Jujutsu (<code>jj</code>) workspace backed by copy-on-write APFS clones on macOS and stacked OverlayFS layers on Linux. Agents inherit warm <code>node_modules</code> and build caches instantly, never fight over Git index locks, and land clean commits back onto <code>main</code> with two presses of <code>m</code> (inspect diff, then merge). Read the implementation details in <a href="/blog/colocating-jj-and-git-vcs-bridge">Colocating jj and Git</a> and <a href="/blog/zero-copy-jj-overlay-workspaces">Zero-Copy Agent Isolation</a>.
+</p>
+
+<h2 id="cloud-mobile">Cloud persistence, Tailscale previews, and iPhone control</h2>
+<p>
+  Local Mac wrappers stop the moment you shut your MacBook lid or leave your desk. Rudder pairs the native Mac app with an always-on Cloud machine and a native iOS app (<a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">App Store</a>):
+</p>
+<ul>
+  <li><strong>Keep agents running while away:</strong> Kick off four parallel tasks before walking out, receive one coalesced push notification per project when an agent needs an answer, tap the structured choice card on your phone, and let it finish.</li>
+  <li><strong>Test live branches on your phone:</strong> Any web server an agent starts on your Cloud machine gets a private Tailscale HTTPS URL so you can tap through UI changes in Safari on iPhone before merging.</li>
+  <li><strong>Heavy builds off your laptop battery:</strong> Rust, Go, and monorepo builds can burst to dedicated 16-CPU builders via <code>rudder-burst</code> without spinning up laptop fans. See <a href="/blog/remote-burst-builds-sccache-mux">Sub-Minute Burst Builds</a>.</li>
+</ul>
+
+<h2 id="when-conductor-fits">When Conductor is the better fit</h2>
+<p>
+  If you work strictly on a plugged-in MacBook, prefer standard <code>git worktree</code> checkouts with custom per-repo shell setup scripts, and do not need Linux support, OpenCode/Gemini harnesses, Cloud persistence, or an iPhone app, Conductor is a focused local Mac option. For a side-by-side matrix including T3 Code, Claude Squad, and Superset, see <a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">our full systems comparison</a>.
+</p>
+
+<h2 id="start">Switch in one command</h2>
+<pre><code><span class="prompt">$ </span>npm install -g @exla/rudder@latest
+<span class="prompt">$ </span>cd ~/code/your-repo
+<span class="prompt">$ </span>rudder</code></pre>
+<p>
+  Or install the <a href="/download/mac?from=conductor-alternative">Mac app (.dmg)</a> and connect your existing Claude and Codex logins without changing a single file in your repo.
+</p>
+
+        <h2 id="faq">Frequently asked questions</h2>
+        <div class="faq-list">
+          <div class="faq-item">
+            <h3>Do I need to learn Jujutsu (jj) commands to use Rudder?</h3>
+            <p>No. Rudder manages colocated jj workspaces behind the scenes and keeps your Git branches, commits, and pushes standard. You review diffs and merge with m, or undo with u.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Can Rudder run purely locally on my Mac like Conductor without using Cloud?</h3>
+            <p>Yes. Local execution is free and works offline with your local repo and CLIs. Rudder Cloud is optional for 24/7 laptop-closed runs, burst builds, and iPhone previews.</p>
+          </div>
+          <div class="faq-item">
+            <h3>How does Rudder avoid hitting Claude Code 5-hour rate limits across parallel agents?</h3>
+            <p>Rudder supports multiple Claude and Codex accounts, routes overflow to backup accounts or Codex/OpenCode/Gemini automatically, and returns to your primary plan when the 5-hour window resets. Model your setup with the Claude Pro vs Max Calculator.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Does Rudder support /btw side questions without interrupting an active agent?</h3>
+            <p>Yes. Type /btw to ask a workspace-grounded question in a side panel using an ephemeral run that never pauses the main turn or bloats its context window.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Can I use Rudder alongside Conductor on the same repository?</h3>
+            <p>Yes. Because Rudder stores isolated workspaces under .rudder-workspaces/ and keeps Git colocated cleanly, you can try Rudder on an existing repo without breaking your current Git workflow.</p>
+          </div>
+        </div>
+
+        <div class="cta-box">
+          <span class="field-label">try rudder</span>
+          <strong>Parallel coding agents without cold worktree waits or laptop sleep.</strong>
+          <p>Run Claude Code, Codex, OpenCode, and Gemini from the Mac app, terminal, browser, or iPhone on your existing plans.</p>
+          <div class="cta-actions">
+            <a class="cta-btn cta-btn--primary" href="/download/mac?from=conductor-alternative">Download Mac app (.dmg)</a>
+            <a class="cta-btn" href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">Download iPhone app</a>
+            <a class="cta-btn" href="/app">Open in Browser</a>
+            <a class="cta-btn" href="/claude-pro-vs-max-calculator">Pro vs Max Calculator</a>
+          </div>
+        </div>
+
+        <footer class="docs-foot">
+          <a href="/">Home</a>
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/t3-code-alternative">vs T3 Code</a>
+          <a href="/conductor-alternative">vs Conductor</a>
+          <a href="/claude-squad-alternative">vs Claude Squad</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone app</a>
+          <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          <a href="/privacy">Privacy</a>
+          <a href="/support">Support</a>
+          <div class="docs-foot-exla">
+            <span>Also by Exla:</span>
+            <a href="https://libra.exla.ai/">Libra Logs</a>
+            <span>(customer-grouped production logs &amp; MCP)</span>
+            <span>·</span>
+            <a href="https://offstage.cloud/">Offstage Cloud</a>
+            <span>(on-demand Apple silicon macOS sandboxes &amp; CI)</span>
+          </div>
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>

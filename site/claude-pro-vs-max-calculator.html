@@ -9,6 +9,9 @@
       content="Interactive calculator comparing Claude Pro ($20), Max 5x ($100), Max 20x ($200), Anthropic API token pricing, and Codex/Gemini fallback for Claude Code and parallel coding agents."
     />
     <link rel="canonical" href="https://rudder.exla.ai/claude-pro-vs-max-calculator" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <link rel="alternate" type="application/rss+xml" href="https://rudder.exla.ai/blog/rss.xml" title="Rudder Engineering Blog" />
     <meta name="apple-itunes-app" content="app-id=6839510068" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
@@ -37,13 +40,68 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "WebApplication",
-        "name": "Claude Pro vs Max Parallel Coding Agent Calculator",
-        "url": "https://rudder.exla.ai/claude-pro-vs-max-calculator",
-        "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "All",
-        "description": "Compare Claude Pro ($20/mo), Claude Max 5x ($100/mo), Claude Max 20x ($200/mo), raw API token billing, and Codex/Gemini fallback for Claude Code workloads.",
-        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://exla.ai/#organization",
+            "name": "Exla",
+            "url": "https://exla.ai",
+            "logo": "https://rudder.exla.ai/favicon.svg",
+            "sameAs": [
+              "https://libra.exla.ai",
+              "https://offstage.cloud",
+              "https://rudder.exla.ai",
+              "https://github.com/exla-ai/rudder"
+            ]
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              { "@type": "ListItem", "position": 1, "name": "Rudder", "item": "https://rudder.exla.ai/" },
+              { "@type": "ListItem", "position": 2, "name": "Guides", "item": "https://rudder.exla.ai/guides" },
+              { "@type": "ListItem", "position": 3, "name": "Claude Pro vs Max Calculator", "item": "https://rudder.exla.ai/claude-pro-vs-max-calculator" }
+            ]
+          },
+          {
+            "@type": "WebApplication",
+            "name": "Claude Pro vs Max Parallel Coding Agent Calculator",
+            "url": "https://rudder.exla.ai/claude-pro-vs-max-calculator",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "All",
+            "description": "Compare Claude Pro ($20/mo), Claude Max 5x ($100/mo), Claude Max 20x ($200/mo), raw API token billing, and Codex/Gemini fallback for Claude Code workloads.",
+            "author": { "@id": "https://exla.ai/#organization" },
+            "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Is Claude Pro enough for Claude Code?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Claude Pro ($20/mo) works well for single-agent Sonnet sessions in small-to-medium repositories (roughly 10 to 20 multi-step prompts per 5-hour window). Once you run 2 or more agents in parallel or use Opus, Pro hits 5-hour rate limits quickly."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "When does Max 5x ($100) beat Max 20x ($200)?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Max 5x fits most individual engineers who keep Sonnet as their default worker model, reserve Opus for planning or hard bugs, and run 2 to 3 parallel agents. Move to Max 20x when you run 4+ concurrent agents all day or run Opus continuously on a large monorepo."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Why is API billing higher than Max for interactive coding agents?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Agentic loops re-read 40k to 150k tokens of prompt cache on every tool step. Even with 90% prompt-cache discounts, 40 active coding windows a month across 2 to 3 agents easily crosses $300 to $900 in raw API spend, whereas Max caps your monthly bill at $100 or $200."
+                }
+              }
+            ]
+          }
+        ]
       }
     </script>
     <style>
@@ -189,6 +247,7 @@
         </a>
         <nav class="site-nav" aria-label="Primary">
           <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
           <a href="/claude-pro-vs-max-calculator" aria-current="page">Calculator</a>
           <a href="/docs">Docs</a>
           <a href="/download/mac">Mac app</a>
@@ -205,10 +264,23 @@
         </ul>
         <h2>guides</h2>
         <ul>
-          <li><a href="/guides">All guides</a></li>
+          <li><a href="/guides">All guides &amp; comparisons</a></li>
           <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on your phone</a></li>
           <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
           <li><a href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode</a></li>
+        </ul>
+        <h2>compare</h2>
+        <ul>
+          <li><a href="/t3-code-alternative">Rudder vs T3 Code</a></li>
+          <li><a href="/conductor-alternative">Rudder vs Conductor</a></li>
+          <li><a href="/claude-squad-alternative">Rudder vs Claude Squad &amp; Superset</a></li>
+          <li><a href="/claude-code-gui">Claude Code GUI &amp; Codex Mac App</a></li>
+          <li><a href="/claude-code-usage-limit">Claude Code Usage Limits &amp; Alerts</a></li>
+        </ul>
+        <h2>engineering</h2>
+        <ul>
+          <li><a href="/blog">Engineering blog</a></li>
+          <li><a href="/docs">Documentation</a></li>
         </ul>
         <h2>on this page</h2>
         <ul>
@@ -340,9 +412,10 @@
             Rudder runs Claude Code, Codex, OpenCode, and Gemini side by side on your existing subscriptions. Queue a lower effort for the next turn while an agent is working, rotate across multiple Claude or Codex accounts, or hand a blocked chat straight to Codex or Gemini with full context.
           </p>
           <div class="cta-actions">
-            <a class="cta-btn cta-btn--primary" href="/download/mac">Download Rudder for Mac (.dmg)</a>
+            <a class="cta-btn cta-btn--primary" href="/download/mac?from=claude-pro-vs-max-calculator">Download Rudder for Mac (.dmg)</a>
             <a class="cta-btn" href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">Get the iPhone App</a>
             <a class="cta-btn" href="/app">Open Web App</a>
+            <a class="cta-btn" href="/claude-code-usage-limit">Usage Limits &amp; Alerts Guide</a>
           </div>
         </div>
 
@@ -383,6 +456,30 @@
         <p>
           Agentic loops re-read 40k to 150k tokens of prompt cache on every tool step. Even with 90% prompt-cache discounts, 40 active coding windows a month across 2 to 3 agents easily crosses $300 to $900 in raw API spend, whereas Max caps your monthly bill at $100 or $200.
         </p>
+
+        <footer class="docs-foot">
+          <a href="/">Home</a>
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-code-usage-limit">Usage limits</a>
+          <a href="/docs">Docs</a>
+          <a href="/t3-code-alternative">vs T3 Code</a>
+          <a href="/conductor-alternative">vs Conductor</a>
+          <a href="/claude-squad-alternative">vs Claude Squad</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone app</a>
+          <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          <a href="/privacy">Privacy</a>
+          <a href="/support">Support</a>
+          <div class="docs-foot-exla">
+            <span>Also by Exla:</span>
+            <a href="https://libra.exla.ai/">Libra Logs</a>
+            <span>(customer-grouped production logs &amp; MCP)</span>
+            <span>·</span>
+            <a href="https://offstage.cloud/">Offstage Cloud</a>
+            <span>(on-demand Apple silicon macOS sandboxes &amp; CI)</span>
+          </div>
+        </footer>
       </main>
     </div>
 

@@ -3,29 +3,27 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Guides and Calculators · Rudder</title>
-    <meta
-      name="description"
-      content="Engineering guides and interactive calculators for running Claude Code, OpenAI Codex, OpenCode, and Gemini in parallel, from Mac, Linux, or your iPhone."
-    />
+    <title>Guides, Comparisons, and Calculators · Rudder</title>
+    <meta name="description" content="Interactive calculators, side-by-side competitor comparisons, and technical setup guides for running Claude Code, OpenAI Codex, OpenCode, and Gemini in parallel." />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
     <link rel="canonical" href="https://rudder.exla.ai/guides" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <link rel="alternate" type="application/rss+xml" href="https://rudder.exla.ai/blog/rss.xml" title="Rudder Engineering Blog" />
     <meta name="apple-itunes-app" content="app-id=6839510068" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://rudder.exla.ai/guides" />
     <meta property="og:site_name" content="Rudder" />
-    <meta property="og:title" content="Guides and Calculators · Rudder" />
-    <meta
-      property="og:description"
-      content="Practical calculators and technical guides for parallel coding agents, remote phone steering, Jujutsu workspaces, and subscription rate limits."
-    />
+    <meta property="og:title" content="Coding Agent Guides, Comparisons &amp; Calculators · Rudder" />
+    <meta property="og:description" content="Interactive calculators, side-by-side competitor comparisons, and technical setup guides for running Claude Code, OpenAI Codex, OpenCode, and Gemini in parallel." />
     <meta property="og:image" content="https://rudder.exla.ai/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
-    <meta name="theme-color" content="#fdfdfd" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -34,76 +32,100 @@
     />
     <link rel="stylesheet" href="/docs.css" />
     <script defer src="/analytics.js"></script>
-    <style>
-      .guide-list {
-        list-style: none;
-        padding: 0;
-        margin: 0 0 32px;
-        border-top: var(--hair) solid var(--rule-strong);
-      }
-      .guide-list li {
-        max-width: none;
-        margin: 0;
-        padding: 18px 0;
-        border-bottom: var(--hair) solid var(--rule);
-      }
-      .guide-kicker {
-        font-family: var(--font-mono);
-        font-size: 0.72rem;
-        color: var(--work);
-        display: block;
-        margin-bottom: 4px;
-      }
-      .guide-title {
-        font-size: 1.15rem;
-        font-weight: 500;
-        color: var(--ink);
-        text-decoration: none;
-      }
-      .guide-title:hover {
-        color: var(--work);
-      }
-      .guide-desc {
-        margin: 6px 0 0;
-        font-size: 0.94rem;
-        color: var(--ink-2);
-        max-width: 64ch;
-      }
-      .cta-strip {
-        margin: 36px 0 24px;
-        padding: 18px 20px;
-        background: var(--stock-band);
-        border: var(--hair) solid var(--rule-strong);
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px 16px;
-        align-items: center;
-        justify-content: space-between;
-      }
-      .cta-links {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-      }
-      .cta-btn {
-        display: inline-block;
-        padding: 8px 14px;
-        font-family: var(--font-mono);
-        font-size: 0.8rem;
-        text-decoration: none;
-        border: var(--hair) solid var(--rule-strong);
-        color: var(--ink);
-        background: var(--stock);
-      }
-      .cta-btn--primary {
-        background: var(--work);
-        border-color: var(--work);
-        color: #fff;
-      }
-      .cta-btn:hover {
-        opacity: 0.92;
-      }
-    </style>
+    <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://exla.ai/#organization",
+      "name": "Exla",
+      "url": "https://exla.ai",
+      "logo": "https://rudder.exla.ai/favicon.svg",
+      "sameAs": [
+        "https://libra.exla.ai",
+        "https://offstage.cloud",
+        "https://rudder.exla.ai",
+        "https://github.com/exla-ai/rudder",
+        "https://www.npmjs.com/package/@exla/rudder"
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Rudder",
+          "item": "https://rudder.exla.ai/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Guides",
+          "item": "https://rudder.exla.ai/guides"
+        }
+      ]
+    },
+    {
+      "@type": "CollectionPage",
+      "name": "Guides, Comparisons, and Calculators",
+      "description": "Interactive calculators, side-by-side competitor comparisons, and technical setup guides for running Claude Code, OpenAI Codex, OpenCode, and Gemini in parallel.",
+      "url": "https://rudder.exla.ai/guides",
+      "publisher": {
+        "@id": "https://exla.ai/#organization"
+      },
+      "hasPart": [
+        {
+          "@type": "WebApplication",
+          "name": "Claude Pro vs Max Calculator",
+          "url": "https://rudder.exla.ai/claude-pro-vs-max-calculator"
+        },
+        {
+          "@type": "TechArticle",
+          "name": "Claude Code Remote Control and Codex Mobile: Steer Agents from Your Phone",
+          "url": "https://rudder.exla.ai/claude-code-remote-control"
+        },
+        {
+          "@type": "TechArticle",
+          "name": "Running Parallel Coding Agents without Branch Collisions",
+          "url": "https://rudder.exla.ai/parallel-coding-agents"
+        },
+        {
+          "@type": "TechArticle",
+          "name": "Claude Code vs Codex vs OpenCode vs Antigravity CLI",
+          "url": "https://rudder.exla.ai/claude-code-vs-codex-vs-opencode"
+        },
+        {
+          "@type": "TechArticle",
+          "name": "T3 Code Alternative for Parallel Coding Agents",
+          "url": "https://rudder.exla.ai/t3-code-alternative"
+        },
+        {
+          "@type": "TechArticle",
+          "name": "Conductor Alternative for Parallel Coding Agents",
+          "url": "https://rudder.exla.ai/conductor-alternative"
+        },
+        {
+          "@type": "TechArticle",
+          "name": "Claude Squad and Superset Alternative for Parallel Agents",
+          "url": "https://rudder.exla.ai/claude-squad-alternative"
+        },
+        {
+          "@type": "TechArticle",
+          "name": "Claude Code GUI and Codex Mac App: One Native Workbench",
+          "url": "https://rudder.exla.ai/claude-code-gui"
+        },
+        {
+          "@type": "TechArticle",
+          "name": "Claude Code Usage Limits, 5-Hour Resets, and Notifications",
+          "url": "https://rudder.exla.ai/claude-code-usage-limit"
+        }
+      ]
+    }
+  ]
+}
+    </script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -115,6 +137,7 @@
         </a>
         <nav class="site-nav" aria-label="Primary">
           <a href="/guides" aria-current="page">Guides</a>
+          <a href="/blog">Blog</a>
           <a href="/claude-pro-vs-max-calculator">Calculator</a>
           <a href="/docs">Docs</a>
           <a href="/download/mac">Mac app</a>
@@ -124,76 +147,142 @@
     </div>
 
     <div class="docs">
-      <nav class="docs-nav" aria-label="Guides and Calculators">
+      <nav class="docs-nav" aria-label="Guides and comparisons">
         <h2>tools</h2>
         <ul>
           <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
         </ul>
         <h2>guides</h2>
         <ul>
-          <li><a href="/guides" aria-current="page">All guides</a></li>
+          <li><a href="/guides" aria-current="page">All guides &amp; comparisons</a></li>
           <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on your phone</a></li>
           <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
           <li><a href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode</a></li>
         </ul>
-        <h2>product docs</h2>
+        <h2>compare</h2>
         <ul>
-          <li><a href="/docs">Overview</a></li>
-          <li><a href="/docs/workspaces">jj Workspaces</a></li>
+          <li><a href="/t3-code-alternative">Rudder vs T3 Code</a></li>
+          <li><a href="/conductor-alternative">Rudder vs Conductor</a></li>
+          <li><a href="/claude-squad-alternative">Rudder vs Claude Squad &amp; Superset</a></li>
+          <li><a href="/claude-code-gui">Claude Code GUI &amp; Codex Mac App</a></li>
+          <li><a href="/claude-code-usage-limit">Claude Code Usage Limits &amp; Alerts</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">Full 5-tool matrix</a></li>
+        </ul>
+        <h2>engineering</h2>
+        <ul>
+          <li><a href="/blog">Engineering blog</a></li>
+          <li><a href="/docs">Documentation</a></li>
+          <li><a href="/docs/workspaces">jj workspaces</a></li>
           <li><a href="/docs/plans">Plans and the DAG</a></li>
         </ul>
       </nav>
 
       <main class="docs-main" id="main">
-        <h1>Guides and Calculators</h1>
-        <p class="docs-lede">
-          Working calculators and architecture notes for running Claude Code, OpenAI Codex, OpenCode, and Google Antigravity (Gemini) in parallel without branch collisions or wasted token spend.
+        <h1>Guides, Comparisons, and Calculators</h1>
+        <p class="docs-lede">Concrete calculators, honest tool comparisons, and architecture guides for engineers running parallel Claude Code, OpenAI Codex, OpenCode, and Gemini agents across Mac, Linux, Cloud, and iPhone.</p>
+
+        <h2>Interactive tool</h2>
+        <div class="guide-grid">
+          <a class="guide-card" href="/claude-pro-vs-max-calculator">
+            <span class="kicker">calculator</span>
+            <h3>Claude Pro vs Max Calculator (2026)</h3>
+            <p>Model 5-hour session windows, parallel agents, repo size, API token billing, and Codex/Gemini fallback across Pro ($20), Max 5x ($100), and Max 20x ($200).</p>
+          </a>
+        </div>
+
+        <h2>Workflow &amp; architecture guides</h2>
+        <div class="guide-grid">
+          <a class="guide-card" href="/claude-code-remote-control">
+            <span class="kicker">mobile &amp; cloud</span>
+            <h3>Claude Code Remote Control and Codex Mobile: Steer Agents from Your Phone</h3>
+            <p>Compare built-in claude remote-control, SSH + tmux + Tailscale, and Rudder Cloud + iPhone App Store app for steering Claude Code, OpenAI Codex, OpenCode, and Gemini with your laptop closed.</p>
+          </a>
+          <a class="guide-card" href="/parallel-coding-agents">
+            <span class="kicker">isolation &amp; vcs</span>
+            <h3>Running Parallel Coding Agents without Branch Collisions</h3>
+            <p>How to run multiple Claude Code, Codex, OpenCode, and Gemini agents on one repository without overwriting files: comparing subagents, agent teams, git worktrees, and colocated Jujutsu (jj) warm workspaces.</p>
+          </a>
+          <a class="guide-card" href="/claude-code-vs-codex-vs-opencode">
+            <span class="kicker">multi-harness</span>
+            <h3>Claude Code vs Codex vs OpenCode vs Antigravity CLI</h3>
+            <p>Side-by-side engineering comparison of Claude Code, OpenAI Codex CLI, OpenCode (including OpenRouter GLM-5.3), and Google Antigravity (agy CLI): models, billing, sandboxing, hooks, and cross-harness handoffs.</p>
+          </a>
+        </div>
+
+        <h2>Workbench comparisons &amp; features</h2>
+        <div class="guide-grid">
+          <a class="guide-card" href="/t3-code-alternative">
+            <span class="kicker">comparison</span>
+            <h3>T3 Code Alternative for Parallel Coding Agents</h3>
+            <p>Compare T3 Code and Rudder for running Claude Code, OpenAI Codex, OpenCode, and Gemini CLI in parallel: warm jj/OverlayFS workspaces, 16-CPU burst builds, 5-hour quota auto-return, and native Mac and iPhone apps.</p>
+          </a>
+          <a class="guide-card" href="/conductor-alternative">
+            <span class="kicker">comparison</span>
+            <h3>Conductor Alternative for Parallel Coding Agents</h3>
+            <p>Compare Conductor (conductor.build) and Rudder for parallel coding agents: warm copy-on-write jj workspaces vs cold git worktrees, 4 coding harnesses, laptop-closed Cloud machines, 5-hour quota auto-return, and native iPhone app.</p>
+          </a>
+          <a class="guide-card" href="/claude-squad-alternative">
+            <span class="kicker">comparison</span>
+            <h3>Claude Squad and Superset Alternative for Parallel Agents</h3>
+            <p>Compare Claude Squad, Superset (superset.sh), and Rudder for running parallel Claude Code, Codex, OpenCode, and Gemini agents: real PTY state parsing, colocated jj workspaces, Cloud persistence, and native Mac and iPhone apps.</p>
+          </a>
+          <a class="guide-card" href="/claude-code-gui">
+            <span class="kicker">desktop &amp; web</span>
+            <h3>Claude Code GUI and Codex Mac App: One Native Workbench</h3>
+            <p>A fast native Mac app and browser GUI for Claude Code, OpenAI Codex, OpenCode, and Gemini CLI. Real terminal fidelity, structured diffs, /btw side questions, multi-account usage tracking, and iPhone handoff.</p>
+          </a>
+          <a class="guide-card" href="/claude-code-usage-limit">
+            <span class="kicker">quota &amp; notifications</span>
+            <h3>Claude Code Usage Limits, 5-Hour Resets, and Notifications</h3>
+            <p>How to handle Claude Code 5-hour session limits and weekly caps without stalling parallel agents: multi-account rotation, Codex/OpenRouter fallback, 5-hour priority auto-return, and coalesced Mac/iPhone notifications.</p>
+          </a>
+        </div>
+
+        <h2>Systems engineering blog</h2>
+        <p>
+          Deep dives into the internals behind Rudder, including stacked OverlayFS and APFS warm forks, the Rust content-addressed VFS, colocated Jujutsu (<code>jj</code>), live PTY multiplexing, 16-CPU remote burst builds, shared agent memory, and thread routing.
         </p>
+        <div class="guide-grid">
+          <a class="guide-card" href="/blog">
+            <span class="kicker">9 articles + rss</span>
+            <h3>Rudder Engineering Blog</h3>
+            <p>Read every architecture write-up from building Rudder's local engine and Cloud supervisor.</p>
+          </a>
+          <a class="guide-card" href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">
+            <span class="kicker">systems matrix</span>
+            <h3>Rudder vs Conductor, T3 Code, Claude Squad &amp; Superset</h3>
+            <p>Full side-by-side matrix comparing warm isolation, 4-harness PTYs, 5-hour quota priority, and mobile steering.</p>
+          </a>
+          <a class="guide-card" href="/blog/zero-copy-jj-overlay-workspaces">
+            <span class="kicker">storage &amp; vcs</span>
+            <h3>Zero-Copy OverlayFS and APFS Agent Isolation</h3>
+            <p>How stacked warm layers and upper-only jj snapshots let parallel agents start in milliseconds.</p>
+          </a>
+        </div>
 
-        <section id="tools-and-guides">
-          <ul class="guide-list">
-            <li>
-              <span class="guide-kicker">interactive calculator</span>
-              <a class="guide-title" href="/claude-pro-vs-max-calculator">Claude Pro vs Max 5x vs Max 20x Parallel Workload Calculator</a>
-              <p class="guide-desc">
-                Enter how many coding agents you run concurrently, average turns per 5-hour window, and repository size to compare Pro ($20), Max 5x ($100), Max 20x ($200), raw API spend, and multi-subscription fallback with Codex or Gemini.
-              </p>
-            </li>
-            <li>
-              <span class="guide-kicker">mobile and remote control</span>
-              <a class="guide-title" href="/claude-code-remote-control">How to Run Claude Code and Codex from Your Phone (Even with the Laptop Closed)</a>
-              <p class="guide-desc">
-                Compare built-in <code>claude remote-control</code>, SSH + tmux + Tailscale, and Rudder Cloud with the native iPhone and Mac apps when you need multiple parallel sessions and interactive approvals away from your desk.
-              </p>
-            </li>
-            <li>
-              <span class="guide-kicker">workspaces and orchestration</span>
-              <a class="guide-title" href="/parallel-coding-agents">Running Parallel Coding Agents on One Repo without Branch Collisions</a>
-              <p class="guide-desc">
-                When to use single-checkout subagents, Claude Code agent teams, manual <code>git worktree</code> scripts, or colocated Jujutsu (<code>jj</code>) workspaces with shared copy-on-write build caches.
-              </p>
-            </li>
-            <li>
-              <span class="guide-kicker">harness comparison</span>
-              <a class="guide-title" href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode vs Antigravity CLI: Running All Four Side by Side</a>
-              <p class="guide-desc">
-                How the four major terminal coding harnesses differ on sandboxing, session files, subagents, permission hooks, and subscription quotas, plus how to hand a live chat from one harness to another mid-task.
-              </p>
-            </li>
-          </ul>
-        </section>
-
-        <section class="cta-strip" id="download">
-          <div>
-            <strong>Run all four harnesses side by side in Rudder.</strong>
-            <div style="font-size:0.88rem;color:var(--ink-2);margin-top:3px">Uses the Claude, ChatGPT, and Gemini subscriptions you already pay for.</div>
+        <footer class="docs-foot">
+          <a href="/">Home</a>
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/t3-code-alternative">vs T3 Code</a>
+          <a href="/conductor-alternative">vs Conductor</a>
+          <a href="/claude-squad-alternative">vs Claude Squad</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone app</a>
+          <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          <a href="/privacy">Privacy</a>
+          <a href="/support">Support</a>
+          <div class="docs-foot-exla">
+            <span>Also by Exla:</span>
+            <a href="https://libra.exla.ai/">Libra Logs</a>
+            <span>(customer-grouped production logs &amp; MCP)</span>
+            <span>·</span>
+            <a href="https://offstage.cloud/">Offstage Cloud</a>
+            <span>(on-demand Apple silicon macOS sandboxes &amp; CI)</span>
           </div>
-          <div class="cta-links">
-            <a class="cta-btn cta-btn--primary" href="/download/mac">Download for Mac (.dmg)</a>
-            <a class="cta-btn" href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone App Store</a>
-            <a class="cta-btn" href="/app">Open in Browser</a>
-          </div>
-        </section>
+        </footer>
       </main>
     </div>
   </body>

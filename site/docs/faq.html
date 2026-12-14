@@ -5,7 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>FAQ · Rudder docs</title>
     <meta name="description" content="The questions that come up in the first hour." />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
     <link rel="canonical" href="https://rudder.exla.ai/docs/faq" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta property="og:type" content="article" />
@@ -27,6 +29,94 @@
     />
     <link rel="stylesheet" href="/docs.css" />
     <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://exla.ai/#organization",
+      "name": "Exla",
+      "url": "https://exla.ai",
+      "logo": "https://rudder.exla.ai/favicon.svg",
+      "sameAs": [
+        "https://libra.exla.ai",
+        "https://offstage.cloud",
+        "https://rudder.exla.ai",
+        "https://github.com/exla-ai/rudder"
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Rudder",
+          "item": "https://rudder.exla.ai/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://rudder.exla.ai/docs"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "FAQ",
+          "item": "https://rudder.exla.ai/docs/faq"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Does this change my git repository?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "jj is colocated with git in the same repository. Your git history, branches and remotes keep working exactly as they did. Rudder adds workspaces under .rudder-workspaces/ and merges into your local branch; it does not rewrite your history behind you."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does it push or deploy anything?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "It never deploys. Whether it pushes depends on the repo, and it tells you which before it does anything."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Do my teammates need jj?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. What they see is ordinary git commits on ordinary branches. jj is a local tool for how you work; nothing about it reaches the remote."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What does it cost to run?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Rudder itself is free and open source. You pay for whatever the agent CLIs cost you, exactly as you would running them by hand. /usage shows tokens and cost for the session."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What happens if it crashes?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Agent sessions belong to the backend CLIs, not to Rudder, so they survive. Rudder records each row's session id as soon as it exists and derives state on restart from jj, the filesystem and the running processes rather than from anything it remembered. Reopen it and use /resume for anything that lost its pane."
+          }
+        }
+      ]
+    }
+  ]
+}
+    </script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -37,9 +127,11 @@
           <span>Rudder</span>
         </a>
         <nav class="site-nav" aria-label="Primary">
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
           <a href="/docs" aria-current="page">Docs</a>
-          <a href="https://github.com/exla-ai/rudder">GitHub</a>
-          <a href="https://www.npmjs.com/package/@exla/rudder">npm</a>
+          <a href="/download/mac">Mac app</a>
           <a href="/login">Sign in</a>
         </nav>
       </header>
@@ -65,6 +157,17 @@
         <ul>
           <li><a href="/docs/commands">Commands and keys</a></li>
           <li><a href="/docs/faq" aria-current="page">FAQ</a></li>
+        </ul>
+        <h2>guides &amp; comparisons</h2>
+        <ul>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Remote control &amp; iPhone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents &amp; jj</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Claude vs Codex vs OpenCode</a></li>
+          <li><a href="/t3-code-alternative">Rudder vs T3 Code</a></li>
+          <li><a href="/conductor-alternative">Rudder vs Conductor</a></li>
+          <li><a href="/claude-squad-alternative">Rudder vs Claude Squad</a></li>
+          <li><a href="/blog">Engineering blog</a></li>
         </ul>
       </nav>
 
@@ -107,12 +210,26 @@ Reopen it and use <code>/resume</code> for anything that lost its pane.</p>
       <nav class="docs-pager" aria-label="Pagination">
         <a class="prev" href="/docs/commands"><span class="field-label">previous</span>Commands and keys</a>
       </nav>
-        <div class="docs-foot">
+        <footer class="docs-foot">
           <a href="/">Rudder home</a>
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/t3-code-alternative">vs T3 Code</a>
+          <a href="/conductor-alternative">vs Conductor</a>
           <a href="https://github.com/exla-ai/rudder">GitHub</a>
           <a href="https://www.npmjs.com/package/@exla/rudder">npm</a>
-          <a href="https://github.com/exla-ai/rudder/issues">Report an issue</a>
-        </div>
+          <a href="/privacy">Privacy</a>
+          <a href="/support">Support</a>
+          <div class="docs-foot-exla">
+            <span>Also by Exla:</span>
+            <a href="https://libra.exla.ai/">Libra Logs</a>
+            <span>(customer-grouped production logs &amp; MCP)</span>
+            <span>·</span>
+            <a href="https://offstage.cloud/">Offstage Cloud</a>
+            <span>(on-demand Apple silicon macOS sandboxes &amp; CI)</span>
+          </div>
+        </footer>
       </main>
 
       <aside class="docs-toc">

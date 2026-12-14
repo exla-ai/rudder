@@ -429,6 +429,137 @@
   color: var(--work);
 }
 
+.docs-foot-exla {
+  width: 100%;
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: var(--hair) solid var(--rule);
+  font-size: 0.78rem;
+  color: var(--ink-3);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+/* Shared CTA, FAQ, and comparison callout blocks for guides and landing pages */
+.cta-box {
+  margin: 26px 0 30px;
+  padding: 18px 20px;
+  background: var(--stock-band);
+  border: var(--hair) solid var(--rule-strong);
+}
+
+.cta-box p {
+  margin: 6px 0 0;
+}
+
+.cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.cta-btn {
+  display: inline-block;
+  padding: 8px 14px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  text-decoration: none;
+  border: var(--hair) solid var(--rule-strong);
+  color: var(--ink);
+  background: var(--stock);
+}
+
+.cta-btn:hover {
+  border-color: var(--work);
+  color: var(--work);
+}
+
+.cta-btn--primary {
+  background: var(--work);
+  border-color: var(--work);
+  color: #fff;
+}
+
+.cta-btn--primary:hover {
+  color: #fff;
+  filter: brightness(1.06);
+}
+
+.faq-list {
+  margin: 18px 0 28px;
+  border-top: var(--hair) solid var(--rule);
+}
+
+.faq-item {
+  padding: 14px 0;
+  border-bottom: var(--hair) solid var(--rule);
+}
+
+.faq-item h3 {
+  margin: 0 0 6px;
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.faq-item p {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--ink-2);
+}
+
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 18px 0 24px;
+}
+
+.guide-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 14px;
+  margin: 16px 0 28px;
+}
+
+.guide-card {
+  display: block;
+  padding: 16px 18px;
+  border: var(--hair) solid var(--rule-strong);
+  background: var(--stock);
+  text-decoration: none;
+  color: inherit;
+}
+
+.guide-card:hover {
+  border-color: var(--work);
+}
+
+.guide-card .kicker {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--work);
+  margin-bottom: 6px;
+}
+
+.guide-card h3 {
+  margin: 0 0 6px;
+  font-size: 0.98rem;
+  color: var(--ink);
+}
+
+.guide-card p {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
 /* ---------- prev / next ---------- */
 
 .docs-pager {

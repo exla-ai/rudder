@@ -1,43 +1,68 @@
 # Rudder
 
-> Rudder runs Claude Code, OpenAI Codex, OpenCode, and Google Antigravity (Gemini) coding agents in parallel, each isolated in its own colocated Jujutsu (jj) workspace so concurrent agents never overwrite each other's files. Steer agents, answer permission and multiple-choice prompts, inspect diffs, and merge from the terminal TUI, browser app, native Mac app, or iPhone app, using the Claude, ChatGPT, and Gemini subscriptions you already pay for.
+> Parallel coding agents steered from your Mac, terminal, web, or iPhone. Rudder runs Claude Code, OpenAI Codex, OpenCode (including OpenRouter models such as GLM-5.3), and Google Antigravity (Gemini) side by side, each in an isolated Jujutsu (jj) workspace colocated with Git, with zero-copy OverlayFS/APFS warm forks, 16-CPU remote burst builds, and persistent Cloud execution while your laptop is closed.
 
-## Surfaces and Downloads
+Rudder is a product of Exla (https://exla.ai).
 
-- Web landing page: https://rudder.exla.ai/
-- Native Mac app (.dmg, Apple Silicon and Intel): https://rudder.exla.ai/download/mac
-- iPhone app on the Apple App Store: https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068
-- Browser app and Rudder Cloud: https://rudder.exla.ai/app
-- CLI package (macOS and Linux, Node 22+): `npm install -g @exla/rudder@latest`
-- Source repository: https://github.com/exla-ai/rudder
+## Install and Launch
+
+- CLI and Rust TUI: `npm install -g @exla/rudder@latest` then run `rudder` inside any Git repository.
+- Mac app (.dmg, Sparkle auto-updates): https://rudder.exla.ai/download/mac
+- iPhone app (App Store): https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068
+- Browser app: https://app.rudder.exla.ai/app
+- Agent quickstart guide: https://rudder.exla.ai/agents.md
+- Full documentation for LLMs: https://rudder.exla.ai/llms-full.txt
+
+## Interactive Tools and Guides
+
+- [Claude Pro vs Max Calculator](https://rudder.exla.ai/claude-pro-vs-max-calculator): Compare Claude Pro ($20), Max 5x ($100), Max 20x ($200), Anthropic API token pricing, and multi-harness fallback for parallel coding agents.
+- [Claude Code and Codex Remote Control Guide](https://rudder.exla.ai/claude-code-remote-control): Compare built-in `claude remote-control`, SSH + tmux + Tailscale, and Rudder Cloud + iPhone for steering sessions with your laptop closed.
+- [Parallel Coding Agents without Branch Collisions](https://rudder.exla.ai/parallel-coding-agents): Subagents vs agent teams vs `git worktree` vs colocated Jujutsu (`jj`) workspaces and Linux OverlayFS / macOS APFS copy-on-write warm forks.
+- [Claude Code vs Codex vs OpenCode vs Antigravity CLI](https://rudder.exla.ai/claude-code-vs-codex-vs-opencode): Models, billing, hooks, OpenRouter support, and zero-LLM cross-harness handoffs.
+- [Claude Code Usage Limits, 5-Hour Resets & Notifications](https://rudder.exla.ai/claude-code-usage-limit): Multi-account rotation, cross-harness fallback, 5-hour priority auto-return, Settings > Usage & Spend, and coalesced Mac/iPhone alerts.
+- [All Guides, Comparisons, and Calculators](https://rudder.exla.ai/guides): Complete index of Rudder tools and guides.
+
+## Workbench Comparisons
+
+- [Rudder vs T3 Code](https://rudder.exla.ai/t3-code-alternative): Real CLI PTYs, warm jj/OverlayFS isolation, 16-CPU burst builds, 24/7 Cloud machines, and native Mac + iPhone apps.
+- [Rudder vs Conductor](https://rudder.exla.ai/conductor-alternative): Warm zero-copy jj forks vs cold git worktrees, 4 harnesses, Linux + Cloud persistence, and iPhone steering.
+- [Rudder vs Claude Squad & Superset](https://rudder.exla.ai/claude-squad-alternative): Native Rust PTY state parsing and structured tap approval cards vs tmux scraping.
+- [Claude Code GUI & Codex Mac App](https://rudder.exla.ai/claude-code-gui): Native Mac app, browser app, TUI, and iPhone app over one live engine.
+- [Full 5-Tool Systems Comparison](https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset): Detailed architecture matrix covering Conductor, T3 Code, Claude Squad, Superset, and built-in remote control.
 
 ## Systems Engineering Blog
 
-- [Engineering Blog Index](https://rudder.exla.ai/blog): Deep architecture articles on Rudder's VFS, VCS bridge, PTY engine, burst builders, and session lineage (RSS: https://rudder.exla.ai/blog/rss.xml).
-- [Zero-Copy Agent Isolation with Stacked OverlayFS, User Namespaces, and APFS Clones](https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces): Stacked `.warm/<key>` OverlayFS snapshots up to `MAX_LAYERS = 8`, rootless `unshare -rm` mount namespaces, per-fork `sccache` sockets, upper-only `jj` snapshots, and macOS `clonefile(2)`.
-- [Inside Rudder's Rust VFS and Content-Addressed Store](https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks): Typed SHA-256 CAS refs, 64 KiB byte-radix directory shards, 256-entry `readdir` SQLite quotas, descriptor-pinned baked image stores, and 32 MiB bounded read reservations.
-- [Running Parallel Coding Agents on Jujutsu (jj) Colocated with Git](https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge): Why Git `index.lock` and stateful rebases break under parallel agents, algebraic conflict trees in `jj 0.40.0`, and transactional publication fences in `rudder-vcs-bridge`.
-- [Four Harnesses, One Terminal Engine Over Live PTYs](https://rudder.exla.ai/blog/unifying-claude-codex-gemini-pty-signals): Backpressure-bounded PTY channels, off-thread OSC 10/11 color replies, `OSC 7501` hooks, structured ask/permission cards, and verified bracketed-paste delivery.
-- [Sub-Minute Rust and Monorepo Builds on Rudder's 16-CPU Burst Pool](https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux): Tunneling `rsync --server` over HTTP Upgrade (`rudder-rsync-v1`) so warm `target/` trees persist across agent workspaces, paired with `sccache` and `bazel-remote` on `127.0.0.2`.
-- [Why We Built Rudder: Systems Comparison vs. Conductor, T3 Code, Claude Squad & Superset](https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset): Side-by-side comparison of 4-harness real PTYs, warm OverlayFS/APFS forks, colocated jj, multi-account Claude/Codex rotation, 5-hour rolling quota priority auto-return, Settings > Usage & Spend, coalesced Mac/iPhone notifications, and 24/7 Cloud execution.
-- [Switching Models Mid-Flight Without Losing Context](https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking): Zero-LLM 60 KB cross-harness handoff assembly under Linux's 128 KiB `MAX_ARG_STRLEN` limit, quota fallback chains, JSONL/rollout rewind, and SQLite `VACUUM INTO` trajectory cloning.
-- [Where Should This Message Go? Routing Work to Agent Threads](https://rudder.exla.ai/blog/routing-messages-to-agent-threads): Rudder organizes project threads by replies and uses recent project context to decide when a message should continue a thread or start its own.
-- [What We Learned Giving Coding Agents Shared Memory](https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory): We tried shared memory across four coding agents. A small retrieval test showed why project boundaries, selective saves, and a way to flag stale notes matter.
+- [Engineering Blog Index](https://rudder.exla.ai/blog) ([RSS](https://rudder.exla.ai/blog/rss.xml))
+- [Zero-Copy Agent Isolation with Stacked OverlayFS and APFS Clones](https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces)
+- [Inside Rudder's Rust VFS and Content-Addressed Store](https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks)
+- [Running Parallel Coding Agents on Jujutsu (jj) Colocated with Git](https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge)
+- [Four Harnesses, One Terminal Engine (PTY & OSC 7501)](https://rudder.exla.ai/blog/unifying-claude-codex-gemini-pty-signals)
+- [Sub-Minute Rust and Monorepo Builds: Multiplexed 16-CPU Burst Pool](https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux)
+- [Switching Models Mid-Flight Without Losing Context](https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking)
+- [What We Learned Giving Coding Agents Shared Memory](https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory)
+- [Where Should This Message Go? Routing Work to Agent Threads](https://rudder.exla.ai/blog/routing-messages-to-agent-threads)
 
-## Interactive Tools and Technical Guides
+## Documentation
 
-- [Claude Pro vs Max Calculator](https://rudder.exla.ai/claude-pro-vs-max-calculator): Compare Claude Pro ($20), Max 5x ($100), Max 20x ($200), API token pricing, and multi-harness fallback for parallel coding agents.
-- [Claude Code and Codex Remote Control Guide](https://rudder.exla.ai/claude-code-remote-control): Compare built-in `claude remote-control`, SSH + tmux + Tailscale, and Rudder Cloud + iPhone for steering sessions with your laptop closed.
-- [Parallel Coding Agents without Branch Collisions](https://rudder.exla.ai/parallel-coding-agents): Subagents vs agent teams vs `git worktree` vs colocated Jujutsu (`jj`) workspaces and Linux OverlayFS copy-on-write caches.
-- [Claude Code vs Codex vs OpenCode vs Gemini CLI](https://rudder.exla.ai/claude-code-vs-codex-vs-opencode): Architecture, sandboxing, subagent model, hooks, and cross-harness handoffs when running all four harnesses side by side.
-- [All Guides and Tools](https://rudder.exla.ai/guides): Index of Rudder calculators and engineering guides.
-
-## Product Documentation
-
-- [Overview](https://rudder.exla.ai/docs): Start in 60 seconds with `rudder` in any Git repository.
-- [Phone-first Setup](https://rudder.exla.ai/docs/setup): Connect GitHub and Claude, Codex, or Gemini from your phone or Mac.
+- [Overview](https://rudder.exla.ai/docs): Start in 60 seconds with `rudder` in any Git repo.
+- [Phone-first Setup](https://rudder.exla.ai/docs/setup): Connect GitHub and Claude, Codex, OpenCode, or Gemini from your phone or Mac.
 - [Install](https://rudder.exla.ai/docs/install): CLI, Mac app, and iPhone installation.
-- [Workspaces](https://rudder.exla.ai/docs/workspaces): How Rudder isolates every agent in a colocated `jj` workspace and merges clean changes back to `main`.
-- [Plans and the DAG](https://rudder.exla.ai/docs/plans): Decompose multi-part features with `/plan` into a dependency graph of parallel worker agents.
-- [Commands and Keys](https://rudder.exla.ai/docs/commands): Keyboard shortcuts and slash commands across the TUI and desktop app.
-- [FAQ](https://rudder.exla.ai/docs/faq): Subscription login, security model, private Tailscale previews, and Cloud persistence.
+- [Your First Agent](https://rudder.exla.ai/docs/first-agent): Run, inspect diffs (`m`), merge, and undo (`u`).
+- [Match Cloud to Your Laptop](https://rudder.exla.ai/docs/cloud-env): Environment files and toolchains on Rudder Cloud.
+- [Workspaces](https://rudder.exla.ai/docs/workspaces): Isolated colocated `jj` workspaces.
+- [Plans and the DAG](https://rudder.exla.ai/docs/plans): Decompose multi-part work with `/plan`.
+- [Generative Adversarial Model (GAM)](https://rudder.exla.ai/docs/gam): Split-pane adversarial verification workflows.
+- [Commands and Keys](https://rudder.exla.ai/docs/commands): Shortcuts and slash commands.
+- [FAQ](https://rudder.exla.ai/docs/faq): Subscriptions, security, Tailscale previews, and Cloud persistence.
+
+## Also by Exla
+
+- [Libra Logs](https://libra.exla.ai/): AI customer monitoring and production log management with a scoped read-only MCP server for Claude Code, Codex, and Cursor ($20/month flat for 1-2 employees).
+- [Offstage Cloud](https://offstage.cloud/): On-demand Apple silicon macOS sandboxes, iOS Simulator GUI agents, and GitHub Actions runners ($1.10/hour billed per second with no minimum).
+
+## Company & Links
+
+- GitHub: https://github.com/exla-ai/rudder
+- npm: https://www.npmjs.com/package/@exla/rudder
+- Support: https://rudder.exla.ai/support
+- Privacy: https://rudder.exla.ai/privacy

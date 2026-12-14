@@ -9,7 +9,10 @@
       content="Rudder runs Claude Code, Codex, OpenCode and Gemini side by side, each in its own jj workspace. Start them from the Mac app, terminal, web or iPhone, approve prompts anywhere, and keep them working on your cloud machine with the laptop closed."
     />
     <link rel="canonical" href="https://rudder.exla.ai/" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
     <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms-full.txt" title="Rudder full documentation for language models" />
+    <link rel="alternate" type="application/rss+xml" href="https://rudder.exla.ai/blog/rss.xml" title="Rudder Engineering Blog" />
     <meta name="apple-itunes-app" content="app-id=6839510068" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
@@ -43,25 +46,47 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "Rudder",
-        "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "macOS, Linux, iOS, Web",
-        "url": "https://rudder.exla.ai/",
-        "downloadUrl": "https://rudder.exla.ai/download/mac",
-        "installUrl": "https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068",
-        "description": "Run Claude Code, OpenAI Codex, OpenCode, and Google Antigravity (Gemini) coding agents in parallel in isolated Jujutsu (jj) workspaces, steered from your Mac, terminal, browser, or iPhone.",
-        "author": {
-          "@type": "Organization",
-          "name": "Exla",
-          "url": "https://rudder.exla.ai/"
-        },
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD",
-          "description": "Free local CLI, Mac app, and iPhone app using your existing Claude, ChatGPT, and Gemini subscriptions."
-        }
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://exla.ai/#organization",
+            "name": "Exla",
+            "url": "https://exla.ai",
+            "logo": "https://rudder.exla.ai/favicon.svg",
+            "sameAs": [
+              "https://libra.exla.ai",
+              "https://offstage.cloud",
+              "https://rudder.exla.ai",
+              "https://github.com/exla-ai/rudder",
+              "https://www.npmjs.com/package/@exla/rudder"
+            ]
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://rudder.exla.ai/#website",
+            "name": "Rudder",
+            "url": "https://rudder.exla.ai/",
+            "publisher": { "@id": "https://exla.ai/#organization" }
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://rudder.exla.ai/#software",
+            "name": "Rudder",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "macOS, Linux, iOS, Web",
+            "url": "https://rudder.exla.ai/",
+            "downloadUrl": "https://rudder.exla.ai/download/mac",
+            "installUrl": "https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068",
+            "description": "Run Claude Code, OpenAI Codex, OpenCode, and Google Antigravity (Gemini) coding agents in parallel in isolated Jujutsu (jj) workspaces, steered from your Mac, terminal, browser, or iPhone.",
+            "author": { "@id": "https://exla.ai/#organization" },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD",
+              "description": "Free local CLI, Mac app, and iPhone app using your existing Claude, ChatGPT, OpenRouter, and Gemini subscriptions."
+            }
+          }
+        ]
       }
     </script>
   </head>
@@ -92,6 +117,7 @@
         </a>
         <nav class="site-nav" aria-label="Primary">
           <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
           <a href="/claude-pro-vs-max-calculator">Calculator</a>
           <a href="/docs">Docs</a>
           <a class="nav-install" href="/app">Get started</a>
@@ -702,6 +728,92 @@
           </div>
         </section>
 
+        <section class="section" id="resources" aria-labelledby="resources-title">
+          <div class="section-head" data-reveal>
+            <h2 id="resources-title">Guides, comparisons, and engineering notes.</h2>
+            <p>
+              Size your Claude and Codex plans, compare multi-agent workbenches, or read how Rudder builds warm copy-on-write workspaces underneath.
+            </p>
+          </div>
+          <div class="seo-dir" data-reveal>
+            <div class="seo-dir-col">
+              <h3>Tools &amp; setup guides</h3>
+              <ul>
+                <li>
+                  <a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a>
+                  <span>Model 5-hour windows, parallel agents, API spend, and Codex fallback.</span>
+                </li>
+                <li>
+                  <a href="/claude-code-remote-control">Claude Code &amp; Codex remote control</a>
+                  <span>Steer parallel sessions from iPhone with your laptop closed.</span>
+                </li>
+                <li>
+                  <a href="/parallel-coding-agents">Parallel coding agents without collisions</a>
+                  <span>Subagents vs git worktrees vs colocated Jujutsu (jj) warm forks.</span>
+                </li>
+                <li>
+                  <a href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode vs agy</a>
+                  <span>Compare models, billing, hooks, and cross-harness handoffs.</span>
+                </li>
+                <li>
+                  <a href="/claude-code-usage-limit">Claude Code usage limits &amp; notifications</a>
+                  <span>Multi-account rotation, 5-hour auto-return, and coalesced alerts.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="seo-dir-col">
+              <h3>Compare workbenches</h3>
+              <ul>
+                <li>
+                  <a href="/t3-code-alternative">Rudder vs T3 Code</a>
+                  <span>Real CLI PTYs, warm jj isolation, Cloud persistence, and iOS app.</span>
+                </li>
+                <li>
+                  <a href="/conductor-alternative">Rudder vs Conductor</a>
+                  <span>Warm OverlayFS/APFS forks vs cold worktrees, plus Linux &amp; Cloud.</span>
+                </li>
+                <li>
+                  <a href="/claude-squad-alternative">Rudder vs Claude Squad &amp; Superset</a>
+                  <span>Native Rust PTY engine and tap approval cards instead of tmux.</span>
+                </li>
+                <li>
+                  <a href="/claude-code-gui">Claude Code GUI &amp; Codex Mac app</a>
+                  <span>Native Mac app, browser app, TUI, and iPhone over one live engine.</span>
+                </li>
+                <li>
+                  <a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">Full 5-tool systems comparison</a>
+                  <span>Side-by-side matrix covering every wrapper and built-in remote control.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="seo-dir-col">
+              <h3>Engineering blog</h3>
+              <ul>
+                <li>
+                  <a href="/blog/zero-copy-jj-overlay-workspaces">Zero-copy OverlayFS &amp; APFS warm forks</a>
+                  <span>Stacked warm layers, user namespaces, and upper-only jj snapshots.</span>
+                </li>
+                <li>
+                  <a href="/blog/rust-vfs-content-addressed-warm-forks">Rust VFS &amp; content-addressed store</a>
+                  <span>Paged directories, descriptor-pinned layers, and bounded reads.</span>
+                </li>
+                <li>
+                  <a href="/blog/cross-harness-handoffs-and-trajectory-forking">Cross-harness handoffs &amp; SQLite forking</a>
+                  <span>Zero-LLM context transfers between Claude, Codex, OpenCode, and Gemini.</span>
+                </li>
+                <li>
+                  <a href="/blog/remote-burst-builds-sccache-mux">16-CPU remote burst builds</a>
+                  <span>Offload Rust and monorepo builds with multiplexed sccache.</span>
+                </li>
+                <li>
+                  <a href="/blog">Read all 9 engineering posts →</a>
+                  <span>Includes shared agent memory, thread routing, and RSS feed.</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
         <section class="close" aria-labelledby="close-title" data-reveal>
           <h2 id="close-title">Put four things in flight. Then go outside.</h2>
           <p>Type four tasks, watch four workspaces fill up, and answer them from your phone.</p>
@@ -741,17 +853,73 @@
       </main>
 
       <footer class="site-foot">
-        <span>Rudder: your coding agents, running anywhere.</span>
-        <nav aria-label="Footer">
-          <a href="/guides">Guides</a>
-          <a href="/claude-pro-vs-max-calculator">Calculator</a>
-          <a href="/docs">Docs</a>
-          <a href="/download/mac">Mac app</a>
-          <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone app</a>
-          <a href="https://github.com/exla-ai/rudder">GitHub</a>
-          <a href="https://www.npmjs.com/package/@exla/rudder">npm</a>
-          <a href="/login">Sign in</a>
-        </nav>
+        <div class="site-foot-grid">
+          <div class="site-foot-brand">
+            <a class="brand" href="/">
+              <img src="/favicon.svg" alt="" />
+              <span>Rudder</span>
+            </a>
+            <p>Parallel Claude Code, Codex, OpenCode, and Gemini coding agents in isolated jj workspaces. A product of Exla.</p>
+          </div>
+          <nav class="site-foot-col" aria-label="Product">
+            <p class="site-foot-head">Product</p>
+            <a href="/download/mac">Mac app (.dmg)</a>
+            <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone app (App Store)</a>
+            <a href="/app">Browser app</a>
+            <a href="/docs">Documentation</a>
+            <a href="/docs/setup">Phone-first setup</a>
+            <a href="/docs/workspaces">jj workspaces</a>
+            <a href="/docs/plans">Plans and the DAG</a>
+            <a href="/docs/faq">FAQ</a>
+            <a href="/login">Sign in</a>
+          </nav>
+          <nav class="site-foot-col" aria-label="Guides and tools">
+            <p class="site-foot-head">Guides &amp; Tools</p>
+            <a href="/guides">All guides</a>
+            <a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a>
+            <a href="/claude-code-remote-control">Claude Code remote control</a>
+            <a href="/parallel-coding-agents">Parallel coding agents</a>
+            <a href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode</a>
+            <a href="/claude-code-usage-limit">Usage limits &amp; notifications</a>
+            <a href="/blog">Engineering blog</a>
+            <a href="/blog/rss.xml">Blog RSS</a>
+          </nav>
+          <nav class="site-foot-col" aria-label="Compare and developers">
+            <p class="site-foot-head">Compare &amp; Developers</p>
+            <a href="/t3-code-alternative">Rudder vs T3 Code</a>
+            <a href="/conductor-alternative">Rudder vs Conductor</a>
+            <a href="/claude-squad-alternative">Rudder vs Claude Squad</a>
+            <a href="/claude-code-gui">Claude Code GUI &amp; Mac app</a>
+            <a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">5-tool comparison matrix</a>
+            <a href="https://github.com/exla-ai/rudder">GitHub</a>
+            <a href="https://www.npmjs.com/package/@exla/rudder">npm (@exla/rudder)</a>
+            <a href="/llms.txt">llms.txt</a>
+            <a href="/agents.md">agents.md</a>
+          </nav>
+        </div>
+        <div class="site-foot-exla">
+          <span>
+            Also by Exla:
+            <a href="https://libra.exla.ai/"><strong>Libra Logs</strong></a>
+            (customer-grouped production logs &amp; coding-agent MCP) and
+            <a href="https://offstage.cloud/"><strong>Offstage Cloud</strong></a>
+            (on-demand Apple silicon macOS sandboxes &amp; GitHub Actions runners).
+          </span>
+          <nav class="site-foot-exla-links" aria-label="Exla products">
+            <a href="https://libra.exla.ai/log-cost-calculator">Log cost calculator</a>
+            <a href="https://libra.exla.ai/mcp-server-for-logs">Logs MCP server</a>
+            <a href="https://offstage.cloud/github-actions-macos-runners">macOS CI runners</a>
+            <a href="https://offstage.cloud/claude-code-ios-builds">Cloud Macs for Claude Code</a>
+          </nav>
+        </div>
+        <div class="site-foot-legal">
+          <span>© 2026 Exla. Rudder: your coding agents, running anywhere.</span>
+          <nav aria-label="Legal">
+            <a href="/privacy">Privacy</a>
+            <a href="/support">Support</a>
+            <a href="/llms-full.txt">llms-full.txt</a>
+          </nav>
+        </div>
       </footer>
     </div>
 

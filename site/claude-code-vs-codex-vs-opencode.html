@@ -3,29 +3,29 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Claude Code vs Codex vs OpenCode vs Antigravity CLI (2026 Comparison)</title>
-    <meta
-      name="description"
-      content="Technical comparison of Claude Code, OpenAI Codex CLI, OpenCode, and Google Antigravity CLI (agy): session architecture, sandboxing, subagents, hooks, and running all four side by side."
-    />
+    <title>Claude Code vs Codex vs OpenCode vs Antigravity CLI (2026 Comparison) · Rudder</title>
+    <meta name="description" content="Side-by-side engineering comparison of Claude Code, OpenAI Codex CLI, OpenCode (including OpenRouter GLM-5.3), and Google Antigravity (agy CLI): models, billing, sandboxing, hooks, and cross-harness handoffs." />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
     <link rel="canonical" href="https://rudder.exla.ai/claude-code-vs-codex-vs-opencode" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <link rel="alternate" type="application/rss+xml" href="https://rudder.exla.ai/blog/rss.xml" title="Rudder Engineering Blog" />
     <meta name="apple-itunes-app" content="app-id=6839510068" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta property="og:type" content="article" />
     <meta property="og:url" content="https://rudder.exla.ai/claude-code-vs-codex-vs-opencode" />
     <meta property="og:site_name" content="Rudder" />
-    <meta property="og:title" content="Claude Code vs Codex vs OpenCode vs Antigravity CLI (2026)" />
-    <meta
-      property="og:description"
-      content="Where each coding agent harness wins, how their transcripts and subagents differ under the hood, and how to hand a live conversation from one harness to another."
-    />
+    <meta property="og:title" content="Claude Code vs OpenAI Codex vs OpenCode vs Antigravity CLI (2026)" />
+    <meta property="og:description" content="Side-by-side engineering comparison of Claude Code, OpenAI Codex CLI, OpenCode (including OpenRouter GLM-5.3), and Google Antigravity (agy CLI): models, billing, sandboxing, hooks, and cross-harness handoffs." />
     <meta property="og:image" content="https://rudder.exla.ai/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Claude Code vs OpenAI Codex vs OpenCode vs Antigravity CLI (2026)" />
+    <meta name="twitter:description" content="Side-by-side engineering comparison of Claude Code, OpenAI Codex CLI, OpenCode (including OpenRouter GLM-5.3), and Google Antigravity (agy CLI): models, billing, sandboxing, hooks, and cross-harness handoffs." />
     <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
-    <meta name="theme-color" content="#fdfdfd" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -35,46 +35,128 @@
     <link rel="stylesheet" href="/docs.css" />
     <script defer src="/analytics.js"></script>
     <script type="application/ld+json">
-      {
-        "@context": "https://schema.org",
-        "@type": "TechArticle",
-        "headline": "Claude Code vs Codex vs OpenCode vs Antigravity CLI: Architecture and Workflow Comparison",
-        "datePublished": "2026-12-01",
-        "dateModified": "2026-12-01",
-        "author": { "@type": "Organization", "name": "Exla" },
-        "publisher": { "@type": "Organization", "name": "Rudder", "url": "https://rudder.exla.ai/" },
-        "mainEntityOfPage": "https://rudder.exla.ai/claude-code-vs-codex-vs-opencode"
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://exla.ai/#organization",
+      "name": "Exla",
+      "url": "https://exla.ai",
+      "logo": "https://rudder.exla.ai/favicon.svg",
+      "sameAs": [
+        "https://libra.exla.ai",
+        "https://offstage.cloud",
+        "https://rudder.exla.ai",
+        "https://github.com/exla-ai/rudder",
+        "https://www.npmjs.com/package/@exla/rudder"
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Rudder",
+          "item": "https://rudder.exla.ai/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Guides",
+          "item": "https://rudder.exla.ai/guides"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Claude Code vs Codex vs OpenCode vs Antigravity CLI",
+          "item": "https://rudder.exla.ai/claude-code-vs-codex-vs-opencode"
+        }
+      ]
+    },
+    {
+      "@type": "TechArticle",
+      "headline": "Claude Code vs Codex vs OpenCode vs Antigravity CLI",
+      "description": "Side-by-side engineering comparison of Claude Code, OpenAI Codex CLI, OpenCode (including OpenRouter GLM-5.3), and Google Antigravity (agy CLI): models, billing, sandboxing, hooks, and cross-harness handoffs.",
+      "datePublished": "2026-12-14",
+      "dateModified": "2026-12-14",
+      "author": {
+        "@id": "https://exla.ai/#organization"
+      },
+      "publisher": {
+        "@id": "https://exla.ai/#organization"
+      },
+      "mainEntityOfPage": "https://rudder.exla.ai/claude-code-vs-codex-vs-opencode",
+      "image": "https://rudder.exla.ai/og.png"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://rudder.exla.ai/#software",
+      "name": "Rudder",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "macOS, Linux, iOS, Web",
+      "url": "https://rudder.exla.ai/claude-code-vs-codex-vs-opencode",
+      "downloadUrl": "https://rudder.exla.ai/download/mac",
+      "installUrl": "https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068",
+      "author": {
+        "@id": "https://exla.ai/#organization"
+      },
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD",
+        "description": "Free local CLI, Mac app, and iPhone app using your existing Claude, ChatGPT, OpenRouter, and Gemini subscriptions."
       }
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Can I run Claude Code and OpenAI Codex on the same repository at the same time?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Rudder assigns each agent its own isolated colocated jj workspace so Claude Code and Codex can work on different tasks (or review each other's changes) concurrently without colliding."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Rudder support OpenCode with OpenRouter models like GLM-5.3?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Configure your preferred default model in ~/.config/opencode/opencode.json (for example openrouter/z-ai/glm-5.3) and Rudder launches OpenCode directly alongside Claude, Codex, and Gemini."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What is agy CLI (Antigravity)?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Antigravity (agy) is Google's coding agent CLI built on Gemini models with native subagents, skills, and MCP support. Rudder runs agy natively with full transcript, prompt card, and handoff support."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does switching from Claude Code to Codex mid-chat wipe my uncommitted changes?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. The new harness opens directly inside the exact same isolated jj workspace with all uncommitted edits intact plus a structured summary of what the previous agent already tried."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which harness is cheapest for running 4+ parallel agents?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Flat-rate subscriptions (Claude Max 5x paired with ChatGPT/Codex) plus OpenCode on OpenRouter for high-volume parallel workers typically cost far less than pure pay-per-token API usage. Compare exact tiers in the Claude Pro vs Max Calculator."
+          }
+        }
+      ]
+    }
+  ]
+}
     </script>
-    <style>
-      .cta-box {
-        margin: 26px 0 30px;
-        padding: 18px 20px;
-        background: var(--stock-band);
-        border: var(--hair) solid var(--rule-strong);
-      }
-      .cta-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-        margin-top: 12px;
-      }
-      .cta-btn {
-        display: inline-block;
-        padding: 8px 14px;
-        font-family: var(--font-mono);
-        font-size: 0.8rem;
-        text-decoration: none;
-        border: var(--hair) solid var(--rule-strong);
-        color: var(--ink);
-        background: var(--stock);
-      }
-      .cta-btn--primary {
-        background: var(--work);
-        border-color: var(--work);
-        color: #fff;
-      }
-    </style>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -85,7 +167,8 @@
           <span>Rudder</span>
         </a>
         <nav class="site-nav" aria-label="Primary">
-          <a href="/guides">Guides</a>
+          <a href="/guides" aria-current="page">Guides</a>
+          <a href="/blog">Blog</a>
           <a href="/claude-pro-vs-max-calculator">Calculator</a>
           <a href="/docs">Docs</a>
           <a href="/download/mac">Mac app</a>
@@ -95,120 +178,199 @@
     </div>
 
     <div class="docs">
-      <nav class="docs-nav" aria-label="Guides and Calculators">
+      <nav class="docs-nav" aria-label="Guides and comparisons">
         <h2>tools</h2>
         <ul>
           <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
         </ul>
         <h2>guides</h2>
         <ul>
-          <li><a href="/guides">All guides</a></li>
+          <li><a href="/guides">All guides &amp; comparisons</a></li>
           <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on your phone</a></li>
           <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
           <li><a href="/claude-code-vs-codex-vs-opencode" aria-current="page">Claude Code vs Codex vs OpenCode</a></li>
         </ul>
+        <h2>compare</h2>
+        <ul>
+          <li><a href="/t3-code-alternative">Rudder vs T3 Code</a></li>
+          <li><a href="/conductor-alternative">Rudder vs Conductor</a></li>
+          <li><a href="/claude-squad-alternative">Rudder vs Claude Squad &amp; Superset</a></li>
+          <li><a href="/claude-code-gui">Claude Code GUI &amp; Codex Mac App</a></li>
+          <li><a href="/claude-code-usage-limit">Claude Code Usage Limits &amp; Alerts</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">Full 5-tool matrix</a></li>
+        </ul>
+        <h2>engineering</h2>
+        <ul>
+          <li><a href="/blog">Engineering blog</a></li>
+          <li><a href="/docs">Documentation</a></li>
+          <li><a href="/docs/workspaces">jj workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
         <h2>on this page</h2>
         <ul>
-          <li><a href="#matrix">Side-by-side architecture matrix</a></li>
+          <li><a href="#matrix">Four-harness engineering comparison</a></li>
           <li><a href="#strengths">Where each harness wins</a></li>
-          <li><a href="#opencode">OpenCode vs Claude Code</a></li>
-          <li><a href="#handoffs">Cross-harness handoffs in Rudder</a></li>
+          <li><a href="#billing">Subscription vs API and OpenRouter economics</a></li>
+          <li><a href="#handoffs">Switching harnesses mid-task without losing context</a></li>
+          <li><a href="#try">Run all four in one workbench</a></li>
+          <li><a href="#faq">Frequently asked questions</a></li>
         </ul>
       </nav>
 
       <main class="docs-main" id="main">
         <h1>Claude Code vs Codex vs OpenCode vs Antigravity CLI</h1>
-        <p class="docs-lede">
-          Each terminal coding harness optimizes for a different model family and tool loop. Instead of locking your repository into a single vendor wrapper, understanding how Claude Code, OpenAI Codex, OpenCode, and Google Antigravity (`agy`) work lets you assign each task to the strongest harness.
-        </p>
+        <p class="docs-lede">In 2026, strong engineering teams rarely standardize on one coding CLI. Each harness has distinct strengths in reasoning style, subscription economics, sandboxing, and provider flexibility. Here is how Claude Code, OpenAI Codex, OpenCode, and Google Antigravity compare when you run all four side by side.</p>
+<h2 id="matrix">Four-harness engineering comparison</h2>
+<div class="table-wrap">
+  <table class="docs-table">
+    <thead>
+      <tr>
+        <th>Dimension</th>
+        <th>Claude Code (<code>claude</code>)</th>
+        <th>OpenAI Codex (<code>codex</code>)</th>
+        <th>OpenCode (<code>opencode</code>)</th>
+        <th>Antigravity (<code>agy</code>)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Primary models</td>
+        <td>Claude Opus &amp; Sonnet</td>
+        <td>Codex / Astra 6.x reasoning models</td>
+        <td>Provider-agnostic (OpenRouter, GLM-5.3, Anthropic, OpenAI, local)</td>
+        <td>Gemini models</td>
+      </tr>
+      <tr>
+        <td>Billing model</td>
+        <td>Claude Pro ($20), Max 5x ($100), Max 20x ($200), or API</td>
+        <td>ChatGPT Plus/Pro subscription or OpenAI API</td>
+        <td>BYOK / OpenRouter / provider subscriptions</td>
+        <td>Google subscription or Gemini API</td>
+      </tr>
+      <tr>
+        <td>Extensibility</td>
+        <td><code>CLAUDE.md</code>, MCP, lifecycle hooks, subagents</td>
+        <td><code>AGENTS.md</code>, MCP, rollout logs, execpolicy</td>
+        <td><code>opencode.json</code>, plugins, MCP, custom providers</td>
+        <td><code>AGENTS.md</code>, MCP, native subagents &amp; skills</td>
+      </tr>
+      <tr>
+        <td>Approval &amp; prompt flow</td>
+        <td><code>PermissionRequest</code> &amp; <code>AskUserQuestion</code></td>
+        <td>Plan mode &amp; <code>request_user_input</code></td>
+        <td>Interactive TUI &amp; server events</td>
+        <td><code>ask_question</code> &amp; tool approvals</td>
+      </tr>
+      <tr>
+        <td>Best fit</td>
+        <td>Iterative product engineering, refactoring, multi-file edits</td>
+        <td>Deep algorithmic reasoning, tight diffs, long test verification</td>
+        <td>Cost control, open-weight / OpenRouter models (e.g. GLM-5.3), custom gateways</td>
+        <td>Large-context repo exploration, parallel subagent workflows</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
 
-        <h2 id="matrix">Side-by-side architecture matrix</h2>
-        <div class="table-wrap">
-          <table class="docs-table">
-            <thead>
-              <tr>
-                <th>Harness</th>
-                <th>Primary models</th>
-                <th>Subscription auth</th>
-                <th>Subagent model</th>
-                <th>Session storage</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Claude Code (claude)</td>
-                <td>Claude Sonnet &amp; Opus</td>
-                <td>Claude Pro / Max / Team or API</td>
-                <td>Agent tool + multi-session Agent Teams</td>
-                <td>JSONL per cwd in <code>~/.claude/projects/</code></td>
-              </tr>
-              <tr>
-                <td>OpenAI Codex (codex)</td>
-                <td>GPT-5 / Codex reasoning tiers</td>
-                <td>ChatGPT Plus / Pro / Team or API</td>
-                <td><code>spawn_agent</code> multi-agent v2 threads</td>
-                <td>Dated rollout JSONL in <code>~/.codex/sessions/</code></td>
-              </tr>
-              <tr>
-                <td>OpenCode (opencode)</td>
-                <td>75+ providers (OpenRouter, Anthropic, OpenAI, local)</td>
-                <td>Provider keys, OAuth, or free tier</td>
-                <td><code>task</code> subagent sessions</td>
-                <td>SQLite WAL database in <code>~/.local/share/opencode/</code></td>
-              </tr>
-              <tr>
-                <td>Antigravity CLI (agy)</td>
-                <td>Gemini Pro &amp; Flash</td>
-                <td>Google AI / Gemini subscription</td>
-                <td><code>invoke_subagent</code> + Python workflows</td>
-                <td>Brain folders in <code>~/.gemini/antigravity-cli/brain/</code></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+<h2 id="strengths">Where each harness wins in real repositories</h2>
+<ul>
+  <li>
+    <strong>Claude Code:</strong> Strongest interactive feel for UI iteration, fast multi-file edits, hook ecosystems, and clean repo conventions. Its main constraint under parallel load is the rolling 5-hour session cap on Pro and Max plans.
+  </li>
+  <li>
+    <strong>OpenAI Codex CLI:</strong> Excels at long-horizon debugging, verification-heavy backend changes, and high-effort reasoning passes (<code>xhigh</code> / <code>ultra</code>). Pairing Codex with Claude Code gives you an independent second opinion on tricky bugs.
+  </li>
+  <li>
+    <strong>OpenCode:</strong> The open-source, provider-agnostic workhorse. Point <code>opencode.json</code> at OpenRouter (for example <code>openrouter/z-ai/glm-5.3</code>), self-hosted endpoints, or alternate APIs when you want uncapped parallel worker throughput without hitting consumer subscription windows.
+  </li>
+  <li>
+    <strong>Google Antigravity (<code>agy</code> CLI):</strong> Built for large context windows, rich built-in skills, and structured multi-agent delegation across big monorepos.
+  </li>
+</ul>
 
-        <h2 id="strengths">Where each harness wins on real engineering work</h2>
-        <h3>Claude Code: fast multi-file edits and rich lifecycle hooks</h3>
-        <p>
-          Claude Code pairs tight `Read` / `Edit` / `Grep` primitives with granular lifecycle hooks (`PreToolUse`, `PermissionRequest`, `Stop`, `StopFailure`) and automatic context compaction. It excels at rapid full-stack feature work, UI polish, and multi-agent team coordination.
-        </p>
+<h2 id="billing">Subscription vs API and OpenRouter economics</h2>
+<p>
+  Most solo engineers and small teams get far better unit economics by combining flat-rate subscriptions (Claude Max 5x + ChatGPT Plus/Pro) plus an OpenRouter credit balance for OpenCode overflow than by sending every token through raw Anthropic or OpenAI API billing.
+</p>
+<p>
+  Use the <a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a> to model your 5-hour windows, and read the <a href="/claude-code-usage-limit">Claude Code Usage Limits guide</a> to set up automatic multi-account rotation and fallback.
+</p>
 
-        <h3>OpenAI Codex: deep verification and Surgical `apply_patch`</h3>
-        <p>
-          Codex shines on tricky systems bugs, Rust lifetimes, concurrency invariants, and adversarial code review. With adjustable reasoning effort (`low`, `medium`, `high`, `xhigh`), Codex will methodically trace every caller before applying a unified diff via `apply_patch`.
-        </p>
+<h2 id="handoffs">Switching harnesses mid-task without losing context</h2>
+<p>
+  The biggest waste in multi-model workflows is manually summarizing a 30-turn debugging session when you want Codex to audit Claude's patch or want OpenCode to finish a branch after hitting a 5-hour cap.
+</p>
+<p>
+  In Rudder, every harness runs in the same colocated <code>jj</code> workspace layout. Moving a live chat from Claude Code to Codex, OpenCode, or Gemini builds a deterministic, zero-LLM handoff packet (recent conversation, touched files, current workspace diff, and open question) and resumes work in place without losing a single file change. Read the full engineering notes in <a href="/blog/cross-harness-handoffs-and-trajectory-forking">Switching Models Mid-Flight Without Losing Context</a>.
+</p>
 
-        <h3 id="opencode">OpenCode vs Claude Code: open-source model freedom</h3>
-        <p>
-          Engineers comparing OpenCode vs Claude Code are usually weighing vendor lock-in against integrated subscription ergonomics. OpenCode stores every session cleanly in a local SQLite database and speaks to OpenRouter, local Ollama/vLLM endpoints, and direct provider keys, making it ideal when you want open weights or custom OpenRouter models alongside commercial subscriptions.
-        </p>
+<h2 id="try">Run all four harnesses in one workbench</h2>
+<pre><code><span class="prompt">$ </span>npm install -g @exla/rudder@latest
+<span class="prompt">$ </span>cd ~/code/your-repo
+<span class="prompt">$ </span>rudder</code></pre>
+<p>
+  Manage every account and verify credentials in one place under <code>Settings &gt; Agents</code> in the <a href="/claude-code-gui">Mac app</a>, browser app, or <a href="/claude-code-remote-control">iPhone app</a>.
+</p>
 
-        <h3>Google Antigravity CLI (`agy`): massive context, web search, and artifacts</h3>
-        <p>
-          Antigravity (`agy`) brings Gemini's long context window, built-in `search_web`, image generation, structured `brain/` artifacts, and parallel subagent orchestration (`invoke_subagent`) to the terminal. It is particularly strong at research-heavy tasks, SEO/content pipelines, and auditing large unfamiliar repositories.
-        </p>
-
-        <h2 id="handoffs">Running all four side by side and handing chats across harnesses</h2>
-        <p>
-          In Rudder, harness choice is per-agent and changeable mid-flight:
-        </p>
-        <ul>
-          <li><strong>One unified UI across all four CLIs:</strong> Every harness renders into the same clean chat, live subagent cards, clickable file chips, side-by-side Markdown/code editor, and `.zip` / image / HTML Artifacts folder.</li>
-          <li><strong>Cross-harness handoff in two clicks:</strong> Draft a feature in Claude Code, then switch that exact chat to Codex High for an adversarial edge-case pass, or move to Gemini when your Claude 5-hour window hits quota. Rudder packages the conversation history and uncommitted `jj` workspace state automatically.</li>
-          <li><strong>Cross-harness helpers (`agents_start`):</strong> A Claude agent can spawn a Codex reviewer helper (or vice versa) directly through Rudder's built-in MCP server, with the helper's work rendered inline as a subagent card.</li>
-        </ul>
-
-        <div class="cta-box" id="get-rudder">
-          <strong>Use Claude Code, Codex, OpenCode, and Gemini together in one workbench.</strong>
-          <p style="margin:6px 0 0;font-size:0.92rem">
-            Free local CLI, native Mac app, and iPhone app. Bring the subscriptions and API keys you already use.
-          </p>
-          <div class="cta-actions">
-            <a class="cta-btn cta-btn--primary" href="/download/mac">Download for Mac (.dmg)</a>
-            <a class="cta-btn" href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone App Store</a>
-            <a class="cta-btn" href="/claude-pro-vs-max-calculator">Compare subscription costs</a>
+        <h2 id="faq">Frequently asked questions</h2>
+        <div class="faq-list">
+          <div class="faq-item">
+            <h3>Can I run Claude Code and OpenAI Codex on the same repository at the same time?</h3>
+            <p>Yes. Rudder assigns each agent its own isolated colocated jj workspace so Claude Code and Codex can work on different tasks (or review each other's changes) concurrently without colliding.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Does Rudder support OpenCode with OpenRouter models like GLM-5.3?</h3>
+            <p>Yes. Configure your preferred default model in ~/.config/opencode/opencode.json (for example openrouter/z-ai/glm-5.3) and Rudder launches OpenCode directly alongside Claude, Codex, and Gemini.</p>
+          </div>
+          <div class="faq-item">
+            <h3>What is agy CLI (Antigravity)?</h3>
+            <p>Antigravity (agy) is Google's coding agent CLI built on Gemini models with native subagents, skills, and MCP support. Rudder runs agy natively with full transcript, prompt card, and handoff support.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Does switching from Claude Code to Codex mid-chat wipe my uncommitted changes?</h3>
+            <p>No. The new harness opens directly inside the exact same isolated jj workspace with all uncommitted edits intact plus a structured summary of what the previous agent already tried.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Which harness is cheapest for running 4+ parallel agents?</h3>
+            <p>Flat-rate subscriptions (Claude Max 5x paired with ChatGPT/Codex) plus OpenCode on OpenRouter for high-volume parallel workers typically cost far less than pure pay-per-token API usage. Compare exact tiers in the Claude Pro vs Max Calculator.</p>
           </div>
         </div>
+
+        <div class="cta-box">
+          <span class="field-label">try rudder</span>
+          <strong>Stop choosing one coding agent CLI. Run all four side by side.</strong>
+          <p>Launch Claude Code, Codex, OpenCode, and Gemini in isolated jj workspaces with one-click mid-task handoffs.</p>
+          <div class="cta-actions">
+            <a class="cta-btn cta-btn--primary" href="/download/mac?from=claude-code-vs-codex-vs-opencode">Download Mac app (.dmg)</a>
+            <a class="cta-btn" href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">Download iPhone app</a>
+            <a class="cta-btn" href="/app">Open in Browser</a>
+            <a class="cta-btn" href="/claude-pro-vs-max-calculator">Pro vs Max Calculator</a>
+          </div>
+        </div>
+
+        <footer class="docs-foot">
+          <a href="/">Home</a>
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/t3-code-alternative">vs T3 Code</a>
+          <a href="/conductor-alternative">vs Conductor</a>
+          <a href="/claude-squad-alternative">vs Claude Squad</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone app</a>
+          <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          <a href="/privacy">Privacy</a>
+          <a href="/support">Support</a>
+          <div class="docs-foot-exla">
+            <span>Also by Exla:</span>
+            <a href="https://libra.exla.ai/">Libra Logs</a>
+            <span>(customer-grouped production logs &amp; MCP)</span>
+            <span>·</span>
+            <a href="https://offstage.cloud/">Offstage Cloud</a>
+            <span>(on-demand Apple silicon macOS sandboxes &amp; CI)</span>
+          </div>
+        </footer>
       </main>
     </div>
   </body>

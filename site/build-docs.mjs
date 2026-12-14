@@ -1176,7 +1176,7 @@ Reopen it and use <code>/resume</code> for anything that lost its pane.</p>
 };
 
 function navHtml(current) {
-  return NAV.map((section) => {
+  const docsSections = NAV.map((section) => {
     const items = section.items
       .map(([slug, label]) => {
         const href = slug ? `/docs/${slug}` : "/docs";
@@ -1186,6 +1186,18 @@ function navHtml(current) {
       .join("\n");
     return `        <h2>${section.title}</h2>\n        <ul>\n${items}\n        </ul>`;
   }).join("\n");
+  const seoBridge = `        <h2>guides &amp; comparisons</h2>
+        <ul>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Remote control &amp; iPhone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents &amp; jj</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Claude vs Codex vs OpenCode</a></li>
+          <li><a href="/t3-code-alternative">Rudder vs T3 Code</a></li>
+          <li><a href="/conductor-alternative">Rudder vs Conductor</a></li>
+          <li><a href="/claude-squad-alternative">Rudder vs Claude Squad</a></li>
+          <li><a href="/blog">Engineering blog</a></li>
+        </ul>`;
+  return `${docsSections}\n${seoBridge}`;
 }
 
 function tocHtml(toc) {
@@ -1216,6 +1228,42 @@ function pagerHtml(slug) {
 
 function render(slug, page) {
   const canonical = slug ? `/docs/${slug}` : "/docs";
+  const url = `https://rudder.exla.ai${canonical}`;
+  const crumbs = [
+    { "@type": "ListItem", position: 1, name: "Rudder", item: "https://rudder.exla.ai/" },
+    { "@type": "ListItem", position: 2, name: "Docs", item: "https://rudder.exla.ai/docs" },
+  ];
+  if (slug) {
+    crumbs.push({ "@type": "ListItem", position: 3, name: page.title, item: url });
+  }
+  const graph = [
+    {
+      "@type": "Organization",
+      "@id": "https://exla.ai/#organization",
+      name: "Exla",
+      url: "https://exla.ai",
+      logo: "https://rudder.exla.ai/favicon.svg",
+      sameAs: ["https://libra.exla.ai", "https://offstage.cloud", "https://rudder.exla.ai", "https://github.com/exla-ai/rudder"],
+    },
+    {
+      "@type": "BreadcrumbList",
+      itemListElement: crumbs,
+    },
+  ];
+  if (slug === "faq") {
+    const qaMatches = [...page.body.matchAll(/<h2[^>]*>(.*?)<\/h2>\s*<p>([\s\S]*?)<\/p>/g)];
+    if (qaMatches.length) {
+      graph.push({
+        "@type": "FAQPage",
+        mainEntity: qaMatches.map((m) => ({
+          "@type": "Question",
+          name: m[1].replace(/<[^>]+>/g, "").trim(),
+          acceptedAnswer: { "@type": "Answer", text: m[2].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim() },
+        })),
+      });
+    }
+  }
+  const jsonLd = JSON.stringify({ "@context": "https://schema.org", "@graph": graph }, null, 2).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -1223,11 +1271,13 @@ function render(slug, page) {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>${page.title} · Rudder docs</title>
     <meta name="description" content="${page.lede.replace(/"/g, "&quot;")}" />
-    <link rel="canonical" href="https://rudder.exla.ai${canonical}" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <link rel="canonical" href="${url}" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta property="og:type" content="article" />
-    <meta property="og:url" content="https://rudder.exla.ai${canonical}" />
+    <meta property="og:url" content="${url}" />
     <meta property="og:site_name" content="Rudder" />
     <meta property="og:title" content="${page.title} · Rudder docs" />
     <meta property="og:description" content="${page.lede.replace(/"/g, "&quot;")}" />
@@ -1245,6 +1295,9 @@ function render(slug, page) {
     />
     <link rel="stylesheet" href="/docs.css" />
     <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+${jsonLd}
+    </script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -1255,9 +1308,11 @@ function render(slug, page) {
           <span>Rudder</span>
         </a>
         <nav class="site-nav" aria-label="Primary">
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
           <a href="/docs" aria-current="page">Docs</a>
-          <a href="https://github.com/exla-ai/rudder">GitHub</a>
-          <a href="https://www.npmjs.com/package/@exla/rudder">npm</a>
+          <a href="/download/mac">Mac app</a>
           <a href="/login">Sign in</a>
         </nav>
       </header>
@@ -1273,12 +1328,26 @@ ${navHtml(slug)}
         <p class="docs-lede">${page.lede}</p>
 ${page.body.trim()}
 ${pagerHtml(slug)}
-        <div class="docs-foot">
+        <footer class="docs-foot">
           <a href="/">Rudder home</a>
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/t3-code-alternative">vs T3 Code</a>
+          <a href="/conductor-alternative">vs Conductor</a>
           <a href="https://github.com/exla-ai/rudder">GitHub</a>
           <a href="https://www.npmjs.com/package/@exla/rudder">npm</a>
-          <a href="https://github.com/exla-ai/rudder/issues">Report an issue</a>
-        </div>
+          <a href="/privacy">Privacy</a>
+          <a href="/support">Support</a>
+          <div class="docs-foot-exla">
+            <span>Also by Exla:</span>
+            <a href="https://libra.exla.ai/">Libra Logs</a>
+            <span>(customer-grouped production logs &amp; MCP)</span>
+            <span>·</span>
+            <a href="https://offstage.cloud/">Offstage Cloud</a>
+            <span>(on-demand Apple silicon macOS sandboxes &amp; CI)</span>
+          </div>
+        </footer>
       </main>
 
 ${tocHtml(page.toc)}

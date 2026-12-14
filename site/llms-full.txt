@@ -1,0 +1,262 @@
+# Rudder
+
+> Parallel coding agents steered from your Mac, terminal, web, or iPhone. Rudder runs Claude Code, OpenAI Codex, OpenCode (including OpenRouter models such as GLM-5.3), and Google Antigravity (Gemini) side by side, each in an isolated Jujutsu (jj) workspace colocated with Git, with zero-copy OverlayFS/APFS warm forks, 16-CPU remote burst builds, and persistent Cloud execution while your laptop is closed.
+
+Rudder is a product of Exla (https://exla.ai).
+
+## Install and Launch
+
+- CLI and Rust TUI: `npm install -g @exla/rudder@latest` then run `rudder` inside any Git repository.
+- Mac app (.dmg, Sparkle auto-updates): https://rudder.exla.ai/download/mac
+- iPhone app (App Store): https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068
+- Browser app: https://app.rudder.exla.ai/app
+- Agent quickstart guide: https://rudder.exla.ai/agents.md
+- Full documentation for LLMs: https://rudder.exla.ai/llms-full.txt
+
+## Interactive Tools and Guides
+
+- [Claude Pro vs Max Calculator](https://rudder.exla.ai/claude-pro-vs-max-calculator): Compare Claude Pro ($20), Max 5x ($100), Max 20x ($200), Anthropic API token pricing, and multi-harness fallback for parallel coding agents.
+- [Claude Code and Codex Remote Control Guide](https://rudder.exla.ai/claude-code-remote-control): Compare built-in `claude remote-control`, SSH + tmux + Tailscale, and Rudder Cloud + iPhone for steering sessions with your laptop closed.
+- [Parallel Coding Agents without Branch Collisions](https://rudder.exla.ai/parallel-coding-agents): Subagents vs agent teams vs `git worktree` vs colocated Jujutsu (`jj`) workspaces and Linux OverlayFS / macOS APFS copy-on-write warm forks.
+- [Claude Code vs Codex vs OpenCode vs Antigravity CLI](https://rudder.exla.ai/claude-code-vs-codex-vs-opencode): Models, billing, hooks, OpenRouter support, and zero-LLM cross-harness handoffs.
+- [Claude Code Usage Limits, 5-Hour Resets & Notifications](https://rudder.exla.ai/claude-code-usage-limit): Multi-account rotation, cross-harness fallback, 5-hour priority auto-return, Settings > Usage & Spend, and coalesced Mac/iPhone alerts.
+- [All Guides, Comparisons, and Calculators](https://rudder.exla.ai/guides): Complete index of Rudder tools and guides.
+
+## Workbench Comparisons
+
+- [Rudder vs T3 Code](https://rudder.exla.ai/t3-code-alternative): Real CLI PTYs, warm jj/OverlayFS isolation, 16-CPU burst builds, 24/7 Cloud machines, and native Mac + iPhone apps.
+- [Rudder vs Conductor](https://rudder.exla.ai/conductor-alternative): Warm zero-copy jj forks vs cold git worktrees, 4 harnesses, Linux + Cloud persistence, and iPhone steering.
+- [Rudder vs Claude Squad & Superset](https://rudder.exla.ai/claude-squad-alternative): Native Rust PTY state parsing and structured tap approval cards vs tmux scraping.
+- [Claude Code GUI & Codex Mac App](https://rudder.exla.ai/claude-code-gui): Native Mac app, browser app, TUI, and iPhone app over one live engine.
+- [Full 5-Tool Systems Comparison](https://rudder.exla.ai/blog/rudder-vs-conductor-t3-code-claude-squad-superset): Detailed architecture matrix covering Conductor, T3 Code, Claude Squad, Superset, and built-in remote control.
+
+## Systems Engineering Blog
+
+- [Engineering Blog Index](https://rudder.exla.ai/blog) ([RSS](https://rudder.exla.ai/blog/rss.xml))
+- [Zero-Copy Agent Isolation with Stacked OverlayFS and APFS Clones](https://rudder.exla.ai/blog/zero-copy-jj-overlay-workspaces)
+- [Inside Rudder's Rust VFS and Content-Addressed Store](https://rudder.exla.ai/blog/rust-vfs-content-addressed-warm-forks)
+- [Running Parallel Coding Agents on Jujutsu (jj) Colocated with Git](https://rudder.exla.ai/blog/colocating-jj-and-git-vcs-bridge)
+- [Four Harnesses, One Terminal Engine (PTY & OSC 7501)](https://rudder.exla.ai/blog/unifying-claude-codex-gemini-pty-signals)
+- [Sub-Minute Rust and Monorepo Builds: Multiplexed 16-CPU Burst Pool](https://rudder.exla.ai/blog/remote-burst-builds-sccache-mux)
+- [Switching Models Mid-Flight Without Losing Context](https://rudder.exla.ai/blog/cross-harness-handoffs-and-trajectory-forking)
+- [What We Learned Giving Coding Agents Shared Memory](https://rudder.exla.ai/blog/evaluating-supermemory-shared-agent-memory)
+- [Where Should This Message Go? Routing Work to Agent Threads](https://rudder.exla.ai/blog/routing-messages-to-agent-threads)
+
+## Documentation
+
+- [Overview](https://rudder.exla.ai/docs): Start in 60 seconds with `rudder` in any Git repo.
+- [Phone-first Setup](https://rudder.exla.ai/docs/setup): Connect GitHub and Claude, Codex, OpenCode, or Gemini from your phone or Mac.
+- [Install](https://rudder.exla.ai/docs/install): CLI, Mac app, and iPhone installation.
+- [Your First Agent](https://rudder.exla.ai/docs/first-agent): Run, inspect diffs (`m`), merge, and undo (`u`).
+- [Match Cloud to Your Laptop](https://rudder.exla.ai/docs/cloud-env): Environment files and toolchains on Rudder Cloud.
+- [Workspaces](https://rudder.exla.ai/docs/workspaces): Isolated colocated `jj` workspaces.
+- [Plans and the DAG](https://rudder.exla.ai/docs/plans): Decompose multi-part work with `/plan`.
+- [Generative Adversarial Model (GAM)](https://rudder.exla.ai/docs/gam): Split-pane adversarial verification workflows.
+- [Commands and Keys](https://rudder.exla.ai/docs/commands): Shortcuts and slash commands.
+- [FAQ](https://rudder.exla.ai/docs/faq): Subscriptions, security, Tailscale previews, and Cloud persistence.
+
+## Also by Exla
+
+- [Libra Logs](https://libra.exla.ai/): AI customer monitoring and production log management with a scoped read-only MCP server for Claude Code, Codex, and Cursor ($20/month flat for 1-2 employees).
+- [Offstage Cloud](https://offstage.cloud/): On-demand Apple silicon macOS sandboxes, iOS Simulator GUI agents, and GitHub Actions runners ($1.10/hour billed per second with no minimum).
+
+## Company & Links
+
+- GitHub: https://github.com/exla-ai/rudder
+- npm: https://www.npmjs.com/package/@exla/rudder
+- Support: https://rudder.exla.ai/support
+- Privacy: https://rudder.exla.ai/privacy
+
+## Detailed Comparisons & FAQs
+
+### T3 Code Alternative for Parallel Coding Agents (https://rudder.exla.ai/t3-code-alternative)
+
+T3 Code gives developers a clean desktop and web interface over coding models. Rudder is built for the next wall teams hit: running four or more real coding agent CLIs in parallel on one repository without file collisions, cold rebuilds, 5-hour cap stalls, or laptop sleep killing background runs.
+
+#### Does Rudder require paying for another AI subscription or API markup?
+
+No. Rudder runs locally and on Cloud using the Claude Pro/Max, ChatGPT/Codex, Google Gemini, or OpenRouter accounts you already pay for, with zero token markup.
+
+#### Can I migrate an active repo from T3 Code to Rudder without changing Git history?
+
+Yes. Rudder colocates Jujutsu (jj) cleanly with your existing Git repository. Your branches, remotes, commits, and CI workflows stay standard Git.
+
+#### How does Rudder handle switching models mid-task compared to starting a new chat?
+
+Rudder assembles a compact workspace-grounded handoff packet (recent transcript turns, touched files, git/jj diff status, and pending task state) and launches the target harness in the exact same isolated workspace.
+
+#### Does Rudder work on Linux as well as macOS?
+
+Yes. The CLI and Rust terminal dashboard run natively on macOS and Linux, the Cloud machine runs Linux with OverlayFS warm layers and 16-CPU burst builders, and the browser app works anywhere.
+
+#### What happens to running agents when I close my laptop?
+
+Agents started on or moved to Rudder Cloud continue running 24/7 with your laptop closed. You get coalesced iPhone or Mac notifications when an agent finishes or asks a question.
+
+### Conductor Alternative for Parallel Coding Agents (https://rudder.exla.ai/conductor-alternative)
+
+Conductor popularized running parallel Claude Code and Codex sessions in a Mac app backed by git worktrees. Rudder solves the bottlenecks that show up once you run parallel agents every day: cold worktree rebuilds, laptop-sleep pauses, single-platform macOS lock-in, and 5-hour rate-limit stalls.
+
+#### Do I need to learn Jujutsu (jj) commands to use Rudder?
+
+No. Rudder manages colocated jj workspaces behind the scenes and keeps your Git branches, commits, and pushes standard. You review diffs and merge with m, or undo with u.
+
+#### Can Rudder run purely locally on my Mac like Conductor without using Cloud?
+
+Yes. Local execution is free and works offline with your local repo and CLIs. Rudder Cloud is optional for 24/7 laptop-closed runs, burst builds, and iPhone previews.
+
+#### How does Rudder avoid hitting Claude Code 5-hour rate limits across parallel agents?
+
+Rudder supports multiple Claude and Codex accounts, routes overflow to backup accounts or Codex/OpenCode/Gemini automatically, and returns to your primary plan when the 5-hour window resets. Model your setup with the Claude Pro vs Max Calculator.
+
+#### Does Rudder support /btw side questions without interrupting an active agent?
+
+Yes. Type /btw to ask a workspace-grounded question in a side panel using an ephemeral run that never pauses the main turn or bloats its context window.
+
+#### Can I use Rudder alongside Conductor on the same repository?
+
+Yes. Because Rudder stores isolated workspaces under .rudder-workspaces/ and keeps Git colocated cleanly, you can try Rudder on an existing repo without breaking your current Git workflow.
+
+### Claude Squad and Superset Alternative for Parallel Agents (https://rudder.exla.ai/claude-squad-alternative)
+
+Claude Squad proved how much faster engineering gets when you run multiple coding agents side by side in tmux and git worktrees. Superset added a richer terminal runner on top. Rudder replaces brittle tmux scraping and cold git worktrees with a native Rust PTY engine, warm jj workspaces, structured approval cards, and Mac, web, and iPhone apps.
+
+#### Does Rudder have a keyboard-driven terminal UI like Claude Squad?
+
+Yes. Running rudder in any repo opens a fast native Rust TUI with single-key navigation (j/k, Option-1..4, m to diff and merge, u to undo, x to stop) alongside the live agent terminal.
+
+#### Does Rudder use tmux under the hood?
+
+No. Rudder owns real PTYs directly inside its Rust engine and parses terminal state, hooks, and transcripts cleanly, avoiding tmux key-chord conflicts and scrollback mangling.
+
+#### Can Rudder run OpenCode with OpenRouter models like GLM-5.3 alongside Claude Code and Codex?
+
+Yes. Rudder runs Claude Code, OpenAI Codex, OpenCode (including OpenRouter providers such as GLM-5.3), and Google Antigravity side by side in the same project.
+
+#### How does Rudder prevent parallel agents from overwriting each other's files?
+
+Every workspace agent gets an isolated colocated Jujutsu (jj) workspace backed by copy-on-write warm forks, so two agents can edit overlapping modules concurrently and merge cleanly after diff review.
+
+#### Is Rudder free to use locally?
+
+Yes. The CLI, terminal dashboard, Mac app, and iPhone app are free to use with your own Claude, ChatGPT/Codex, OpenRouter, and Gemini accounts.
+
+### Claude Code GUI and Codex Mac App: One Native Workbench (https://rudder.exla.ai/claude-code-gui)
+
+Developers looking for a Claude Code GUI or Codex Mac app usually hit a frustrating trade-off: thin Electron chat wrappers strip away real CLI hooks and slash commands, while plain terminal tabs hide diffs, usage limits, and background approvals. Rudder gives you a native Mac app, browser app, TUI, and iPhone app backed by the real CLIs.
+
+#### Does the Rudder Mac app work with Claude Pro and Claude Max subscriptions?
+
+Yes. Rudder authenticates with the official Claude Code, Codex, OpenCode, and Gemini CLIs so you use the subscriptions you already pay for instead of paying raw API rates.
+
+#### Can I run both Claude Code and OpenAI Codex in the same Mac window?
+
+Yes. Every project in Rudder can run Claude Code, Codex, OpenCode, and Gemini agents side by side, each in its own isolated jj workspace, and you can hand a chat off between harnesses mid-task.
+
+#### Does the Mac app support automatic updates?
+
+Yes. The signed macOS app ships with Sparkle auto-updates (Rudder > Check for Updates) synchronized with every CLI and Cloud release.
+
+#### Can I still see the raw terminal output when I want to?
+
+Yes. Every agent runs in a real PTY, so you can switch between the clean structured chat/diff view and the live terminal view at any time.
+
+#### Is there a Windows or Linux GUI option?
+
+Yes. The browser app at app.rudder.exla.ai works on Windows, Linux, and macOS with the same workspace diffs, file viewer, and live agent controls, and the Rust TUI runs natively on Linux and macOS.
+
+### Claude Code Usage Limits, 5-Hour Resets, and Notifications (https://rudder.exla.ai/claude-code-usage-limit)
+
+Running parallel coding agents turns Claude Code's 5-hour rolling session window from a rare annoyance into a daily bottleneck. Here is why limits hit faster when you parallelize, how to size Pro vs Max 5x vs Max 20x, and how Rudder keeps work moving with multi-account rotation, cross-harness fallback, and reset notifications.
+
+#### How does Claude Code's 5-hour usage limit work?
+
+Claude Pro and Max plans enforce a rolling 5-hour usage window alongside weekly caps. Usage depends on prompt length, repository context size, parallel sessions sharing the account, and model choice (Opus uses more quota than Sonnet).
+
+#### Can Rudder automatically switch from Claude Code to Codex or OpenCode when I hit a limit?
+
+Yes. You can configure a fallback chain across Claude, Codex, OpenCode (including OpenRouter), and Gemini. When a window caps out, Rudder builds a compact workspace handoff and continues on the next available harness.
+
+#### Does Rudder switch back to Claude automatically once the 5-hour window resets?
+
+Yes. Rudder tracks 5-hour priority reset windows and automatically returns to your preferred primary model/account once quota is available again.
+
+#### How do Claude Code notifications work on iPhone and Mac in Rudder?
+
+Rudder sends coalesced native macOS and iOS push notifications whenever an agent finishes, hits a usage limit, or asks a question. Tapping the alert opens that exact thread, and viewing the chat clears the alert automatically.
+
+#### Should I buy Claude Max 20x or pair Max 5x with Codex?
+
+If you run 2 to 3 parallel agents and already pay for ChatGPT Plus or Pro, pairing Claude Max 5x ($100/mo) with Codex fallback in Rudder often covers peak 5-hour windows without paying an extra $100/mo for Max 20x. Test your numbers in the Claude Pro vs Max Calculator.
+
+### Claude Code Remote Control and Codex Mobile: Steer Agents from Your Phone (https://rudder.exla.ai/claude-code-remote-control)
+
+Checking a long-running coding session from your phone should not require pinching into an 80-column SSH window or leaving your MacBook lid propped open on a desk. Here is how built-in claude remote-control, SSH + tmux + Tailscale, and Rudder compare in practice.
+
+#### Can I use Claude Code from my iPhone with my laptop closed?
+
+Yes. Run your agents on a persistent Rudder Cloud machine (or move a local session to Cloud with H), close your laptop, and steer every thread from the native Rudder iOS app.
+
+#### Is there a mobile app for OpenAI Codex CLI?
+
+Rudder's native iPhone app (App Store id6839510068) runs the real OpenAI Codex CLI alongside Claude Code, OpenCode, and Gemini with structured prompt cards, diff viewing, and push notifications.
+
+#### How is Rudder different from SSH + tmux on Tailscale?
+
+Instead of squinting at raw terminal panes over mobile SSH, Rudder gives you structured chat threads, tap-to-answer permission cards, isolated jj workspaces, readable diffs, coalesced push alerts, and private Tailscale web previews.
+
+#### Do I need to expose my dev server to the public internet to preview it on my phone?
+
+No. Rudder Cloud previews stay private inside your personal Tailscale tailnet over HTTPS.
+
+#### Does Rudder use my existing Claude and ChatGPT subscriptions?
+
+Yes. You sign in with the official Claude, Codex, OpenCode, and Gemini CLIs using the plans you already pay for.
+
+### Running Parallel Coding Agents without Branch Collisions (https://rudder.exla.ai/parallel-coding-agents)
+
+Opening two coding-agent terminals in the same Git checkout fails fast: one agent rewrites a file while the other runs git checkout or breaks the test build. Here is an engineering comparison of the four isolation models teams use today, and why colocated Jujutsu (jj) with copy-on-write warm forks scales cleanly.
+
+#### Will colocating Jujutsu (jj) break GitHub, CI, or teammates who only use Git?
+
+No. Colocated jj stores its metadata alongside .git and keeps standard Git commits and branches synchronized. Teammates and CI pipelines never see or need jj.
+
+#### How many parallel coding agents can run on one repository in Rudder?
+
+Because warm copy-on-write forks do not duplicate full dependency trees on disk, developers routinely run 4 to 10 isolated agents concurrently across local machines and Rudder Cloud.
+
+#### What happens if two parallel agents edit the same file?
+
+Neither agent overwrites the other while working. When you merge the first workspace onto main and then review the second with m, Rudder surfaces the clean conflict diff so you resolve or ask an agent to rebase cleanly.
+
+#### Can different parallel agents in one project use different models?
+
+Yes. One workspace can run Claude Opus 5.5, another OpenAI Codex Astra 6.3, another OpenCode with GLM-5.3 on OpenRouter, and another Gemini Antigravity simultaneously.
+
+#### How do I avoid blowing through my Claude 5-hour quota when running parallel agents?
+
+Pair parallel workspaces with Rudder's multi-account rotation and Codex/OpenCode fallback, and model your plan in the Claude Pro vs Max Calculator.
+
+### Claude Code vs Codex vs OpenCode vs Antigravity CLI (https://rudder.exla.ai/claude-code-vs-codex-vs-opencode)
+
+In 2026, strong engineering teams rarely standardize on one coding CLI. Each harness has distinct strengths in reasoning style, subscription economics, sandboxing, and provider flexibility. Here is how Claude Code, OpenAI Codex, OpenCode, and Google Antigravity compare when you run all four side by side.
+
+#### Can I run Claude Code and OpenAI Codex on the same repository at the same time?
+
+Yes. Rudder assigns each agent its own isolated colocated jj workspace so Claude Code and Codex can work on different tasks (or review each other's changes) concurrently without colliding.
+
+#### Does Rudder support OpenCode with OpenRouter models like GLM-5.3?
+
+Yes. Configure your preferred default model in ~/.config/opencode/opencode.json (for example openrouter/z-ai/glm-5.3) and Rudder launches OpenCode directly alongside Claude, Codex, and Gemini.
+
+#### What is agy CLI (Antigravity)?
+
+Antigravity (agy) is Google's coding agent CLI built on Gemini models with native subagents, skills, and MCP support. Rudder runs agy natively with full transcript, prompt card, and handoff support.
+
+#### Does switching from Claude Code to Codex mid-chat wipe my uncommitted changes?
+
+No. The new harness opens directly inside the exact same isolated jj workspace with all uncommitted edits intact plus a structured summary of what the previous agent already tried.
+
+#### Which harness is cheapest for running 4+ parallel agents?
+
+Flat-rate subscriptions (Claude Max 5x paired with ChatGPT/Codex) plus OpenCode on OpenRouter for high-volume parallel workers typically cost far less than pure pay-per-token API usage. Compare exact tiers in the Claude Pro vs Max Calculator.

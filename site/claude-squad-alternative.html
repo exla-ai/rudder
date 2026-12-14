@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Claude Squad &amp; Superset Alternative (2026) · Rudder</title>
+    <meta name="description" content="Compare Claude Squad, Superset (superset.sh), and Rudder for running parallel Claude Code, Codex, OpenCode, and Gemini agents: real PTY state parsing, colocated jj workspaces, Cloud persistence, and native Mac and iPhone apps." />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <link rel="canonical" href="https://rudder.exla.ai/claude-squad-alternative" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
+    <link rel="alternate" type="application/rss+xml" href="https://rudder.exla.ai/blog/rss.xml" title="Rudder Engineering Blog" />
+    <meta name="apple-itunes-app" content="app-id=6839510068" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://rudder.exla.ai/claude-squad-alternative" />
+    <meta property="og:site_name" content="Rudder" />
+    <meta property="og:title" content="Rudder vs Claude Squad and Superset · Parallel Coding Agents Without tmux or Git Locks" />
+    <meta property="og:description" content="Compare Claude Squad, Superset (superset.sh), and Rudder for running parallel Claude Code, Codex, OpenCode, and Gemini agents: real PTY state parsing, colocated jj workspaces, Cloud persistence, and native Mac and iPhone apps." />
+    <meta property="og:image" content="https://rudder.exla.ai/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Rudder vs Claude Squad and Superset · Parallel Coding Agents Without tmux or Git Locks" />
+    <meta name="twitter:description" content="Compare Claude Squad, Superset (superset.sh), and Rudder for running parallel Claude Code, Codex, OpenCode, and Gemini agents: real PTY state parsing, colocated jj workspaces, Cloud persistence, and native Mac and iPhone apps." />
+    <meta name="twitter:image" content="https://rudder.exla.ai/og.png" />
+    <meta name="theme-color" content="#fdfdfd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/docs.css" />
+    <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://exla.ai/#organization",
+      "name": "Exla",
+      "url": "https://exla.ai",
+      "logo": "https://rudder.exla.ai/favicon.svg",
+      "sameAs": [
+        "https://libra.exla.ai",
+        "https://offstage.cloud",
+        "https://rudder.exla.ai",
+        "https://github.com/exla-ai/rudder",
+        "https://www.npmjs.com/package/@exla/rudder"
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Rudder",
+          "item": "https://rudder.exla.ai/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Guides",
+          "item": "https://rudder.exla.ai/guides"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Claude Squad and Superset Alternative for Parallel Agents",
+          "item": "https://rudder.exla.ai/claude-squad-alternative"
+        }
+      ]
+    },
+    {
+      "@type": "TechArticle",
+      "headline": "Claude Squad and Superset Alternative for Parallel Agents",
+      "description": "Compare Claude Squad, Superset (superset.sh), and Rudder for running parallel Claude Code, Codex, OpenCode, and Gemini agents: real PTY state parsing, colocated jj workspaces, Cloud persistence, and native Mac and iPhone apps.",
+      "datePublished": "2026-12-14",
+      "dateModified": "2026-12-14",
+      "author": {
+        "@id": "https://exla.ai/#organization"
+      },
+      "publisher": {
+        "@id": "https://exla.ai/#organization"
+      },
+      "mainEntityOfPage": "https://rudder.exla.ai/claude-squad-alternative",
+      "image": "https://rudder.exla.ai/og.png"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://rudder.exla.ai/#software",
+      "name": "Rudder",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "macOS, Linux, iOS, Web",
+      "url": "https://rudder.exla.ai/claude-squad-alternative",
+      "downloadUrl": "https://rudder.exla.ai/download/mac",
+      "installUrl": "https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068",
+      "author": {
+        "@id": "https://exla.ai/#organization"
+      },
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD",
+        "description": "Free local CLI, Mac app, and iPhone app using your existing Claude, ChatGPT, OpenRouter, and Gemini subscriptions."
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Does Rudder have a keyboard-driven terminal UI like Claude Squad?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Running rudder in any repo opens a fast native Rust TUI with single-key navigation (j/k, Option-1..4, m to diff and merge, u to undo, x to stop) alongside the live agent terminal."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Rudder use tmux under the hood?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Rudder owns real PTYs directly inside its Rust engine and parses terminal state, hooks, and transcripts cleanly, avoiding tmux key-chord conflicts and scrollback mangling."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can Rudder run OpenCode with OpenRouter models like GLM-5.3 alongside Claude Code and Codex?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Rudder runs Claude Code, OpenAI Codex, OpenCode (including OpenRouter providers such as GLM-5.3), and Google Antigravity side by side in the same project."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How does Rudder prevent parallel agents from overwriting each other's files?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Every workspace agent gets an isolated colocated Jujutsu (jj) workspace backed by copy-on-write warm forks, so two agents can edit overlapping modules concurrently and merge cleanly after diff review."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is Rudder free to use locally?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. The CLI, terminal dashboard, Mac app, and iPhone app are free to use with your own Claude, ChatGPT/Codex, OpenRouter, and Gemini accounts."
+          }
+        }
+      ]
+    }
+  ]
+}
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="site-head">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" />
+          <span>Rudder</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="/guides" aria-current="page">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="/login">Sign in</a>
+        </nav>
+      </header>
+    </div>
+
+    <div class="docs">
+      <nav class="docs-nav" aria-label="Guides and comparisons">
+        <h2>tools</h2>
+        <ul>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+        </ul>
+        <h2>guides</h2>
+        <ul>
+          <li><a href="/guides">All guides &amp; comparisons</a></li>
+          <li><a href="/claude-code-remote-control">Claude Code &amp; Codex on your phone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents without collisions</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Claude Code vs Codex vs OpenCode</a></li>
+        </ul>
+        <h2>compare</h2>
+        <ul>
+          <li><a href="/t3-code-alternative">Rudder vs T3 Code</a></li>
+          <li><a href="/conductor-alternative">Rudder vs Conductor</a></li>
+          <li><a href="/claude-squad-alternative" aria-current="page">Rudder vs Claude Squad &amp; Superset</a></li>
+          <li><a href="/claude-code-gui">Claude Code GUI &amp; Codex Mac App</a></li>
+          <li><a href="/claude-code-usage-limit">Claude Code Usage Limits &amp; Alerts</a></li>
+          <li><a href="/blog/rudder-vs-conductor-t3-code-claude-squad-superset">Full 5-tool matrix</a></li>
+        </ul>
+        <h2>engineering</h2>
+        <ul>
+          <li><a href="/blog">Engineering blog</a></li>
+          <li><a href="/docs">Documentation</a></li>
+          <li><a href="/docs/workspaces">jj workspaces</a></li>
+          <li><a href="/docs/plans">Plans and the DAG</a></li>
+        </ul>
+        <h2>on this page</h2>
+        <ul>
+          <li><a href="#matrix">Claude Squad vs Superset vs Rudder</a></li>
+          <li><a href="#tmux-walls">Where tmux + git worktree runners break down</a></li>
+          <li><a href="#rudder-engine">What Rudder changes under the hood</a></li>
+          <li><a href="#when-others-fit">When Claude Squad or Superset is enough</a></li>
+          <li><a href="#try">Try Rudder in your terminal</a></li>
+          <li><a href="#faq">Frequently asked questions</a></li>
+        </ul>
+      </nav>
+
+      <main class="docs-main" id="main">
+        <h1>Claude Squad and Superset Alternative for Parallel Agents</h1>
+        <p class="docs-lede">Claude Squad proved how much faster engineering gets when you run multiple coding agents side by side in tmux and git worktrees. Superset added a richer terminal runner on top. Rudder replaces brittle tmux scraping and cold git worktrees with a native Rust PTY engine, warm jj workspaces, structured approval cards, and Mac, web, and iPhone apps.</p>
+<h2 id="matrix">Claude Squad vs Superset vs Rudder</h2>
+<div class="table-wrap">
+  <table class="docs-table">
+    <thead>
+      <tr>
+        <th>Capability</th>
+        <th>Claude Squad</th>
+        <th>Superset (superset.sh)</th>
+        <th>Rudder</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Session substrate</td>
+        <td><code>tmux</code> panes + screen capture</td>
+        <td>Terminal worktree runner</td>
+        <td>Native Rust PTY engine + OSC 7501/777/9/8 &amp; hook signals</td>
+      </tr>
+      <tr>
+        <td>Workspace isolation</td>
+        <td><code>git worktree</code></td>
+        <td><code>git worktree</code></td>
+        <td>Colocated Jujutsu (<code>jj</code>) + OverlayFS/APFS warm forks</td>
+      </tr>
+      <tr>
+        <td>Harnesses</td>
+        <td>Claude Code, Aider, Codex in tmux</td>
+        <td>CLI coding agents</td>
+        <td>First-class Claude Code, Codex, OpenCode, and Gemini Antigravity</td>
+      </tr>
+      <tr>
+        <td>Approval &amp; question UX</td>
+        <td>Attach to tmux pane &amp; type</td>
+        <td>Terminal interaction</td>
+        <td>Structured tap-to-answer prompt cards on Mac, web, iPhone, and TUI</td>
+      </tr>
+      <tr>
+        <td>Notifications</td>
+        <td>Local terminal bell</td>
+        <td>Desktop notifications</td>
+        <td>Coalesced Mac &amp; iPhone push notifications that auto-clear when viewed</td>
+      </tr>
+      <tr>
+        <td>Laptop-closed Cloud</td>
+        <td>Self-hosted SSH + tmux</td>
+        <td>Local workstation</td>
+        <td>Managed Rudder Cloud machine + private Tailscale dev previews</td>
+      </tr>
+      <tr>
+        <td>Quota &amp; handoffs</td>
+        <td>Manual restart</td>
+        <td>Manual switch</td>
+        <td>5-hour auto-return, multi-account rotation, one-click cross-harness handoff</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="tmux-walls">Four walls teams hit with tmux + git worktree wrappers</h2>
+<ul>
+  <li>
+    <strong>Noisy status detection:</strong> Scraping terminal output in <code>tmux</code> often misclassifies whether an agent is actively compiling, blocked on a permission prompt, or finished. You end up clicking through every pane to check.
+  </li>
+  <li>
+    <strong>Cold worktrees and Git lock errors:</strong> Spinning up five <code>git worktree</code> folders duplicates gigabytes of dependencies and periodically hits <code>.git/index.lock</code> races when multiple agents run Git operations simultaneously.
+  </li>
+  <li>
+    <strong>Desktop-tethered approvals:</strong> Stepping away from your keyboard stalls every agent that hits a single confirmation prompt. Pinching into SSH + tmux on a phone screen is miserable for reviewing a 120-line diff.
+  </li>
+  <li>
+    <strong>Stranded context on 5-hour limits:</strong> When a Claude Max window caps out mid-feature, a tmux pane sits dead until you manually re-explain the task to Codex or wait hours for the reset.
+  </li>
+</ul>
+
+<h2 id="rudder-engine">What Rudder changes under the hood</h2>
+<p>
+  Rudder keeps the speed of a keyboard-first terminal dashboard (<code>j/k</code> to move rows, <code>Option-1..4</code> to focus panes, <code>m</code> to diff and merge, <code>u</code> to undo) while fixing every layer underneath:
+</p>
+<ul>
+  <li><strong>Typed harness signals:</strong> Rudder combines <code>vt100</code> terminal state, byte-stream OSC scanning, Claude <code>PermissionRequest</code> hooks, Codex rollout tailing, and OpenCode plugin events so every row accurately shows <code>running</code>, <code>needs input</code>, <code>done</code>, or <code>merged</code>. Read <a href="/blog/unifying-claude-codex-gemini-pty-signals">Unifying PTY Signals</a>.</li>
+  <li><strong>Warm copy-on-write workspaces:</strong> Colocated <code>jj</code> workspaces fork warm build layers on Linux OverlayFS and macOS APFS with zero Git index lock contention. Read <a href="/parallel-coding-agents">Parallel Coding Agents without Branch Collisions</a>.</li>
+  <li><strong>Cross-surface continuity:</strong> The exact same running agents appear in the TUI, native Mac app, browser app, and iPhone App Store app with coalesced push notifications and voice replies.</li>
+  <li><strong>Plan DAGs and handoffs:</strong> Use <code>/plan</code> to split a multi-part feature into parallel worker agents, or switch a stuck agent from Claude to Codex or OpenCode in one click without losing context.</li>
+</ul>
+
+<h2 id="when-others-fit">When Claude Squad or Superset is enough</h2>
+<p>
+  If you want a minimal open-source <code>tmux</code> wrapper with zero extra runtime, live exclusively inside SSH on your own Linux box, and prefer managing worktrees and notifications manually, Claude Squad is lightweight and transparent. If you want a Mac/Linux TUI that also scales to warm forks, structured phone approvals, multi-account quota routing, and Cloud execution, use Rudder.
+</p>
+
+<h2 id="try">Try Rudder in your terminal</h2>
+<pre><code><span class="prompt">$ </span>npm install -g @exla/rudder@latest
+<span class="prompt">$ </span>cd ~/code/your-repo
+<span class="prompt">$ </span>rudder</code></pre>
+<p>
+  Keep your terminal workflow, or open the same live sessions in the <a href="/download/mac?from=claude-squad-alternative">Mac app</a> or <a href="/claude-code-remote-control">from your iPhone</a>.
+</p>
+
+        <h2 id="faq">Frequently asked questions</h2>
+        <div class="faq-list">
+          <div class="faq-item">
+            <h3>Does Rudder have a keyboard-driven terminal UI like Claude Squad?</h3>
+            <p>Yes. Running rudder in any repo opens a fast native Rust TUI with single-key navigation (j/k, Option-1..4, m to diff and merge, u to undo, x to stop) alongside the live agent terminal.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Does Rudder use tmux under the hood?</h3>
+            <p>No. Rudder owns real PTYs directly inside its Rust engine and parses terminal state, hooks, and transcripts cleanly, avoiding tmux key-chord conflicts and scrollback mangling.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Can Rudder run OpenCode with OpenRouter models like GLM-5.3 alongside Claude Code and Codex?</h3>
+            <p>Yes. Rudder runs Claude Code, OpenAI Codex, OpenCode (including OpenRouter providers such as GLM-5.3), and Google Antigravity side by side in the same project.</p>
+          </div>
+          <div class="faq-item">
+            <h3>How does Rudder prevent parallel agents from overwriting each other's files?</h3>
+            <p>Every workspace agent gets an isolated colocated Jujutsu (jj) workspace backed by copy-on-write warm forks, so two agents can edit overlapping modules concurrently and merge cleanly after diff review.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Is Rudder free to use locally?</h3>
+            <p>Yes. The CLI, terminal dashboard, Mac app, and iPhone app are free to use with your own Claude, ChatGPT/Codex, OpenRouter, and Gemini accounts.</p>
+          </div>
+        </div>
+
+        <div class="cta-box">
+          <span class="field-label">try rudder</span>
+          <strong>Keep terminal speed. Drop tmux scraping and git worktree rebuilds.</strong>
+          <p>Run Rudder's Rust TUI locally for free, or pair it with the Mac app, iPhone app, and Rudder Cloud.</p>
+          <div class="cta-actions">
+            <a class="cta-btn cta-btn--primary" href="/download/mac?from=claude-squad-alternative">Download Mac app (.dmg)</a>
+            <a class="cta-btn" href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">Download iPhone app</a>
+            <a class="cta-btn" href="/app">Open in Browser</a>
+            <a class="cta-btn" href="/claude-pro-vs-max-calculator">Pro vs Max Calculator</a>
+          </div>
+        </div>
+
+        <footer class="docs-foot">
+          <a href="/">Home</a>
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/docs">Docs</a>
+          <a href="/t3-code-alternative">vs T3 Code</a>
+          <a href="/conductor-alternative">vs Conductor</a>
+          <a href="/claude-squad-alternative">vs Claude Squad</a>
+          <a href="/download/mac">Mac app</a>
+          <a href="https://apps.apple.com/app/rudder-steer-coding-agents/id6839510068">iPhone app</a>
+          <a href="https://github.com/exla-ai/rudder">GitHub</a>
+          <a href="/privacy">Privacy</a>
+          <a href="/support">Support</a>
+          <div class="docs-foot-exla">
+            <span>Also by Exla:</span>
+            <a href="https://libra.exla.ai/">Libra Logs</a>
+            <span>(customer-grouped production logs &amp; MCP)</span>
+            <span>·</span>
+            <a href="https://offstage.cloud/">Offstage Cloud</a>
+            <span>(on-demand Apple silicon macOS sandboxes &amp; CI)</span>
+          </div>
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>

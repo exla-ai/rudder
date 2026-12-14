@@ -5,7 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Match your cloud machine to your laptop · Rudder docs</title>
     <meta name="description" content="Your agents run on your cloud machine, not your laptop. Take every env file on your laptop, in the project and in your home directory, and put it on the cloud machine. Point your local agent at this page and it does it for you." />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
     <link rel="canonical" href="https://rudder.exla.ai/docs/cloud-env" />
+    <link rel="alternate" type="text/plain" href="https://rudder.exla.ai/llms.txt" title="Rudder for language models" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta property="og:type" content="article" />
@@ -27,6 +29,49 @@
     />
     <link rel="stylesheet" href="/docs.css" />
     <script defer src="/analytics.js"></script>
+    <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://exla.ai/#organization",
+      "name": "Exla",
+      "url": "https://exla.ai",
+      "logo": "https://rudder.exla.ai/favicon.svg",
+      "sameAs": [
+        "https://libra.exla.ai",
+        "https://offstage.cloud",
+        "https://rudder.exla.ai",
+        "https://github.com/exla-ai/rudder"
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Rudder",
+          "item": "https://rudder.exla.ai/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://rudder.exla.ai/docs"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Match your cloud machine to your laptop",
+          "item": "https://rudder.exla.ai/docs/cloud-env"
+        }
+      ]
+    }
+  ]
+}
+    </script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -37,9 +82,11 @@
           <span>Rudder</span>
         </a>
         <nav class="site-nav" aria-label="Primary">
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
           <a href="/docs" aria-current="page">Docs</a>
-          <a href="https://github.com/exla-ai/rudder">GitHub</a>
-          <a href="https://www.npmjs.com/package/@exla/rudder">npm</a>
+          <a href="/download/mac">Mac app</a>
           <a href="/login">Sign in</a>
         </nav>
       </header>
@@ -65,6 +112,17 @@
         <ul>
           <li><a href="/docs/commands">Commands and keys</a></li>
           <li><a href="/docs/faq">FAQ</a></li>
+        </ul>
+        <h2>guides &amp; comparisons</h2>
+        <ul>
+          <li><a href="/claude-pro-vs-max-calculator">Claude Pro vs Max Calculator</a></li>
+          <li><a href="/claude-code-remote-control">Remote control &amp; iPhone</a></li>
+          <li><a href="/parallel-coding-agents">Parallel agents &amp; jj</a></li>
+          <li><a href="/claude-code-vs-codex-vs-opencode">Claude vs Codex vs OpenCode</a></li>
+          <li><a href="/t3-code-alternative">Rudder vs T3 Code</a></li>
+          <li><a href="/conductor-alternative">Rudder vs Conductor</a></li>
+          <li><a href="/claude-squad-alternative">Rudder vs Claude Squad</a></li>
+          <li><a href="/blog">Engineering blog</a></li>
         </ul>
       </nav>
 
@@ -247,12 +305,26 @@ Names and paths only.</p>
         <a class="prev" href="/docs/first-agent"><span class="field-label">previous</span>Your first agent</a>
         <a class="next" href="/docs/workspaces"><span class="field-label">next</span>Workspaces</a>
       </nav>
-        <div class="docs-foot">
+        <footer class="docs-foot">
           <a href="/">Rudder home</a>
+          <a href="/guides">Guides</a>
+          <a href="/blog">Blog</a>
+          <a href="/claude-pro-vs-max-calculator">Calculator</a>
+          <a href="/t3-code-alternative">vs T3 Code</a>
+          <a href="/conductor-alternative">vs Conductor</a>
           <a href="https://github.com/exla-ai/rudder">GitHub</a>
           <a href="https://www.npmjs.com/package/@exla/rudder">npm</a>
-          <a href="https://github.com/exla-ai/rudder/issues">Report an issue</a>
-        </div>
+          <a href="/privacy">Privacy</a>
+          <a href="/support">Support</a>
+          <div class="docs-foot-exla">
+            <span>Also by Exla:</span>
+            <a href="https://libra.exla.ai/">Libra Logs</a>
+            <span>(customer-grouped production logs &amp; MCP)</span>
+            <span>·</span>
+            <a href="https://offstage.cloud/">Offstage Cloud</a>
+            <span>(on-demand Apple silicon macOS sandboxes &amp; CI)</span>
+          </div>
+        </footer>
       </main>
 
       <aside class="docs-toc">

@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createWrapped, personText } from "../cloud/worker/wrapped.mjs";
-import { buildStory, spendBelow, standing } from "../cloud/app/wrapped-story.js";
+import { buildStory, songForm, spendBelow, standing } from "../cloud/app/wrapped-story.js";
+import { SECTIONS } from "../cloud/app/wrapped-music.js";
 
 const jsonl = (rows) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
 const at = (min) => new Date(Date.UTC(2026, 10, 3, 17, min)).toISOString();
@@ -68,6 +69,16 @@ test("a year counts people's chats, not Rudder's helper sessions", async (t) => 
   const story = buildStory(p);
   assert.ok(story.slides.some((s) => s.id === "twin"));
   assert.doesNotMatch(JSON.stringify(story), /undefined|NaN|Infinity/);
+  for (const s of story.slides) assert.ok(SECTIONS[s.section], `${s.id} plays ${s.section}`);
+});
+
+test("the soundtrack builds only into a chorus", () => {
+  const ids = (list) => songForm(list.map((id) => ({ id })));
+  assert.deepEqual(ids(["intro", "clock", "records", "work"]), ["intro", "lift", "drop", "groove"]);
+  // No records this year: the clock slide keeps the verse going instead of building into nothing.
+  assert.deepEqual(ids(["intro", "hours", "clock", "work"]), ["intro", "verse2", "verse2", "groove"]);
+  assert.deepEqual(ids(["twin", "spend", "summary"]), ["break", "lift", "finale"]);
+  assert.throws(() => ids(["intro", "nope"]), /No Wrapped music section for slide nope/);
 });
 
 test("comparisons claim only what their published splits support", () => {

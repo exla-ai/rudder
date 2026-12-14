@@ -21,3 +21,11 @@ test("an address in any other notice becomes a link named for its site", () => {
   ]);
   assert.deepEqual(noticeParts("Stopped"), ["Stopped"]);
 });
+
+test("Antigravity's spent quota says when it resets and what to do", () => {
+  const said = "generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h29m59s.";
+  assert.deepEqual(noticeParts(said), ["Antigravity has used up its quota for this model and resets in 2h 29m. Switch this chat to another model to keep going, or send again after the reset."]);
+  assert.match(noticeParts(said.replace("2h29m59s", "1d3h4m"))[0], /resets in 1d 3h\./);
+  assert.match(noticeParts(said.replace("2h29m59s", "41s"))[0], /resets in under a minute\./);
+  assert.match(noticeParts("generating and executing: transport error (ResourceExhausted, HTTP 429): Too many requests")[0], /over its rate limit/);
+});

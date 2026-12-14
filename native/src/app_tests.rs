@@ -23386,6 +23386,10 @@ fn signal_state_parses_error_and_carries_its_detail() {
         None
     );
     assert_eq!(parse_signal_detail(r#"{"state":"done"}"#), None);
+    // Antigravity's quota error keeps the part that says when it resets.
+    let agy = "generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h29m59s.";
+    let body = serde_json::json!({ "state": "error", "detail": agy }).to_string();
+    assert_eq!(parse_signal_detail(&body).as_deref(), Some(agy));
 }
 
 /// Run a generated `sh -c` hook command exactly as Claude would: JSON on stdin.

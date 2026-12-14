@@ -25,6 +25,10 @@ import WebKit
 ///   sent on every page load; the whole app follows it.
 /// - `findInChat`: a chat's own find opened (cloud/app/chat-find.js); the
 ///   page's find bar closes (AppModel.pageOpenedChatFind).
+/// - `windowFullScreen {on, restore?}`: Your Wrapped puts the whole window in
+///   macOS full screen and takes it out again; `restore` leaves only a full
+///   screen the page made. Every change is answered with
+///   `window.rudderWindowFullScreen({on})`.
 struct AppWebView: NSViewRepresentable {
     let model: AppModel
     let token: String
@@ -45,8 +49,6 @@ struct AppWebView: NSViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = controller
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-        // Your Wrapped asks for full screen; WebKit refuses it unless this is on.
-        configuration.preferences.isElementFullscreenEnabled = true
         configuration.applicationNameForUserAgent = "RudderMac/\(Bundle.main.shortVersion)"
 
         let webView = RudderWebView(frame: .zero, configuration: configuration)
@@ -84,6 +86,8 @@ struct AppWebView: NSViewRepresentable {
         private var tabKeyMonitor: Any?
         private var revealTask: Task<Void, Never>?
         private var activeDownloads: [ObjectIdentifier: URL] = [:]
+        /// The window went full screen because the page asked (`windowFullScreen`).
+        private var pageMadeFullScreen = false
 
         init(model: AppModel) {
             self.model = model
@@ -119,10 +123,22 @@ struct AppWebView: NSViewRepresentable {
                       RudderLinks.restorable(string, server: server) != nil else { return }
                 UserDefaults.standard.set(string, forKey: key)
             }
+            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(windowFullScreenChanged(_:)), name: name, object: nil)
+            }
+        }
+
+        @objc private func windowFullScreenChanged(_ note: Notification) {
+            guard let window = note.object as? NSWindow, window === webView?.window else { return }
+            let on = window.styleMask.contains(.fullScreen)
+            if !on { pageMadeFullScreen = false }
+            model.windowFullScreen = on
+            reply("rudderWindowFullScreen", ["on": on])
         }
 
         func detach() {
             revealTask?.cancel()
+            NotificationCenter.default.removeObserver(self)
             urlObservation = nil
             if let tabKeyMonitor {
                 NSEvent.removeMonitor(tabKeyMonitor)
@@ -203,6 +219,17 @@ struct AppWebView: NSViewRepresentable {
                 }
             case "findInChat":
                 model.pageOpenedChatFind()
+            case "windowFullScreen":
+                guard let on = body["on"] as? Bool, let window = webView?.window else { return }
+                let isFull = window.styleMask.contains(.fullScreen)
+                if on && !isFull {
+                    pageMadeFullScreen = true
+                    window.toggleFullScreen(nil)
+                } else if !on && isFull && (pageMadeFullScreen || body["restore"] as? Bool != true) {
+                    window.toggleFullScreen(nil)
+                } else {
+                    reply("rudderWindowFullScreen", ["on": isFull])
+                }
             case "haptic":
                 let kind = body["kind"] as? String
                 let pattern: NSHapticFeedbackManager.FeedbackPattern = kind == "success" ? .levelChange : .alignment

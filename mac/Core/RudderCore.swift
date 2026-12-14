@@ -480,6 +480,8 @@ enum Bridge {
             "openLocal": true,
             // <input type=file> opens the macOS open panel.
             "attachments": true,
+            // This build answers `windowFullScreen`: Your Wrapped fills the screen.
+            "windowFullScreen": true,
         ]
     }
 

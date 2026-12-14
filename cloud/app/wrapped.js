@@ -48,6 +48,41 @@ export function WrappedCard() {
   return { el };
 }
 
+// Full screen for the story. The Mac app puts its whole window in macOS full
+// screen (mac/App/AppWebView.swift `windowFullScreen`) and answers each change
+// with rudderWindowFullScreen; a browser takes the overlay itself full screen.
+// An iPhone's web view has neither, and the overlay already covers it.
+function fullScreen(root, changed) {
+  if (window.RUDDER_NATIVE?.windowFullScreen === true) {
+    let on = false;
+    const post = (body) => window.webkit.messageHandlers.rudder.postMessage({ type: "windowFullScreen", ...body });
+    window.rudderWindowFullScreen = (state) => { on = state.on === true; changed(); };
+    return {
+      available: true,
+      get on() { return on; },
+      enter: () => post({ on: true }),
+      toggle: () => post({ on: !on }),
+      // Out of a full screen Wrapped made; one the window was already in stays.
+      leave: () => { delete window.rudderWindowFullScreen; post({ on: false, restore: true }); },
+    };
+  }
+  const request = () => root.requestFullscreen({ navigationUI: "hide" });
+  document.addEventListener("fullscreenchange", changed);
+  return {
+    available: document.fullscreenEnabled,
+    get on() { return document.fullscreenElement === root; },
+    enter: () => request().catch(() => changed()),
+    toggle: () => {
+      if (document.fullscreenElement) void document.exitFullscreen();
+      else request().catch((err) => toast(err?.message || "Full screen is not available here", { error: true }));
+    },
+    leave: () => {
+      document.removeEventListener("fullscreenchange", changed);
+      if (document.fullscreenElement === root) void document.exitFullscreen();
+    },
+  };
+}
+
 export function openWrapped({ year = new Date().getFullYear(), opener = null } = {}) {
   // Sound needs the gesture that got us here, so the music starts now.
   const music = createMusic();
@@ -95,22 +130,16 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
   };
   paintMute();
   muteBtn.addEventListener("click", () => { muted = !muted; music.setMuted(muted); paintMute(); });
+  const full = fullScreen(root, () => paintFull());
   const paintFull = () => {
-    const on = document.fullscreenElement === root;
-    fullBtn.innerHTML = on ? SHRINK : EXPAND;
-    fullBtn.setAttribute("aria-label", on ? "Leave full screen" : "Full screen");
+    fullBtn.innerHTML = full.on ? SHRINK : EXPAND;
+    fullBtn.setAttribute("aria-label", full.on ? "Leave full screen" : "Full screen");
   };
   paintFull();
-  fullBtn.hidden = !document.fullscreenEnabled;
-  document.addEventListener("fullscreenchange", paintFull);
-  fullBtn.addEventListener("click", () => {
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else root.requestFullscreen({ navigationUI: "hide" }).catch((err) => toast(err?.message || "Full screen is not available here", { error: true }));
-  });
-  // Straight to full screen, inside the click that opened it. Where the
-  // browser refuses (an iPhone's web view has no element full screen), the
-  // overlay already covers the whole window and the button stays to retry.
-  if (document.fullscreenEnabled) root.requestFullscreen({ navigationUI: "hide" }).catch(() => paintFull());
+  fullBtn.hidden = !full.available;
+  fullBtn.addEventListener("click", () => full.toggle());
+  // Straight to full screen, inside the click that opened it.
+  if (full.available) full.enter();
   root.querySelector(".wr-close").addEventListener("click", () => close());
 
   let story = null;
@@ -225,7 +254,7 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
     soloStep = -1;
     const spec = story.slides[n];
     waiting = Boolean(spec.guess) && !spec.answered;
-    music.setEnergy(spec.energy);
+    music.setSection(spec.section, spec.bars);
     if (!first) music.accent("whoosh");
     bg.setTheme(spec.theme);
     root.dataset.slide = spec.id;
@@ -320,11 +349,10 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
     closed = true;
     clearTimeout(polling);
     document.removeEventListener("keydown", onKey, true);
-    document.removeEventListener("fullscreenchange", paintFull);
     offBeat();
     root.classList.remove("on");
     root.classList.add("closing");
-    if (document.fullscreenElement === root) void document.exitFullscreen();
+    full.leave();
     await music.stop(0.8);
     bg.dispose();
     root.remove();

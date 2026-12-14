@@ -17,6 +17,9 @@ final class AppModel {
     /// The web view's first load: a native loading screen covers it until the
     /// page has drawn, and a failed load shows a retry screen instead of a blank window.
     var webState: WebLoadState = .loading
+    /// The main window is in macOS full screen: the titlebar strip goes, so the
+    /// page (Your Wrapped above all) reaches the top edge.
+    var windowFullScreen = false
 
     @ObservationIgnored var failedURL: URL?
 

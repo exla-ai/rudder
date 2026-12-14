@@ -565,8 +565,9 @@ export function buildStory(p, { joinedAt = null } = {}) {
   };
   add({ id: "summary", theme: "studio", energy: 3, bars: 8, kicker: "Your year, mixed down", title: "That's a wrap.", card });
 
+  const sections = songForm(slides);
   return {
-    slides: slides.map((s) => ({ ...s, lines: (s.lines || []).filter(Boolean) })),
+    slides: slides.map((s, i) => ({ ...s, section: sections[i], lines: (s.lines || []).filter(Boolean) })),
     card,
     music: {
       hours: p.hours,
@@ -575,6 +576,41 @@ export function buildStory(p, { joinedAt = null } = {}) {
       night: a.time === "Midnight" || a.time === "Twilight",
     },
   };
+}
+
+// The part of the song (wrapped-music.js SECTIONS) under each slide: a quiet
+// intro, verses while the year is set out, a build into each big reveal, a
+// groove through the work, a breakdown before the last chorus.
+const SECTION_OF = {
+  intro: "intro",
+  first: "verse",
+  days: "verse",
+  words: "verse2",
+  lineup: "verse2",
+  peak: "verse2",
+  hours: "verse2",
+  clock: "lift",
+  records: "drop",
+  work: "groove",
+  shipped: "groove",
+  projects: "groove",
+  spend: "lift",
+  standing: "drop",
+  archetype: "drop",
+  twin: "break",
+  summary: "finale",
+};
+
+/** Each slide's section. A build only plays when a chorus follows it; otherwise the part before it carries on. */
+export function songForm(slides) {
+  const sections = slides.map((s) => {
+    if (!SECTION_OF[s.id]) throw new Error(`No Wrapped music section for slide ${s.id}`);
+    return SECTION_OF[s.id];
+  });
+  for (let i = 1; i < sections.length; i += 1) {
+    if (sections[i] === "lift" && sections[i + 1] !== "drop" && sections[i + 1] !== "finale") sections[i] = sections[i - 1];
+  }
+  return sections;
 }
 
 /** Three choices for the peak guess, the answer among them, in order. */

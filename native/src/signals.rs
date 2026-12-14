@@ -300,7 +300,10 @@ pub(crate) fn parse_signal_detail(body: &str) -> Option<String> {
         .and_then(|d| d.as_str())
         .map(str::trim)
         .filter(|d| !d.is_empty())
-        .map(|d| d.chars().take(80).collect())
+        // As long as the run record keeps (gitio.rs run_attention_detail): 80
+        // cut Antigravity's "...HTTP 429): Individual quota reached. ... Resets
+        // in 2h29m59s." to "...HTTP 429): Individ".
+        .map(|d| d.chars().take(300).collect())
 }
 
 /// POSIX-sh one-liner that writes `{"state":"<state>"}` to `signal`, creating the

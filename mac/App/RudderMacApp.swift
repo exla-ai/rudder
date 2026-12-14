@@ -181,8 +181,9 @@ struct SignedInView: View {
         ZStack {
             VStack(spacing: 0) {
                 // The traffic lights sit here, over the app's own color, and the
-                // strip drags the window; the page starts below it.
-                Theme.canvas.frame(height: Theme.titlebarHeight)
+                // strip drags the window; the page starts below it. Full screen
+                // has neither, so the page takes the whole screen.
+                Theme.canvas.frame(height: model.windowFullScreen ? 0 : Theme.titlebarHeight)
                 // A new token is a new page: RUDDER_NATIVE is fixed per document.
                 AppWebView(model: model, token: token)
                     .id(token)

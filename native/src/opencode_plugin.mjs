@@ -270,12 +270,27 @@ export const RudderAgent = async ({ client }) => {
       const text = parts.find((part) => part.type === "text");
       if (text) text.metadata = { ...text.metadata, rudderSlashCommand: command };
     },
-    // Every user message, before OpenCode saves it and runs it: on the run's
-    // own model it runs at the run's effort. Another model the user picked
-    // in the pane keeps its own variant.
-    "chat.message": async (_input, output) => {
+    // Every root user message, before OpenCode saves it and runs it: enforce
+    // the run's model (OpenCode's TUI ignores `-m` when reopening `--session`
+    // and otherwise sends the session's previous model) and its effort variant
+    // (OpenCode's TUI otherwise sends the variant last used in model.json).
+    // Subagent sessions keep their own model.
+    "chat.message": async (input, output) => {
       const model = output?.message?.model;
-      if (env.RUDDER_OPENCODE_VARIANT && model && `${model.providerID}/${model.modelID}` === env.RUDDER_OPENCODE_MODEL) {
+      if (!model) return;
+      if (input?.sessionID && !(await isRoot(input.sessionID))) return;
+      const desired = env.RUDDER_OPENCODE_MODEL || "";
+      const slash = desired.indexOf("/");
+      if (slash > 0) {
+        const providerID = desired.slice(0, slash);
+        const modelID = desired.slice(slash + 1);
+        if (model.providerID !== providerID || model.modelID !== modelID) {
+          model.providerID = providerID;
+          model.modelID = modelID;
+          delete model.variant;
+        }
+      }
+      if (env.RUDDER_OPENCODE_VARIANT && `${model.providerID}/${model.modelID}` === desired) {
         model.variant = env.RUDDER_OPENCODE_VARIANT;
       }
     },

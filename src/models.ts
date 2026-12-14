@@ -220,10 +220,31 @@ async function opencodeOutput(args: string[]): Promise<string | null> {
   });
 }
 
+/** Mirror `opencode models --verbose` where native's `/model` reads it, so the picker and `/model` never disagree. */
+async function syncOpencodeModelsCache(out: string): Promise<void> {
+  if (!out.trim()) {
+    return;
+  }
+  const dest = path.join(rudderHome(), "opencode-models-verbose.txt");
+  const tmp = `${dest}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fsp.mkdir(path.dirname(dest), { recursive: true });
+    await fsp.writeFile(tmp, out, "utf8");
+    await fsp.rename(tmp, dest);
+  } catch {
+    await fsp.rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
 /** OpenCode's model list for this machine's sign-ins, with names and variants. */
 async function readOpencodeModels(): Promise<CliModel[]> {
   const out = await opencodeOutput(["models", "--verbose"]);
-  return out === null ? [] : parseOpencodeModels(out);
+  if (out === null) {
+    return [];
+  }
+  const models = parseOpencodeModels(out);
+  await syncOpencodeModelsCache(out);
+  return models;
 }
 
 /**

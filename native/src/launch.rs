@@ -876,6 +876,10 @@ pub(crate) struct OpencodeFirstMessage<'a> {
 /// start. A worker's own OPENCODE_CONFIG loads the plugin too (signals.rs);
 /// it runs once.
 ///
+/// - A model (`RUDDER_OPENCODE_MODEL`): OpenCode's TUI ignores `-m` when
+///   reopening an existing `--session` and otherwise sends the session's
+///   previous model, so the plugin enforces the run's model on every root user
+///   message before OpenCode saves and dispatches it.
 /// - An effort is the model's variant of that name (`opencode models
 ///   --verbose` lists each model's; models.rs cached_model_efforts). The TUI
 ///   has no flag for one and sends the variant it last used with the model in
@@ -895,7 +899,7 @@ fn opencode_tui(
     let mut command = TerminalCommand::with_args(opencode_program(), args);
     let effort = effort.filter(|_| !model.is_empty());
     let first = first.filter(|first| !first.text.trim().is_empty());
-    if effort.is_none() && first.is_none() {
+    if model.is_empty() && first.is_none() {
         return command;
     }
     let Some(plugin) = signals::opencode_plugin_path() else {

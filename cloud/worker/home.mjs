@@ -2016,6 +2016,7 @@ async function keepModelsFresh() {
 // (its list needs one) is caught when it finishes (createLoginRunner onChange).
 function modelSourcesStamp() {
   const codexHome = baseChildEnv.CODEX_HOME?.trim() || path.join(HOME, ".codex");
+  const opencodeConfig = baseChildEnv.XDG_CONFIG_HOME?.trim() || path.join(HOME, ".config");
   const opencodeData = baseChildEnv.XDG_DATA_HOME?.trim() || path.join(HOME, ".local", "share");
   const opencodeCache = baseChildEnv.XDG_CACHE_HOME?.trim() || path.join(HOME, ".cache");
   return [
@@ -2023,6 +2024,9 @@ function modelSourcesStamp() {
     modelCliStamp(baseChildEnv.RUDDER_CODEX_BIN?.trim() || "codex"),
     codexModelCacheStamp(path.join(codexHome, "models_cache.json")),
     modelCliStamp(baseChildEnv.RUDDER_OPENCODE_BIN?.trim() || "opencode"),
+    fileStamp(path.join(opencodeConfig, "opencode", "opencode.json")),
+    fileStamp(path.join(opencodeConfig, "opencode", "opencode.jsonc")),
+    ...(baseChildEnv.OPENCODE_CONFIG?.trim() ? [fileStamp(baseChildEnv.OPENCODE_CONFIG.trim())] : []),
     fileStamp(path.join(opencodeData, "opencode", "auth.json")),
     fileStamp(path.join(opencodeCache, "opencode", "models.json")),
     modelCliStamp(baseChildEnv.RUDDER_AGY_BIN?.trim() || "agy"),

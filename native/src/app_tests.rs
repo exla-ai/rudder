@@ -1890,14 +1890,34 @@ fn opencode_forks_the_conversation_and_leaves_the_original_alone() {
     assert_eq!(env("RUDDER_OPENCODE_VARIANT"), None, "no effort, no variant");
     assert!(env("OPENCODE_CONFIG_CONTENT").is_some(), "the plugin sends the feedback");
 
-    // A fresh launch with an effort loads the plugin for it alone.
+    // A fresh launch with a model loads the plugin so root turns use that model
+    // (and its effort when set); only an empty model leaves env untouched.
     let worker = opencode_command("opencode/big-pickle", Some(EffortLevel::Max), Some("go"), AgentMode::Execute);
     let env = |key: &str| worker.env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
     assert_eq!(env("RUDDER_OPENCODE_VARIANT"), Some("max"));
     assert_eq!(env("RUDDER_OPENCODE_MODEL"), Some("opencode/big-pickle"));
     assert_eq!(env("RUDDER_OPENCODE_PROMPT"), None, "a new session takes --prompt");
     assert!(worker.args.windows(2).any(|w| w[0] == "--prompt" && w[1] == "go"));
-    assert!(opencode_command("opencode/big-pickle", None, Some("go"), AgentMode::Execute).env.is_empty(), "no effort, nothing to load");
+
+    let auto_worker = opencode_command("colab-basalt/unbound", None, Some("go"), AgentMode::Execute);
+    let env = |key: &str| auto_worker.env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    assert_eq!(env("RUDDER_OPENCODE_MODEL"), Some("colab-basalt/unbound"));
+    assert_eq!(env("RUDDER_OPENCODE_VARIANT"), None);
+    assert!(env("OPENCODE_CONFIG_CONTENT").is_some());
+    assert!(opencode_command("", None, Some("go"), AgentMode::Execute).env.is_empty(), "empty model, nothing to load");
+
+    // Resuming an existing session after a model switch must still pass
+    // RUDDER_OPENCODE_MODEL even with auto effort, because OpenCode TUI ignores
+    // `-m` on `--session` resume.
+    let mut switched = test_agent_run("switch-1", "switch");
+    switched.backend = Backend::Opencode;
+    switched.model = "colab-basalt/unbound".to_string();
+    switched.effort = None;
+    let resumed = opencode_resume_command(&switched, "ses_prev");
+    let env = |key: &str| resumed.env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    assert_eq!(env("RUDDER_OPENCODE_MODEL"), Some("colab-basalt/unbound"));
+    assert_eq!(env("RUDDER_OPENCODE_VARIANT"), None);
+    assert!(env("OPENCODE_CONFIG_CONTENT").is_some());
 }
 
 #[test]

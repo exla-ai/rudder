@@ -292,21 +292,40 @@ pub(crate) fn parse_model_args(args: &[&str]) -> Result<(Backend, String, Option
         _ => return Err(USAGE.to_string()),
     };
     let (backend, model) = match named {
-        Some(backend) => known_model(backend, model).map(|known| (backend, known)).ok_or_else(|| {
-            // agy's cached list may be the reason: it could not be read.
-            if backend == Backend::Antigravity {
-                if let Err(reason) = cached_antigravity_models() {
-                    return format!("unknown antigravity model: {model}; {reason}");
+        Some(backend) => known_model(backend, model)
+            .or_else(|| {
+                if backend == Backend::Opencode {
+                    refresh_opencode_models_cache_now();
+                    known_model(backend, model)
+                } else {
+                    None
                 }
-            }
-            format!(
-                "unknown {backend} model: {model}; pick one from /model {backend}",
-                backend = backend.as_str()
-            )
-        })?,
+            })
+            .map(|known| (backend, known))
+            .ok_or_else(|| {
+                // agy's cached list may be the reason: it could not be read.
+                if backend == Backend::Antigravity {
+                    if let Err(reason) = cached_antigravity_models() {
+                        return format!("unknown antigravity model: {model}; {reason}");
+                    }
+                }
+                format!(
+                    "unknown {backend} model: {model}; pick one from /model {backend}",
+                    backend = backend.as_str()
+                )
+            })?,
         None => [Backend::Claude, Backend::Codex, Backend::Opencode, Backend::Antigravity]
             .into_iter()
             .find_map(|backend| known_model(backend, model).map(|known| (backend, known)))
+            .or_else(|| {
+                if model.contains('/') {
+                    refresh_opencode_models_cache_now();
+                    known_model(Backend::Opencode, model)
+                        .map(|known| (Backend::Opencode, known))
+                } else {
+                    None
+                }
+            })
             .ok_or_else(|| format!("unknown model: {model}; pick one from /model"))?,
     };
     let effort = match effort_arg {
@@ -1511,33 +1530,115 @@ pub(crate) fn opencode_models_cache_path() -> Option<PathBuf> {
         .map(|home| home.join("opencode-models-verbose.txt"))
 }
 
-/// One detached `opencode models` refresh per session when the cache is missing or
-/// a day old. Mirrors `maybe_refresh_models_dev_cache`: the picker re-reads the
-/// file every render, so the list fills in live once the refresh lands.
-fn maybe_refresh_opencode_models_cache() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static REFRESH_STARTED: AtomicBool = AtomicBool::new(false);
+fn opencode_model_source_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let xdg = |var: &str, fallback: &[&str]| {
+        std::env::var_os(var)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                home.as_ref().map(|h| {
+                    let mut path = h.clone();
+                    for part in fallback {
+                        path.push(part);
+                    }
+                    path
+                })
+            })
+    };
+    if let Some(config_dir) = xdg("XDG_CONFIG_HOME", &[".config"]) {
+        paths.push(config_dir.join("opencode").join("opencode.json"));
+        paths.push(config_dir.join("opencode").join("opencode.jsonc"));
+    }
+    if let Some(explicit) = std::env::var_os("OPENCODE_CONFIG").filter(|value| !value.is_empty()) {
+        paths.push(PathBuf::from(explicit));
+    }
+    if let Some(data_dir) = xdg("XDG_DATA_HOME", &[".local", "share"]) {
+        paths.push(data_dir.join("opencode").join("auth.json"));
+    }
+    if let Some(cache_dir) = xdg("XDG_CACHE_HOME", &[".cache"]) {
+        paths.push(cache_dir.join("opencode").join("models.json"));
+    }
+    paths
+}
+
+pub(crate) fn opencode_models_cache_stale(path: &Path) -> bool {
+    let modified = |target: &Path| fs::metadata(target).and_then(|meta| meta.modified()).ok();
+    match modified(path) {
+        None => true,
+        Some(cached) => {
+            cached.elapsed().is_ok_and(|age| age > Duration::from_secs(24 * 60 * 60))
+                || opencode_model_source_paths()
+                    .iter()
+                    .filter_map(|source| modified(source))
+                    .any(|source_mtime| source_mtime > cached)
+        }
+    }
+}
+
+/// Synchronously refresh `opencode-models-verbose.txt` when `/model opencode`
+/// misses the cache (for example right after adding a custom provider to
+/// `opencode.json`). Never called on the render path.
+fn refresh_opencode_models_cache_now() {
     if cfg!(test) {
         return;
     }
     let Some(path) = opencode_models_cache_path() else {
         return;
     };
-    let stale = fs::metadata(&path)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .map(|age| age > Duration::from_secs(24 * 60 * 60))
-        .unwrap_or(true);
-    if !stale || REFRESH_STARTED.swap(true, Ordering::SeqCst) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let Ok(output) = Command::new(opencode_program())
+        .args(["models", "--verbose"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
         return;
+    };
+    if !output.status.success() || output.stdout.is_empty() {
+        return;
+    }
+    let tmp = path.with_extension(format!("txt.{}.tmp", std::process::id()));
+    if fs::write(&tmp, &output.stdout).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+/// Detached `opencode models --verbose` refresh when the cache is missing,
+/// a day old, or older than OpenCode's config/auth files, at most once a
+/// minute. Mirrors `maybe_refresh_antigravity_models_cache`: the picker
+/// re-reads the file every render, so new providers appear without a restart.
+fn maybe_refresh_opencode_models_cache() {
+    static LAST_TRY: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    if cfg!(test) {
+        return;
+    }
+    let Some(path) = opencode_models_cache_path() else {
+        return;
+    };
+    if !opencode_models_cache_stale(&path) {
+        return;
+    }
+    {
+        let Ok(mut last) = LAST_TRY.lock() else {
+            return;
+        };
+        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        *last = Some(Instant::now());
     }
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     // Write to a temp and rename so a half-written list is never read.
     let script = format!(
-        "{program} models --verbose > '{path}'.tmp 2>/dev/null && mv -f '{path}'.tmp '{path}'",
+        "{program} models --verbose > '{path}'.tmp 2>/dev/null && [ -s '{path}'.tmp ] && mv -f '{path}'.tmp '{path}'",
         program = opencode_program(),
         path = path.display()
     );

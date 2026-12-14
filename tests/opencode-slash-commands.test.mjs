@@ -118,3 +118,45 @@ test("a resumed OpenCode session dispatches compaction and project commands thro
   await greet.plugin["command.execute.before"]({ command: "greet" }, output);
   assert.deepEqual(output.parts[0].metadata, { existing: true, rudderSlashCommand: "greet" });
 });
+
+test("OpenCode plugin enforces RUDDER_OPENCODE_MODEL on root turns and spares subagents", async (t) => {
+  const keys = ["RUDDER_OPENCODE_PROMPT", "RUDDER_OPENCODE_MODEL", "RUDDER_OPENCODE_VARIANT", "RUDDER_OPENCODE_SESSION"];
+  const saved = new Map(keys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    delete globalThis.rudderAgentLoaded;
+  });
+  delete process.env.RUDDER_OPENCODE_PROMPT;
+  delete process.env.RUDDER_OPENCODE_SESSION;
+  delete process.env.RUDDER_OPENCODE_VARIANT;
+  process.env.RUDDER_OPENCODE_MODEL = "colab-basalt/unbound";
+  delete globalThis.rudderAgentLoaded;
+
+  const plugin = await RudderAgent({
+    client: {
+      session: {
+        get: async ({ path: p }) => ({ data: p.id === "ses_child" ? { parentID: "ses_root" } : {} }),
+      },
+      _client: { get: async () => ({ data: [] }), post: async () => ({}) },
+    },
+  });
+
+  // Root turn with stale session model + old variant gets switched and stale variant cleared.
+  const rootOut = { message: { model: { providerID: "openrouter", modelID: "z-ai/glm-5.3", variant: "high" } } };
+  await plugin["chat.message"]({ sessionID: "ses_root" }, rootOut);
+  assert.deepEqual(rootOut.message.model, { providerID: "colab-basalt", modelID: "unbound" });
+
+  // Subagent turn keeps its own model.
+  const childOut = { message: { model: { providerID: "openrouter", modelID: "z-ai/glm-5.3-flash" } } };
+  await plugin["chat.message"]({ sessionID: "ses_child" }, childOut);
+  assert.deepEqual(childOut.message.model, { providerID: "openrouter", modelID: "z-ai/glm-5.3-flash" });
+
+  // Explicit variant applies on top of the enforced model.
+  process.env.RUDDER_OPENCODE_VARIANT = "medium";
+  const variantOut = { message: { model: { providerID: "openrouter", modelID: "z-ai/glm-5.3", variant: "high" } } };
+  await plugin["chat.message"]({ sessionID: "ses_root" }, variantOut);
+  assert.deepEqual(variantOut.message.model, { providerID: "colab-basalt", modelID: "unbound", variant: "medium" });
+});

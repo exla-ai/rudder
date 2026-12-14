@@ -421,3 +421,13 @@ test("a model only Claude Code lists lands in the catalog the dashboard reads, w
   assert.deepEqual(models["claude-haiku-4-5-20251001"].efforts, []);
   assert.deepEqual(models["claude-haiku-4-5"].efforts, [], "the undated twin the pickers list takes the dated id's levels");
 });
+
+test("OpenCode model discovery mirrors opencode models --verbose into RUDDER_HOME for native /model", async (t) => {
+  const root = await withTempRudderHome(t);
+  const raw = opencodeModel("colab-basalt", "unbound", { name: "Qwen4 35B A3B Unbound (Colab G4)", context: 131072 });
+  await fsp.writeFile(path.join(root, "opencode-models.txt"), raw);
+  const list = await modelsOf("opencode");
+  assert.ok(list.some((m) => m.value === "colab-basalt/unbound"));
+  const cached = await fsp.readFile(path.join(root, "opencode-models-verbose.txt"), "utf8");
+  assert.equal(cached, raw);
+});

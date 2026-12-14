@@ -8,7 +8,7 @@
 // keys to move, hold to pause, Esc to leave.
 import { h, icon, setText } from "/app/render.js";
 import { api, NATIVE, toast, track } from "/app/core.js";
-import { buildStory, compact, hourWords, int, usd } from "/app/wrapped-story.js";
+import { buildStory, compact, hourWords, int, topWords, usd } from "/app/wrapped-story.js";
 import { createMusic } from "/app/wrapped-music.js";
 import { UpdateNow } from "/app/home-update.js";
 
@@ -25,6 +25,7 @@ const THEMES = {
   sunrise: ["#190a05", "#e0a030", "#ff7a59", "#e0306f", "#5a1f10"],
   gold: ["#120b02", "#d99a10", "#ff8a1c", "#a8641a", "#5a3a00"],
   steel: ["#05080c", "#4f86b8", "#2f5578", "#6f8fa8", "#162434"],
+  aurora: ["#020b10", "#19e6c1", "#3a7bff", "#b4ff6a", "#0a3a4a"],
 };
 
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -94,12 +95,22 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
   };
   paintMute();
   muteBtn.addEventListener("click", () => { muted = !muted; music.setMuted(muted); paintMute(); });
-  fullBtn.innerHTML = EXPAND;
+  const paintFull = () => {
+    const on = document.fullscreenElement === root;
+    fullBtn.innerHTML = on ? SHRINK : EXPAND;
+    fullBtn.setAttribute("aria-label", on ? "Leave full screen" : "Full screen");
+  };
+  paintFull();
   fullBtn.hidden = !document.fullscreenEnabled;
+  document.addEventListener("fullscreenchange", paintFull);
   fullBtn.addEventListener("click", () => {
     if (document.fullscreenElement) void document.exitFullscreen();
     else root.requestFullscreen({ navigationUI: "hide" }).catch((err) => toast(err?.message || "Full screen is not available here", { error: true }));
   });
+  // Straight to full screen, inside the click that opened it. Where the
+  // browser refuses (an iPhone's web view has no element full screen), the
+  // overlay already covers the whole window and the button stays to retry.
+  if (document.fullscreenEnabled) root.requestFullscreen({ navigationUI: "hide" }).catch(() => paintFull());
   root.querySelector(".wr-close").addEventListener("click", () => close());
 
   let story = null;
@@ -309,6 +320,7 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
     closed = true;
     clearTimeout(polling);
     document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("fullscreenchange", paintFull);
     offBeat();
     root.classList.remove("on");
     root.classList.add("closing");
@@ -322,16 +334,21 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
 
   /* One slide ------------------------------------------------------------ */
 
+  // Words go in .wr-text and pictures in .wr-art. A wide screen sets them
+  // side by side; a narrow one runs them as one column (wrapped.css).
   function renderSlide(spec) {
-    const el = h(`<section class="wr-slide"></section>`);
+    const el = h(`<section class="wr-slide"><div class="wr-text"></div><div class="wr-art"></div></section>`);
     el.classList.add(`wr-s-${spec.id}`);
-    const add = (html, text) => {
+    const text = el.querySelector(".wr-text");
+    const art = el.querySelector(".wr-art");
+    const add = (html, words, into = text) => {
       const n = typeof html === "string" ? h(html) : html;
-      if (text != null) setText(n, text);
+      if (words != null) setText(n, words);
       n.classList.add("wr-in");
-      el.appendChild(n);
+      into.appendChild(n);
       return n;
     };
+    const addArt = (n) => add(n, null, art);
     if (spec.kicker) add(`<div class="wr-kicker"></div>`, spec.kicker);
     if (spec.quote) add(`<blockquote class="wr-quote"></blockquote>`, `“${spec.quote}”`);
     if (spec.title) add(`<h2 class="wr-title"></h2>`, spec.title);
@@ -341,7 +358,11 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
     }
     if (spec.caption) add(`<p class="wr-unit wr-caption"></p>`, spec.caption);
     if (spec.value != null) renderValue(spec, add);
-    if (spec.viz) renderViz(spec, add);
+    if (spec.chips?.length) {
+      const chips = add(`<div class="wr-chips"></div>`);
+      for (const c of spec.chips) chips.appendChild(Object.assign(document.createElement("span"), { className: "wr-chip", textContent: c }));
+    }
+    if (spec.viz) renderViz(spec, addArt);
     for (const line of spec.lines) add(`<p class="wr-line"></p>`, line);
     if (spec.why?.length) {
       const why = add(`<div class="wr-why"><div class="wr-why-head">Why</div></div>`);
@@ -353,7 +374,9 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
       setText(src.querySelector(".wr-source-from"), spec.source.from);
     }
     if (spec.sub) add(`<p class="wr-sub"></p>`, spec.sub);
-    if (spec.card) renderSummary(el, spec, add);
+    if (spec.card) renderSummary(spec, add, addArt);
+    // The year's calendar and the records want the whole width.
+    if (art.childElementCount && !["calendar", "records"].includes(spec.viz?.type)) el.classList.add("split");
     return el;
   }
 
@@ -412,15 +435,17 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
     else if (v.type === "tally") add(tallyViz(v));
     else if (v.type === "bars") add(barsViz(v));
     else if (v.type === "twin") add(twinViz(v));
+    else if (v.type === "standing") add(standingViz(v));
   }
 
-  function renderSummary(el, spec, add) {
+  function renderSummary(spec, add, addArt) {
     const c = spec.card;
-    const card = add(`<div class="wr-card-sum">
+    const card = addArt(`<div class="wr-card-sum">
       <div class="wr-sum-head"><span>Rudder Wrapped</span><span class="wr-sum-year"></span></div>
       <div class="wr-sum-arch"></div>
       <div class="wr-sum-mix" aria-hidden="true"></div>
       <div class="wr-sum-grid"></div>
+      <div class="wr-sum-ranks"></div>
       <div class="wr-sum-twin"></div>
     </div>`);
     setText(card.querySelector(".wr-sum-year"), String(c.year));
@@ -438,6 +463,17 @@ export function openWrapped({ year = new Date().getFullYear(), opener = null } =
       setText(cell.querySelector("span"), k);
       return cell;
     }));
+    const ranks = card.querySelector(".wr-sum-ranks");
+    if (c.ranks.length) {
+      ranks.append(...c.ranks.map((r) => {
+        const cell = h(`<span class="wr-chip"><b></b> <span></span></span>`);
+        setText(cell.querySelector("b"), r.top);
+        setText(cell.querySelector("span"), r.what);
+        return cell;
+      }));
+    } else {
+      ranks.remove();
+    }
     setText(card.querySelector(".wr-sum-twin"), `Your twin: ${c.twin}`);
     const acts = add(`<div class="wr-actions"></div>`);
     const share = h(`<button type="button" class="wr-btn">${icon("down")}<span>Save image</span></button>`);
@@ -583,19 +619,77 @@ function barsViz(v) {
   return box;
 }
 
+// Every published group you are in, the smallest (your twin) first.
 function twinViz(v) {
-  const box = h(`<div class="wr-twin"><div class="wr-twin-lead"><span class="src"></span></div><div class="wr-twin-also"></div></div>`);
-  setText(box.querySelector(".wr-twin-lead .src"), v.lead.source);
-  if (v.also.length) {
-    const also = box.querySelector(".wr-twin-also");
-    also.appendChild(Object.assign(document.createElement("div"), { className: "head", textContent: "You're also among" }));
-    for (const t of v.also) {
-      const row = h(`<div class="row"><b></b><span></span></div>`);
-      setText(row.querySelector("b"), t.who.charAt(0).toUpperCase() + t.who.slice(1));
-      setText(row.querySelector("span"), t.source);
-      also.appendChild(row);
+  const box = h(`<div class="wr-twin"><div class="head">The groups you're in</div></div>`);
+  v.groups.forEach((t, i) => {
+    const row = h(`<div class="row"><b class="pct"></b><div><span class="of"></span><span class="src"></span></div></div>`);
+    if (i === 0) row.classList.add("lead");
+    setText(row.querySelector(".pct"), `${t.share}%`);
+    setText(row.querySelector(".of"), t.of);
+    setText(row.querySelector(".src"), t.source);
+    box.appendChild(row);
+  });
+  return box;
+}
+
+// One row per measure: the published split of people as a bar, your part of
+// it lit, your spot marked where the source allows it, and its source.
+function standingViz(v) {
+  const box = h(`<div class="wr-stand"></div>`);
+  v.rows.forEach((r, i) => {
+    const row = h(`<div class="wr-st-row">
+      <div class="wr-st-head"><span class="l"></span><span class="y"></span></div>
+      <div class="wr-st-track"></div>
+      <div class="wr-st-key"></div>
+      <p class="wr-st-note"></p>
+      <p class="wr-st-src"></p>
+    </div>`);
+    row.style.setProperty("--r", String(i));
+    if (r.estimate) row.classList.add("est");
+    setText(row.querySelector(".l"), r.label);
+    setText(row.querySelector(".y"), r.you);
+    if (r.top != null) {
+      const top = Object.assign(document.createElement("b"), { className: "wr-chip", textContent: topWords(r) });
+      row.querySelector(".wr-st-head").appendChild(top);
     }
-  }
+    const track = row.querySelector(".wr-st-track");
+    const key = row.querySelector(".wr-st-key");
+    if (r.segments) {
+      for (const sgm of r.segments) {
+        const seg = h(`<span class="seg"></span>`);
+        seg.style.flex = String(sgm.share);
+        if (sgm.you) seg.classList.add("you");
+        track.appendChild(seg);
+        const k = h(`<span><i></i></span>`);
+        k.append(`${sgm.label}: ${Math.round(sgm.share * 1000) / 10}%`);
+        if (sgm.you) k.classList.add("you");
+        key.appendChild(k);
+      }
+    } else {
+      row.classList.add("versus");
+      track.classList.add("scale");
+      const fill = h(`<span class="fill"></span>`);
+      fill.style.setProperty("--w", String(r.fill));
+      track.appendChild(fill);
+      for (const t of r.ticks) {
+        const tick = h(`<span class="tick"></span>`);
+        tick.style.left = `${(t.at * 100).toFixed(1)}%`;
+        track.appendChild(tick);
+        const k = h(`<span><i class="line"></i></span>`);
+        k.append(t.label);
+        key.appendChild(k);
+      }
+    }
+    if (r.marker != null) {
+      const pin = h(`<span class="pin"></span>`);
+      pin.style.left = `${(r.marker * 100).toFixed(1)}%`;
+      track.appendChild(pin);
+    }
+    setText(row.querySelector(".wr-st-note"), r.note);
+    setText(row.querySelector(".wr-st-src"), r.source);
+    box.appendChild(row);
+  });
   return box;
 }
 
@@ -737,9 +831,14 @@ function cardImage(c) {
     g.font = mono(26);
     g.fillText(k.toUpperCase(), cx, cy + 44);
   });
+  if (c.ranks.length) {
+    g.font = font(30, 700);
+    g.fillStyle = "#fff";
+    g.fillText(c.ranks.map((r) => `${r.top} ${r.what}`).join("   ·   "), 80, 1140);
+  }
   g.fillStyle = "rgba(255,255,255,0.85)";
   g.font = font(32, 600);
-  wrap(g, `Your twin: ${c.twin}`, 80, 1210, W - 160, 42);
+  wrap(g, `Your twin: ${c.twin}`, 80, 1215, W - 160, 42);
   g.fillStyle = "rgba(255,255,255,0.5)";
   g.font = mono(24);
   g.fillText("rudder.exla.ai", 80, H - 60);
@@ -764,4 +863,5 @@ function wrap(g, text, x, y, width, lineHeight) {
 
 const SPEAKER_ON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6"/><path d="M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>`;
 const SPEAKER_OFF = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M16 10l4 4M20 10l-4 4"/></svg>`;
+const SHRINK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>`;
 const EXPAND = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>`;

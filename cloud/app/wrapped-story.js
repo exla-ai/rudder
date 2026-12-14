@@ -10,10 +10,11 @@
 export const SOURCES = {
   claudeCost: "Anthropic, Claude Code docs: Manage costs",
   agentsPulse: "Stack Overflow pulse survey, April 2026, about 1,100 developers",
+  concurrency: "Jellyfish, Measuring AI Agent Concurrency, March 2026, Claude Code users over 30 days",
   officeHours: "Claes et al., ICSE 2018, commit times in 86 projects",
   actions: "Anthropic research, June 2026",
   octoverse: "GitHub Octoverse, October 2026",
-  soSurvey: "Stack Overflow Developer Survey 2026",
+  soSurvey: "Stack Overflow Developer Survey 2026, 10,926 daily AI users",
   metr: "METR, November 2026",
 };
 
@@ -148,25 +149,140 @@ export function twin(p) {
   const traits = [];
   const peak = p.peakParallel?.count || 0;
   if (peak >= 3 && p.avgParallel >= 1.5) {
-    traits.push({ share: 16, who: "the 16% who run several agents that work together", source: SOURCES.agentsPulse });
+    traits.push({ share: 16, who: "the 16% who run several agents that work together", of: "of developers run several agents that work together", source: SOURCES.agentsPulse });
   } else if (peak >= 2) {
-    traits.push({ share: 17, who: "the 17% who run several agents, each with its own job", source: SOURCES.agentsPulse });
+    traits.push({ share: 17, who: "the 17% who run several agents, each with its own job", of: "of developers run several agents, each with its own job", source: SOURCES.agentsPulse });
   } else {
-    traits.push({ share: 69, who: "the 69% who run a single agent", source: SOURCES.agentsPulse });
+    traits.push({ share: 69, who: "the 69% who run a single agent", of: "of developers run a single agent", source: SOURCES.agentsPulse });
   }
   const office = span(p.hours, 10, 18);
   if (office < 0.5) {
-    traits.push({ share: 33, who: "the third of engineers who don't keep office hours", source: SOURCES.officeHours });
+    traits.push({ share: 33, who: "the third of engineers who don't keep office hours", of: "of engineers don't keep office hours", source: SOURCES.officeHours });
   } else {
-    traits.push({ share: 67, who: "the two thirds of engineers who mostly work 10 to 6", source: SOURCES.officeHours });
+    traits.push({ share: 67, who: "the two thirds of engineers who mostly work 10 to 6", of: "of engineers mostly work 10 to 6", source: SOURCES.officeHours });
   }
   const perDay = p.totals.activeDays ? p.totals.presentHours / p.totals.activeDays : 0;
   if (perDay >= 4) {
-    traits.push({ share: 33, who: "the third of daily AI users who spend four or more hours a day with it", source: SOURCES.soSurvey });
+    traits.push({ share: 31, who: "the 31% of daily AI users who spend four or more hours a day with it", of: "of daily AI users spend four or more hours a day with it", source: SOURCES.soSurvey });
   }
   traits.sort((a, b) => a.share - b.share);
   return { headline: `The ${traits[0].share}%`, lead: traits[0], also: traits.slice(1) };
 }
+
+/* How you compare ------------------------------------------------------ */
+
+// Anthropic publishes two points of Claude Code's daily spend: about $13 per
+// developer per active day on average, and 90% under $30. No log-normal hits
+// both exactly; the one through the 90% line whose mean comes closest
+// (sigma = z90, mean $13.20) estimates where a daily spend falls. Only the
+// spend row is an estimate, and it says so on screen.
+const Z90 = 1.2816;
+const SPEND_SIGMA = Z90;
+const SPEND_MU = Math.log(30) - Z90 * Z90;
+
+/** The standard normal CDF (Abramowitz and Stegun 7.1.26, error under 1e-7). */
+function normalCdf(z) {
+  const x = Math.abs(z) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * x);
+  const erf = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+  return z >= 0 ? (1 + erf) / 2 : (1 - erf) / 2;
+}
+
+/** The estimated share of Claude Code developers who spend less a day. */
+export function spendBelow(perDay) {
+  return perDay > 0 ? normalCdf((Math.log(perDay) - SPEND_MU) / SPEND_SIGMA) : 0;
+}
+
+// Published splits, each summing to 100: [label, share of people].
+const PEAK_SPLIT = [["1 or 2", 84], ["3", 11.4], ["4 or more", 4.7]];
+const HOURS_SPLIT = [["under 1 h", 19.7], ["1 to 2 h", 25.3], ["2 to 4 h", 24.1], ["4 h or more", 30.9]];
+
+/** The share of people at or above the bucket you are in, rounded. */
+const topOf = (split, i) => Math.round(split.slice(i).reduce((n, [, s]) => n + s, 0));
+const segments = (split, i) => split.map(([label, share], k) => ({ label, share: share / 100, you: k === i }));
+const times = (you, avg) => `${(you / avg).toFixed(1)}× the average`;
+
+/**
+ * Where the year sits in published research: one row per measure the
+ * profile has, each with its split of people, the bucket you are in and, when
+ * the source gives one, the average. `top` is the share of people at or above
+ * you, set only when you are in the top half.
+ */
+export function standing(p) {
+  const t = p.totals;
+  const rows = [];
+  const peak = p.peakParallel?.count || 0;
+  if (peak >= 1) {
+    const i = peak >= 4 ? 2 : peak === 3 ? 1 : 0;
+    const top = i > 0 ? topOf(PEAK_SPLIT, i) : null;
+    rows.push({
+      id: "peak",
+      label: "Agents at once",
+      short: "agents at once",
+      you: `${int(peak)} at your peak`,
+      top,
+      hero: "of Claude Code users run this many agents at once.",
+      segments: segments(PEAK_SPLIT, i),
+      note: i === 2 ? "Only 4.7% of Claude Code users had four or more agents running at once in a month."
+        : i === 1 ? "Only 16% of Claude Code users had three or more running at once in a month."
+          : "Most Claude Code users, 84%, peak at one or two agents at once.",
+      source: SOURCES.concurrency,
+    });
+  }
+  const hours = t.activeDays ? t.presentHours / t.activeDays : 0;
+  if (hours > 0) {
+    const i = hours >= 4 ? 3 : hours >= 2 ? 2 : hours >= 1 ? 1 : 0;
+    const top = i === 3 ? topOf(HOURS_SPLIT, i) : null;
+    rows.push({
+      id: "hours",
+      label: "Hours a day with agents",
+      short: "hours a day",
+      you: `${hours.toFixed(1)} h a day`,
+      top,
+      hero: "of daily AI users spend this long a day with it.",
+      segments: segments(HOURS_SPLIT, i),
+      note: i === 3 ? "31% of daily AI users spend four or more hours a day with it." : "55% of daily AI users spend two hours or more a day with it.",
+      source: SOURCES.soSurvey,
+    });
+  }
+  const spend = t.activeDays && t.cost > 0 ? t.cost / t.activeDays : 0;
+  if (spend > 0) {
+    const below = spendBelow(spend);
+    const top = below >= 0.5 ? Math.max(1, Math.round((1 - below) * 100)) : null;
+    rows.push({
+      id: "spend",
+      label: "Spend a day at API prices",
+      short: "daily spend",
+      you: spend >= 14.3 ? `${usd(spend)} · ${times(spend, 13)}` : `${usd(spend)} a day`,
+      top,
+      estimate: true,
+      hero: "of Claude Code developers spend this much a day, by our estimate.",
+      segments: segments([["under $30", 90], ["$30 or more", 10]], spend >= 30 ? 1 : 0),
+      marker: below,
+      note: "Anthropic: $13 a day on average, and 90% under $30. Your spot between them is our estimate from those two figures.",
+      source: SOURCES.claudeCost,
+    });
+  }
+  const perPrompt = t.prompts ? t.toolCalls / t.prompts : 0;
+  if (perPrompt > 0) {
+    const scale = Math.max(perPrompt, 12) * 1.15;
+    rows.push({
+      id: "tools",
+      label: "Tool calls a prompt",
+      you: perPrompt >= 11 ? `${perPrompt.toFixed(1)} · ${times(perPrompt, 10)}` : perPrompt.toFixed(1),
+      top: null,
+      fill: perPrompt / scale,
+      ticks: [{ at: 10 / scale, label: "average 10" }, { at: 12 / scale, label: "experts 12" }],
+      note: "Anthropic measured about 10 tool calls per prompt on average, and 12 for experts.",
+      source: SOURCES.actions,
+    });
+  }
+  const ranked = rows.filter((r) => r.top != null).sort((a, b) => a.top - b.top);
+  return { rows, best: ranked[0] || null, ranked };
+}
+
+/** "Top 5%" and its measure, for the slides and the summary card. */
+export const topWords = (row) => `Top ${row.top}%${row.estimate ? " (est.)" : ""}`;
 
 /* The slides ----------------------------------------------------------- */
 
@@ -178,6 +294,9 @@ export function twin(p) {
 export function buildStory(p, { joinedAt = null } = {}) {
   const t = p.totals;
   const band = lineup(p);
+  const st = standing(p);
+  const row = (id) => st.rows.find((r) => r.id === id);
+  const chip = (id) => (row(id)?.top != null ? [topWords(row(id))] : []);
   const slides = [];
   const add = (s) => slides.push({ energy: 1, bars: 4, ...s });
   const yearStartsLate = p.firstDay && p.firstDay > `${p.year}-01-31`;
@@ -261,8 +380,10 @@ export function buildStory(p, { joinedAt = null } = {}) {
         `${dayWords(p.peakParallel.day, { weekday: true })}, around ${hourWords(p.peakParallel.hour)}.`,
         p.avgParallel >= 1.2 ? `Whenever you worked, ${p.avgParallel.toFixed(1)} agents were busy on average.` : "",
       ],
+      chips: chip("peak"),
       viz: { type: "lanes", count: Math.min(peak, 64) },
-      source: peak >= 2 ? { text: "Most developers, 69%, run a single agent.", from: SOURCES.agentsPulse } : null,
+      source: peak >= 3 ? { text: row("peak").note, from: SOURCES.concurrency }
+        : peak >= 2 ? { text: "Most developers, 69%, run a single agent.", from: SOURCES.agentsPulse } : null,
     });
   }
 
@@ -280,7 +401,8 @@ export function buildStory(p, { joinedAt = null } = {}) {
         `You were there for ${plural(t.presentHours, "hour")} of it.`,
         ratio >= 1.2 ? `Every hour you worked, your agents put in ${ratio.toFixed(1)}.` : "",
       ],
-      source: perDay >= 4 ? { text: `You averaged ${perDay.toFixed(1)} hours a day. A third of daily AI users spend four or more.`, from: SOURCES.soSurvey } : null,
+      chips: chip("hours"),
+      source: perDay >= 4 ? { text: `You averaged ${perDay.toFixed(1)} hours a day. 31% of daily AI users spend four or more.`, from: SOURCES.soSurvey } : null,
     });
   }
 
@@ -328,6 +450,7 @@ export function buildStory(p, { joinedAt = null } = {}) {
           ["Web searches and fetches", tools.web || 0],
         ].filter(([, n]) => n > 0),
       },
+      chips: perPrompt >= 11 ? [times(perPrompt, 10)] : [],
       lines: [t.linesWritten ? `${int(t.linesWritten)} lines written into files.` : ""],
       source: perPrompt >= 12
         ? { text: `${Math.round(perPrompt)} tool calls per prompt. Anthropic measured about 10 on average, and 12 for experts.`, from: SOURCES.actions }
@@ -377,10 +500,25 @@ export function buildStory(p, { joinedAt = null } = {}) {
       value: t.cost,
       money: true,
       unit: "of tokens at API list prices",
+      chips: [...chip("spend"), ...(perDay >= 14.3 ? [times(perDay, 13)] : [])],
       lines,
       source: perDay > 30
         ? { text: "Anthropic says Claude Code averages about $13 per developer per active day, and 90% of users stay under $30.", from: SOURCES.claudeCost }
         : { text: "Anthropic says Claude Code averages about $13 per developer per active day.", from: SOURCES.claudeCost },
+    });
+  }
+
+  if (st.rows.length) {
+    add({
+      id: "standing",
+      theme: "aurora",
+      energy: 3,
+      bars: 8,
+      kicker: "How you compare",
+      title: st.best ? topWords(st.best) : "Next to everyone",
+      caption: st.best ? st.best.hero : "Your year next to published research on developers.",
+      viz: { type: "standing", rows: st.rows },
+      sub: "Compared with published research on developers, never with anyone's chats.",
     });
   }
 
@@ -405,7 +543,7 @@ export function buildStory(p, { joinedAt = null } = {}) {
     kicker: "Your Rudder twin",
     title: tw.headline,
     caption: `You work like ${tw.lead.who}.`,
-    viz: { type: "twin", lead: tw.lead, also: tw.also },
+    viz: { type: "twin", groups: [tw.lead, ...tw.also] },
     sub: "Rudder is still small, so your twin comes from published research on how developers work, not from anyone's chats.",
   });
 
@@ -413,6 +551,7 @@ export function buildStory(p, { joinedAt = null } = {}) {
     year: p.year,
     archetype: a.name,
     twin: tw.lead.who,
+    ranks: st.ranked.slice(0, 2).map((r) => ({ top: topWords(r), what: r.short })),
     stats: [
       ["Days", int(t.activeDays)],
       ["Prompts", int(t.prompts)],
@@ -424,7 +563,7 @@ export function buildStory(p, { joinedAt = null } = {}) {
     lineup: band.map((b) => ({ label: b.label, color: b.color, share: b.share })),
     word: top?.word || "",
   };
-  add({ id: "summary", theme: "studio", energy: 3, bars: 8, kicker: "Your year, mixed down", card });
+  add({ id: "summary", theme: "studio", energy: 3, bars: 8, kicker: "Your year, mixed down", title: "That's a wrap.", card });
 
   return {
     slides: slides.map((s) => ({ ...s, lines: (s.lines || []).filter(Boolean) })),

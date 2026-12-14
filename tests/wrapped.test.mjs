@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createWrapped, personText } from "../cloud/worker/wrapped.mjs";
-import { buildStory } from "../cloud/app/wrapped-story.js";
+import { buildStory, spendBelow, standing } from "../cloud/app/wrapped-story.js";
 
 const jsonl = (rows) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
 const at = (min) => new Date(Date.UTC(2026, 10, 3, 17, min)).toISOString();
@@ -68,4 +68,25 @@ test("a year counts people's chats, not Rudder's helper sessions", async (t) => 
   const story = buildStory(p);
   assert.ok(story.slides.some((s) => s.id === "twin"));
   assert.doesNotMatch(JSON.stringify(story), /undefined|NaN|Infinity/);
+});
+
+test("comparisons claim only what their published splits support", () => {
+  // The spend estimate passes through Anthropic's 90% line.
+  assert.ok(Math.abs(spendBelow(30) - 0.9) < 0.002);
+  const rows = (peak, hours, cost) => Object.fromEntries(standing({
+    totals: { activeDays: 10, presentHours: hours * 10, cost: cost * 10, prompts: 100, toolCalls: 2000 },
+    peakParallel: { count: peak },
+  }).rows.map((r) => [r.id, r]));
+  const heavy = rows(9, 5, 60);
+  assert.equal(heavy.peak.top, 5); // 4 or more at once: 4.7%
+  assert.equal(heavy.hours.top, 31); // 4 hours or more: 30.9%
+  assert.equal(heavy.spend.top, 3);
+  assert.equal(heavy.spend.estimate, true);
+  // One or two at once, an hour a day, under the median spend: no rank at all.
+  const light = rows(2, 1, 4);
+  assert.equal(light.peak.top, null);
+  assert.equal(light.hours.top, null);
+  assert.equal(light.spend.top, null);
+  assert.equal(rows(3, 3, 13).peak.top, 16);
+  assert.equal(rows(3, 3, 13).hours.top, null);
 });

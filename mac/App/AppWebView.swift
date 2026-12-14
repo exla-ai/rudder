@@ -45,6 +45,8 @@ struct AppWebView: NSViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = controller
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        // Your Wrapped asks for full screen; WebKit refuses it unless this is on.
+        configuration.preferences.isElementFullscreenEnabled = true
         configuration.applicationNameForUserAgent = "RudderMac/\(Bundle.main.shortVersion)"
 
         let webView = RudderWebView(frame: .zero, configuration: configuration)

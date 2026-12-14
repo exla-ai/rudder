@@ -95,11 +95,15 @@ html.wr-open, html.wr-open body { overflow: hidden; }
 .wr-stage { position: absolute; inset: 0; z-index: 2; cursor: pointer; text-shadow: 0 1px 18px rgba(0, 0, 0, 0.28); }
 .wr-slide {
   position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain;
-  display: flex; flex-direction: column; justify-content: center; gap: 14px;
+  display: flex; flex-direction: column; justify-content: center; justify-content: safe center; gap: 14px;
   padding: calc(env(safe-area-inset-top, 0px) + 92px) max(24px, calc((100vw - 760px) / 2)) calc(env(safe-area-inset-bottom, 0px) + 56px);
   scrollbar-width: none;
 }
 .wr-slide::-webkit-scrollbar { display: none; }
+/* Words and pictures run as one column; wide screens split them (below). */
+.wr-text, .wr-art { display: contents; }
+.wr-art > * { order: 1; }
+.wr-text > .wr-line, .wr-text > .wr-why, .wr-text > .wr-source, .wr-text > .wr-sub, .wr-text > .wr-actions { order: 2; }
 .wr-slide.out { pointer-events: none; }
 .wr-slide .wr-in {
   opacity: 0; transform: translateY(26px) scale(0.985);
@@ -117,6 +121,8 @@ html.wr-open, html.wr-open body { overflow: hidden; }
 .wr-s-intro .wr-title { font-size: clamp(110px, 34vw, 300px); letter-spacing: -0.07em; line-height: 0.85; }
 .wr-s-intro .wr-line { font-size: clamp(22px, 4.6vw, 34px); font-weight: 700; }
 .wr-s-archetype .wr-title, .wr-s-twin .wr-title { font-size: clamp(48px, 12vw, 120px); }
+.wr-s-standing .wr-title { font-size: clamp(64px, 18vw, 170px); letter-spacing: -0.06em; }
+.wr-s-summary .wr-title { font-size: clamp(34px, 8vw, 92px); }
 .wr-value { display: grid; gap: 4px; }
 .wr-num {
   font-size: clamp(76px, 22vw, 210px); font-weight: 850; line-height: 0.88; letter-spacing: -0.06em;
@@ -145,7 +151,7 @@ html.wr-open, html.wr-open body { overflow: hidden; }
 .wr-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
 .wr-btn {
   display: inline-flex; align-items: center; gap: 8px; padding: 12px 18px; min-height: 46px;
-  border: 0; border-radius: 999px; cursor: pointer; font: 700 15px/1 inherit; font-family: inherit;
+  border: 0; border-radius: 999px; cursor: pointer; font-family: inherit; font-size: 15px; font-weight: 700; line-height: 1;
   background: #fff; color: #0a0914;
 }
 .wr-btn svg { width: 18px; height: 18px; }
@@ -258,14 +264,16 @@ html.wr-open, html.wr-open body { overflow: hidden; }
 .wr-bar .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wr-bars .b { height: 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.14); overflow: hidden; color: #fff; }
 
-/* Twin */
-.wr-twin { display: grid; gap: 14px; max-width: 560px; }
-.wr-twin-lead .src { font: 500 12px/1.35 var(--mono, ui-monospace, monospace); opacity: 0.72; }
-.wr-twin-also { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.24); }
-.wr-twin-also .head { font: 600 11.5px/1 var(--mono, ui-monospace, monospace); letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.7; }
-.wr-twin-also .row { display: grid; gap: 3px; }
-.wr-twin-also b { font-size: 17px; font-weight: 700; line-height: 1.3; }
-.wr-twin-also span { font: 500 11.5px/1.35 var(--mono, ui-monospace, monospace); opacity: 0.7; }
+/* Twin: every group you're in, the twin first and biggest. */
+.wr-twin { display: grid; gap: 0; max-width: 600px; }
+.wr-twin .head { padding-bottom: 10px; font: 600 11.5px/1 var(--mono, ui-monospace, monospace); letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.7; }
+.wr-twin .row { display: grid; grid-template-columns: minmax(88px, auto) 1fr; align-items: center; gap: 16px; padding: 14px 0; border-top: 1px solid rgba(255, 255, 255, 0.2); }
+.wr-twin .pct { font-size: clamp(34px, 7vw, 54px); font-weight: 850; letter-spacing: -0.05em; line-height: 1; opacity: 0.78; font-variant-numeric: tabular-nums; }
+.wr-twin .lead .pct { font-size: clamp(46px, 10vw, 80px); opacity: 1; }
+.wr-twin .row > div { display: grid; gap: 4px; }
+.wr-twin .of { font-size: 17px; font-weight: 700; line-height: 1.3; }
+.wr-twin .lead .of { font-size: 19px; }
+.wr-twin .src { font: 500 11px/1.35 var(--mono, ui-monospace, monospace); opacity: 0.68; }
 
 /* Summary card */
 .wr-card-sum {
@@ -285,12 +293,88 @@ html.wr-open, html.wr-open body { overflow: hidden; }
 .wr-sum-grid span { font: 500 11px/1.2 var(--mono, ui-monospace, monospace); letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.72; }
 .wr-sum-twin { font-size: 14px; line-height: 1.4; opacity: 0.9; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.2); }
 
+/* Chips: where a number puts you. */
+.wr-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.wr-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 7px 13px; border-radius: 999px;
+  background: #fff; color: #0a0914; text-shadow: none; white-space: nowrap;
+  font-family: inherit; font-size: 14px; font-weight: 760; line-height: 1; letter-spacing: -0.01em;
+}
+.wr-chips .wr-chip + .wr-chip { background: rgba(255, 255, 255, 0.16); color: #fff; }
+
+/* How you compare: each published split of people, your part of it lit. */
+.wr-stand { display: grid; gap: 20px; width: 100%; max-width: 640px; }
+.wr-st-row { display: grid; gap: 7px; }
+.wr-st-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.wr-st-head .l { font: 600 12px/1.2 var(--mono, ui-monospace, monospace); letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.8; }
+.wr-st-head .y { margin-left: auto; font-size: 17px; font-weight: 760; font-variant-numeric: tabular-nums; }
+.wr-st-head .wr-chip { padding: 4px 9px; font-size: 12.5px; }
+.wr-st-track { position: relative; display: flex; gap: 3px; height: 14px; }
+.wr-st-track .seg {
+  border-radius: 4px; background: rgba(255, 255, 255, 0.2); transform-origin: left; transform: scaleX(0);
+  transition: transform 900ms var(--wr-ease) calc(var(--r, 0) * 170ms + 650ms);
+}
+.wr-st-track .seg.you { background: #fff; box-shadow: 0 0 20px rgba(255, 255, 255, 0.6); }
+.wr-st-track.scale { border-radius: 7px; background: rgba(255, 255, 255, 0.14); }
+.wr-st-track .fill {
+  position: absolute; left: 0; top: 0; bottom: 0; width: calc(var(--w) * 100%); border-radius: 7px;
+  background: #fff; box-shadow: 0 0 20px rgba(255, 255, 255, 0.5); transform-origin: left; transform: scaleX(0);
+  transition: transform 1100ms var(--wr-ease) calc(var(--r, 0) * 170ms + 650ms);
+}
+.wr-slide.shown .wr-st-track .seg, .wr-slide.shown .wr-st-track .fill { transform: none; }
+.wr-st-track .tick { position: absolute; top: -5px; bottom: -5px; width: 2px; margin-left: -1px; border-radius: 1px; background: #fff; mix-blend-mode: difference; }
+.wr-st-track .pin {
+  position: absolute; top: 50%; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%;
+  background: #fff; box-shadow: 0 0 0 5px rgba(0, 0, 0, 0.45), 0 0 24px #fff;
+  opacity: 0; transform: scale(0.2); transition: opacity 300ms ease, transform 700ms var(--wr-ease);
+  transition-delay: calc(var(--r, 0) * 170ms + 1400ms);
+}
+.wr-slide.shown .wr-st-track .pin { opacity: 1; transform: none; }
+.wr-st-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font: 500 11.5px/1.3 var(--mono, ui-monospace, monospace); }
+.wr-st-key span { display: inline-flex; align-items: center; gap: 6px; opacity: 0.66; }
+.wr-st-key span.you { opacity: 1; font-weight: 700; }
+.wr-st-key i { width: 9px; height: 9px; border-radius: 2px; background: rgba(255, 255, 255, 0.35); }
+.wr-st-key .you i { background: #fff; }
+.wr-st-key i.line { width: 2px; height: 12px; background: #fff; }
+.wr-st-note { margin: 0; font-size: 14.5px; line-height: 1.4; max-width: 58ch; opacity: 0.92; text-wrap: pretty; }
+.wr-st-src { margin: 0; font: 500 10.5px/1.35 var(--mono, ui-monospace, monospace); opacity: 0.6; }
+.wr-sum-ranks { display: flex; flex-wrap: wrap; gap: 8px; }
+.wr-sum-ranks .wr-chip span { font-weight: 560; }
+
 /* The error and empty states */
 .wr-error .wr-title { font-size: clamp(40px, 9vw, 80px); }
 .wr-update { max-width: 46ch; padding: 14px 16px; border-radius: 14px; background: rgba(0, 0, 0, 0.35); color: #fff; }
 .wr-update .hu-line, .wr-update .hu-fail { color: #fff; }
 
+/* Wide screens, full screen above all: words on the left, the picture on
+   the right, across the width of the screen. */
+@media (min-width: 1000px) and (min-height: 560px) {
+  .wr-progress, .wr-tools { max-width: 1240px; }
+  .wr-slide { padding-inline: max(56px, calc((100vw - 900px) / 2)); }
+  .wr-slide.split {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+    align-items: center; align-content: safe center; column-gap: clamp(48px, 6vw, 120px);
+    padding-inline: max(56px, calc((100vw - 1240px) / 2));
+  }
+  .wr-slide.split > .wr-text, .wr-slide.split > .wr-art { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .wr-slide.split .wr-num { font-size: clamp(80px, 10.5vw, 196px); }
+  .wr-slide.split .wr-title { font-size: clamp(52px, 6.4vw, 112px); }
+  .wr-slide.split.wr-s-standing .wr-title { font-size: clamp(80px, 10vw, 180px); }
+  .wr-slide.split.wr-s-summary .wr-title { font-size: clamp(48px, 5.6vw, 96px); }
+  .wr-slide.split .wr-lanes { max-width: 100%; }
+  .wr-slide.split .wr-lane { height: 64px; border-radius: 10px; }
+  .wr-slide.split .wr-clock { width: min(100%, 460px); align-self: center; }
+  .wr-slide.split .wr-card-sum { width: min(100%, 560px); justify-self: end; }
+  .wr-slide.split .wr-tracks, .wr-slide.split .wr-bars, .wr-slide.split .wr-stand, .wr-slide.split .wr-word-list { max-width: none; }
+  .wr-slide.split .wr-track .name { font-size: 19px; }
+  .wr-cal-grid, .wr-cal-months { width: min(100%, 900px); }
+  .wr-records { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+}
+
 @media (max-width: 520px) {
+  /* A phone shows the splits and their sources; tool calls stay on their own slide. */
+  .wr-st-row:not(.est) .wr-st-note, .wr-st-row.versus, .wr-s-standing .wr-sub { display: none; }
+  .wr-stand { gap: 16px; }
   .wr-track { grid-template-columns: 24px 1fr 64px 40px; }
   .wr-track .inst { display: none; }
   .wr-bus { grid-template-columns: 1fr 64px 40px; }
@@ -301,4 +385,5 @@ html.wr-open, html.wr-open body { overflow: hidden; }
   .wr-slide .wr-in, .wr-slide.out .wr-in { transition: none; transform: none; }
   .wr-slide.shown .wr-cal-grid i.on, .wr-slide.shown .wr-clock line { animation: none; opacity: var(--v, 1); }
   .wr-word-list .bar i, .wr-bars .b i, .wr-track .meter i, .wr-bus .meter i { transition: none; }
+  .wr-st-track .seg, .wr-st-track .fill, .wr-st-track .pin { transition: none; transform: none; opacity: 1; }
 }

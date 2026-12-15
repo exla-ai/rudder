@@ -23,14 +23,9 @@
 //!   (agent_life.rs), and keeps the source's conversation while a branch of
 //!   it is still being set up.
 //!
-//! - Compact (Claude only): a branch copies the whole conversation, and a source
-//!   near its context limit refuses any first message until `/compact` runs.
-//!   With `branch compact` the branch starts with `/compact` as its launch
-//!   prompt (Claude Code runs a slash command given at launch). The first
-//!   message, when there is one, waits in `compact_follow_ups` and is typed
-//!   through the steer path once the compaction is over and the composer is
-//!   idle again; its turn is recorded then. Codex has no launch-time
-//!   `/compact`, so a Codex branch refuses the option.
+//! - Compact: Claude runs `/compact` at launch. The other harnesses must
+//!   resume the copy first, then receive the command at its idle composer.
+//!   An optional first message waits until compaction ends.
 //! - Name: a branch with a first message is named after it, as a new agent is
 //!   named after its task. Without one it is "<source> (branch)".
 //!
@@ -74,15 +69,49 @@ pub(crate) struct PendingBranch {
     pub(crate) request_id: Option<String>,
 }
 
-/// A first message held back while its branch compacts the conversation.
+/// Only Claude accepts a slash command at launch. A newly resumed pane
+/// can already look idle before a typed command has reached its backend.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompactPhase {
+    AwaitingComposer,
+    Submitted { prior_notices: Option<usize> },
+    WorkingOrConfirmed,
+}
+
+/// A branch waiting to compact its copy, with an optional first message.
 pub(crate) struct CompactFollowUp {
     run_id: String,
     /// The process that was compacting: a replaced pane drops the message.
     instance_id: String,
-    text: String,
+    source_session: String,
+    text: Option<String>,
     started: Instant,
-    /// The compaction was seen working; the next idle composer ends it.
-    seen_working: bool,
+    phase: CompactPhase,
+}
+
+/// A fast PostCompact hook may arrive between two screen reads.
+pub(crate) fn confirm_compaction(pending: &mut [CompactFollowUp], run_id: &str) {
+    for held in pending {
+        if held.run_id == run_id && matches!(held.phase, CompactPhase::Submitted { .. }) {
+            held.phase = CompactPhase::WorkingOrConfirmed;
+        }
+    }
+}
+
+/// A short thread can finish immediately, without a spinner. Count only
+/// distinct receipt rows added since submission, never inherited history.
+fn compact_receipts(lines: &[String]) -> usize {
+    lines
+        .iter()
+        .filter(|line| {
+            let row = line.trim().trim_start_matches(['•', '⎿', '✻']).trim().to_ascii_lowercase();
+            matches!(
+                row.trim_end_matches(['.', '!']),
+                "nothing to compact" | "nothing to compact yet" | "not enough messages to compact"
+                    | "context compacted" | "conversation compacted"
+            )
+        })
+        .count()
 }
 
 /// What `branch` asks for.
@@ -388,9 +417,6 @@ impl App {
         if let Some(refusal) = branch_refusal(run) {
             return Err(refusal);
         }
-        if compact && run.backend != Backend::Claude {
-            return Err("Compacting a branch works for Claude agents".to_string());
-        }
         if self.pending_launches.contains_key(&run.id) {
             return Err("It is still starting; branch it in a moment".to_string());
         }
@@ -487,47 +513,106 @@ impl App {
         }
     }
 
-    /// Type each held first message once its branch's `/compact` is over: the
-    /// composer is idle again after working, or has been idle for
-    /// `COMPACT_START_WAIT` (nothing to compact). The message then goes the
-    /// way an app message does (`deliver_steer_request`), which records its
-    /// turn and refuses over a menu or a draft.
+    /// Keep the copy and the exact process that started it pinned. Never
+    /// reopen a stopped pane or type a command into a replacement session.
     pub(crate) fn drive_compact_follow_ups(&mut self) {
-        if self.compact_follow_ups.is_empty() {
-            return;
-        }
         for mut held in std::mem::take(&mut self.compact_follow_ups) {
             let Some(index) = self.agents.iter().position(|run| run.id == held.run_id) else {
                 continue;
             };
             let label = self.agents[index].task_summary.clone();
-            let Some(terminal) = self.agents[index].terminal.as_mut() else {
-                continue;
-            };
-            if terminal.instance_id() != held.instance_id || !terminal.is_alive() {
-                self.notice = Some(format!("\"{label}\" stopped before its first message was sent"));
-                continue;
-            }
-            let lines = terminal.live_screen_lines();
-            if crate::detect::recent_lines_look_busy(Backend::Claude, &lines) {
-                held.seen_working = true;
-            }
-            let idle = crate::detect::terminal_at_idle_prompt(Backend::Claude, &lines);
-            let over = idle && (held.seen_working || held.started.elapsed() >= COMPACT_START_WAIT);
-            if !over || self.typed_input_waits(index, &held.text) {
-                if held.started.elapsed() >= COMPACT_MAX_WAIT {
-                    self.notice = Some(format!("\"{label}\" is still compacting; its first message was not sent"));
-                } else {
-                    self.compact_follow_ups.push(held);
+            match self.advance_branch_compaction(index, &mut held) {
+                Ok(true) => {}
+                Ok(false) => self.compact_follow_ups.push(held),
+                Err(reason) => {
+                    let unsent = if held.text.is_some() { ". First message not sent" } else { "" };
+                    let notice = format!("\"{label}\": {reason}{unsent}");
+                    self.push_activity(format!("branch: {notice}"));
+                    self.notice = Some(notice);
+                    self.dirty = true;
                 }
-                continue;
-            }
-            if let SteerDelivery::Failed(_, reason) = self.deliver_steer_request(&held.run_id, &held.text, false) {
-                self.notice = Some(format!("\"{label}\": first message not sent: {reason}"));
-                self.push_activity(format!("branch: first message not sent: {reason}"));
             }
         }
-        self.dirty = true;
+    }
+
+    /// Returns true when there is no more work to do for this branch.
+    fn advance_branch_compaction(&mut self, index: usize, held: &mut CompactFollowUp) -> Result<bool, String> {
+        if held.started.elapsed() >= COMPACT_MAX_WAIT {
+            return Err("could not confirm compaction in time".into());
+        }
+        let run = &mut self.agents[index];
+        let backend = run.backend;
+        let terminal = run.terminal.as_mut().ok_or("branch stopped during compaction")?;
+        if terminal.instance_id() != held.instance_id || !terminal.is_alive()
+            || !matches!(run.status, AgentStatus::Running | AgentStatus::Done)
+        {
+            return Err("branch stopped during compaction".into());
+        }
+        let lines = terminal.live_screen_lines();
+        if let CompactPhase::Submitted { prior_notices } = held.phase {
+            if crate::detect::recent_lines_look_busy(backend, &lines)
+                || prior_notices.is_some_and(|before| compact_receipts(&lines) > before)
+            {
+                held.phase = CompactPhase::WorkingOrConfirmed;
+            }
+        }
+        if self.pending_enters.iter().any(|enter| enter.run_id == held.run_id)
+            || self.answer_paused_goal_dialog(index)
+            || !crate::detect::terminal_composer_shown(backend, &lines)
+            || !crate::detect::terminal_at_idle_prompt(backend, &lines)
+        {
+            return Ok(false);
+        }
+        // --session <source> --fork mints the copy at launch. Its plugin
+        // reports session.created before the first turn, which may be well
+        // before the dashboard's periodic session reconciliation.
+        let run = &mut self.agents[index];
+        if backend == Backend::Opencode && held.phase == CompactPhase::AwaitingComposer {
+            let Some(session) = signals::read_opencode_session(&run.id)
+                .filter(|id| valid_session_id(id) && *id != held.source_session)
+            else {
+                return Ok(false);
+            };
+            if run.session_id.as_ref() != Some(&session) {
+                run.session_id = Some(session);
+                save_native_run_record(&self.cwd, run).map_err(|error| format!("could not save the fork session: {error}"))?;
+            }
+        }
+        if run.session_id.as_deref().is_none_or(|id| id == held.source_session) {
+            return Err("could not confirm the copied conversation".into());
+        }
+        if held.phase == CompactPhase::AwaitingComposer {
+            if let Some(block) = self.composer_blocked_at(index) {
+                return Err(format!("could not start compaction: {}", block.reason()));
+            }
+            // Use the same guarded paste and deferred Enter as a live
+            // steer. A maintenance command isn't a user turn.
+            if !self.live_inject_at(index, "/compact") {
+                return Err("could not send the compact command".into());
+            }
+            held.phase = CompactPhase::Submitted { prior_notices: Some(compact_receipts(&lines)) };
+            return Ok(false);
+        }
+        if backend == Backend::Antigravity && crate::detect::antigravity_unknown_command_in_composer(&lines) {
+            return Err("the branch rejected the compact command".into());
+        }
+        // Claude may immediately say there are too few messages to
+        // compact. For typed commands an unchanged idle screen proves nothing.
+        if held.phase != CompactPhase::WorkingOrConfirmed
+            && !(backend == Backend::Claude && held.started.elapsed() >= COMPACT_START_WAIT)
+        {
+            return Ok(false);
+        }
+        let Some(text) = held.text.as_deref() else {
+            return Ok(true);
+        };
+        if self.typed_input_waits(index, text) {
+            return Ok(false);
+        }
+        if let SteerDelivery::Failed(_, reason) = self.deliver_steer_request(&held.run_id, text, false) {
+            return Err(reason);
+        }
+        Ok(true)
     }
 
     /// The branch's workspace and conversation are ready (or failed): start
@@ -589,8 +674,12 @@ impl App {
         let run_id = run.id.clone();
         let account = run.account.clone();
         // After `--`, text that starts with "-" is the prompt, not a flag. A
-        // compacting branch is launched on `/compact`; its message follows.
-        let launch_prompt = if branch.compact { Some("/compact") } else { branch.prompt.as_deref() };
+        // compacting branch never gets its first message at launch.
+        let launch_prompt = if branch.compact {
+            (backend == Backend::Claude).then_some("/compact")
+        } else {
+            branch.prompt.as_deref()
+        };
         let (mut command, append_positional_prompt) = match &branched {
             Branched::Claude { session } => (claude_resume_command(run, session), true),
             Branched::Codex { session } => (codex_resume_command(run, session), true),
@@ -622,33 +711,31 @@ impl App {
         let spawned = self.spawn_into_row(index, wired.map(|()| command), options, typed);
         let run = &mut self.agents[index];
         if spawned.is_ok() {
-            match &branch.prompt {
-                // Its turn is recorded when the message is typed, after the
-                // compaction (`drive_compact_follow_ups`).
-                Some(prompt) if branch.compact => {
-                    if let Some(instance_id) = run.terminal.as_ref().map(|terminal| terminal.instance_id().to_string()) {
-                        self.compact_follow_ups.push(CompactFollowUp {
-                            run_id: run_id.clone(),
-                            instance_id,
-                            text: prompt.clone(),
-                            started: Instant::now(),
-                            seen_working: false,
-                        });
-                    }
-                }
-                Some(prompt) => {
-                    let now = now_stamp();
-                    run.current_prompt = prompt.clone();
-                    run.turns = vec![AgentTurn { ts: now.clone(), prompt: prompt.clone(), source: "user".to_string() }];
-                    run.last_user_input_at = now;
-                    run.last_worker_input_at = Some(Instant::now());
-                }
-                // Resuming runs no turn: it sits at its prompt, like a
-                // finished agent reopened. `/compact` runs between turns.
-                None => {
-                    run.status = AgentStatus::Done;
-                    run.completed_at = Some(Instant::now());
-                }
+            if branch.compact && (backend != Backend::Claude || branch.prompt.is_some()) {
+                let terminal = run.terminal.as_ref().expect("spawned branch has a terminal");
+                self.compact_follow_ups.push(CompactFollowUp {
+                    run_id: run_id.clone(),
+                    instance_id: terminal.instance_id().to_string(),
+                    source_session: branch.source_session,
+                    text: branch.prompt.clone(),
+                    started: Instant::now(),
+                    phase: if backend == Backend::Claude {
+                        CompactPhase::Submitted { prior_notices: None }
+                    } else {
+                        CompactPhase::AwaitingComposer
+                    },
+                });
+            }
+            if let Some(prompt) = branch.prompt.as_ref().filter(|_| !branch.compact) {
+                let now = now_stamp();
+                run.current_prompt = prompt.clone();
+                run.turns = vec![AgentTurn { ts: now.clone(), prompt: prompt.clone(), source: "user".to_string() }];
+                run.last_user_input_at = now;
+                run.last_worker_input_at = Some(Instant::now());
+            } else if branch.prompt.is_none() {
+                // Resuming runs no turn. `/compact` runs between turns.
+                run.status = AgentStatus::Done;
+                run.completed_at = Some(Instant::now());
             }
         }
         save_native_run_record(&self.cwd, run)

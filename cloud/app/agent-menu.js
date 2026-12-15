@@ -164,7 +164,7 @@ export async function requestAgentBranch({ ws, run, text, compact, launch, onQue
 /**
  * Branch an agent: a sheet for an optional first message, then the
  * dashboard starts a new agent with a copy of its conversation and files
- * (native branch.rs). The agent itself keeps running as it is. A Claude
+ * (native branch.rs). The agent itself keeps running as it is. A
  * branch can compact the copied conversation first, so a source near its
  * context limit still takes a first message.
  */
@@ -188,30 +188,40 @@ export function branchAgent({
     <p class="create-note" style="text-align:left;margin:0 2px"></p>
     <div class="bs-bot" hidden><span class="bs-bot-l">Starts on</span></div>
     <textarea class="ask-other-text" rows="4" aria-label="First message" style="max-height:50vh"></textarea>
-    <button type="button" class="card set-switch" role="switch" aria-checked="true" data-act="compact" hidden>
-      <span class="ss-text"><span class="ss-name">Compact the conversation first</span><span class="ss-sub">Summarizes the copied conversation so it starts with room to work.</span></span>
+    <button type="button" class="card set-switch" role="switch" aria-checked="false" data-act="compact">
+      <span class="ss-text"><span class="ss-name">Compact conversation</span><span class="ss-sub">Summarize the copy before your first message. The original stays unchanged.</span></span>
       <span class="ss-track" aria-hidden="true"><span class="ss-knob"></span></span>
     </button>
     <p class="repo-note err" role="alert" hidden style="padding:0 2px;margin:0"></p>
     <div class="d-actions"><button type="button" class="btn" data-act="cancel">Cancel</button><button type="submit" class="btn accent"></button></div>
   </form>`);
   const compactSwitch = form.querySelector('[data-act="compact"]');
-  // Only Claude Code runs /compact on a resumed conversation here.
-  compactSwitch.hidden = backend !== "claude";
-  // `makeBot(onChange)`: a chip to start the new agent on another model
-  // (model-picker.js threadBotChip). Its choice() is null for the source's own.
-  // Hide compaction when the user explicitly picks the branch's model.
-  const bot = makeBot?.(() => { compactSwitch.hidden = backend !== "claude" || !!bot.choice(); }) ?? null;
+  // A cross-harness handoff already starts from a summary. Do not race
+  // its model switch with a second compaction on the copied session.
+  const hint = compactSwitch.querySelector(".ss-sub");
+  const defaultHint = hint.textContent;
+  let compact = false;
+  function paintCompact() {
+    const chosen = bot?.choice();
+    const handoff = !!chosen && chosen.backend !== backend;
+    compactSwitch.disabled = sending || handoff;
+    compactSwitch.setAttribute("aria-checked", String(handoff || compact));
+    hint.textContent = handoff ? "Switching providers automatically starts this copy from a summary." : defaultHint;
+  }
+  let sending = false;
+  const bot = makeBot?.(paintCompact) ?? null;
+  paintCompact();
   if (bot) {
     const row = form.querySelector(".bs-bot");
     row.appendChild(bot.el);
     row.hidden = false;
   }
   compactSwitch.addEventListener("click", () => {
-    compactSwitch.setAttribute("aria-checked", String(compactSwitch.getAttribute("aria-checked") !== "true"));
+    compact = !compact;
+    paintCompact();
   });
   form.querySelector(".create-note").textContent = note
-    ?? `A new agent starts with a copy of the conversation and files of "${title || "this agent"}", which keeps going as it is.`;
+    ?? `The new agent gets a copy of the conversation and files from “${title || "this agent"}”.`;
   const textarea = form.querySelector("textarea");
   textarea.placeholder = placeholder;
   form.querySelector('[type="submit"]').textContent = submitLabel;
@@ -222,7 +232,6 @@ export function branchAgent({
   }
   const error = form.querySelector(".err");
   const send = form.querySelector('[type="submit"]');
-  let sending = false;
   textarea.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
@@ -237,7 +246,7 @@ export function branchAgent({
     send.disabled = true;
     error.hidden = true;
     const text = textarea.value.trim();
-    const compact = !compactSwitch.hidden && compactSwitch.getAttribute("aria-checked") === "true";
+    paintCompact();
     const chosen = bot?.choice();
     const handoff = chosen && chosen.backend !== backend ? chosen : null;
     const launch = chosen && !handoff
@@ -245,7 +254,7 @@ export function branchAgent({
       : undefined;
     try {
       const branchedRun = await requestAgentBranch({
-        ws, run, text: handoff ? "" : text, compact, launch,
+        ws, run, text: handoff ? "" : text, compact: !handoff && compact, launch,
         onQueued: () => { close(); toast(queuedToast); },
       });
       close();
@@ -261,6 +270,7 @@ export function branchAgent({
       error.textContent = err.message || "Couldn't branch it";
       error.hidden = false;
       sending = false;
+      paintCompact();
       send.disabled = false;
     }
   });

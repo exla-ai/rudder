@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Branch conversations (2026-12-15)
+
+- Branch agent and New side thread offer Compact conversation. It starts off. The branch summarizes its own copy before the optional first message. Switching providers already starts a side thread from a summary.
+- Claude runs the command at launch. Codex, Antigravity and OpenCode wait for the copied session and an idle prompt. A stopped or replaced terminal cancels delivery of the held message.
+
 Conversation status (2026-12-15)
 
 - Finished marks a completed turn. Ready means the composer is idle. Neither requires a reply. Needs you names the specific request or blocker.

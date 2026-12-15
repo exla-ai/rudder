@@ -20616,6 +20616,9 @@ What to do\n\
                 ) {
                     signals::clear_signal(&run.id);
                 }
+                if signal == Some(signals::SignalState::Compacted) {
+                    branch::confirm_compaction(&mut self.compact_follow_ups, &run.id);
+                }
                 if signal == Some(signals::SignalState::Working) {
                     hook_signal_seen = true;
                     run.status = AgentStatus::Running;
@@ -20957,6 +20960,7 @@ What to do\n\
                             // typed command) would otherwise say "working" until
                             // the next real turn ended.
                             Some(signals::SignalState::Compacted) => {
+                                branch::confirm_compaction(&mut self.compact_follow_ups, &run.id);
                                 signals::clear_signal(&run.id);
                                 if settle_after_compaction(run) {
                                     changed = true;

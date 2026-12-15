@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { rsiRunId } from "./self-rsi-actions.mjs";
+import { createTrajectoryTracker } from "./rsi-trajectory.mjs";
 import { createSkillUsageTracker } from "./skill-telemetry.mjs";
 import { writeFileAtomic } from "./utils.mjs";
 
@@ -12,8 +13,9 @@ const MISSING_FILE = /\bENOENT\b|\bno such file or directory\b|^\s*(?:error:\s*)
 const UNSUPPORTED_MODEL = /\bmodel_not_found\b|\b(?:model .*?(?:not supported|does not exist|not available|do not have access)|not supported when using Codex)\b/i;
 
 /** Read normalized traces locally. The report carries only counts and typed evidence. */
-export function createSelfRsiObserver({ home, log = () => {} }) {
+export function createSelfRsiObserver({ home, readRecord, log = () => {} }) {
   const reportFile = path.join(home, ".rudder", "self-rsi", "traces.json");
+  const trajectories = createTrajectoryTracker({ home, readRecord });
   const skillUsage = createSkillUsageTracker({ home, log });
   // Findings from the last hour, keyed by type, run and message time. A scan
   // reads only each agent's newest messages and the monitor reads only the
@@ -41,15 +43,18 @@ export function createSelfRsiObserver({ home, log = () => {} }) {
     for (const item of report.evidence) addFinding(item.finding, item.runId, item.ts, item.firstSeenAt);
   }
 
-  function observeTrace({ snapshot, agent, messages }, now = Date.now()) {
+  function observeTrace(trace, now = Date.now()) {
+    const { snapshot, agent, messages } = trace;
     if (!restored) restore();
     scan ??= { agents: 0, traces: 0, unavailable: 0, helperTraces: 0, messages: 0 };
     scan.agents += 1;
+    const eligible = trajectories.observe(trace, now);
     if (!messages) {
       scan.unavailable += 1;
       return;
     }
     if (messages.length) scan.traces += 1;
+    if (!eligible) return;
     const runId = rsiRunId(snapshot.workspaceId, agent.id);
     inspectMessages(messages, runId, now);
     skillUsage.observeMessages(messages, runId, now);
@@ -112,6 +117,7 @@ export function createSelfRsiObserver({ home, log = () => {} }) {
       log(`self-rsi: could not write trace report (${error.code || "write-error"})`);
     }
     skillUsage.flush(now);
+    trajectories.finish(now);
   }
 
   return { observeTrace, finishScan };

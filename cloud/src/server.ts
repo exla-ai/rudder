@@ -939,14 +939,15 @@ const server = http.createServer({ noDelay: true }, async (req, res) => {
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/admin/fleet-health") {
-      await requireAdminRequest(req);
-      const liveHomes = [...homeStates.keys()].filter(homeStateLive);
+      // Skill and outcome summaries belong to the signed-in admin's own home.
+      const admin = await accountForNewToken(req);
+      requireAdmin(admin);
+      const targetHome = findHomeRow(admin.accountId)?.id;
       const checkedAt = new Date().toISOString();
-      if (!liveHomes.length) {
+      if (!targetHome || !homeStateLive(targetHome)) {
         sendJson(res, 200, { checkedAt, connected: false, homeId: null, metrics: null, error: "No live home connected." });
         return;
       }
-      const targetHome = liveHomes[0]!;
       try {
         const metrics = await homeRpc(targetHome, "fleetMetrics", {}, 15_000);
         sendJson(res, 200, { checkedAt, connected: true, homeId: targetHome, metrics, error: null });

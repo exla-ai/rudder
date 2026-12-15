@@ -297,6 +297,8 @@ COPY --from=buck2-tools /usr/local/bin/buck2 /usr/local/bin/buck2
 # Last target stays the legacy/default worker, with unchanged backend updater
 # paths/install behavior. Current deploys that omit --target still use this.
 FROM worker-common AS legacy
+ARG RUDDER_WORKER_COMMIT
+ENV RUDDER_WORKER_COMMIT=${RUDDER_WORKER_COMMIT}
 
 USER rudder
 ENV NPM_CONFIG_PREFIX=/home/rudder/.npm-global \

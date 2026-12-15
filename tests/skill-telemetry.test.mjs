@@ -150,16 +150,22 @@ test("collectSkillTelemetry detects broken symlinks, drift, bloat, and gates unu
   assert.equal(early.totals.usedInWindow, 1);
   assert.equal(early.totals.invocationsInWindow, 3);
 
-  // Advance observation window past 7 days: unused global skills installed >= 14d ago now surface.
+  // Merely starting the worker weeks ago is not evidence of continuous observation.
+  const observedDays = Array.from({ length: 14 }, (_, i) => Math.floor(now / DAY_MS) - i);
   fs.writeFileSync(usageFile, JSON.stringify({
     version: 1,
-    startedAt: now - 10 * DAY_MS,
+    startedAt: now - 15 * DAY_MS,
+    observedDays: observedDays.slice(0, 13),
     updatedAt: now,
     skills: {
       "rudder-burst": { firstUsedAt: now - DAY_MS, lastUsedAt: now - 1000, lifetimeInvocations: 3, recent: [[now - 3000, "r1", 0], [now - 2000, "r1", 0], [now - 1000, "r2", 0]] },
     },
   }));
 
+  const partial = collectSkillTelemetry({ homeDir, codeDir, env: {}, now });
+  assert.equal(partial.observationReady, false);
+  assert.deepEqual(partial.unusedSkills, []);
+  fs.writeFileSync(usageFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(usageFile)), observedDays }));
   const ready = collectSkillTelemetry({ homeDir, codeDir, env: {}, now });
   assert.equal(ready.observationReady, true);
   assert.deepEqual(ready.unusedSkills.map((s) => s.name).sort(), ["bloated-skill", "yc/cold-emails"]);
@@ -182,4 +188,39 @@ test("collectSkillTelemetry detects broken symlinks, drift, bloat, and gates unu
   assert.match(instruction, /3-tier Self-RSI priority ladder/);
   assert.match(instruction, /RETIRED_AGENT_SKILLS/);
   assert.match(instruction, /never write a skill as a workaround for a Rudder bug/);
+});
+
+test("Codex, Bash and Antigravity reads count only materialized skill files", () => {
+  const now = Date.now();
+  const doc = "$HOME/.codex/skills/test/trace/SKILL.md";
+  const tool = (name, input, output = "ok") => ({ role: "tool", ts: now, tool: { name, input, output } });
+  const calls = extractSkillUsages([
+    tool("exec", "cd /work && cat '" + doc + "' | head -40"),
+    tool("exec_command", { cmd: "sed -n '1,40p' " + doc }),
+    tool("Bash", { command: "cat " + doc + " " + doc }),
+    tool("run_command", { CommandLine: "head -80 " + doc }),
+    tool("exec", "rg -l 'hello' " + doc),
+    tool("exec", "echo " + doc),
+    tool("exec", "cat >" + doc + " <<'EOF'"),
+    tool("exec", "cat " + doc, null),
+    tool("Skill", "__proto__"),
+  ], { now });
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(({ skill, source }) => skill === "test/trace" && source === "shell"));
+});
+
+test("descriptions and on-demand bodies are separate, and skill names alone do not grant ownership", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-skill-sizes-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, ".claude", "skills");
+  for (let n = 0; n < 20; n++) {
+    writeSkill(dir, "rudder-test-" + n, "---\nname: test-" + n + "\ndescription: Small 🐋\n---\nAnother line");
+  }
+  const data = collectSkillTelemetry({ homeDir: root, codeDir: root, env: {} });
+  assert.equal(data.totals.highTaxHarnesses, 0);
+  assert.equal(data.inventory.length, 20);
+  assert.equal(data.inventory[0].origin, "user");
+  assert.equal(data.inventory[0].bodyBytes, Buffer.byteLength("Another line"));
+  assert.equal(data.inventory[0].descriptionBytes, Buffer.byteLength("Small 🐋"));
+  assert.match(data.inventory[0].hash, /^[a-f0-9]{64}$/);
 });

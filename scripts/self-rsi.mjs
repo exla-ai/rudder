@@ -25,13 +25,15 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  actionFindingSignals, appendBatchedCandidates, dispatchFindings, evalFailureFinding, readEvalResults,
+  actionFindingSignals, appendBatchedCandidates, dispatchFindings, investigationBudget, evalFailureFinding, readEvalResults,
   readProductEvaluation, readReleaseApproval, triageFindings,
 } from "./self-rsi-evaluation.mjs";
 import { benchmarkSamples, readBenchmark, recordBenchmarks } from "./self-rsi-benchmark.mjs";
 import { runRegressionCases } from "./self-rsi-regressions.mjs";
 import { memoryEvalSummary } from "./self-rsi-memory-eval.mjs";
 import { readNotificationQueue } from "./self-rsi-notifications.mjs";
+import { discover, nextInvestigation } from "./self-rsi-discovery.mjs";
+import { monitorExperiments } from "./self-rsi-experiment.mjs";
 import { inspectRudderPage } from "./self-rsi-ui.mjs";
 
 const HOME = os.homedir();
@@ -246,8 +248,9 @@ async function main() {
   });
   const panelCoverage = samples.find(({ suite }) => suite === "browser.panels").coverage;
   let benchmarkError = null;
+  let suites;
   try {
-    recordBenchmarks(BENCHMARK_FILE, samples);
+    suites = recordBenchmarks(BENCHMARK_FILE, samples).suites;
   } catch (error) {
     benchmarkError = error.code || "invalid-history";
   }
@@ -278,20 +281,34 @@ async function main() {
     findings.push(`${product.traces.newProviderRefusals} provider model refusal(s) in recent traces`);
   }
 
-  const skillAudit = await loadSkillTelemetry(checkedAt).catch(() => null);
-  if (skillAudit?.telemetry) {
-    writeJson(SKILLS_REPORT_FILE, skillAudit.telemetry);
-    for (const finding of skillAudit.findings) findings.push(finding);
+  const skillAudit = await loadSkillTelemetry(checkedAt);
+  if (!skillAudit?.telemetry) throw new Error("Self-RSI requires worker skill telemetry");
+  writeJson(SKILLS_REPORT_FILE, skillAudit.telemetry);
+  findings.push(...skillAudit.findings);
+
+  // The home may still run an earlier release than Cloud. Verify the actual
+  // worker commit before attributing changes in behavior to a deployment.
+  const monitoring = await monitorExperiments(STATE_DIR, {
+    workerDir: WORKER_DIR, commit: process.env.RUDDER_WORKER_COMMIT ?? null,
+    skillsDir: fileURLToPath(new URL("../assets/skills", import.meta.url)),
+  });
+  const discovery = discover({
+    stateDir: STATE_DIR, now: checkedAt, state, samples, suites,
+    telemetry: skillAudit.telemetry, experiments: monitoring.experiments,
+  });
+  if (monitoring.suspended) {
+    const blocked = monitoring.experiments.filter(e => e.status === "suspended").map(e => e.id);
+    for (const id of blocked) findings.push("Self-RSI recovery required for " + id);
   }
 
   const triaged = triageFindings(findings);
   if (triaged.batched.length) {
     appendBatchedCandidates(STATE_DIR, triaged.batched, { now: checkedAt });
   }
-  const fleetMetrics = await loadFleetMetrics(checkedAt).catch(() => null);
+
   const actionableFindings = [...triaged.immediate, ...triaged.deferred];
 
-  const releaseApproved = AUTO_FIX && readReleaseApproval(
+  const releaseApproved = AUTO_FIX && !monitoring.suspended && readReleaseApproval(
     path.join(STATE_DIR, "release-approval.json"), FIX_PROJECT, REPO,
   );
   const report = {
@@ -303,7 +320,6 @@ async function main() {
     evals: { coverage: evals.coverage, checked: evals.checked, newFailures: evals.failures, investigationMatches: evals.investigationMatches, repeats: evals.repeats, malformed: evals.malformed },
     product,
     skills: skillAudit?.telemetry ? { observationDays: skillAudit.telemetry.observationDays, observationReady: skillAudit.telemetry.observationReady, totals: skillAudit.telemetry.totals } : null,
-    fleetMetrics,
     notifications,
     iphone: { at: iphone?.at ?? null, coverage: samples.find(({ suite }) => suite === "browser.iphone-app").coverage, shots: iphone?.shots?.length ?? 0 },
     panels: { at: panels?.at ?? null, coverage: panelCoverage, shots: panels?.shots?.length ?? 0 },
@@ -319,6 +335,8 @@ async function main() {
 
   const dispatch = !AUTO_FIX ? null : await dispatchFindings({
     state, findings: triaged.immediate, projectDir: FIX_PROJECT, workerDir: WORKER_DIR, stateDir: STATE_DIR, releaseApproved,
+    candidate: monitoring.suspended || benchmarkError || monitoring.replaysToday >= monitoring.dailyReplayLimit
+      ? null : nextInvestigation(discovery, checkedAt),
     saveState: () => writeJson(STATE_FILE, state),
   }).catch((error) => {
     const code = /^[A-Z0-9_]+$/.test(error.code || "") ? error.code : "request";
@@ -333,6 +351,17 @@ async function main() {
   if (product.traces.at) state.lastTraceAt = product.traces.at;
   writeJson(STATE_FILE, state);
 
+  if (discovery) {
+    for (const item of discovery.candidates) {
+      if (state.investigated[item.id] && item.status === "queued") item.status = "dispatched";
+    }
+    discovery.autonomy = {
+      autoFix: AUTO_FIX, releaseApproved, ...investigationBudget(state, checkedAt),
+      suspended: monitoring.suspended, replaysToday: monitoring.replaysToday, dailyReplayLimit: monitoring.dailyReplayLimit,
+    };
+    writeJson(path.join(STATE_DIR, "dashboard.json"), discovery);
+  }
+  report.fleetMetrics = await loadFleetMetrics(checkedAt);
   report.dispatch = dispatch;
   report.ok &&= !dispatch?.startsWith("dispatch-error:") && !dispatch?.startsWith("dispatch-rejected:");
   writeJson(LATEST_FILE, report);

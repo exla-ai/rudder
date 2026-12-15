@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 import { writeFileAtomic } from "./utils.mjs";
@@ -23,8 +24,8 @@ const MAX_LIST_ITEMS = 25;
 const DESCRIPTION_LIMIT_BYTES = 512;
 const BODY_LIMIT_BYTES = 16 * 1024;
 const HARNESS_PROMPT_TAX_LIMIT_BYTES = 10 * 1024;
-const HARNESS_SKILL_COUNT_LIMIT = 15;
 
+const SHELL_RE = /^(?:exec(?:_command)?|local_shell_call|bash|shell(?:_command)?|run_command|terminal|shell_command_action)$/i;
 const SKILL_TOOL_RE = /^skill$/i;
 const FILE_READ_RE = /^(?:read|read_file|readfile|view_file|viewfile)$/i;
 const SKILL_PATH_RE = /(?:^|\/)skills\/([^/\s"'`]+(?:\/[^/\s"'`]+)?)\/SKILL\.md(?:\b|$)/i;
@@ -58,7 +59,7 @@ function safeReaddir(dir) {
 function sanitizeSkillName(raw) {
   if (typeof raw !== "string") return null;
   let cleaned = raw.trim().replace(/^\/+/, "").replace(/\/+$/, "");
-  if (!cleaned || cleaned.includes("..")) return null;
+  if (!cleaned || cleaned.includes("..") || Object.hasOwn(Object.prototype, cleaned)) return null;
   const firstPart = cleaned.split("/")[0];
   if (SKIP_DIRS.has(firstPart)) return null;
   if (!SAFE_SKILL_NAME_RE.test(cleaned)) return null;
@@ -109,28 +110,56 @@ function extractSkillFromToolInput(toolName, input) {
   return null;
 }
 
+export function shellCommand(tool) {
+  if (!SHELL_RE.test(tool?.name)) return null;
+  let value = tool.input;
+  if (typeof value === "string" && value.trimStart().startsWith("{")) {
+    try { value = JSON.parse(value); } catch { return null; }
+  }
+  const cmd = typeof value === "string" ? value : value?.cmd ?? value?.command ?? value?.CommandLine;
+  return typeof cmd === "string" ? cmd.slice(0, 4096).trim() : null;
+}
+
+// Normalized Codex exec and Claude Bash calls contain a command, not a file tool.
+// Only match explicit unredirected reads. An echo, search, generated script or
+// installer mentioning SKILL.md is not evidence that the skill was used.
+function shellSkills(tool) {
+  const command = shellCommand(tool);
+  if (!command || !/SKILL\.md/i.test(command)) return [];
+  const skills = new Set();
+  for (const part of command.split(/&&|[;\n|]/)) {
+    if (!/^\s*(?:\/(?:usr\/)?bin\/)?(?:cat|head|tail|less|more|sed\s+-n)\s/i.test(part) || />/.test(part)) continue;
+    for (const arg of part.split(/\s+/)) {
+      const file = arg.replace(/^["']|["']$/g, "");
+      if (!/\/SKILL\.md$/i.test(file)) continue;
+      const match = SKILL_PATH_RE.exec(file);
+      const name = match && sanitizeSkillName(match[1]);
+      if (name) skills.add(name);
+    }
+  }
+  return [...skills];
+}
+
+export function messageSkills(message) {
+  const tool = message.tool;
+  if (message.role !== "tool" || !tool?.name || tool.running || tool.output === null) return [];
+  const skill = extractSkillFromToolInput(tool.name, tool.input);
+  const names = skill ? [skill] : shellSkills(tool);
+  return names.map((name) => ({
+    skill: name, ts: message.ts, isError: Boolean(tool.isError),
+    source: SKILL_TOOL_RE.test(tool.name) ? "tool" : SHELL_RE.test(tool.name) ? "shell" : "read",
+  }));
+}
+
 /** Extract sanitized skill invocations from normalized transcript messages. */
 export function extractSkillUsages(messages, { now = Date.now(), windowMs = USAGE_WINDOW_MS } = {}) {
   const usages = [];
-  const cutoff = now - windowMs;
   const walk = (list) => {
-    if (!Array.isArray(list)) return;
     for (const message of list) {
-      if (!message || typeof message !== "object") continue;
-      const ts = Number(message.ts);
-      if (message.role === "tool" && message.tool?.name && Number.isFinite(ts) && ts >= cutoff && ts <= now + 60_000) {
-        const name = String(message.tool.name);
-        const skill = extractSkillFromToolInput(name, message.tool.input);
-        if (skill) {
-          usages.push({
-            skill,
-            ts,
-            isError: Boolean(message.tool.isError),
-            source: SKILL_TOOL_RE.test(name) ? "tool" : "read",
-          });
-        }
+      if (Number.isFinite(message?.ts) && message.ts >= now - windowMs && message.ts <= now + 60_000) {
+        usages.push(...messageSkills(message));
       }
-      if (message.subagent?.messages?.length) walk(message.subagent.messages);
+      if (message?.subagent?.messages?.length) walk(message.subagent.messages);
     }
   };
   walk(messages);
@@ -138,16 +167,18 @@ export function extractSkillUsages(messages, { now = Date.now(), windowMs = USAG
 }
 
 function emptyUsageLedger(now) {
-  return { version: 1, startedAt: now, updatedAt: now, skills: {} };
+  return { startedAt: now, updatedAt: now, skills: {}, observedDays: [] };
 }
 
 function readUsageLedger(file) {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (parsed && typeof parsed === "object" && parsed.skills && typeof parsed.skills === "object") {
+    if (parsed && parsed.skills && typeof parsed.skills === "object") {
       return parsed;
     }
-  } catch { /* missing or unreadable */ }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   return null;
 }
 
@@ -171,6 +202,12 @@ export function createSkillUsageTracker({ home, log = () => {}, windowMs = USAGE
   function observeMessages(messages, runId, now = Date.now()) {
     ensureLoaded(now);
     const usages = extractSkillUsages(messages, { now, windowMs });
+    const day = Math.floor(now / DAY_MS);
+    ledger.observedDays ??= [];
+    if (messages.some((m) => m.ts >= now - DAY_MS && m.ts <= now) && !ledger.observedDays.includes(day)) {
+      ledger.observedDays.push(day);
+      dirty = true;
+    }
     if (!usages.length) return 0;
     const runTag = typeof runId === "string" && runId ? runId.slice(0, 12) : "run";
     let added = 0;
@@ -181,6 +218,9 @@ export function createSkillUsageTracker({ home, log = () => {}, windowMs = USAGE
         ledger.skills[usage.skill] = entry;
       }
       if (!Array.isArray(entry.recent)) entry.recent = [];
+      // A replay of calls dropped from a full window cannot make the
+      // lifetime counter grow on every scan.
+      if (entry.recent.length >= MAX_EVENTS_PER_SKILL && usage.ts <= entry.recent[0][0]) continue;
       const duplicate = entry.recent.some((ev) => ev[0] === usage.ts && ev[1] === runTag);
       if (duplicate) continue;
       entry.recent.push([usage.ts, runTag, usage.isError ? 1 : 0]);
@@ -196,6 +236,7 @@ export function createSkillUsageTracker({ home, log = () => {}, windowMs = USAGE
   function flush(now = Date.now()) {
     ensureLoaded(now);
     const cutoff = now - windowMs;
+    if (ledger.observedDays) ledger.observedDays = ledger.observedDays.filter((day) => day >= Math.floor(cutoff / DAY_MS));
     const entries = Object.entries(ledger.skills);
     for (const [skill, entry] of entries) {
       if (!entry || typeof entry !== "object") {
@@ -221,10 +262,10 @@ export function createSkillUsageTracker({ home, log = () => {}, windowMs = USAGE
     }
     if (!dirty) return;
     ledger.updatedAt = now;
-    dirty = false;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-      writeFileAtomic(file, `${JSON.stringify(ledger)}\n`, 0o600);
+      writeFileAtomic(file, JSON.stringify(ledger) + "\n", 0o600);
+      dirty = false;
     } catch (error) {
       log(`self-rsi: could not write skill usage ledger (${error.code || "write-error"})`);
     }
@@ -264,6 +305,18 @@ export function parseSkillFrontmatter(text) {
   return { name, description };
 }
 
+function skillHash(buf) {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+// Prefixes alone never grant Rudder permission to change a user's skill.
+function packagedHash(name) {
+  const root = process.env.RUDDER_DIST ? path.dirname(process.env.RUDDER_DIST)
+    : fileURLToPath(new URL("../../", import.meta.url));
+  const source = path.join(root, "assets", "skills", name, "SKILL.md");
+  return safeStat(source)?.isFile() ? skillHash(fs.readFileSync(source)) : null;
+}
+
 function scanSkillRoot(rootDir, scope, origin, out, brokenSymlinks) {
   const rootStat = safeStat(rootDir);
   if (!rootStat?.isDirectory()) return;
@@ -294,16 +347,20 @@ function scanSkillRoot(rootDir, scope, origin, out, brokenSymlinks) {
     }
     const text = buf.toString("utf8");
     const { name: fmName, description } = parseSkillFrontmatter(text);
-    const canonical = sanitizeSkillName(relName) || sanitizeSkillName(fmName || "") || relName;
-    const skillOrigin = origin === "global" && canonical.startsWith("rudder-") ? "rudder" : origin === "global" ? "user" : origin;
-    const hash = createHash("sha256").update(buf).digest("hex").slice(0, 12);
+    const canonical = sanitizeSkillName(relName);
+    if (!canonical) return false;
+    const hash = mdStat.size === buf.length ? skillHash(buf) : null;
+    const managed = origin === "global" && canonical.startsWith("rudder-") && hash &&
+      packagedHash(canonical.slice(7)) === hash;
+    const skillOrigin = managed ? "rudder" : origin === "global" ? "user" : origin;
+    const frontmatterBytes = Buffer.byteLength(/^---\r?\n[\s\S]*?\n---(?:\r?\n|$)/.exec(text)?.[0] ?? "");
     out.push({
       name: canonical,
       frontmatterName: fmName ? sanitizeSkillName(fmName) : null,
       scope,
       origin: skillOrigin,
       descriptionBytes: Buffer.byteLength(description, "utf8"),
-      bodyBytes: mdStat.size,
+      bodyBytes: mdStat.size - frontmatterBytes,
       contentHash: hash,
       mtimeMs: mdStat.mtimeMs,
     });
@@ -370,7 +427,7 @@ export function collectSkillTelemetry({
   now = Date.now(),
   windowMs = USAGE_WINDOW_MS,
   unusedAfterDays = 14,
-  minObservationDays = 7,
+  minObservationDays = 14,
 } = {}) {
   const installs = [];
   const brokenSymlinks = [];
@@ -395,9 +452,10 @@ export function collectSkillTelemetry({
   const usageFile = path.join(homeDir, ".rudder", "self-rsi", "skills-usage.json");
   const ledger = readUsageLedger(usageFile);
   const usageMap = summarizeUsage(ledger, now, windowMs);
-  const observationDays = ledger && Number.isFinite(ledger.startedAt)
-    ? Math.max(0, Math.round(((now - ledger.startedAt) / DAY_MS) * 100) / 100)
-    : 0;
+  const days = new Set(ledger?.observedDays);
+  const today = Math.floor(now / DAY_MS);
+  let observationDays = 0;
+  while (observationDays < windowMs / DAY_MS && days.has(today - observationDays)) observationDays += 1;
 
   const promptTaxByHarness = {
     claude: { count: 0, descriptionBytes: 0, bodyBytes: 0 },
@@ -419,6 +477,7 @@ export function collectSkillTelemetry({
         origin: item.origin,
         scopes: [],
         globalHashes: new Map(),
+        hashes: new Set(),
         descriptionBytes: item.descriptionBytes,
         bodyBytes: item.bodyBytes,
         oldestMtimeMs: item.mtimeMs,
@@ -427,6 +486,8 @@ export function collectSkillTelemetry({
       };
       byName.set(item.name, agg);
     }
+    agg.hashes.add(item.contentHash);
+    if (agg.origin === "rudder" && item.origin !== "rudder") agg.origin = item.origin;
     if (!agg.scopes.includes(item.scope)) agg.scopes.push(item.scope);
     if (item.origin !== "project") agg.globalHashes.set(item.scope, item.contentHash);
     if (item.frontmatterName) agg.aliases.add(item.frontmatterName);
@@ -445,7 +506,9 @@ export function collectSkillTelemetry({
   let invocationsInWindow = 0;
 
   const unusedCutoff = now - unusedAfterDays * DAY_MS;
-  const observationReady = observationDays >= minObservationDays;
+  const inventory = [];
+  const observationReady = observationDays >= Math.max(unusedAfterDays, minObservationDays)
+    && ledger?.startedAt <= unusedCutoff;
 
   for (const agg of byName.values()) {
     let invocations = 0;
@@ -461,6 +524,11 @@ export function collectSkillTelemetry({
       if (u.lastUsedAt) lastUsedAt = Math.max(lastUsedAt || 0, u.lastUsedAt);
     }
     invocationsInWindow += invocations;
+    inventory.push({
+      name: agg.name, modifiedAt: agg.newestMtimeMs, hash: agg.hashes.size === 1 ? [...agg.hashes][0] : null,
+      origin: agg.origin, scopes: agg.scopes, descriptionBytes: agg.descriptionBytes,
+      bodyBytes: agg.bodyBytes, invocations, uniqueRuns, errors, lastUsedAt,
+    });
 
     if (invocations > 0) {
       usedSkills.push({
@@ -521,7 +589,7 @@ export function collectSkillTelemetry({
   const projectSkills = installs.length - globalInstalls;
 
   const highTaxHarnesses = Object.entries(promptTaxByHarness)
-    .filter(([, h]) => h.descriptionBytes > HARNESS_PROMPT_TAX_LIMIT_BYTES || h.count > HARNESS_SKILL_COUNT_LIMIT)
+    .filter(([, h]) => h.descriptionBytes > HARNESS_PROMPT_TAX_LIMIT_BYTES)
     .map(([harness, h]) => ({ harness, count: h.count, descriptionBytes: h.descriptionBytes }));
 
   return {
@@ -543,6 +611,7 @@ export function collectSkillTelemetry({
       maxHarnessPromptTaxBytes,
       highTaxHarnesses: highTaxHarnesses.length,
     },
+    inventory: inventory.slice(0, MAX_TRACKED_SKILLS),
     promptTaxByHarness,
     highTaxHarnesses,
     brokenSymlinks: brokenSymlinks.slice(0, MAX_LIST_ITEMS),

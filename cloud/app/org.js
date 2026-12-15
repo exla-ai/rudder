@@ -160,6 +160,8 @@ export function SettingsScreen() {
   let releasesCard = null;
   const fleetSec = section("Fleet autonomy");
   fleetSec.el.hidden = true;
+  const rsiSec = section("Self-RSI");
+  rsiSec.el.hidden = true;
   let fleetCard = null;
   const paintReleases = () => {
     if (!app.store?.state?.admin) return;
@@ -172,6 +174,8 @@ export function SettingsScreen() {
       fleetCard = FleetHealthCard();
       fleetSec.body.appendChild(fleetCard.el);
       fleetSec.el.hidden = false;
+      rsiSec.body.appendChild(fleetCard.rsi);
+      rsiSec.el.hidden = false;
     }
   };
   // Appearance: this device follows the system, or stays light or dark (theme.js).
@@ -251,7 +255,7 @@ export function SettingsScreen() {
   // Your Wrapped: the year with your agents, full screen (wrapped.js).
   const wrappedSec = h(`<div class="section set-wrapped"></div>`);
   wrappedSec.appendChild(WrappedCard().el);
-  body.append(updateSec.el, wrappedSec, account.el, releasesSec.el, fleetSec.el, look.el, notifSec.el, spendSec.el, agentsSec.el, tailscaleSec.el, scopeSec.el, orgSec.el, intSec.el, more);
+  body.append(updateSec.el, wrappedSec, account.el, releasesSec.el, fleetSec.el, rsiSec.el, look.el, notifSec.el, spendSec.el, agentsSec.el, tailscaleSec.el, scopeSec.el, orgSec.el, intSec.el, more);
   if (location.hash === "#spend") {
     requestAnimationFrame(() => spendSec.el.scrollIntoView({ behavior: "smooth", block: "start" }));
   }

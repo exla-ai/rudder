@@ -1,6 +1,7 @@
 // Settings > Fleet autonomy, for Rudder's own admins: live delivery reliability,
 // context health, autonomy coverage, and Self-RSI ROI from GET /api/admin/fleet-health.
 import { h, icon, setText } from "/app/render.js";
+import { SelfRsiCard } from "/app/self-rsi.js";
 import { api, rel } from "/app/core.js";
 
 const pct = (v) => (typeof v === "number" && Number.isFinite(v) ? `${Math.round(v * 100)}%` : "n/a");
@@ -42,6 +43,8 @@ export function FleetHealthCard() {
   const rows = el.querySelector(".rl-rows");
   const foot = el.querySelector(".rl-foot");
   const refresh = el.querySelector(".rl-refresh");
+  // Both sections share one home RPC, including manual refreshes.
+  const rsi = SelfRsiCard(load);
   let alive = true;
   let loading = false;
   let last = null;
@@ -52,6 +55,7 @@ export function FleetHealthCard() {
   function paint(data) {
     last = data;
     const m = data.metrics;
+    rsi.paint(m?.selfRsi, data.error);
     if (!m) {
       setText(sub, data.error || "No home metrics yet");
       rows.replaceChildren();
@@ -124,10 +128,10 @@ export function FleetHealthCard() {
       }),
       metricRow({
         ic: icon("file"),
-        name: "Skills & prompt tax",
-        where: `${skt.uniqueSkills || 0} skills · ${skt.usedInWindow || 0} used (${skt.invocationsInWindow || 0} calls) · ${skillTaxKb} KB max prompt tax`,
-        note: skillNotes.length ? skillNotes.join(" · ") : (sk.observationReady === false ? `Observing usage (${Math.floor((sk.observationDays || 0) * 24)}h collected; unused flags after 7d)` : null),
-        value: skillAlerts ? `${skillAlerts} sprawl` : `${skt.usedInWindow || 0} active`,
+        name: "Skill inventory",
+        where: `${skt.uniqueSkills || 0} skills · ${skt.usedInWindow || 0} used (${skt.invocationsInWindow || 0} calls) · ${skillTaxKb} KB of descriptions at most`,
+        note: skillNotes.length ? skillNotes.join(" · ") : (sk.observationReady === false ? `Observing skill usage for ${sk.observationDays} of 14 days before reviewing inactivity.` : null),
+        value: skillAlerts ? `${skillAlerts} alerts` : `${skt.usedInWindow || 0} active`,
         status: skillStatus,
       }),
     );
@@ -137,21 +141,24 @@ export function FleetHealthCard() {
   async function load() {
     if (loading) return;
     loading = true;
-    refresh.disabled = true;
+    rsi.refresh.disabled = refresh.disabled = true;
     if (!last) setText(foot, "Reading fleet metrics");
     try {
       const data = await api("/api/admin/fleet-health");
       if (alive) paint(data);
     } catch (err) {
-      if (alive) setText(foot, `Could not check: ${err.message}`);
+      if (!alive) return;
+      last = null;
+      setText(foot, `Could not read fleet metrics. ${err.message}`);
+      rsi.paint(null, err.message);
     } finally {
       loading = false;
-      refresh.disabled = false;
+      rsi.refresh.disabled = refresh.disabled = false;
     }
   }
 
   refresh.addEventListener("click", () => load());
   load();
   tick = setInterval(paintFoot, 30_000);
-  return { el, destroy() { alive = false; clearInterval(tick); } };
+  return { el, rsi: rsi.el, destroy() { alive = false; clearInterval(tick); } };
 }

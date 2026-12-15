@@ -81,21 +81,22 @@ const image = `registry.fly.io/${APP}:${label}`;
 const config = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "rudder-worker-image-")), "fly.toml");
 fs.writeFileSync(config, `app = "${APP}"\n`);
 try {
+  let revision;
   if (compile) {
     if (!fs.existsSync("dist/index.js")) throw new Error("--compile copies ./dist; run `npm run build` first");
   } else {
     const tarball = `exla-rudder-${version}.tgz`;
     const staged = JSON.parse(fs.readFileSync(".release/npm.json", "utf8"));
     const sha256 = createHash("sha256").update(fs.readFileSync(path.join(".release", tarball))).digest("hex");
-    const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-    if (staged.version !== version || staged.revision !== head || staged.files?.[tarball]?.sha256 !== sha256) {
-      throw new Error(`.release/${tarball} is not the staged ${version} tarball for ${head} in .release/npm.json; run node scripts/release.mjs stage`);
+    revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    if (staged.version !== version || staged.revision !== revision || staged.files?.[tarball]?.sha256 !== sha256) {
+      throw new Error(`.release/${tarball} is not the staged ${version} tarball for ${revision} in .release/npm.json; run node scripts/release.mjs stage`);
     }
   }
   const build = spawnSync("flyctl", [
     "deploy", "--config", config, "--dockerfile", "cloud/worker/Dockerfile",
     "--build-only", "--push", "--remote-only", "--depot=false", "--image-label", label,
-    ...(compile ? [] : ["--build-arg", "RUDDER_SOURCE=release", "--build-arg", `RUDDER_VERSION=${version}`]),
+    ...(compile ? [] : ["--build-arg", "RUDDER_SOURCE=release", "--build-arg", `RUDDER_WORKER_COMMIT=${revision}`, "--build-arg", `RUDDER_VERSION=${version}`]),
     ".",
   ], { stdio: "inherit" });
   if (build.status !== 0) throw new Error(`flyctl build failed (exit ${build.status})`);

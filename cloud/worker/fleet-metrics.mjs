@@ -200,6 +200,19 @@ function readActionsMetrics(homeDir, cutoff, now) {
   return { modelSwitchTotal, modelSwitchFailed, fileOpenTotal, fileOpenFailed };
 }
 
+// Only the monitor's aggregate projection can cross the RPC. Never load
+// trajectory events, evidence IDs, requests or experiment inputs here.
+function readSelfRsiDashboard(homeDir) {
+  const file = path.join(homeDir, ".rudder", "self-rsi", "dashboard.json");
+  if (!fs.existsSync(file)) return null;
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  const { at, windowDays, coverage, outcomes, trend, candidates, skills, benchmarks, experiments, autonomy } = data;
+  if (!Number.isFinite(at) || ![trend, candidates, skills, benchmarks, experiments].every(Array.isArray)) {
+    throw new Error("Invalid Self-RSI dashboard report");
+  }
+  return { at, windowDays, coverage, outcomes, trend, candidates, skills, benchmarks, experiments, autonomy };
+}
+
 function readBatchedCandidateCount(homeDir) {
   const file = path.join(homeDir, ".rudder", "self-rsi", "batched-candidates.json");
   const parsed = safeReadJson(file);
@@ -391,6 +404,7 @@ export function collectFleetMetrics({
       stuckRuns,
     },
     selfRsi: {
+      ...readSelfRsiDashboard(homeDir),
       fixerRunsInWindow,
       stuckFixers,
       batchedEvalCandidates: readBatchedCandidateCount(homeDir),

@@ -18,6 +18,7 @@ const MAX_JUDGE_QUEUE = 8;
 const OBSERVE_DEBOUNCE_MS = 5000;
 const TRACE_SCAN_INTERVAL_MS = 5 * 60_000;
 const EVAL_TRANSCRIPT_LIMIT = 30;
+const TRACE_TRANSCRIPT_LIMIT = 128;
 
 export function trimEvalWatermarks(watermarks) {
   const byRun = new Map();
@@ -448,16 +449,21 @@ export function createEvalsManager({
           const agent = agents[index];
           if (!agent?.id) continue;
           await setImmediate();
-          let messages;
+          let transcript;
           try {
-            ({ messages } = readTranscript(project.dir, agent.id, { limit: EVAL_TRANSCRIPT_LIMIT, home }));
+            transcript = readTranscript(project.dir, agent.id, { limit: scanTrace ? TRACE_TRANSCRIPT_LIMIT : EVAL_TRANSCRIPT_LIMIT, home });
           } catch {
             // A run can close or change while its project snapshot is in flight.
             if (scanTrace) onTrace({ snapshot: snap, agent, messages: null });
             continue;
           }
-          if (scanTrace) onTrace({ snapshot: snap, agent, messages });
-          if (snap.coordinator || index >= 12 || !messages?.length) continue;
+          if (scanTrace) onTrace({
+            snapshot: snap, agent, messages: transcript.messages, earlier: Boolean(transcript.earlier), projectDir: project.dir,
+          });
+          if (snap.coordinator || index >= 12 || !transcript.messages?.length) continue;
+          // Trace scans run less often and need a wider window. Grading older
+          // messages would replay evals whose watermarks have already expired.
+          const messages = transcript.messages.slice(-EVAL_TRANSCRIPT_LIMIT);
 
           for (let i = 0; i < messages.length; i += 1) {
             const msg = messages[i];

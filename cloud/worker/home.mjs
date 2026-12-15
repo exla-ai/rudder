@@ -705,7 +705,10 @@ const flowManager = createFlowManager({
   usageFallback,
   log,
 });
-const rsiObserver = createSelfRsiObserver({ home: HOME, log });
+const rsiObserver = createSelfRsiObserver({
+  home: HOME, log,
+  readRecord: (dir, id) => readRunJson(path.join(dir, ".rudder", "runs", id, "run.json")),
+});
 const evalsManager = createEvalsManager({
   dataDir: path.join(PERSIST_HOME, ".rudder", "evals"),
   home: HOME,

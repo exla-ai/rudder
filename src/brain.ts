@@ -221,7 +221,7 @@ export const PARALLEL_WORK_RULE =
 // Waiting and reading guidance. Mirrors the Rust `wait_and_read_rule!` in
 // native/src/tasks.rs; keep the text in parity (PLAN.md section 20).
 export const WAIT_AND_READ_RULE =
-  "Skip tests on small/UI/copy edits; check only non-trivial logic; add tests only for bugs. Wait on commands directly (Codex: write_stdin), never poll. Use rudder-burst for heavy builds/tests, and jj in workspaces. Cap long output (`| tail -50`); read targeted ranges. No CI wait or git archaeology.";
+  "Skip checks on trivial edits. Prefer one integration or end-to-end test of real behavior. Reuse existing coverage. Avoid new unit tests unless requested or needed for tricky isolated logic. Wait directly (Codex write_stdin), never poll. Use rudder-burst for heavy checks and jj in workspaces. Cap long output (`| tail -50`). Read targeted ranges. No CI wait or git archaeology.";
 
 // Second opinions go through a helper agent that reads files itself. Mirrors
 // the Rust `helper_rule!` in native/src/tasks.rs; keep the text in parity.
@@ -431,7 +431,7 @@ export async function suggestTests(workspace: string): Promise<string[]> {
     path.join(workspace, "package.json"),
   );
   if (packageJson?.scripts) {
-    for (const script of ["test", "check", "typecheck", "lint"]) {
+    for (const script of ["test:integration", "test:e2e", "test", "check", "typecheck", "lint"]) {
       if (packageJson.scripts[script]) {
         suggestions.push(`npm run ${script}`);
       }

@@ -75,7 +75,7 @@ Agents write good code; match verification to actual risk instead of running tes
 
 - Skip tests and checks on copy, docs, CSS, config or small obvious UI tweaks.
 - Run one narrow check (`npm run check`, one test file, or one `cargo test` filter) only when changing non-trivial logic, state or types.
-- Add a test only when it pins a real bug or tricky logic, not to show work.
+- Prefer one focused integration or end-to-end test of the real workflow. Reuse or extend existing coverage. Add a unit test only when requested or needed for a tricky isolated case.
 - No full suites, TUI suite or `npm run build` per change, and no waiting on CI. Run broader release suites only for the subsystems a release actually changed (see Shipping).
 - Re-run a failing test alone before treating it as real.
 

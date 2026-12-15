@@ -36,7 +36,7 @@ const PLAN_END = "RUDDER_PLAN_TASKS_END";
 const GOAL_RULES = [
   "Goal rules (REQUIRED for every task):",
   "- `goal`: one line naming the single objective the worker should accomplish.",
-  "- `success`: the DONE-WHEN condition, the observable outcome that means it is complete. Name a targeted check only when non-trivial logic or types change (none for copy, CSS or small obvious edits), never a full test suite or CI.",
+  "- `success`: the DONE-WHEN condition, the observable outcome that means it is complete. For behavior changes, prefer one focused integration or end-to-end check of the real workflow. Avoid new unit tests unless requested or needed for a tricky isolated case. Skip checks for trivial edits. Never require a full suite or CI.",
   "- Always include both. Never omit them and never leave them empty.",
 ].join("\n");
 

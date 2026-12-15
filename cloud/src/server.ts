@@ -9788,7 +9788,7 @@ async function handleVoiceTurn(req: IncomingMessage, res: ServerResponse, url: U
 }
 
 // `surface` is where the conversation happens (phone app, CarPlay, a phone
-// call or the watch); every tool the assistant uses is counted under it.
+// call or the watch) for the existing Voice metrics.
 function voiceContext(accountId: string, surface: "phone" | "carplay" | "call" | "watch", platform: string): VoiceContext {
   let memory = voiceMemories.get(accountId);
   if (!memory) {
@@ -9797,7 +9797,7 @@ function voiceContext(accountId: string, surface: "phone" | "carplay" | "call" |
   }
   return {
     memory,
-    log: (line) => console.log(`voice ${accountId.slice(-6)}: ${line}`),
+    log: (line) => console.log(`voice: ${line}`),
     projects: () => voiceProjects(accountId),
     teammates: () => {
       try {
@@ -9813,6 +9813,8 @@ function voiceContext(accountId: string, surface: "phone" | "carplay" | "call" |
     },
     openRepo: (repo) => openRepoOnHome(accountId, { repo }),
     onTool: (tool, ok) => {
+      // The briefing is evaluated only in synthetic Self-RSI scenarios.
+      if (tool === "get_briefing") return;
       captureProductEvent(accountId, "voice_tool_used", { tool, ok, surface, platform });
       if (ok && tool === "launch_plan") {
         captureProductEvent(accountId, "plan_approved", { via: "voice", surface, platform });
@@ -9851,7 +9853,8 @@ async function handleVoiceSession(res: ServerResponse, account: { accountId: str
   if (response.status === 400) {
     // An option this model does not take (noise reduction, the transcription
     // model) should cost captions, not the conversation.
-    console.warn(`voice: session refused (${(await response.text()).slice(0, 300)}); retrying without extras`);
+    await response.body?.cancel();
+    console.warn("voice: session refused (400), retrying without extras");
     response = await mint(true);
   }
   const minted = (await response.json().catch(() => null)) as { value?: unknown; expires_at?: unknown; error?: { message?: unknown } } | null;
@@ -9907,8 +9910,8 @@ async function handleVoiceCallWebhook(req: IncomingMessage, res: ServerResponse)
   // Answer the webhook at once; accepting the call is a separate request.
   sendJson(res, 200, { ok: true });
   if (call) {
-    void answerVoiceCall(call).catch((error) => {
-      const message = error instanceof Error ? error.message : String(error);
+    void answerVoiceCall(call).catch(() => {
+      const message = "call setup or connection failed";
       noteVoiceCall(call.callId.slice(-8), "failed", message);
       console.warn(`voice call ${call.callId.slice(-8)}: ${message}`);
     });
@@ -9936,7 +9939,7 @@ async function answerVoiceCall(call: IncomingCall): Promise<void> {
   const number = callerNumber(call.headers);
   const accountId = number ? VOICE_PHONES.get(number) : undefined;
   if (!accountId) {
-    await reject(`unknown caller ${number ? `...${number.slice(-4)}` : "(none)"}`, 603);
+    await reject("unknown caller", 603);
     return;
   }
   if (!callerIdTrusted(call.headers)) {
@@ -10058,8 +10061,8 @@ function resumeVoiceCalls(): void {
     void driveVoiceCall(row.call_id, row.account_id, row.started_at, {
       resume: true,
       greeting: "You were cut off for a few seconds while Rudder's server restarted, and you are reconnected now (not from the user). Tell the user in one short sentence that you are back. Anything you were doing just before may not have finished: check with get_overview or get_agent before saying it did.",
-    }).catch((error) => {
-      console.warn(`voice call ${tag}: could not rejoin: ${error instanceof Error ? error.message : String(error)}`);
+    }).catch(() => {
+      console.warn(`voice call ${tag}: could not rejoin`);
     });
   }
 }

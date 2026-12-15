@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Voice and Self-RSI (2026-12-16)
+
+- Voice gives one priority item with separate counts for requests, reviews and finished work. Ask for a project or more detail. A queued task and a requested interruption have distinct acknowledgments.
+- Self-RSI replays twelve synthetic scenarios on the installed worker. Run `npm --prefix cloud run build` and `node scripts/self-rsi-voice.mjs` to reproduce the checks. Settings shows the results under Self-RSI benchmarks. The separate manual, paid realtime smoke test grades spoken responses on a fake home. Neither benchmark uses customer calls.
+
 Branch conversations (2026-12-15)
 
 - Branch agent and New side thread offer Compact conversation. It starts off. The branch summarizes its own copy before the optional first message. Switching providers already starts a side thread from a summary.

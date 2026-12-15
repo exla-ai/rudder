@@ -80,7 +80,7 @@ function fakeContext(list = projects()) {
         if (method === "repos") {
           return { repos: [{ repo: "exla-ai/libra", open: true }, { repo: "exla-ai/rudder", description: "agents" }] };
         }
-        return { ok: true };
+        return { ok: true, status: "delivered" };
       },
       openRepo: async (repo) => { calls.push({ method: "openRepo", params: { repo } }); return {}; },
     },
@@ -100,7 +100,7 @@ unitTest("the model starts with a spoken-friendly snapshot that leads with what 
   assert.match(driving, /without asking for confirmation/);
   assert.doesNotMatch(driving, /—/, "no em dashes in anything spoken");
   assert.match(voice.voiceInstructions(projects(), "phone", "libra: Billing page polish"), /opened Rudder on: libra: Billing page polish/);
-  assert.match(voice.voiceGreeting(projects()), /3 agents need/);
+  assert.match(voice.voiceGreeting(projects()), /3 need attention/);
   const session = voice.voiceSessionConfig({ model: "m", voice: "marin", instructions: "x", transcribeModel: "t" });
   assert.equal(session.type, "realtime");
   assert.deepEqual(session.audio.input.format, { type: "audio/pcm", rate: 24000 });
@@ -132,7 +132,7 @@ unitTest("tool calls do on the home machine what the app's buttons do", async ()
   const { ctx, calls } = fakeContext();
 
   let result = await voice.runVoiceTool(ctx, "send_message", JSON.stringify({ project: "libra", agent: "login", text: "also add a test" }));
-  assert.equal(result.output, 'Delivered to "Fix login redirect" (working) in libra: "also add a test". Tell the user in a few words which agent got it.');
+  assert.equal(result.output, 'Delivered to "Fix login redirect" in libra.');
   assert.deepEqual(calls.pop(), { method: "send", params: { workspaceId: "ws-libra", runId: "run-login", text: "also add a test" } });
 
   result = await voice.runVoiceTool(ctx, "start_task", JSON.stringify({ project: "shop", text: "add dark mode" }));
@@ -178,7 +178,7 @@ unitTest("tool calls do on the home machine what the app's buttons do", async ()
 
   assert.deepEqual(await voice.runVoiceTool(ctx, "end_conversation", "{}"), { output: "Ending the conversation.", end: true });
   assert.match((await voice.runVoiceTool(ctx, "send_message", "{not json")).output, /not valid JSON/);
-  assert.match((await voice.runVoiceTool(ctx, "launch_rockets", "{}")).output, /no tool called launch_rockets/);
+  assert.match((await voice.runVoiceTool(ctx, "launch_rockets", "{}")).output, /^That tool is unavailable\.$/);
   assert.equal(calls.length, 0);
 
   result = await voice.runVoiceTool(ctx, "agent_action", JSON.stringify({ project: "libra", agent: "old docs", action: "delete" }));
@@ -201,13 +201,13 @@ unitTest("a follow-up right after start_task reaches the new agent, not an older
   ctx.memory = {};
   ctx.startWaitMs = 3_000;
   const result = await voice.runVoiceTool(ctx, "start_task", JSON.stringify({ project: "libra", text: "deploy the merged changes to the cloud" }));
-  assert.match(result.output, /^Started a new agent in libra for: "deploy the merged changes to the cloud"\. Follow-ups for it go to agent "just started"\./);
+  assert.match(result.output, /^Started a new agent in libra\.$/);
   calls.pop();
   // The dashboard lists it as pending first, then its run record appears.
   list[0].agents.push({ id: "pending-1", title: "deploy the merged changes", task: "deploy the merged changes to the cloud", status: "starting", pending: true });
   setTimeout(() => list[0].agents.push({ id: "run-deploy", title: "Deploy merged changes", task: "deploy the merged changes to the cloud", status: "working", createdAt: Date.now() }), 600);
   const sent = await voice.runVoiceTool(ctx, "send_message", JSON.stringify({ agent: "just started", text: "also deploy a new test site" }));
-  assert.match(sent.output, /^Delivered to "Deploy merged changes" \(working\) in libra: "also deploy a new test site"/);
+  assert.match(sent.output, /^Delivered to "Deploy merged changes" in libra\.$/);
   assert.deepEqual(calls.pop(), { method: "send", params: { workspaceId: "ws-libra", runId: "run-deploy", text: "also deploy a new test site" } });
   // Left out, the agent is still the new one; named, it is the one named.
   await voice.runVoiceTool(ctx, "send_message", JSON.stringify({ text: "and tell me when it is live" }));
@@ -227,13 +227,13 @@ unitTest("a message for an agent still starting is held and delivered once it ex
   await voice.runVoiceTool(ctx, "start_task", JSON.stringify({ project: "shop", text: "add dark mode" }));
   calls.pop();
   const result = await voice.runVoiceTool(ctx, "send_message", JSON.stringify({ text: "use the brand colors" }));
-  assert.match(result.output, /still starting up; your message will reach it the moment it starts/);
+  assert.match(result.output, /still starting. Your message is on hold/);
   list[1].agents.push({ id: "run-dark", title: "Add dark mode", task: "add dark mode", status: "working", createdAt: Date.now() });
   for (let i = 0; i < 40 && !calls.length; i++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   assert.deepEqual(calls.pop(), { method: "send", params: { workspaceId: "ws-shop", runId: "run-dark", text: "use the brand colors" } });
-  assert.match(logs.at(-1), /held message delivered to run-dark/);
+  assert.match(logs.at(-1), /^held message delivered$/);
 });
 
 unitTest("while a conversation is open, a finished, failed or blocked agent becomes news, once", () => {
@@ -250,10 +250,10 @@ unitTest("while a conversation is open, a finished, failed or blocked agent beco
   list[0].agents[1].asks = [permissionAsk, { ...permissionAsk, id: "1700000000009-dddddddd", input: { command: "rm -rf dist" } }];
   const next = voice.voiceUpdates(list, first.seen);
   assert.deepEqual(next.updates, [
-    "\"Fix login redirect\" in libra has changes to review. Its last message: Fixed the redirect. All tests pass.",
-    "\"Billing page polish\" in libra needs the user: permission to use Bash: rm -rf dist [prompt_id 1700000000009-dddddddd]",
-    "\"Write the changelog\" in libra started.",
-    "\"Checkout plan\" in shop failed.",
+    '"Billing page polish" in libra needs your approval.',
+    '"Fix login redirect" in libra has changes to review.',
+    '"Checkout plan" in shop failed.',
+    '"Write the changelog" in libra started.',
   ]);
   assert.deepEqual(voice.voiceUpdates(list, next.seen).updates, [], "said once");
   assert.match(voice.voiceUpdateMessage(next.updates), /^Live update from Rudder \(not from the user\)/);
@@ -268,7 +268,7 @@ unitTest("while a conversation is open, a finished, failed or blocked agent beco
   list[0].agents[0].status = "waiting";
   assert.deepEqual(voice.voiceUpdates(list, seen).updates, [], "same message, no repeat");
   list[0].agents[0].lastMessage = "Should I also fix the logout redirect?";
-  assert.deepEqual(voice.voiceUpdates(list, seen).updates, ["\"Fix login redirect\" in libra needs your reply. Its last message: Should I also fix the logout redirect?"]);
+  assert.deepEqual(voice.voiceUpdates(list, seen).updates, ["\"Fix login redirect\" in libra needs your reply."]);
 });
 
 unitTest("updates beyond one announcement wait for the next poll, and work finished between polls is still news", () => {
@@ -439,14 +439,22 @@ serverTest("a voice session is minted with the account's state, and a tool call 
   assert.equal(session.clientSecret, "ek_test_secret");
   assert.equal(session.url, `ws://127.0.0.1:${openai.address().port}/v1/realtime?model=gpt-realtime-2.1`);
   assert.equal(session.voice, "marin");
-  assert.match(session.greeting, /one agent needs/);
+  assert.match(session.greeting, /Billing page polish in libra needs your approval/);
   assert.equal(mints.length, 2);
   assert.equal(mints[0].auth, "Bearer sk-test-key");
   assert.equal(mints[0].body.session.audio.input.noise_reduction.type, "far_field");
   assert.equal(mints[1].body.session.audio.input.noise_reduction, undefined, "the retry drops the extras");
   assert.match(mints[1].body.session.instructions, /DRIVING/);
-  assert.match(mints[1].body.session.instructions, /"Billing page polish": needs the user/);
+  assert.match(mints[1].body.session.instructions, /Billing page polish in libra needs your approval/);
   assert.ok(mints[1].body.session.tools.some((tool) => tool.name === "answer_prompt"));
+  assert.ok(mints[1].body.session.tools.some((tool) => tool.name === "get_briefing"));
+
+  const briefing = await fetch(`${base}/api/app/voice/tool`, {
+    method: "POST", headers: auth, body: JSON.stringify({ name: "get_briefing", arguments: '{"scope":"attention"}' }),
+  });
+  assert.equal(briefing.status, 200);
+  assert.deepEqual(await briefing.json(), { output: "Billing page polish in libra needs your approval." });
+  assert.equal(rpcs.some((rpc) => rpc.method === "answer" || rpc.method === "transcript"), false);
 
   const tool = await fetch(`${base}/api/app/voice/tool`, { method: "POST", headers: auth, body: JSON.stringify({ name: "answer_prompt", arguments: JSON.stringify({ decision: "allow_always" }) }) });
   assert.equal(tool.status, 200);
@@ -456,6 +464,34 @@ serverTest("a voice session is minted with the account's state, and a tool call 
 
   const overview = await (await fetch(`${base}/api/app/voice/tool`, { method: "POST", headers: auth, body: JSON.stringify({ name: "get_overview", arguments: "{}" }) })).json();
   assert.match(overview.output, /^Project libra \(exla-ai\/libra\):/);
+});
+
+unitTest("briefings separate requests, review, merge, finished work and idle agents without fetching transcripts", async () => {
+  const list = projects();
+  list[0].agents.push(
+    { id: "run-a", title: "Homepage", status: "review", phase: "ready-to-merge", updatedAt: 11 },
+    { id: "run-b", title: "Reports", status: "review", updatedAt: 10 },
+    { id: "run-c", title: "Proposal", status: "done", updatedAt: 9 },
+    { id: "run-d", status: "done", phase: "idle", updatedAt: 30 },
+    { id: "run-e", status: "done", phase: "checking-changes", updatedAt: 29 },
+    { id: "run-f", status: "failed", updatedAt: 28 },
+    { id: "run-g", status: "review", pr: { state: "open" } },
+  );
+  const { ctx, calls } = fakeContext(list);
+  const brief = async (args = {}) => (await voice.runVoiceTool(ctx, "get_briefing", JSON.stringify(args))).output;
+  const all = await brief();
+  assert.equal(all, "4 need attention, 1 for review, 1 ready to merge, 2 finished, 2 working, 1 idle. Pick a database in shop needs your reply.");
+  assert.ok(all.split(/\s+/).length <= 35);
+  assert.equal(await brief({ scope: "review" }), "1 for review, 1 ready to merge. Homepage in libra is ready to merge.");
+  assert.equal(await brief({ scope: "finished", project: "exla-ai/libra" }), "2 finished. Proposal in libra finished.");
+  assert.equal(await brief({ scope: "finished", project: "shop" }), "No finished results yet.");
+  list[0].agents[1].title = null;
+  list[0].agents[1].task = "npm publish";
+  assert.equal(await brief({ scope: "attention", project: "libra" }), "2 need attention. An agent in libra needs your approval.");
+  list[1].name = "libra";
+  assert.match(await brief({ project: "libra" }), /Which repository/);
+  assert.match(await brief({ scope: "merge" }), /Choose/);
+  assert.deepEqual(calls, []);
 });
 
 unitTest("a Rudder plan waiting for approval is in the overview, is news once, and launch_plan approves it", async () => {
@@ -477,7 +513,7 @@ unitTest("a Rudder plan waiting for approval is in the overview, is news once, a
   const first = voice.voiceUpdates(quiet, null);
   const news = voice.voiceUpdates(list, first.seen);
   assert.equal(news.updates.length, 1);
-  assert.match(news.updates[0], /plan in libra is ready and waiting for approval: "rebuild the pricing page"/);
+  assert.match(news.updates[0], /plan in libra needs your approval/);
   assert.deepEqual(voice.voiceUpdates(list, news.seen).updates, []);
 
   const { ctx, calls } = fakeContext(list);

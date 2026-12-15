@@ -1579,14 +1579,15 @@ brain lives in the cloud, and the phone is a first-class client.
   one that needs you; ambiguity goes back to the model as a question. Decided with
   the user: act without spoken confirmation, EXCEPT delete (2026-10-20, after a
   call deleted the wrong agent): `agent_action` delete without `confirmed: true`
-  returns "ask the user", naming the agent. Every message/task result names the
-  agent, its status and project and says delivered vs queued, so the assistant
-  tells the caller exactly where it went. A follow-up right after `start_task`
-  goes to the NEW agent (agent "just started", or no agent named): `VoiceMemory`
-  per account remembers the started task, waits up to 15s for its run record
-  (the dashboard lists it as `pending` first) and, failing that, holds the
-  message and delivers it the moment the run exists. Tool texts tell the model
-  to pass the user's own words ("test site" once became "test suite").
+  returns "ask the user", naming the agent. Voice acknowledges the destination
+  and receipt without repeating the dictated message. Follow-ups use the run
+  from the task receipt or a unique recent matching task. After 1.5 seconds
+  the user hears that the message is on hold. Delivery waits up to three minutes.
+  The read-only `get_briefing` tool summarizes the fleet or one project and
+  separates requests for attention from review, merge and finished work.
+  Only the top item and a count of other updates are announced. Ask for details
+  with `get_agent` or the full list with `get_overview`. The call and Watch
+  handlers keep lifecycle diagnostics free of transcripts and tool payloads.
   Transcription is pinned to `RUDDER_VOICE_LANGUAGE` (default `en`; road noise
   was captioned as Korean). Env: `OPENAI_API_KEY` (or
   `RUDDER_OPENAI_API_KEY`, 503 without), `RUDDER_VOICE_MODEL` (default
@@ -1597,6 +1598,15 @@ brain lives in the cloud, and the phone is a first-class client.
   `com.apple.developer.carplay-voice-based-conversation` entitlement (iOS 26.4+)
   and the App Store profile carries it, since signing takes entitlements from
   the profile.
+- **Voice benchmarks.** The worker image compiles the same Voice and status
+  modules as Cloud. Every Self-RSI tick runs `scripts/self-rsi-voice.mjs`
+  against a synthetic home. Its fixed checks measure routing, receipts,
+  prioritization and brevity of tool text. A missing module has unavailable
+  coverage. Failed cases go to product review. A worker image build stops on
+  failure. The optional `cloud/scripts/voice-smoke.mjs` uses paid realtime
+  audio on synthetic inputs and leaves its recordings in the developer's test
+  directory. Only scored checks and build and model identifiers enter the
+  separate `voice.realtime` series.
 - **Calling Rudder (`cloud/src/voice-call.ts`).** A phone number for the same
   assistant, because a phone call works through CarPlay in any car today while the
   CarPlay voice template waits on Apple. Twilio number -> Elastic SIP trunk whose

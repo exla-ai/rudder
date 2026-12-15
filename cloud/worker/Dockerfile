@@ -37,6 +37,15 @@ COPY .release/exla-rudder-${RUDDER_VERSION}.tgz /tmp/rudder.tgz
 RUN mkdir /pkg && tar xzf /tmp/rudder.tgz -C /pkg --strip-components=1 && rm /tmp/rudder.tgz \
   && test -x /pkg/dist/native/linux-x64/rudder-native && test -x /pkg/dist/native/linux-x64/rudder-jj
 
+# Self-RSI exercises the same pure Voice code as the control plane. Build
+# these two modules in isolation, without installing Cloud on the home.
+FROM ${WORKER_NODE_IMAGE} AS voice-policy
+WORKDIR /voice
+COPY cloud/package.json cloud/package-lock.json cloud/tsconfig.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY cloud/src/voice.ts cloud/src/agent-status.ts ./src/
+RUN ./node_modules/.bin/tsc -p tsconfig.json
+
 FROM scratch AS native-release
 COPY --from=release-package /pkg/dist/native/linux-x64/rudder-native /rudder-native
 COPY --from=release-package /pkg/dist/native/linux-x64/rudder-jj /rudder-jj
@@ -246,6 +255,8 @@ COPY --chmod=0644 package.json package-lock.json ./
 COPY scripts ./scripts
 RUN RUDDER_SKIP_POSTINSTALL=1 npm ci --omit=dev
 COPY --from=dist-source /dist ./dist
+COPY --from=voice-policy /voice/dist ./cloud/dist
+RUN node scripts/self-rsi-voice.mjs
 # The home loads Rudder's shared modules from here (cloud/worker/home.mjs).
 ENV RUDDER_DIST=/opt/rudder/dist
 COPY assets ./assets

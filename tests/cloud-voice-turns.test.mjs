@@ -80,6 +80,7 @@ test("a push-to-talk conversation runs tools between responses and ends on end_c
     creates += 1;
     if (creates === 1) {
       reply({ type: "response.created", response: { id: "r1" } });
+      reply({ type: "error", error: { message: "private-error" } });
       reply({ type: "response.output_audio_transcript.delta", delta: "Let me check." });
       reply({ type: "response.output_audio.delta", delta: Buffer.from([1, 2, 3, 4]).toString("base64") });
       reply({ type: "response.done", response: { id: "r1", status: "completed", output: [{ type: "function_call", status: "completed", name: "get_overview", arguments: "{}", call_id: "c1" }] } });
@@ -97,7 +98,8 @@ test("a push-to-talk conversation runs tools between responses and ends on end_c
       reply({ type: "response.done", response: { id: "r3", status: "completed", output: [{ type: "function_call", status: "completed", name: "end_conversation", arguments: "{}", call_id: "c2" }] } });
     }
   });
-  const voice = new turns.WatchVoice({ baseUrl: realtime.baseUrl, model: "gpt-realtime-test", transcriptMs: 2_000 });
+  const logs = [];
+  const voice = new turns.WatchVoice({ baseUrl: realtime.baseUrl, model: "gpt-realtime-test", transcriptMs: 2_000, log: (line) => logs.push(line) });
   let starts = 0;
   const start = async () => {
     starts += 1;
@@ -131,6 +133,15 @@ test("a push-to-talk conversation runs tools between responses and ends on end_c
     assert.equal(creates, 3, "no response is asked for after end_conversation");
     assert.ok(voice.end("acct", first.conversation));
     assert.equal(voice.size, 0);
+    // Only lifecycle labels reach logs, even when the
+    // Watch receives full transcripts and the model receives a private title.
+    assert.deepEqual(logs, [
+      "watch voice: started",
+      "watch voice: realtime error",
+      "watch voice: turn completed",
+      "watch voice: turn completed, ended",
+      "watch voice: closed (ended on the watch)",
+    ]);
   } finally {
     voice.closeAll();
     await realtime.close();

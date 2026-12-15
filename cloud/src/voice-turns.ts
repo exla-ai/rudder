@@ -212,9 +212,9 @@ export class WatchVoice {
       this.#conversations.delete(conversation.id);
       conversation.listener?.("closed");
     });
-    socket.on("error", (error) => this.#log(conversation, `socket error: ${error.message}`));
+    socket.on("error", () => this.#log("socket error"));
     this.#conversations.set(conversation.id, conversation);
-    this.#log(conversation, "started");
+    this.#log("started");
     return conversation;
   }
 
@@ -247,7 +247,7 @@ export class WatchVoice {
       const fail = (error: Error) => settle(() => reject(error));
       const succeed = () => settle(() => {
         const text = said.map((part) => part.trim()).filter(Boolean).join(" ");
-        this.#log(conversation, `heard ${JSON.stringify(heard.slice(0, 200))}, said ${JSON.stringify(text.slice(0, 200))}${end ? ", ended" : ""}`);
+        this.#log(end ? "turn completed, ended" : "turn completed");
         resolve({ conversation: conversation.id, heard, said: text, audio: wavFromPcm(Buffer.concat(audio)), end });
       });
       // The transcript of what the user said can come after the answer.
@@ -270,7 +270,6 @@ export class WatchVoice {
                 end: false,
               }));
           if (settled) return;
-          this.#log(conversation, `tool ${call.name} -> ${reply.output.slice(0, 160)}`);
           send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: call.callId, output: reply.output } });
           end ||= Boolean(reply.end);
         }
@@ -334,7 +333,7 @@ export class WatchVoice {
               // A refused response.create sends neither created nor done.
               fail(turnError(502, event.error?.message ?? "The voice service reported an error."));
             } else {
-              this.#log(conversation, `error: ${event.error?.message ?? "unknown"}`);
+              this.#log("realtime error");
             }
             break;
         }
@@ -346,8 +345,8 @@ export class WatchVoice {
         if (next.updates.length) {
           systemMessage(voiceUpdateMessage(next.updates));
         }
-      } catch (error) {
-        this.#log(conversation, `updates: ${error instanceof Error ? error.message : String(error)}`);
+      } catch {
+        this.#log("updates failed");
       }
       if (opening) {
         systemMessage(opening);
@@ -376,12 +375,12 @@ export class WatchVoice {
     if (conversation.closed) return;
     conversation.closed = true;
     this.#conversations.delete(conversation.id);
-    this.#log(conversation, `closed (${why})`);
+    this.#log(`closed (${why})`);
     conversation.socket.close();
   }
 
-  #log(conversation: Conversation, line: string): void {
-    this.#options.log?.(`watch voice ${conversation.accountId.slice(-6)} ${conversation.id.slice(0, 6)}: ${line}`);
+  #log(line: string): void {
+    this.#options.log?.(`watch voice: ${line}`);
   }
 }
 

@@ -51,7 +51,7 @@ function modelSample(suite, report, at) {
   };
 }
 
-export function benchmarkSamples({ at, since, health, browser, evals, product, memoryEval, promptEval, browserEval, fixtures, panels, iphone, notifications }) {
+export function benchmarkSamples({ at, since, health, browser, evals, product, memoryEval, promptEval, browserEval, fixtures, panels, iphone, notifications, voiceSmoke }) {
   const image = tag(health.workerImage);
   const from = new Date(since).toISOString();
   const observed = (suite, coverage, metrics, options = {}) => ({
@@ -101,6 +101,7 @@ export function benchmarkSamples({ at, since, health, browser, evals, product, m
   }
   if (notifications) samples.push(observed("notifications.home", notifications.coverage, notifications.metrics ?? {}, { source: image }));
   if (fixtures) samples.push(fixtures);
+  if (voiceSmoke) samples.push(modelSample("voice.realtime", voiceSmoke, at));
   return samples;
 }
 

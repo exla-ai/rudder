@@ -29,6 +29,7 @@ import {
   readProductEvaluation, readReleaseApproval, triageFindings,
 } from "./self-rsi-evaluation.mjs";
 import { benchmarkSamples, readBenchmark, recordBenchmarks } from "./self-rsi-benchmark.mjs";
+import { runVoiceCases, voiceFinding } from "./self-rsi-voice.mjs";
 import { runRegressionCases } from "./self-rsi-regressions.mjs";
 import { memoryEvalSummary } from "./self-rsi-memory-eval.mjs";
 import { readNotificationQueue } from "./self-rsi-notifications.mjs";
@@ -244,8 +245,12 @@ async function main() {
   const fixtures = await runRegressionCases(WORKER_DIR, at);
   const samples = benchmarkSamples({
     at, since, health, browser, evals, product, memoryEval: memoryEval.report,
+    voiceSmoke: readBenchmarkInput(path.join(STATE_DIR, "voice-smoke.json")),
     promptEval: readBenchmarkInput(PROMPT_EVAL_FILE), browserEval: readBenchmarkInput(BROWSER_EVAL_FILE), fixtures, panels, iphone, notifications,
   });
+  const voice = await runVoiceCases(at);
+  samples.push(voice);
+  const voiceStatus = voiceFinding(voice, state.voiceSignature);
   const panelCoverage = samples.find(({ suite }) => suite === "browser.panels").coverage;
   let benchmarkError = null;
   let suites;
@@ -269,6 +274,7 @@ async function main() {
   const evalFinding = evalFailureFinding(evals);
   if (!isFirstRun && evalFinding) findings.push(evalFinding);
   if (memoryEval.finding) findings.push(memoryEval.finding);
+  if (voiceStatus.finding) findings.push(voiceStatus.finding);
   const brokenCases = Object.entries(fixtures.cases).filter(([, status]) => status === "fail").map(([id]) => id);
   const regressionSignature = brokenCases.join(", ");
   if (regressionSignature && regressionSignature !== state.regressionSignature) {
@@ -347,6 +353,7 @@ async function main() {
   state.seenEvalFailures = evals.seenFailures;
   state.lastRunAt = checkedAt;
   if (fixtures.coverage === "complete" || regressionSignature) state.regressionSignature = regressionSignature;
+  state.voiceSignature = voiceStatus.signature;
   if (memoryEval.signature !== undefined) state.memoryEvalFinding = memoryEval.signature;
   if (product.traces.at) state.lastTraceAt = product.traces.at;
   writeJson(STATE_FILE, state);

@@ -173,11 +173,13 @@ export async function runVoiceCall(options: VoiceCallOptions): Promise<void> {
   if (!options.resume) {
     let accepted = await api("accept", options.session);
     if (accepted.status === 400 && options.fallbackSession) {
-      log(`accept refused (${(await accepted.text()).slice(0, 300)}); retrying without extras`);
+      await accepted.body?.cancel();
+      log("accept refused (400); retrying without extras");
       accepted = await api("accept", options.fallbackSession);
     }
     if (!accepted.ok) {
-      throw new Error(`accept failed: ${accepted.status} ${(await accepted.text()).slice(0, 300)}`);
+      await accepted.body?.cancel();
+      throw new Error(`accept failed: ${accepted.status}`);
     }
   }
 
@@ -245,7 +247,7 @@ export async function runVoiceCall(options: VoiceCallOptions): Promise<void> {
     }
     finished = true;
     log(`hanging up: ${why}`);
-    await api("hangup").catch((error) => log(`hangup failed: ${error instanceof Error ? error.message : String(error)}`));
+    await api("hangup").catch(() => log("hangup failed"));
     socket.close();
   };
 
@@ -273,7 +275,6 @@ export async function runVoiceCall(options: VoiceCallOptions): Promise<void> {
               }));
           pendingTools = Math.max(0, pendingTools - 1);
           lastActivity = Date.now();
-          log(`tool ${call.name}(${clip(call.arguments, 120)}) -> ${clip(reply.output, 160)}`);
           send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: call.callId, output: reply.output } });
           end ||= Boolean(reply.end);
         }
@@ -293,15 +294,11 @@ export async function runVoiceCall(options: VoiceCallOptions): Promise<void> {
     lastActivity = Date.now();
     const status = typeof response?.status === "string" ? response.status : "";
     if (status === "failed") {
-      log(`response failed: ${JSON.stringify(response?.status_details ?? {}).slice(0, 300)}`);
+      log("response failed");
     }
     // Only finished calls of a finished response run: a cancelled call can
     // carry half its arguments.
     const output = status === "completed" && Array.isArray(response?.output) ? response.output as Record<string, unknown>[] : [];
-    const said = spokenText(response);
-    if (said) {
-      log(`rudder: ${clip(said, 400)}`);
-    }
     const calls: ToolCall[] = output
       .filter((item) => item.type === "function_call" && item.status === "completed" && typeof item.name === "string" && typeof item.call_id === "string")
       .map((item) => ({ name: item.name as string, arguments: typeof item.arguments === "string" ? item.arguments : "{}", callId: item.call_id as string }));
@@ -332,7 +329,7 @@ export async function runVoiceCall(options: VoiceCallOptions): Promise<void> {
   });
 
   socket.on("message", (data) => {
-    let event: { type?: string; response?: Record<string, unknown>; error?: { message?: string }; transcript?: string };
+    let event: { type?: string; response?: Record<string, unknown> };
     try {
       event = JSON.parse(data.toString());
     } catch {
@@ -356,11 +353,6 @@ export async function runVoiceCall(options: VoiceCallOptions): Promise<void> {
       case "response.done":
         responseDone(event.response);
         break;
-      case "conversation.item.input_audio_transcription.completed":
-        if (event.transcript?.trim()) {
-          log(`caller: ${clip(event.transcript, 400)}`);
-        }
-        break;
       case "output_audio_buffer.started":
         playing = true;
         lastActivity = Date.now();
@@ -376,7 +368,7 @@ export async function runVoiceCall(options: VoiceCallOptions): Promise<void> {
         }
         break;
       case "error":
-        log(`error: ${event.error?.message ?? "unknown"}`);
+        log("realtime error");
         // A refused response.create sends neither created nor done.
         createPending = false;
         awaitingResponse = false;
@@ -410,15 +402,15 @@ export async function runVoiceCall(options: VoiceCallOptions): Promise<void> {
         queuedUpdates.push(voiceUpdateMessage(next.updates));
         deliverUpdates();
       }
-    } catch (error) {
-      log(`updates: ${error instanceof Error ? error.message : String(error)}`);
+    } catch {
+      log("updates failed");
     }
   }, options.updateMs ?? 5_000);
 
   await new Promise<void>((resolve) => {
     socket.on("close", () => resolve());
-    socket.on("error", (error) => {
-      log(`socket: ${error.message}`);
+    socket.on("error", () => {
+      log("socket error");
       resolve();
     });
   });
@@ -426,19 +418,4 @@ export async function runVoiceCall(options: VoiceCallOptions): Promise<void> {
   clearInterval(watch);
   clearTimeout(goodbyeTimer);
   log("ended");
-}
-
-function clip(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max)}...` : flat;
-}
-
-// What the model said in a response, from the transcript of its audio parts.
-function spokenText(response: Record<string, unknown> | undefined): string {
-  const output = Array.isArray(response?.output) ? response.output as Record<string, unknown>[] : [];
-  return output
-    .flatMap((item) => Array.isArray(item.content) ? item.content as Record<string, unknown>[] : [])
-    .map((part) => typeof part.transcript === "string" ? part.transcript : typeof part.text === "string" ? part.text : "")
-    .filter(Boolean)
-    .join(" ");
 }

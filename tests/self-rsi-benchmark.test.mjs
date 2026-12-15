@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { compareBenchmarks, recordBenchmarks } from "../scripts/self-rsi-benchmark.mjs";
+import { runVoiceCases, voiceFinding } from "../scripts/self-rsi-voice.mjs";
+import { benchmarkSamples, compareBenchmarks, recordBenchmarks } from "../scripts/self-rsi-benchmark.mjs";
 import { runRegressionCases } from "../scripts/self-rsi-regressions.mjs";
 
 const sample = {
@@ -44,4 +45,26 @@ test("product fixtures run against the current trace observer", async () => {
   assert.equal(result.coverage, "complete");
   assert.equal(Object.keys(result.cases).length, 11);
   assert.deepEqual(Object.entries(result.cases).filter(([, status]) => status !== "pass"), []);
+});
+
+test("Voice distinguishes a missing worker build from synthetic speech results and flags a recurrence", async () => {
+  const missing = await runVoiceCases(sample.at, new URL("./missing-voice-build/", import.meta.url));
+  assert.equal(missing.coverage, "unavailable");
+  const unavailable = voiceFinding(missing);
+  assert.match(unavailable.finding, /build unavailable/);
+  assert.equal(voiceFinding(missing, unavailable.signature).finding, null);
+
+  const data = {
+    at: sample.at, since: 0, health: {}, browser: { pageErrors: [], serverErrors: [] }, evals: {},
+    product: { traces: {}, actions: { counts: {}, anomalies: {} } },
+    voiceSmoke: { at: sample.at, model: "test/voice", source: "abc", coverage: "complete",
+      checks: [{ id: "brief_status", status: "pass", text: "private-answer" }] },
+  };
+  const realtime = benchmarkSamples(data).find(s => s.suite === "voice.realtime");
+  assert.deepEqual(realtime.cases, { brief_status: "pass" });
+  assert.doesNotMatch(JSON.stringify(realtime), /private-answer/);
+  assert.equal(compareBenchmarks(missing, realtime).comparable, false);
+  const recovered = voiceFinding({ coverage: "complete", cases: { brief_status: "pass" } }, unavailable.signature);
+  assert.equal(recovered.finding, null);
+  assert.equal(voiceFinding(missing, recovered.signature).finding, unavailable.finding);
 });

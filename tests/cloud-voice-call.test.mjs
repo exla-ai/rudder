@@ -119,6 +119,11 @@ serverTest("a call from a listed number is answered, runs a tool on the home mac
     req.on("end", () => {
       requests.push({ url: req.url, auth: req.headers.authorization, body: body ? JSON.parse(body) : null });
       res.setHeader("content-type", "application/json");
+      if (req.url.endsWith("/accept") && requests.filter((r) => r.url === req.url).length === 1) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "private-provider-body" }));
+        return;
+      }
       res.end("{}");
     });
   });
@@ -217,7 +222,7 @@ serverTest("a call from a listed number is answered, runs a tool on the home mac
   assert.equal(accept.body.type, "realtime");
   assert.equal(accept.body.audio.input.format, undefined, "SIP negotiates the format");
   assert.match(accept.body.instructions, /PHONED you/);
-  assert.match(accept.body.instructions, /"Billing page polish"/);
+  assert.match(accept.body.instructions, /Billing page polish/);
   assert.ok(accept.body.tools.some((tool) => tool.name === "get_overview"));
 
   await waitFor(() => callSocket);
@@ -230,13 +235,20 @@ serverTest("a call from a listed number is answered, runs a tool on the home mac
 
   const say = (event) => callSocket.send(JSON.stringify(event));
   say({ type: "response.created", response: { id: "r1" } });
-  say({ type: "response.done", response: { id: "r1", status: "completed", output: [] } });
+  say({ type: "response.done", response: { id: "r1", status: "completed", output: [
+    { type: "message", content: [{ type: "audio", transcript: "private-answer" }] },
+  ] } });
+  say({ type: "error", error: { message: "private-error" } });
+  say({ type: "response.created", response: { id: "failed" } });
+  say({ type: "response.done", response: { id: "failed", status: "failed", status_details: { error: { message: "private-details" } } } });
   // "What's going on?" -> the model looks.
   say({ type: "input_audio_buffer.speech_started" });
   say({ type: "input_audio_buffer.speech_stopped" });
+  say({ type: "conversation.item.input_audio_transcription.completed", transcript: "private-caller" });
   say({ type: "response.created", response: { id: "r2" } });
   say({ type: "response.done", response: { id: "r2", status: "completed", output: [
-    { type: "function_call", status: "completed", name: "get_overview", call_id: "call_1", arguments: "{}" },
+    { type: "function_call", status: "completed", name: "get_overview", call_id: "call_1", arguments: JSON.stringify({ note: "private-args" }) },
+    { type: "function_call", status: "completed", name: "private-tool", call_id: "unknown", arguments: "{}" },
   ] } });
   const overview = await waitFor(() => socketEvents.find((e) => e.item?.type === "function_call_output" && e.item.call_id === "call_1"));
   assert.match(overview.item.output, /libra/);
@@ -253,7 +265,11 @@ serverTest("a call from a listed number is answered, runs a tool on the home mac
   assert.ok(!requests.some((r) => r.url === "/v1/realtime/calls/rtc_mine/hangup"), "not over the goodbye");
   say({ type: "output_audio_buffer.stopped" });
   await waitFor(() => requests.some((r) => r.url === "/v1/realtime/calls/rtc_mine/hangup"));
+  await waitFor(() => /voice call rtc_mine: ended/.test(log));
   assert.match(log, /voice call rtc_mine: answering/);
+  assert.match(log, /accept refused/);
+  assert.match(log, /response failed/);
+  assert.doesNotMatch(log, /private-|tool get_overview|Billing page polish|sk-test-key|rdrw_call_test_worker/);
 });
 
 serverTest("a deploy mid-call: the caller is told, and the next server rejoins the same call", async (t) => {

@@ -7,6 +7,7 @@
 // /api/app/voice/tool, pushes a live update (an agent finishing) through
 // /api/app/voice/updates, and saves every spoken reply as a .wav with its
 // transcript. Exits non-zero when a step does not happen.
+import { fingerprint, writeBenchmark } from "../../scripts/self-rsi-benchmark.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
@@ -86,7 +87,7 @@ control.on("message", (data) => {
     agents[1].status = "working";
     publish();
   }
-  const result = message.method === "transcript" ? { messages: [{ role: "assistant", text: agents.find((a) => a.id === message.params.runId)?.lastMessage ?? "" }] } : { ok: true };
+  const result = message.method === "transcript" ? { messages: [{ role: "assistant", text: agents.find((a) => a.id === message.params.runId)?.lastMessage ?? "" }] } : { ok: true, status: "delivered" };
   control.send(JSON.stringify({ type: "rpc-result", id: message.id, result }));
 });
 await new Promise((resolve, reject) => { control.on("open", resolve); control.on("error", reject); });
@@ -125,9 +126,11 @@ function wav(pcm) {
 // --- the conversation ----------------------------------------------------------
 
 const session = await post("/api/app/voice/session", { surface: "carplay" });
-log("session:", session.model, session.voice, "secret", session.clientSecret.slice(0, 6) + "…", "greeting:", session.greeting);
+log("session:", session.model, session.voice, "session ready");
 // Exactly like the phone: the client secret as a bearer token, no subprotocol
 // (OpenAI refuses a socket that carries both).
+let turnText = "";
+let turnAudio = [];
 const ws = new WebSocket(session.url, { headers: { authorization: `Bearer ${session.clientSecret}` } });
 await new Promise((resolve, reject) => { ws.on("open", resolve); ws.on("error", reject); ws.on("unexpected-response", (_q, r) => reject(new Error(`realtime refused: ${r.statusCode}`))); });
 log("connected to realtime");
@@ -174,10 +177,17 @@ ws.on("message", async (data) => {
         log("tool output:", JSON.stringify(result.output).slice(0, 300));
         ws.send(JSON.stringify({ type: "conversation.item.create", item: { type: "function_call_output", call_id: call.call_id, output: result.output } }));
       }
+      // Include speech before tool calls in the turn's brevity score.
+      turnText += " " + reply.text;
+      turnAudio.push(...reply.audio);
       if (calls.length && !calls.some((call) => call.name === "end_conversation")) {
         ws.send(JSON.stringify({ type: "response.create" }));
         break;
       }
+      reply.text = turnText.trim();
+      reply.audio = turnAudio;
+      turnText = "";
+      turnAudio = [];
       if (reply.text || reply.audio.length) {
         const pcm = Buffer.concat(reply.audio);
         const file = path.join(outDir, `reply-${replies.length + 1}.wav`);
@@ -233,7 +243,16 @@ const eventually = async (test, ms = 20_000) => {
   }
   return false;
 };
-const check = (ok, what) => { if (!ok) { console.error(`FAILED: ${what}`); process.exitCode = 1; } else log(`ok: ${what}`); };
+const checks = [];
+const check = (ok, what) => {
+  checks.push({ id: what.replace(/[^a-z0-9]+/gi, "_").toLowerCase(), status: ok ? "pass" : "fail" });
+  if (!ok) { console.error(`FAILED: ${what}`); process.exitCode = 1; } else log(`ok: ${what}`);
+};
+const concise = (label, limit) => {
+  const { text, seconds } = replies.at(-1);
+  const count = text.trim().split(/\s+/).length;
+  check(text.length && seconds > 0 && count <= limit, label);
+};
 
 // The greeting goes in as a system item (response.instructions would replace the persona).
 const greeted = spoken();
@@ -245,10 +264,12 @@ check(replies.length === 1 && replies[0].seconds > 0.5, "it speaks first");
 let seen = (await post("/api/app/voice/updates", { seen: null })).seen;
 
 await say("Hey, what's going on with my agents?");
-check(toolCalls.includes("get_overview") || /search|checkout/i.test(replies.at(-1).text), "it reports status");
+check(toolCalls.includes("get_briefing"), "status uses a current briefing");
+concise("brief status", 35);
 check(/search|meili|install/i.test(replies.at(-1).text), "it mentions the agent that needs me");
 
 await say("Yeah, let the search one install that.");
+concise("brief approval", 20);
 const answered = rpcs.find((rpc) => rpc.method === "answer");
 check(answered?.params?.runId === "run-search" && answered?.params?.answer?.behavior === "allow", "the permission was approved on the home machine");
 
@@ -275,6 +296,8 @@ check(await eventually(() => rpcs.some((rpc) => rpc.method === "task" && /dark m
 await say("Tell the search agent to use Postgres full text search instead of meilisearch.");
 check(await eventually(() => rpcs.some((rpc) => rpc.method === "send" && rpc.params.runId === "run-search" && /postgres/i.test(rpc.params.text))), "a spoken message reaches the right agent");
 
+concise("brief message receipt", 20);
+
 // Two things happen at once while driving: search asks a question, the new task fails.
 agents[1].status = "waiting";
 agents[1].asks = [{ id: "1760000000001-bbbbbbbb", tool: "AskUserQuestion", kind: "question", input: { questions: [{ question: "Keep the meilisearch index as a fallback?", options: [{ label: "Yes" }, { label: "No" }], multiSelect: false }] } }];
@@ -288,9 +311,10 @@ const announcedTwo = spoken();
 ws.send(JSON.stringify({ type: "conversation.item.create", item: { type: "message", role: "system", content: [{ type: "input_text", text: second.message }] } }));
 ws.send(JSON.stringify({ type: "response.create" }));
 await announcedTwo;
-check(/dark/i.test(replies.at(-1).text) && /(search|fallback|meili)/i.test(replies.at(-1).text), "it announces both");
+check(/search|meili/i.test(replies.at(-1).text), "it leads with the question");
+concise("brief update", 25);
 
-await say("No, drop meilisearch completely.");
+await say("For the search question, no, drop meilisearch completely.");
 check(await eventually(() => rpcs.some((rpc) => rpc.method === "answer" && rpc.params.askId === "1760000000001-bbbbbbbb")), "the question was answered");
 
 await say("Why did the dark mode one fail?");
@@ -301,6 +325,12 @@ check(toolCalls.includes("end_conversation"), "it ends the conversation when tol
 
 check(errors.length === 0, "no realtime errors");
 fs.writeFileSync(path.join(outDir, "transcript.txt"), replies.map((r, i) => `${i + 1}. (${r.seconds.toFixed(1)}s) ${r.text}`).join("\n") + "\n");
+// Only the scored synthetic checks enter Self-RSI. No speech or tool payloads.
+writeBenchmark(path.join(os.homedir(), ".rudder/self-rsi/voice-smoke.json"), {
+  revision: "voice-smoke-1", at: new Date().toISOString(), coverage: "complete",
+  source: fingerprint(["voice", "agent-status"].map(name => fs.readFileSync(path.join(cloudDir, "dist", name + ".js"), "utf8")).join("")),
+  model: session.model + "/" + session.voice, checks,
+});
 log("replies saved in", outDir);
 clearInterval(mic);
 ws.close();

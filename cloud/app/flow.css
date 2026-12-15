@@ -272,8 +272,8 @@
   flex: none;
 }
 .fl-dot.s-working { background: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.22); }
-.fl-dot.s-done, .fl-dot.s-review { background: #3b82f6; }
-.fl-dot.s-waiting { background: #f59e0b; }
+.fl-dot.s-done, .fl-dot.s-accent { background: #3b82f6; }
+.fl-dot.s-needs { background: #f59e0b; }
 .fl-dot.s-failed { background: #ef4444; }
 
 .fl-node-name {

@@ -203,46 +203,55 @@ struct AgentStatusItem: Equatable {
     var title: String
     var project: String
     var status: String
+    var phase: String?
+    var prState: String?
+    var needsYou: Bool
     var summary: String
 
     var key: String { "\(workspaceId)|\(runId)" }
-    var isLive: Bool { ["running", "working", "starting", "queued", "merging"].contains(status) }
-    var isFinished: Bool { status == "done" || status == "merged" }
+    var isLive: Bool {
+        status == "working" || status == "starting" ||
+            (status == "done" && ["checking-changes", "auto-merging", "integrating"].contains(phase))
+    }
+    var isFinished: Bool {
+        !needsYou && !isLive && phase != "idle" && ["done", "merged", "review"].contains(status)
+    }
+    var resultLabel: String {
+        if status == "merged" && prState == "merged" { return "PR merged" }
+        if status == "review" || status == "done" {
+            if prState == "open" { return "PR open" }
+            if prState == "draft" { return "Draft PR" }
+        }
+        switch phase {
+        case "deployed": return "Deployed"
+        case "merged-locally": return "Merged locally"
+        case "pushed": return "Pushed"
+        case "pr-merged": return "PR merged"
+        default: return status == "merged" ? "Merged" : "Finished"
+        }
+    }
     var path: String { RudderLinks.agentPath(workspaceId: workspaceId, runId: runId) }
     var notificationId: String { "rudder.agent.\(workspaceId).\(runId)" }
     var threadId: String { "rudder.project.\(workspaceId)" }
 }
 
-/// "Needs you", counted exactly as the web app counts it (app.js `needsYou`):
-/// the control plane stamps `needsYou` + `reason` on every agent (AGENTS.md
-/// §9.8.2). A server older than that field: a pending ask, or status
-/// waiting / review / failed.
+/// The control plane stamps needsYou and reason. A review row with an open
+/// PR, for instance, does not call for an action from the user.
 enum NeedsYou {
-    static let statuses: Set<String> = ["waiting", "review", "failed"]
-
-    static func isNeedsYou(_ agent: [String: Any]) -> Bool {
-        if let asks = agent["asks"] as? [Any], asks.contains(where: { $0 is [String: Any] }) {
-            return true
-        }
-        if let stamped = agent["needsYou"] as? Bool {
-            return stamped
-        }
-        return statuses.contains(agent["status"] as? String ?? "")
-    }
-
     static let reasons: [String: String] = [
-        "permission": "needs permission",
-        "question": "has a question",
-        "plan": "has a plan for you",
-        "input": "needs input",
-        "interrupted": "was interrupted",
-        "error": "turn failed",
-        "conflict": "has a merge conflict",
-        "not-in-trunk": "is no longer in main",
-        "delivery": "needs delivery proof",
-        "delivery-blocked": "delivery blocked",
-        "review": "ready for review",
-        "failed": "failed",
+        "permission": "Needs approval",
+        "question": "Needs your reply",
+        "plan": "Review plan",
+        "input": "Needs your reply",
+        "interrupted": "Interrupted",
+        "error": "Failed",
+        "conflict": "Resolve conflict",
+        "not-in-trunk": "Changes missing from main",
+        "delivery": "Verify delivery",
+        "delivery-blocked": "Delivery blocked",
+        "review": "Review changes",
+        "merge": "Ready to merge",
+        "failed": "Failed",
     ]
 
     /// Newest first. nil when the body is not the state JSON.
@@ -254,14 +263,14 @@ enum NeedsYou {
             guard let workspaceId = project["workspaceId"] as? String else { continue }
             let projectName = (project["name"] as? String) ?? (project["repo"] as? String) ?? "Project"
             for agent in project["agents"] as? [[String: Any]] ?? [] {
-                guard let runId = agent["id"] as? String, agent["pending"] as? Bool != true, isNeedsYou(agent) else { continue }
+                guard let runId = agent["id"] as? String, agent["pending"] as? Bool != true, agent["needsYou"] as? Bool == true else { continue }
                 let title = nonEmpty(agent["title"]) ?? nonEmpty(agent["task"]) ?? "Untitled agent"
                 out.append(NeedsYouItem(
                     workspaceId: workspaceId,
                     runId: runId,
                     title: title,
                     project: projectName,
-                    reason: reason(agent),
+                    reason: reasons[agent["reason"] as? String ?? ""] ?? "Needs you",
                     detail: detail(agent),
                     updatedAt: timestamp(agent["updatedAt"])
                 ))
@@ -288,6 +297,9 @@ enum NeedsYou {
                     title: title,
                     project: projectName,
                     status: (agent["status"] as? String) ?? "",
+                    phase: agent["phase"] as? String,
+                    prState: (agent["pr"] as? [String: Any])?["state"] as? String,
+                    needsYou: agent["needsYou"] as? Bool == true,
                     summary: summary
                 ))
             }
@@ -329,25 +341,6 @@ enum NeedsYou {
         let single = raw.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
         guard single.count > max else { return single }
         return String(single.prefix(max - 1)) + "…"
-    }
-
-    static func reason(_ agent: [String: Any]) -> String {
-        if let asks = agent["asks"] as? [[String: Any]], let ask = asks.first {
-            switch ask["kind"] as? String {
-            case "question": return "has a question"
-            case "plan": return "has a plan for you"
-            default: return "needs approval"
-            }
-        }
-        if let reason = agent["reason"] as? String, let words = reasons[reason] {
-            return words
-        }
-        switch agent["status"] as? String {
-        case "waiting": return "waiting for you"
-        case "review": return "ready for review"
-        case "failed": return "failed"
-        default: return "needs you"
-        }
     }
 
     /// Milliseconds since 1970 from a number or an ISO 8601 string.

@@ -152,7 +152,7 @@ fn sync_status(run: &AgentRun) -> &'static str {
             "resolving a merge conflict"
         }
         AgentStatus::Running if integrating => "merging",
-        AgentStatus::Running if run.wait_signal == Some(WaitSignal::Idle) => "idle at its prompt",
+        AgentStatus::Running if run.wait_signal == Some(WaitSignal::Idle) => "idle",
         AgentStatus::Running if run.wait_signal == Some(WaitSignal::Background) => {
             "waiting on work it started in the background"
         }
@@ -164,11 +164,7 @@ fn sync_status(run: &AgentRun) -> &'static str {
         AgentStatus::Running => "working",
         AgentStatus::Done if integrating => "merging",
         AgentStatus::Done if run.has_merge_conflict() => "finished, merge conflict",
-        AgentStatus::Done if agent_awaits_merge(run) && run.node_id.is_some() => {
-            "finished, merges automatically"
-        }
-        AgentStatus::Done if agent_awaits_merge(run) => "finished, ready for review",
-        AgentStatus::Done => "idle at its prompt",
+        AgentStatus::Done => agent_status_label(run),
         AgentStatus::Paused if run.parked.is_some() => "asleep",
         AgentStatus::Paused => "paused",
         other => other.as_str(),

@@ -265,7 +265,7 @@ test("a reply that settles between home snapshots reaches the inbox once", async
     });
     const { agentReplyAlerts } = await import(pathToFileURL(bundle).href);
     const now = 1_790_000_000_000;
-    const agent = { id: "general", title: "General", status: "review", inputAt: now - 9_000,
+    const agent = { id: "general", title: "General", status: "done", inputAt: now - 9_000,
       lastMessageAt: now - 2_000, updatedAt: now - 1_000 };
     const projects = [{ workspaceId: "offstage", name: "Offstage", agents: [agent] }];
     const delivered = [];

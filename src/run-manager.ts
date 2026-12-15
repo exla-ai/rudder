@@ -504,6 +504,7 @@ export async function workerRun(repoRoot: string, runId: string, attemptId?: str
       const verification = await verifyRun(current, { transcriptFrom });
       if (!(await attemptOwnsRun(repoRoot, current))) return;
       current.verification = verification;
+      current.workspace.hasChanges = verification.hasChanges;
       if (!(await saveOwnedRun(current))) return;
       await emit(current, {
         ts: nowIso(),
@@ -740,6 +741,7 @@ type ContextRunBuckets = {
     total: number;
     running: number;
     waiting: number;
+    done: number;
     ready: number;
     mergeReady: number;
     merged: number;
@@ -760,6 +762,7 @@ function classifyContextRuns(runs: RunRecord[]): ContextRunBuckets {
     total: runs.length,
     running: 0,
     waiting: 0,
+    done: 0,
     ready: 0,
     mergeReady: 0,
     merged: 0,
@@ -783,17 +786,19 @@ function classifyContextRuns(runs: RunRecord[]): ContextRunBuckets {
     if (run.status === "failed") counts.failed += 1;
     if (run.status === "cancelled") counts.stopped += 1;
 
-    if (isContextActiveStatus(run.status)) {
+    const finished = run.status === "completed";
+    if (finished) counts.done += 1;
+    const phase = run.lifecyclePhase;
+    const merging = finished && (phase === "auto-merging" || phase === "integrating" || phase === "checking-changes");
+    const manual = finished && run.workspace.hasChanges === true && runHasMergeSource(run)
+      && (phase === "review" || phase === "ready-to-merge" || (!phase && run.mode === "execute"));
+    if (isContextActiveStatus(run.status) || merging) {
       active.push(run);
-    }
-    if (isContextReadyStatus(run.status)) {
+    } else if (manual || run.status === "merge-conflict" || (finished && (phase === "delivery proof needed" || phase === "delivery blocked"))) {
       ready.push(run);
-      counts.ready += 1;
-      if (runHasMergeSource(run)) {
-        counts.mergeReady += 1;
-      }
-    }
-    if (isContextCompletedStatus(run.status)) {
+      if (manual && phase === "ready-to-merge") counts.mergeReady += 1;
+      else if (manual) counts.ready += 1;
+    } else if (finished || isContextCompletedStatus(run.status)) {
       completed.push(run);
     }
   }
@@ -804,7 +809,7 @@ function classifyContextRuns(runs: RunRecord[]): ContextRunBuckets {
 function formatRunSnapshot(context: ContextRunBuckets): string[] {
   const { counts } = context;
   return [
-    `- totals: total=${counts.total} running=${counts.running} waiting=${counts.waiting} done=${counts.ready} merged=${counts.merged} failed=${counts.failed} stopped=${counts.stopped} pending-starts=${counts.pendingStarts}`,
+    `- totals: total=${counts.total} running=${counts.running} waiting=${counts.waiting} done=${counts.done} merged=${counts.merged} failed=${counts.failed} stopped=${counts.stopped} pending-starts=${counts.pendingStarts}`,
     `- active-now: running=${counts.running} waiting=${counts.waiting} review-ready=${counts.ready} merge-ready=${counts.mergeReady} pending-starts=${counts.pendingStarts}`,
     `- completed: merged=${counts.merged} failed=${counts.failed} stopped=${counts.stopped}`,
     `- backends: claude=${counts.claude} codex=${counts.codex} acpx=${counts.acpx}`,
@@ -1581,10 +1586,6 @@ function isContextRunningStatus(status: RunRecord["status"]): boolean {
 
 function isContextWaitingStatus(status: RunRecord["status"]): boolean {
   return status === "steering";
-}
-
-function isContextReadyStatus(status: RunRecord["status"]): boolean {
-  return status === "completed" || status === "merge-conflict";
 }
 
 function isContextCompletedStatus(status: RunRecord["status"]): boolean {

@@ -326,7 +326,7 @@ final class AppModel {
             if fresh.count == 1, let newest = fresh.first {
                 Notifier.shared.post(
                     id: newest.notificationId,
-                    title: "\(newest.title) \(newest.reason)",
+                    title: "\(newest.reason) · \(newest.title)",
                     subtitle: newest.project,
                     body: newest.detail.isEmpty ? newest.project : newest.detail,
                     path: newest.path,
@@ -351,7 +351,7 @@ final class AppModel {
             for done in finished.prefix(2) {
                 Notifier.shared.post(
                     id: "\(done.notificationId).done",
-                    title: "\(done.title) finished",
+                    title: "\(done.resultLabel) · \(done.title)",
                     subtitle: done.project,
                     body: done.summary.isEmpty ? "Completed in \(done.project)" : done.summary,
                     path: done.path,

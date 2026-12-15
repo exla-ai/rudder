@@ -228,25 +228,33 @@ fn finish_turn(run: &mut AgentRun, announce: bool) {
         }
         run.needs_permission = false;
         run.needs_user_input = false;
-        // The ONLY ping: a task entering review. Done == the review bucket, and this
-        // branch fires exactly once per Running->Done transition (selection/repaint
-        // never reaches here), so it rings once per agent. A genuine reopen->recomplete
-        // re-enters review — "a new thing" — and rings again, which is intended.
-        // Pinned planners (orchestrator / plan-mode front-end) are excluded: their
-        // completion is a planning transition, not work awaiting your review.
-        // User pins are ongoing conversations, so a reply does not announce review.
-        if announce && !run.pinned && !run.is_pinned_planner() {
-            play_completion_sound();
-            // Same once-per-transition guarantee as the sound, so an unfocused
-            // Ghostty tab surfaces "ready for review" as an OS notification.
-            notify_run(run, "✔ ready for review");
+        run.wait_signal = None;
+        if announce {
+            if agent_awaits_merge(run) && !run.has_merge_conflict() && !run.delivery.required {
+                // An empty workspace is common for ordinary conversations.
+                // Defer the notification until its own change check returns.
+                // Viewing an earlier diff cannot cover edits from this turn.
+                run.reviewed_at = None;
+                run.integration.changes = WorkspaceChanges::Checking;
+            } else {
+                announce_finished_run(run);
+            }
         }
         // Reflect the transition in the workspace's jj description so `jj log`
-        // (and any agent reading it) sees this node reach review. Best-effort,
+        // (and any agent reading it) sees this turn end. Best-effort,
         // jj runs only; skipped for the main agent and in tests (no workspace).
         if announce {
             describe_workspace_status(run, "done");
         }
+    }
+}
+
+/// Once per completed turn. Reopening a dashboard or looking at the diff
+/// again must never fire another notification.
+pub(crate) fn announce_finished_run(run: &AgentRun) {
+    if !run.pinned && !run.is_pinned_planner() {
+        play_completion_sound();
+        notify_run(run, agent_status_label(run));
     }
 }
 
@@ -281,7 +289,8 @@ pub(crate) fn mark_worker_gone_after_done(run: &mut AgentRun, exit_code: u32) {
         "worker exited after finishing its turn ({}); resume to continue the conversation",
         describe_exit_code(exit_code)
     ));
-    notify_run(run, "\u{2717} worker exited after finishing");
+    // The turn already finished and was announced. Keep the exit detail in
+    // the card without sending a second, contradictory failure notification.
 }
 
 pub(crate) fn terminal_looks_ready_for_input_from_lines(

@@ -38,6 +38,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
+import { annotateAgent } from "../dist/agent-status.js";
 import { digestRun } from "../worker/digest.mjs";
 import { readTranscript, showAttachments } from "../worker/transcripts.mjs";
 import { artifactsRpc } from "../worker/artifacts.mjs";
@@ -216,7 +217,7 @@ const projects = [
     warm: { status: "ready", key: "11eec25736c0", commit: "11eec25736c07beeba277325b1be8424e6926d6a", layers: 3, maxLayers: 8, builtAt: iso(T0 - 14 * MIN), forkCount: 5 },
     agents: [
       agent({ id: "run_a1", title: "Phone app for agent control", task: "Build the phone-first web app under cloud/app", status: "working", backend: "claude", model: "opus", mode: "main", workspaceMode: { kind: "overlay-fork", snapshotKey: "11eec25736c0", layers: 3 }, updatedAt: T0 - 1 * MIN, lastMessage: "Wiring the transcript poll to keep scroll pinned only when you are already at the bottom.", remoteUrl: "https://claude.ai/code/session_01Abc" }),
-      agent({ id: "run_a2", title: "Fix flaky Ctrl+W chord test", task: "Stabilize the e2e chord tests", status: "waiting", backend: "codex", model: "gpt-6.1-sol", phase: "permission", workspaceMode: { kind: "overlay-fork", snapshotKey: "11eec25736c0", layers: 3 }, updatedAt: T0 - 4 * MIN, lastMessage: "I need permission to run `cargo test --release` with network access. Allow?" }),
+      agent({ id: "run_a2", title: "Fix flaky Ctrl+W chord test", task: "Stabilize the e2e chord tests", status: "waiting", backend: "codex", model: "gpt-6.1-sol", phase: "working", attention: "permission", workspaceMode: { kind: "overlay-fork", snapshotKey: "11eec25736c0", layers: 3 }, updatedAt: T0 - 4 * MIN, lastMessage: "I need permission to run `cargo test --release` with network access. Allow?" }),
       agent({ id: "run_a3", title: "Tailnet HTTPS for previews", task: "Expose dev servers over tailnet https", status: "review", visibility: "private", backend: "claude", model: "sonnet", nodeId: "n2", planId: "plan_1", workspaceMode: { kind: "overlay-fork", snapshotKey: "de4609ec9c06", layers: 2 }, updatedAt: T0 - 18 * MIN, lastMessage: "Done. Ports 3000 and 5173 are reachable at https://rudder-home.tail4c2e1.ts.net. Ready to merge." }),
       agent({ id: "run_a4", title: "Delete cloud workspaces safely", task: "Request + reaper for deletes", status: "done", backend: "claude", model: "opus", workspaceMode: { kind: "plain" }, updatedAt: T0 - 3 * 60 * MIN, lastMessage: "Added the deletion reaper with a 30s sweep and 410s for dead rows." }),
       agent({ id: "run_a5", title: "Bump jj to 0.40 flags", task: "jj rebase -o", status: "merged", backend: "codex", model: "gpt-6.1-sol", updatedAt: T0 - 26 * 60 * MIN, lastMessage: "Merged into main." }),
@@ -1796,7 +1797,9 @@ const server = http.createServer(async (req, res) => {
       a1.updatedAt = now() - 20_000;
       return json(res, 200, {
         email: "viraat@example.com", admin: true, home: home(),
-        projects: homeMode === "none" ? [] : freshProjects ?? projects,
+        projects: homeMode === "none" ? [] : (freshProjects ?? projects).map((project) => ({
+          ...project, agents: (project.agents || []).map((a) => annotateAgent(a, { live: homeMode === "running" })),
+        })),
         coordinator: allMode === "lost" ? null : coordinator,
         github: { connected: githubConnected, source: githubConnected ? "sync" : null, updatedAt: null },
         digest: digestPreviewOf(digestStore[0]) ?? null,
@@ -1981,7 +1984,7 @@ const server = http.createServer(async (req, res) => {
       const compacting = t.a.id === "run_a1" && compactMode === "live" ? { since: compactSince } : null;
       // Receipts of the requests the app asks after (home.mjs transcript), once there is one.
       const receipts = url.searchParams.getAll("pending").filter((id) => steerReceipts.has(id)).map((id) => ({ requestId: id, ...steerReceipts.get(id) }));
-      return json(res, 200, { ...page, title: t.a.title, backend: t.a.backend, status: t.a.status, edits: mockEdits(t.msgs), stats: mockStats(t.a), context: mockContext(t.a), compacting, suggestion: suggestions.get(t.a.id) ?? null, goal: goals.get(t.a.id) ?? null, receipts });
+      return json(res, 200, { ...page, title: t.a.title, backend: t.a.backend, status: t.a.status, phase: t.a.phase, attention: t.a.attention, edits: mockEdits(t.msgs), stats: mockStats(t.a), context: mockContext(t.a), compacting, suggestion: suggestions.get(t.a.id) ?? null, goal: goals.get(t.a.id) ?? null, receipts });
     }
     if (p === "/api/app/search" && req.method === "GET") {
       if (homeMode !== "running") return json(res, 503, { error: "Waking the cloud machine…", waking: true });
@@ -2115,7 +2118,7 @@ const server = http.createServer(async (req, res) => {
       }, 5000);
       setTimeout(() => {
         t.msgs.push({ id: `a${now()}`, role: "assistant", ts: now(), text: `On it. I read your note:\n\n> ${String(body.text).slice(0, 200)}\n\nI'll report back when the change is in.` });
-        Object.assign(t.a, t.a.pendingModel, { status: "review", pendingModel: null, updatedAt: now(), lastMessageAt: now(), lastMessage: "On it. I'll report back when the change is in." });
+        Object.assign(t.a, t.a.pendingModel, { status: "done", pendingModel: null, updatedAt: now(), lastMessageAt: now(), lastMessage: "On it. I'll report back when the change is in." });
       }, 8000);
       return reply(200, { ok: true, status: "delivered" });
     }
@@ -2142,7 +2145,7 @@ const server = http.createServer(async (req, res) => {
         t.a.status = "working"; t.a.updatedAt = now();
         setTimeout(() => {
           t.msgs.push({ id: `a${now()}`, role: "assistant", ts: now(), text: "Starting from your edited message." });
-          t.a.status = "review"; t.a.updatedAt = now(); t.a.lastMessage = "Starting from your edited message.";
+          t.a.status = "done"; t.a.updatedAt = now(); t.a.lastMessage = "Starting from your edited message.";
         }, 5000);
       };
       if (t.a.status === "working") {
@@ -2314,7 +2317,7 @@ const server = http.createServer(async (req, res) => {
       t.msgs.splice(0, t.msgs.length, { id: `h${now()}`, role: "system", kind: "handoff", ts: now(), text: `Moved from ${from}`, handoff: { from, summary } });
       setTimeout(() => {
         t.msgs.push({ id: `r${now()}`, role: "assistant", ts: now(), text: `Picked up from ${from}. ${t.a.task}: done and waiting for review. Tell me what to look at next.` });
-        Object.assign(t.a, t.a.pendingModel, { status: "review", pendingModel: null });
+        Object.assign(t.a, t.a.pendingModel, { status: "done", pendingModel: null });
       }, 1800);
       return json(res, 200, { ok: true, status: "delivered" });
     }

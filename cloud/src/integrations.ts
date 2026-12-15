@@ -15,7 +15,7 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Database } from "better-sqlite3";
-import { agentNeeds, type StatusAgent } from "./agent-status.js";
+import { agentNeeds, settling, statusPhrase, type StatusAgent } from "./agent-status.js";
 import { verifySlackSignature } from "./slack.js";
 import {
   exchangeSlackCode,
@@ -247,6 +247,8 @@ function agentCategory(agent: IntegrationAgent): NotifyCategory {
   if (needs.needsYou && needs.reason !== "review") {
     return "needs";
   }
+  if (settling(agent)) return "working";
+  if (agent.phase === "idle") return "other";
   if (status === "review" || status === "done") {
     return "ready";
   }
@@ -254,33 +256,6 @@ function agentCategory(agent: IntegrationAgent): NotifyCategory {
     return "working";
   }
   return "other";
-}
-
-const NEEDS_WORDS: Record<string, string> = {
-  permission: "needs your permission",
-  question: "asked you a question",
-  plan: "has a plan for you",
-  input: "needs your input",
-  interrupted: "was interrupted and is waiting for you",
-  error: "hit an error and is waiting for you",
-  conflict: "hit a merge conflict",
-  "not-in-trunk": "merged work is no longer in main",
-  delivery: "needs delivery proof",
-};
-
-function statusLine(agent: IntegrationAgent, category: NotifyCategory): string {
-  if (category === "needs") {
-    const words = NEEDS_WORDS[needsOf(agent).reason ?? ""];
-    return words ? `needs you: ${words}` : "needs you";
-  }
-  if (category === "failed") {
-    return "failed";
-  }
-  const pr = agent.pr && typeof agent.pr === "object" ? (agent.pr as { state?: unknown }).state : null;
-  if (pr === "open" || pr === "draft") {
-    return "done, PR open";
-  }
-  return agent.status === "review" ? "ready for review" : "done";
 }
 
 export type Integrations = ReturnType<typeof createIntegrations>;
@@ -711,7 +686,7 @@ export function createIntegrations(deps: IntegrationsDeps) {
       for (const agent of project.agents ?? []) {
         const category = agentCategory(agent);
         if (category === "needs" || category === "failed" || agent.status === "review") {
-          lines.push(`• *${slackEscape(project.name)}* · ${slackLink(agentUrl(project.workspaceId, agent.id), agent.title || agent.id)} · ${statusLine(agent, category)}`);
+          lines.push(`• *${slackEscape(project.name)}* · ${slackLink(agentUrl(project.workspaceId, agent.id), agent.title || agent.id)} · ${statusPhrase(agent)}`);
         }
       }
     }
@@ -870,7 +845,7 @@ export function createIntegrations(deps: IntegrationsDeps) {
   function notificationText(project: IntegrationProject, agent: IntegrationAgent, category: NotifyCategory, redact = false): string {
     const icon = category === "needs" ? ":raising_hand:" : category === "failed" ? ":x:" : ":white_check_mark:";
     const title = redact ? "Private agent" : agent.title || agent.id;
-    return `${icon} *${slackEscape(project.name)}* · ${slackEscape(title)} ${statusLine(agent, category)}\n${slackLink(agentUrl(project.workspaceId, agent.id), "Open in Rudder")}`;
+    return `${icon} *${slackEscape(project.name)}* · ${slackEscape(title)} ${statusPhrase(agent)}\n${slackLink(agentUrl(project.workspaceId, agent.id), "Open in Rudder")}`;
   }
 
   async function onHomeState(accountId: string, projects: IntegrationProject[]): Promise<void> {

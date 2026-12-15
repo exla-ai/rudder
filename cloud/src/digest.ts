@@ -6,6 +6,8 @@
 // Everything here is pure: the scheduling arithmetic and the grouping. The
 // server owns storage, the sweep and the RPC.
 
+import { agentNeeds, settling } from "./agent-status.js";
+
 export type DigestEvent = { at: number; kind: string; text?: string | null };
 
 export type DigestRun = {
@@ -13,6 +15,12 @@ export type DigestRun = {
   title: string;
   task?: string;
   status: string;
+  phase?: string | null;
+  attention?: string | null;
+  conflict?: boolean;
+  notInTrunk?: boolean;
+  needsYou?: boolean;
+  reason?: string | null;
   mode?: string | null;
   backend?: string | null;
   model?: string | null;
@@ -22,7 +30,7 @@ export type DigestRun = {
   summary?: string | null;
   merged?: boolean;
   pushed?: boolean;
-  pr?: { url: string; number: number | null } | null;
+  pr?: { url: string | null; number: number | null; state?: string | null } | null;
   delivery?: { target: string | null; url: string | null; revision: string | null } | null;
   tokens?: number;
   firstAt: number;
@@ -126,12 +134,12 @@ function addRun(totals: DigestTotals, run: DigestRun): void {
   totals.agents += 1;
   const kinds = new Set(run.events.map((event) => event.kind));
   if (kinds.has("started")) totals.started += 1;
-  if (kinds.has("finished") || kinds.has("merged") || kinds.has("deployed")) totals.finished += 1;
+  if ((!run.needsYou && !settling(run) && kinds.has("finished")) || kinds.has("merged") || kinds.has("deployed")) totals.finished += 1;
   if (run.merged) totals.merged += 1;
   if (run.delivery) totals.deployed += 1;
   if (run.pr) totals.prs += 1;
-  if (run.status === "waiting" || run.status === "review") totals.needsYou += 1;
-  if (run.status === "working") totals.working += 1;
+  if (run.needsYou) totals.needsYou += 1;
+  if (run.status === "working" || settling(run)) totals.working += 1;
   if (run.status === "failed") totals.failed += 1;
   totals.tokens += Number(run.tokens) || 0;
 }
@@ -145,7 +153,9 @@ export function composeDigest(
   const totals = emptyTotals();
   const projects: DigestProject[] = [];
   for (const project of raw) {
-    const runs = (project.runs ?? []).filter((run) => run && Array.isArray(run.events) && run.events.length > 0);
+    const runs = (project.runs ?? [])
+      .filter((run) => run && Array.isArray(run.events) && run.events.length > 0)
+      .map((run) => ({ ...run, ...agentNeeds(run) }));
     if (runs.length === 0) {
       continue;
     }

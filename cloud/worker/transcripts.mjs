@@ -12,7 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { statOrNull, toMillis } from "./utils.mjs";
-import { phoneStatus, pidAlive } from "./agent-status.mjs";
+import { statusFields, pidAlive } from "./agent-status.mjs";
 import { contextUsage } from "./context-usage.mjs";
 import { activeGoal } from "./chat-goal.mjs";
 import { promptSuggestion, suggestionFile } from "./suggestion.mjs";
@@ -121,9 +121,8 @@ export function readTranscript(repoDir, runId, { limit = 300, home, before = nul
   if (!end) {
     base.title = (record.taskSummary || record.task || record.id || "").toString();
     base.backend = record.backend || "claude";
-    base.status = record.status ? phoneStatus(record) : null;
-    base.attention = record.attention ?? null;
-    base.attentionDetail = record.attention === "error" && typeof record.attentionDetail === "string" ? record.attentionDetail.slice(0, 300) : null;
+    const { status, phase, attention, attentionDetail } = statusFields(record);
+    Object.assign(base, { status: record.status ? status : null, phase, attention, attentionDetail });
   }
   if (!file) {
     // No session on disk yet (just launched, or a backend without transcripts):
@@ -1348,9 +1347,8 @@ function opencodeTranscript(record, { home, limit, before, after }) {
   if (!end) {
     base.title = (record.taskSummary || record.task || record.id || "").toString();
     base.backend = "opencode";
-    base.status = record.status ? phoneStatus(record) : null;
-    base.attention = record.attention ?? null;
-    base.attentionDetail = record.attention === "error" && typeof record.attentionDetail === "string" ? record.attentionDetail.slice(0, 300) : null;
+    const { status, phase, attention, attentionDetail } = statusFields(record);
+    Object.assign(base, { status: record.status ? status : null, phase, attention, attentionDetail });
   }
   const page = conversation ? opencodeSessionPage(record, home, { end: end?.offset ?? null, start, limit, stats: !end }) : null;
   if (!page) {

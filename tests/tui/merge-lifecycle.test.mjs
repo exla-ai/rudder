@@ -103,7 +103,7 @@ test("a single merge then undo round-trips the checkout", { timeout: 120_000 }, 
   await session.press("Enter");
   // A dashboard worker's turn ending does not merge it: the user may still be
   // talking to it. The row holds in review and the checkout stays untouched.
-  await session.waitFor((s) => s.includes("ready for review") && !s.includes("merged 1"), {
+  await session.waitFor((s) => s.includes("review changes") && !s.includes("merged 1"), {
     timeout: 60_000,
     stablePolls: 5,
     label: "the finished worker holding in review",

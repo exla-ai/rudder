@@ -1046,6 +1046,11 @@ pub(crate) fn integration_evidence_from_record(record: &serde_json::Value) -> In
             .map(ToOwned::to_owned)
     };
     IntegrationEvidence {
+        changes: match record.pointer("/workspace/hasChanges").and_then(serde_json::Value::as_bool) {
+            Some(true) => WorkspaceChanges::Changed,
+            Some(false) => WorkspaceChanges::Empty,
+            None => WorkspaceChanges::Unknown,
+        },
         operation_id: text("operationId"),
         // Derived, never loaded: whether the work is still in trunk is a question
         // for jj on every tick, not a flag that can go stale on disk.
@@ -1256,6 +1261,11 @@ pub(crate) fn save_native_run_record(repo_root: &Path, run: &AgentRun) -> Result
     let mut workspace = serde_json::json!({
         "enabled": run.workspace_path.is_some(),
         "path": run.cwd,
+        "hasChanges": match (run.status, run.integration.changes) {
+            (AgentStatus::Done, WorkspaceChanges::Changed) => Some(true),
+            (AgentStatus::Done, WorkspaceChanges::Empty) => Some(false),
+            _ => None,
+        },
     });
     if let Some(map) = workspace.as_object_mut() {
         if let Some(name) = workspace_name.as_ref() {
@@ -2959,6 +2969,28 @@ fn jj_diff_short_summary(cwd: &Path) -> Option<String> {
     jj_stat_roll_up(&run_jj_with_stale_recovery(cwd, &["diff", "--stat", "--no-pager"])?)
 }
 
+/// Compare against the common base with the target branch, so intermediate
+/// commits count but unrelated changes on main do not. A failed read must
+/// never count as an empty diff. Reuse the sidebar's off-thread stat query.
+pub(crate) fn finished_workspace_stat(cwd: &Path, branch: Option<&str>) -> Option<String> {
+    if !cwd.join(".jj").is_dir() {
+        return None;
+    }
+    let mut args = vec!["diff", "--stat", "--no-pager", "--color=never"];
+    let base;
+    if let Some(branch) = branch {
+        base = format!("heads(::@ & ::bookmarks(exact:{}))", serde_json::to_string(branch).ok()?);
+        args.extend(["--from", &base, "--to", "@"]);
+    }
+    args.push(r#"all() ~ (root-file:"RUDDER.md" | root-file:"DECISIONS.md")"#);
+    let output = run_jj_with_stale_recovery(cwd, &args)?;
+    let summary = output.lines().rev().map(str::trim).find(|line| !line.is_empty())?;
+    let (count, detail) = summary.split_once(' ')?;
+    count.parse::<usize>().ok()?;
+    (detail.starts_with("file changed") || detail.starts_with("files changed"))
+        .then(|| summary.to_owned())
+}
+
 /// The same roll-up for one change, read from the workspace at `cwd`. A merged
 /// run's workspace sits on a fresh empty change after the merge (src/jj.ts
 /// `sealRunWorkspace`), so its work is the change it recorded, not `@`.
@@ -3367,7 +3399,7 @@ fn append_agent_context_line(body: &mut String, agent: &AgentRun) {
     let waiting = agent_waiting_label(agent);
     let deps = agent_deps_label(agent);
     let merge_state = match agent.status {
-        AgentStatus::Done if agent_is_mergeable_worker(agent) => " integration=ready".to_string(),
+        AgentStatus::Done if agent.awaits_manual_merge() => " integration=ready".to_string(),
         AgentStatus::Merged => format!(
             " integration={} jj={} branch={} git={} remote={}",
             agent.integration.phase.as_str(),
@@ -3438,7 +3470,9 @@ fn agent_location_label(agent: &AgentRun) -> &'static str {
 }
 
 fn agent_is_live_for_context(agent: &AgentRun) -> bool {
-    matches!(agent.status, AgentStatus::Running | AgentStatus::Migrated)
+    (agent.status == AgentStatus::Running && agent.wait_signal != Some(WaitSignal::Idle))
+        || agent.status == AgentStatus::Migrated
+        || matches!(agent.lifecycle_label(), "checking-changes" | "auto-merging" | "integrating")
         || agent.needs_permission
         || agent.needs_user_input
 }
@@ -3451,13 +3485,12 @@ fn agent_is_completed_for_context(agent: &AgentRun) -> bool {
             | AgentStatus::Stopped
             | AgentStatus::Paused
             | AgentStatus::Orphaned
-    ) || (agent.status == AgentStatus::Done && !agent_awaits_action_for_context(agent))
+    ) || (matches!(agent.status, AgentStatus::Running | AgentStatus::Done)
+        && !agent_is_live_for_context(agent) && !agent_awaits_action_for_context(agent))
 }
 
 fn agent_awaits_action_for_context(agent: &AgentRun) -> bool {
-    agent.status == AgentStatus::Done
-        && (agent_is_mergeable_worker(agent)
-            || (agent.delivery.required && !agent.delivery.is_verified()))
+    agent.status == AgentStatus::Done && agent_needs_you(agent) && !agent_is_live_for_context(agent)
 }
 
 fn rudder_context_workspaces(
@@ -3649,15 +3682,15 @@ fn append_global_job_snapshot(
     let total = agents.len() + pending_count;
     let running = agents
         .iter()
-        .filter(|agent| agent.status == AgentStatus::Running)
+        .filter(|agent| agent.status == AgentStatus::Running && agent.wait_signal != Some(WaitSignal::Idle))
         .count();
     let waiting = agents
         .iter()
         .filter(|agent| agent.needs_permission || agent.needs_user_input)
         .count();
-    let done = agents
-        .iter()
-        .filter(|agent| agent_awaits_action_for_context(agent))
+    let done = agents.iter().filter(|agent| agent.status == AgentStatus::Done).count();
+    let review_ready = agents.iter()
+        .filter(|agent| agent.awaits_manual_merge() && agent.reviewed_at.is_none())
         .count();
     let merged = agents
         .iter()
@@ -3681,7 +3714,7 @@ fn append_global_job_snapshot(
         .count();
     let merge_ready = agents
         .iter()
-        .filter(|agent| agent.status == AgentStatus::Done && agent_is_mergeable_worker(agent))
+        .filter(|agent| agent.awaits_manual_merge() && agent.reviewed_at.is_some())
         .count();
     let claude = agents
         .iter()
@@ -3699,7 +3732,7 @@ fn append_global_job_snapshot(
     ));
     body.push_str(&format!(
         "- active-now: running={} cloud-owned={} waiting={} review-ready={} merge-ready={} pending-starts={}\n",
-        running, migrated, waiting, done, merge_ready, pending_count
+        running, migrated, waiting, review_ready, merge_ready, pending_count
     ));
     body.push_str(&format!(
         "- completed: merged={} failed={} stopped={} orphaned={}\n",
@@ -3708,7 +3741,7 @@ fn append_global_job_snapshot(
     body.push_str(&format!("- backends: claude={} codex={}\n", claude, codex));
     body.push_str(&format!(
         "- ready-to-act: review-ready={} merge-ready={}\n",
-        done, merge_ready
+        review_ready, merge_ready
     ));
 }
 
@@ -3735,10 +3768,6 @@ fn agent_deps_label(agent: &AgentRun) -> String {
     } else {
         format!(" deps={}", parts.join(" "))
     }
-}
-
-fn agent_is_mergeable_worker(agent: &AgentRun) -> bool {
-    !agent.is_main() && !agent.is_oneoff() && !agent.is_orchestrator() && agent.has_merge_source()
 }
 
 pub(crate) fn sync_shared_context_surfaces(
@@ -4609,6 +4638,7 @@ mod rudder_md_diet_tests {
             ready.status = AgentStatus::Done;
             ready.workspace_name = Some(format!("rudder-ready-{i:02}"));
             ready.jj_change_id = Some(format!("chg{i:05}"));
+            ready.integration.changes = crate::WorkspaceChanges::Changed;
             // Make two ready runs older than 2 hours so they are skipped.
             let age_ms = if i >= 10 { 3 * 3_600_000 } else { (i as u128) * 60_000 };
             let ts = (now_ms - age_ms).to_string();

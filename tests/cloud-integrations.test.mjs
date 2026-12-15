@@ -323,7 +323,7 @@ test("notifications: baseline first, one post per transition, deduped", async ()
     assert.equal(posts().length, 0);
     await ctx.integrations.onHomeState("alice", state([{ id: "r1", title: "Fix tests", status: "review" }]));
     assert.deepEqual(posts().map((p) => p.channel).sort(), ["C1", "C2"], "personal and org channels both get it");
-    assert.match(posts()[0].text, /\*rudder\* · Fix tests ready for review/);
+    assert.match(posts()[0].text, /\*rudder\* · Fix tests has changes to review/);
     assert.ok(posts()[0].text.includes("<https://cloud.test/app/p/ws1/a/r1|Open in Rudder>"));
 
     await ctx.integrations.onHomeState("alice", state([{ id: "r1", title: "Fix tests", status: "review" }]));
@@ -333,7 +333,7 @@ test("notifications: baseline first, one post per transition, deduped", async ()
     // A pending ask counts as needs-you even while the status says working.
     await ctx.integrations.onHomeState("alice", state([{ id: "r1", title: "Fix tests", status: "working", asks: [{ id: "a" }] }]));
     assert.equal(posts().length, 4);
-    assert.match(posts()[2].text, /needs you/);
+    assert.match(posts()[2].text, /needs your approval/);
 
     // A new agent that arrives failing is news; a second account is its own baseline.
     await ctx.integrations.onHomeState("alice", state([{ id: "r2", title: "Deploy", status: "failed" }]));
@@ -383,10 +383,10 @@ test("notifications: a needs-you blip shorter than the hold never posts; one tha
     assert.equal(posts().length, 0, "held, not posted at once");
     await ctx.integrations.idle();
     assert.equal(posts().length, 1);
-    assert.match(posts()[0].text, /Fix tests needs you: needs your permission/);
+    assert.match(posts()[0].text, /Fix tests needs your approval/);
     // An open PR is done, not needs-you.
     await ctx.integrations.onHomeState("alice", state([{ id: "r1", title: "Fix tests", status: "review", needsYou: false, reason: null, pr: { state: "open" } }]));
-    assert.match(posts()[1].text, /Fix tests done, PR open/);
+    assert.match(posts()[1].text, /Fix tests has an open pull request/);
   } finally {
     await ctx.close();
   }

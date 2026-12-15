@@ -10,7 +10,7 @@
 //
 // Pure apart from the VoiceContext it is handed, so tests drive it with fakes.
 
-import { isNeedsYou, type StatusAgent } from "./agent-status.js";
+import { isNeedsYou, settling, statusPhrase, type StatusAgent } from "./agent-status.js";
 
 export type VoiceAsk = {
   id: string;
@@ -443,7 +443,7 @@ async function sendMessage(ctx: VoiceContext, args: Record<string, unknown>): Pr
 
 async function delivered(ctx: VoiceContext, project: VoiceProject, agent: VoiceAgent, text: string): Promise<VoiceToolResult> {
   const result = (await ctx.rpc("send", { workspaceId: project.workspaceId, runId: agent.id, text })) as { status?: string; error?: string } | null;
-  const name = `"${shortTitle(agent)}" (${STATUS_WORDS[agent.status ?? ""] ?? agent.status ?? "unknown"}) in ${project.name}`;
+  const name = `"${shortTitle(agent)}" (${statusPhrase(agent)}) in ${project.name}`;
   ctx.log?.(`sent to ${agent.id} in ${project.name}: ${result?.status ?? "?"}`);
   if (result?.status === "refused") {
     return { output: `Not sent to ${name}: ${result.error}. Tell the user it was not sent and why, in a few words.` };
@@ -720,7 +720,7 @@ const UPDATES_PER_POLL = 4;
 // last part keeps an agent flapping between working and waiting (each new
 // turn) from being announced again until it says something new.
 function seenEntry(agent: VoiceAgent, announced: string): string {
-  return `${agent.status ?? ""}|${(agent.asks ?? []).map((ask) => ask.id).join(",")}|${announced}`;
+  return `${statusPhrase(agent)}|${(agent.asks ?? []).map((ask) => ask.id).join(",")}|${announced}`;
 }
 
 function messageMark(agent: VoiceAgent): string {
@@ -780,7 +780,8 @@ function agentNews(project: VoiceProject, agent: VoiceAgent, before: { status: s
     return `${name} needs the user: ${describeAsk(fresh[fresh.length - 1])}`;
   }
   const status = agent.status ?? "";
-  if (before && status === before.status) {
+  const phrase = statusPhrase(agent);
+  if (before && phrase === before.status) {
     return null;
   }
   const said = agent.lastMessage || agent.summary;
@@ -791,18 +792,16 @@ function agentNews(project: VoiceProject, agent: VoiceAgent, before: { status: s
     case "working":
     case "starting":
       return before ? null : `${name} started.`;
-    case "review":
-      return `${name} finished and is ready to review and merge.${tail}`;
     case "done":
-      return `${name} finished.${tail}`;
-    case "merged":
-      return before ? `${name} was merged.` : null;
+      if (settling(agent) || agent.phase === "idle") return null;
+      return `${name} ${phrase}.${tail}`;
+    case "review":
     case "failed":
-      return `${name} failed.${tail}`;
+      return `${name} ${phrase}.${tail}`;
+    case "merged":
+      return before ? `${name} ${phrase}.` : null;
     case "waiting":
-      // Each turn that ends on a question flips working to waiting; only a
-      // new message is worth interrupting the user for.
-      return before && before.announced === messageMark(agent) ? null : `${name} is waiting for the user.${tail}`;
+      return before && before.announced === messageMark(agent) ? null : `${name} ${phrase}.${tail}`;
     default:
       return null;
   }
@@ -993,7 +992,7 @@ export function overviewText(projects: VoiceProject[]): string {
       out.push(`  ${plan}`);
     }
     const agents = [...project.agents].sort((a, b) => rank(a) - rank(b) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-    const shown = agents.filter((agent) => ACTIVE.has(agent.status ?? "") || needsUser(agent)).slice(0, 12);
+    const shown = agents.filter((agent) => ACTIVE.has(agent.status ?? "") || settling(agent) || needsUser(agent)).slice(0, 12);
     const quiet = agents.length - shown.length;
     if (!agents.length) {
       out.push("  no agents.");
@@ -1067,23 +1066,10 @@ function rank(agent: VoiceAgent): number {
 }
 
 function agentLine(agent: VoiceAgent): string {
-  const status = (agent.asks ?? []).length ? "needs the user" : STATUS_WORDS[agent.status ?? ""] ?? agent.status ?? "unknown";
+  const status = (agent.asks ?? []).length ? "needs the user" : statusPhrase(agent);
   const who = [agent.backend, agent.model].filter(Boolean).join(" ");
   return `"${shortTitle(agent)}": ${status}${who ? ` (${who})` : ""}`;
 }
-
-const STATUS_WORDS: Record<string, string> = {
-  working: "working",
-  starting: "starting",
-  waiting: "waiting for the user",
-  review: "finished, ready to review and merge",
-  done: "done",
-  merged: "merged",
-  stopped: "stopped",
-  paused: "paused",
-  failed: "failed",
-  orphaned: "lost its process",
-};
 
 function shortTitle(agent: VoiceAgent): string {
   return clip(oneLine(agent.title || agent.task || agent.id), 80);

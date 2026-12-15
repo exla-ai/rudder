@@ -4,6 +4,7 @@
 // the result; nothing here is cached, so a digest is never staler than disk.
 import fs from "node:fs";
 import path from "node:path";
+import { statusFields } from "./agent-status.mjs";
 import { toMillis } from "./utils.mjs";
 import { userTask } from "./transcripts.mjs";
 
@@ -59,10 +60,10 @@ export function digestRun(record, { since, until }) {
     }
   }
   const status = String(record.status || "");
+  const fields = statusFields(record);
   const updatedAt = toMillis(record.updatedAt);
   const merge = record.merge && typeof record.merge === "object" ? record.merge : null;
   const delivery = record.delivery && typeof record.delivery === "object" ? record.delivery : null;
-  const publish = record.publish && typeof record.publish === "object" ? record.publish : null;
   const verifiedAt = toMillis(delivery?.verifiedAt);
   if (delivery?.status === "deployed" && inWindow(verifiedAt)) {
     events.push({ at: verifiedAt, kind: "deployed", text: clip(String(delivery.target || delivery.url || ""), 200) || null });
@@ -72,7 +73,7 @@ export function digestRun(record, { since, until }) {
     events.push({ at: pushedAt, kind: "pushed", text: merge.targetBranch ? String(merge.targetBranch) : null });
   }
   if (inWindow(updatedAt)) {
-    const end = endEvent(status);
+    const end = endEvent(fields);
     if (end) {
       events.push({ at: updatedAt, kind: end });
     } else if (events.length === 0) {
@@ -89,15 +90,19 @@ export function digestRun(record, { since, until }) {
     id: String(record.id),
     title: clip(String(record.taskSummary || userTask(record.task) || record.id), 200),
     task: clip(userTask(String(record.task || "")), MAX_TEXT),
-    status: digestStatus(record),
+    status: fields.status,
+    phase: fields.phase,
+    attention: fields.attention,
+    conflict: fields.conflict,
+    notInTrunk: fields.notInTrunk,
     mode: record.mode ?? null,
     backend: record.backend ?? null,
     model: record.model ?? null,
     nodeId: record.nodeId ?? null,
     summary: typeof record.doneSummary === "string" && record.doneSummary.trim() ? clip(record.doneSummary.trim(), MAX_TEXT) : null,
-    merged: status === "merged" || merge?.status === "merged",
+    merged: !fields.notInTrunk && (fields.status === "merged" || merge?.status === "merged"),
     pushed: merge?.pushed === true,
-    pr: publish?.url ? { url: String(publish.url), number: Number(publish.number) || null } : null,
+    pr: fields.pr,
     delivery: delivery?.status === "deployed"
       ? { target: delivery.target ?? null, url: delivery.url ?? null, revision: delivery.revision ?? null }
       : null,
@@ -108,32 +113,12 @@ export function digestRun(record, { since, until }) {
   };
 }
 
-function endEvent(status) {
-  if (status === "completed") return "finished";
-  if (status === "merged") return "merged";
-  if (status === "failed") return "failed";
-  if (status === "cancelled") return "stopped";
-  if (status === "merge-conflict") return "conflict";
+function endEvent({ status, phase, conflict }) {
+  if (conflict) return "conflict";
+  if (status === "done" && ["checking-changes", "integrating", "auto-merging"].includes(phase)) return "working";
+  if (status === "done" && phase !== "idle") return "finished";
+  if (status === "merged" || status === "failed" || status === "stopped") return status;
   return null;
-}
-
-// The phone's vocabulary, the same as home.mjs phoneStatus.
-function digestStatus(record) {
-  const status = String(record.status || "");
-  const phase = String(record.lifecyclePhase || "");
-  if (["running", "steering", "verifying", "created"].includes(status)) {
-    return record.attention ? "waiting" : "working";
-  }
-  if (status === "completed" || status === "merge-conflict") {
-    if (phase === "deployed") return "deployed";
-    if (phase === "review" || status === "merge-conflict" || phase.includes("needs merge") || phase.includes("proof")) {
-      return "review";
-    }
-    return "done";
-  }
-  if (status === "cancelled") return "stopped";
-  if (status === "migrated") return "done";
-  return status || "done";
 }
 
 function clip(text, max) {

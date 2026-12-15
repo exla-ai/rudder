@@ -21,6 +21,7 @@ import { escapeHtml, h, icon, setText } from "/app/render.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { DEFAULT_NODE_H, DEFAULT_NODE_W, nodeBox, routeDraftWire, routeEdge, routeRetryArc } from "/app/flow-route.js";
 import { computeAutoLayout } from "/app/flow-layout.js";
+import { agentStatus } from "./agent-status.js";
 import { runButton } from "/app/flow-run.js";
 
 const EFFORTS = ["auto", "low", "medium", "high", "xhigh", "max"];
@@ -84,16 +85,6 @@ function statusLabel(status, iterations) {
   if (status === "max_retries") return "Max retries";
   if (status === "stopped") return "Stopped";
   return "Idle";
-}
-
-function agentStateLabel(live) {
-  if (!live) return "Not started";
-  if (live.status === "working") return "Working";
-  if (live.status === "waiting") return "Waiting";
-  if (live.status === "review") return "Ready to review";
-  if (live.status === "done") return "Done";
-  if (live.status === "failed") return "Failed";
-  return live.status || "Active";
 }
 
 export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack }) {
@@ -696,18 +687,18 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
       }
       const { card, refs } = entry;
       const live = liveAgentFor(node.id);
-      const st = live?.status || "idle";
+      const status = live ? agentStatus(live) : null;
       const isSelected = selected?.kind === "node" && selected.id === node.id;
       const isChecker = design.edges.some((e) => e.to === node.id && e.mode === "check");
       const isLaunching = launchingNodes.has(node.id);
 
       card.style.transform = `translate3d(${node.x}px, ${node.y}px, 0)`;
       card.classList.toggle("selected", isSelected);
-      card.classList.toggle("st-working", st === "working");
-      card.classList.toggle("st-failed", st === "failed");
+      card.classList.toggle("st-working", isLaunching || !!status?.live);
+      card.classList.toggle("st-failed", status?.cls === "s-failed");
       card.classList.toggle("is-checker", isChecker);
 
-      refs.dot.className = `fl-dot s-${st}`;
+      refs.dot.className = `fl-dot ${isLaunching ? "s-working" : status?.cls || "s-idle"}`;
       setText(refs.name, node.name);
 
       refs.badge.hidden = !isChecker;
@@ -731,7 +722,7 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
       const preview = live?.summary || live?.lastMessage || node.prompt || "Click to configure this agent.";
       setText(refs.preview, preview);
 
-      setText(refs.state, isLaunching ? "Starting…" : agentStateLabel(live));
+      setText(refs.state, isLaunching ? "Starting…" : status?.label || "Not started");
       refs.openBtn.disabled = isLaunching;
       setText(refs.openBtn, live ? "Open chat →" : isLaunching ? "Starting…" : "Start & open →");
     }
@@ -1047,13 +1038,13 @@ export function FlowScreen({ ws, store, navigate, projectPath, agentPath, goBack
     }
 
     // Live chat binding dropdown
-    const liveAgents = projectAgents();
+    const liveAgents = projectAgents().map((a) => ({ id: a.id, title: a.title, label: agentStatus(a).label }));
     const curBind = boundRunIdFor(node.id) || "";
-    const bindKey = `${curBind}|${liveAgents.map((a) => `${a.id}:${a.status}:${a.title || ""}`).join(",")}`;
+    const bindKey = `${curBind}|${liveAgents.map((a) => `${a.id}:${a.label}:${a.title || ""}`).join(",")}`;
     if (refs.lastBindKey !== bindKey && document.activeElement !== refs.bindSel) {
       refs.lastBindKey = bindKey;
       refs.bindSel.innerHTML = `<option value="">(Start a new chat when run)</option>` +
-        liveAgents.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(`${a.title || a.id} (${a.status})`)}</option>`).join("");
+        liveAgents.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(`${a.title || a.id} (${a.label})`)}</option>`).join("");
       refs.bindSel.value = curBind;
     }
 

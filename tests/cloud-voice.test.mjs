@@ -244,12 +244,13 @@ unitTest("while a conversation is open, a finished, failed or blocked agent beco
 
   list[0].agents[0].status = "review";
   list[0].agents[0].lastMessage = "Fixed the redirect.\nAll tests pass.";
+  list[1].agents[1].asks = [];
   list[1].agents[1].status = "failed";
   list[0].agents.push({ id: "run-new", title: "Write the changelog", status: "working" });
   list[0].agents[1].asks = [permissionAsk, { ...permissionAsk, id: "1700000000009-dddddddd", input: { command: "rm -rf dist" } }];
   const next = voice.voiceUpdates(list, first.seen);
   assert.deepEqual(next.updates, [
-    "\"Fix login redirect\" in libra finished and is ready to review and merge. Its last message: Fixed the redirect. All tests pass.",
+    "\"Fix login redirect\" in libra has changes to review. Its last message: Fixed the redirect. All tests pass.",
     "\"Billing page polish\" in libra needs the user: permission to use Bash: rm -rf dist [prompt_id 1700000000009-dddddddd]",
     "\"Write the changelog\" in libra started.",
     "\"Checkout plan\" in shop failed.",
@@ -267,7 +268,7 @@ unitTest("while a conversation is open, a finished, failed or blocked agent beco
   list[0].agents[0].status = "waiting";
   assert.deepEqual(voice.voiceUpdates(list, seen).updates, [], "same message, no repeat");
   list[0].agents[0].lastMessage = "Should I also fix the logout redirect?";
-  assert.deepEqual(voice.voiceUpdates(list, seen).updates, ["\"Fix login redirect\" in libra is waiting for the user. Its last message: Should I also fix the logout redirect?"]);
+  assert.deepEqual(voice.voiceUpdates(list, seen).updates, ["\"Fix login redirect\" in libra needs your reply. Its last message: Should I also fix the logout redirect?"]);
 });
 
 unitTest("updates beyond one announcement wait for the next poll, and work finished between polls is still news", () => {
@@ -278,7 +279,7 @@ unitTest("updates beyond one announcement wait for the next poll, and work finis
   const first = voice.voiceUpdates(many, seen);
   assert.equal(first.updates.length, 4);
   const second = voice.voiceUpdates(many, first.seen);
-  assert.deepEqual(second.updates, ["\"Task 4\" in big failed.", "\"Task 5\" in big failed.", "\"Quick fix\" in big finished and is ready to review and merge."]);
+  assert.deepEqual(second.updates, ["\"Task 4\" in big failed.", "\"Task 5\" in big failed.", "\"Quick fix\" in big has changes to review."]);
   assert.deepEqual(voice.voiceUpdates(many, second.seen).updates, []);
 });
 

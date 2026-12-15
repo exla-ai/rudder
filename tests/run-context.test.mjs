@@ -40,7 +40,14 @@ test("writeAgentContext separates active, ready, completed, and merge-ready runs
   await makeRun("created-run", "created", { backend: "claude" });
   await makeRun("running-run", "running");
   await makeRun("waiting-run", "steering");
-  await makeRun("ready-workspace", "completed");
+  const changed = await makeRun("ready-workspace", "completed");
+  changed.workspace.hasChanges = true;
+  changed.lifecyclePhase = "review";
+  await saveRunRecord(changed);
+  const chat = await makeRun("draft-reply", "completed");
+  chat.workspace.hasChanges = false;
+  chat.lifecyclePhase = "completed";
+  await saveRunRecord(chat);
   await makeRun("ready-current", "completed", { isolated: false });
   await makeRun("merged-run", "merged", { backend: "claude" });
 
@@ -49,13 +56,13 @@ test("writeAgentContext separates active, ready, completed, and merge-ready runs
   const text = await fsp.readFile(path.join(repo, "RUDDER.md"), "utf8");
   assert.match(
     text,
-    /- totals: total=6 running=1 waiting=1 done=2 merged=1 failed=0 stopped=0 pending-starts=1/,
+    /- totals: total=7 running=1 waiting=1 done=3 merged=1 failed=0 stopped=0 pending-starts=1/,
   );
   assert.match(
     text,
-    /- active-now: running=1 waiting=1 review-ready=2 merge-ready=1 pending-starts=1/,
+    /- active-now: running=1 waiting=1 review-ready=1 merge-ready=0 pending-starts=1/,
   );
-  assert.match(text, /- backends: claude=2 codex=4 acpx=0/);
+  assert.match(text, /- backends: claude=2 codex=5 acpx=0/);
 
   const active = text.split("## Active local Rudder agents")[1].split("## Ready local Rudder agents")[0];
   assert.match(active, /created-run/);
@@ -66,11 +73,13 @@ test("writeAgentContext separates active, ready, completed, and merge-ready runs
 
   const ready = text.split("## Ready local Rudder agents")[1].split("## Completed local Rudder agents")[0];
   assert.match(ready, /ready-workspace/);
-  assert.match(ready, /ready-current/);
+  assert.doesNotMatch(ready, /ready-current|draft-reply/);
   assert.doesNotMatch(ready, /merged-run/);
 
   const completed = text.split("## Completed local Rudder agents")[1];
   assert.match(completed, /merged-run/);
+  assert.match(completed, /draft-reply/);
+  assert.match(completed, /ready-current/);
 
   const workspaceCopy = await fsp.readFile(path.join(repo, "ready-workspace-workspace", "RUDDER.md"), "utf8");
   assert.equal(workspaceCopy, text);

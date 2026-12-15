@@ -657,7 +657,7 @@ pub(crate) fn push_agent_row_with_trailing<'a>(
     // Line 2: status glyph, status, elapsed, diff, and a tag for anything that
     // is not a plain run (main, plan, cloud, a plan node id).
     let (status_label, status_style): (String, Style) =
-        if agent.is_main() && agent.terminal.is_none() {
+        if agent.is_main() && agent.terminal.is_none() && agent.status == AgentStatus::Stopped {
             ("idle".to_string(), muted_style(focused))
         } else if app.launch_preparing(&agent.id) {
             ("preparing workspace".to_string(), agent_status_style(agent))
@@ -677,7 +677,8 @@ pub(crate) fn push_agent_row_with_trailing<'a>(
         app.spinner_glyph()
     } else {
         match agent.status {
-            _ if agent_waits_for_you(agent) => BADGE,
+            _ if agent_waits_for_you(agent) || agent.awaits_manual_merge() => BADGE,
+            _ if agent.wait_signal == Some(WaitSignal::Idle) => "○",
             AgentStatus::Done | AgentStatus::Merged => "\u{2713}",
             AgentStatus::Failed | AgentStatus::Orphaned => "\u{2715}",
             AgentStatus::Stopped | AgentStatus::Paused => "\u{25cb}",
@@ -1055,7 +1056,7 @@ impl Bucket {
             Bucket::OneOff => "one-off",
             Bucket::Todo => "todo",
             Bucket::InProgress => "working",
-            Bucket::Review => "done",
+            Bucket::Review => "finished",
             Bucket::Cloud => "cloud",
             Bucket::Done => "merged",
             Bucket::Closed => "earlier",
@@ -1145,7 +1146,9 @@ pub(crate) fn status_bucket(agent: &AgentRun) -> Bucket {
         return Bucket::OneOff;
     }
     match agent.status {
+        AgentStatus::Running if agent.wait_signal == Some(WaitSignal::Idle) => Bucket::Closed,
         AgentStatus::Running => Bucket::InProgress,
+        AgentStatus::Done if agent_is_busy(agent) => Bucket::InProgress,
         AgentStatus::Done => Bucket::Review,
         AgentStatus::Merged => Bucket::Done,
         AgentStatus::Migrated => Bucket::Cloud,
@@ -5643,14 +5646,16 @@ pub(crate) fn status_style(status: AgentStatus) -> Style {
     Style::default().fg(status_color(status))
 }
 
-/// The status a row actually shows. A published row's PR outranks every local
-/// label: once the work is a pull request, "done · press m to read the diff" is a
-/// stale instruction and `PR #123 · draft` is where the work now lives.
+/// A PR describes finished work. A new turn or a prompt takes precedence.
 pub(crate) fn agent_status_text(agent: &AgentRun) -> String {
-    if let Some(label) = agent.publish.label() {
-        return label;
+    if matches!(agent.status, AgentStatus::Done | AgentStatus::Merged) && !agent_needs_you(agent) {
+        if let Some(label) = agent.publish.label() {
+            return label;
+        }
     }
-    if agent.status == AgentStatus::Running && agent.wait_signal == Some(WaitSignal::Background) {
+    if agent.status == AgentStatus::Running && !agent_needs_you(agent)
+        && agent.wait_signal == Some(WaitSignal::Background)
+    {
         return agent.background.label();
     }
     let label = agent_status_label(agent).to_string();
@@ -5665,6 +5670,7 @@ pub(crate) fn agent_status_text(agent: &AgentRun) -> String {
         && !agent.needs_permission
         && !agent.needs_user_input
         && agent.turn_error().is_none()
+        && agent.wait_signal.is_none()
     {
         let quiet = agent.last_output_at.elapsed();
         if quiet >= QUIET_AGENT_THRESHOLD {
@@ -5701,12 +5707,10 @@ pub(crate) fn agent_status_label(agent: &AgentRun) -> &'static str {
         return "not in main";
     }
     if agent.needs_permission {
-        "needs permission"
-    } else if agent.wait_signal == Some(WaitSignal::Idle) {
-        // Silent at its composer for a minute with the row still "running":
-        // the turn ended (or never ran) and nothing reported it.
-        "idle at its prompt"
-    } else if agent.wait_signal == Some(WaitSignal::Background) {
+        "needs approval"
+    } else if agent.wait_signal == Some(WaitSignal::Idle) && !agent.needs_user_input {
+        "ready"
+    } else if agent.wait_signal == Some(WaitSignal::Background) && !agent.needs_user_input {
         // The turn ended; work it started still runs (`agent_status_text`
         // says what).
         "working in background"
@@ -5716,7 +5720,7 @@ pub(crate) fn agent_status_label(agent: &AgentRun) -> &'static str {
         // you left it.
         "interrupted"
     } else if agent.needs_user_input {
-        "needs input"
+        "needs your reply"
     } else if agent.turn_error().is_some() {
         // A live worker whose last turn died on the API (rate limit, auth,
         // overloaded). It is not Failed — the process is fine — but it is not
@@ -5733,7 +5737,7 @@ pub(crate) fn agent_status_label(agent: &AgentRun) -> &'static str {
     } else if agent.status == AgentStatus::Merged {
         "merged locally"
     } else if agent.integration.phase == IntegrationPhase::Integrating {
-        "integrating"
+        "merging"
     } else if agent.has_merge_conflict() && agent.status == AgentStatus::Running {
         "resolving conflict"
     } else if agent.has_merge_conflict()
@@ -5758,27 +5762,21 @@ pub(crate) fn agent_status_label(agent: &AgentRun) -> &'static str {
         "merge conflict · resolver queued"
     } else if agent.has_merge_conflict() && agent.status == AgentStatus::Done {
         "merge conflict"
-    } else if agent.pinned && agent.status == AgentStatus::Done && agent.terminal.is_some() {
-        "idle · ready for your next message"
-    } else if agent.status == AgentStatus::Done && agent_awaits_merge(agent) {
-        // Two different futures, one bucket: planned DAG nodes integrate on
-        // their own; everything else waits for the user. The old label
-        // ("verifying · ready to integrate") claimed active work that wasn't
-        // happening and never said WHO merges next.
-        if agent.node_id.is_some() {
-            "done · auto-merging"
-        } else if agent.reviewed_at.is_some() {
-            // The gate is only visible if the two sides look different. Without this
-            // both a read and an unread row said "press m to merge", and the extra
-            // keystroke on unread work read as the dashboard misbehaving.
-            "reviewed · m merges"
-        } else {
-            "ready for review"
-        }
     } else if agent.status == AgentStatus::Done {
-        "done"
+        match agent.lifecycle_label() {
+            "deployed" => "deployed",
+            "delivery blocked" => "delivery blocked",
+            "delivery proof needed" => "verify delivery",
+            "checking-changes" => "checking changes",
+            "auto-merging" => "merging automatically",
+            "ready-to-merge" => "ready to merge",
+            "review" => "review changes",
+            _ => "finished",
+        }
     } else if agent.status == AgentStatus::Stopped {
         "stopped"
+    } else if agent.status == AgentStatus::Orphaned {
+        "connection lost"
     } else {
         agent.lifecycle_label()
     }
@@ -5820,14 +5818,12 @@ pub(crate) fn agent_awaits_merge(agent: &AgentRun) -> bool {
 
 pub(crate) fn agent_status_style(agent: &AgentRun) -> Style {
     let p = pal();
-    if agent.needs_permission
-        || agent.needs_user_input
-        || matches!(
-            agent.wait_signal,
-            Some(WaitSignal::Idle) | Some(WaitSignal::Interrupted)
-        )
+    if agent.needs_permission || agent.needs_user_input || agent.awaits_manual_merge()
+        || agent.wait_signal == Some(WaitSignal::Interrupted)
     {
         Style::default().fg(p.waiting)
+    } else if agent.wait_signal == Some(WaitSignal::Idle) {
+        Style::default().fg(p.faint)
     } else if agent.turn_error().is_some() {
         Style::default().fg(p.failed)
     } else if agent.has_merge_conflict() {
@@ -5917,14 +5913,15 @@ pub(crate) fn gods_view_grid(count: usize, width: u16, height: u16) -> (usize, u
 
 /// The short status a tile carries, in the agents list's words.
 fn gods_view_status(agent: &AgentRun) -> &'static str {
-    if agent_waits_for_you(agent) {
-        "needs you"
+    if agent_waits_for_you(agent) || agent.awaits_manual_merge()
+        || agent.wait_signal == Some(WaitSignal::Idle) || agent.status == AgentStatus::Done
+    {
+        agent_status_label(agent)
     } else if agent.turn_error().is_some() {
         "turn failed"
     } else {
         match agent.status {
             AgentStatus::Running => "working",
-            AgentStatus::Done => "done",
             AgentStatus::Paused => "paused",
             other => other.as_str(),
         }
@@ -6142,7 +6139,7 @@ fn fleet_counts(app: &App) -> (usize, usize) {
     for agent in app.agents.iter().filter(|a| !a.is_main() || a.terminal.is_some()) {
         if agent_needs_you(agent) {
             needs += 1;
-        } else if agent.status == AgentStatus::Running {
+        } else if agent_is_busy(agent) {
             working += 1;
         }
     }
@@ -6154,10 +6151,7 @@ fn fleet_counts(app: &App) -> (usize, usize) {
 pub(crate) fn agent_waits_for_you(agent: &AgentRun) -> bool {
     agent.needs_permission
         || agent.needs_user_input
-        || matches!(
-            agent.wait_signal,
-            Some(WaitSignal::Idle) | Some(WaitSignal::Interrupted)
-        )
+        || agent.wait_signal == Some(WaitSignal::Interrupted)
         || (agent.has_merge_conflict() && agent.status == AgentStatus::Done)
 }
 
@@ -6176,11 +6170,7 @@ pub(crate) fn agent_needs_you(agent: &AgentRun) -> bool {
         AgentStatus::Failed => true,
         AgentStatus::Merged => agent.integration.in_trunk == Some(false),
         AgentStatus::Done => {
-            let pr_waiting = matches!(agent.publish.state.as_deref(), Some("open" | "draft" | "merged"));
-            (agent.delivery.required && !agent.delivery.is_verified())
-                || (agent_awaits_merge(agent)
-                    && agent.node_id.is_none()
-                    && !pr_waiting)
+            (agent.delivery.required && !agent.delivery.is_verified()) || agent.awaits_manual_merge()
         }
         _ => false,
     }
@@ -6190,8 +6180,11 @@ pub(crate) fn agent_needs_you(agent: &AgentRun) -> bool {
 pub(crate) fn agent_is_busy(agent: &AgentRun) -> bool {
     (agent.status == AgentStatus::Running
         && !agent_waits_for_you(agent)
+        && agent.wait_signal != Some(WaitSignal::Idle)
         && agent.turn_error().is_none())
         || agent.integration.phase == IntegrationPhase::Integrating
+        || (agent.status == AgentStatus::Done
+            && matches!(agent.lifecycle_label(), "checking-changes" | "auto-merging"))
 }
 
 pub(crate) fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App) {
@@ -6375,20 +6368,15 @@ fn context_agent_footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
             ("r", "rename"),
             ("?", "keys"),
         ],
-        Some(agent) if agent.status == AgentStatus::Done => vec![
-            ("enter", "open"),
-            (
-                "m",
-                if agent_awaits_merge(agent) && agent.node_id.is_none() && agent.reviewed_at.is_none() {
-                    "review"
-                } else {
-                    "merge"
-                },
-            ),
-            ("b", "branch"),
-            ("dd", "delete"),
-            ("?", "keys"),
-        ],
+        Some(agent) if agent.status == AgentStatus::Done => {
+            let mut actions = vec![("enter", "open"), ("b", "branch"), ("dd", "delete"), ("?", "keys")];
+            if agent.has_merge_conflict() {
+                actions.insert(1, ("m", "resolve"));
+            } else if agent.awaits_manual_merge() {
+                actions.insert(1, ("m", if agent.reviewed_at.is_some() { "merge" } else { "review" }));
+            }
+            actions
+        }
         Some(_) => vec![
             ("enter", "resume"),
             ("dd", "delete"),

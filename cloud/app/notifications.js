@@ -202,9 +202,9 @@ export function dispatchAgentEvents(events, { markdownPreview, rowPreview, agent
       const id = kind === "needs" ? baseId : `${baseId}.done`;
       if (kind === "needs") deliveredNeedIds.add(id);
       const projLabel = p.name || p.repo || "Project";
-      const reasonLabel = kind === "needs" ? agentStatus(a).label : "Finished";
+      const reasonLabel = agentStatus(a).label;
       const subtitle = [projLabel, reasonLabel].filter(Boolean).join(" · ");
-      const title = kind === "needs" ? `${a.title || "Agent"} needs you` : `${a.title || "Agent"} finished`;
+      const title = a.title || "Agent";
       const preview = rowPreview(a);
       markdownPreview(preview.text || (kind === "needs" ? "Waiting for you" : "Task completed"), 180).then((body) => {
         if (chatInView(agentKey(p.workspaceId, a.id))) return;
@@ -231,10 +231,10 @@ export function dispatchAgentEvents(events, { markdownPreview, rowPreview, agent
       const path = agentPath(p.workspaceId, a.id);
       const id = agentNotificationId(p.workspaceId, a.id);
       const projLabel = p.name || p.repo || "";
-      const title = kind === "needs" ? `${a.title || "Agent"} needs you` : `${a.title || "Agent"} finished`;
+      const title = a.title || "Agent";
       const preview = rowPreview(a);
       markdownPreview(preview.text || "", 160).then((body) => {
-        postWebNotification({ id, title, subtitle: projLabel, body, path });
+        postWebNotification({ id, title, subtitle: [projLabel, agentStatus(a).label].filter(Boolean).join(" · "), body, path });
       });
     }
   }
@@ -247,7 +247,7 @@ function showEventToast(events, { agentStatus, agentPath, navigate }) {
   const name = (a) => `"${(a.title || a.task || "An agent").replace(/\s+/g, " ").slice(0, 60)}"`;
   const needCount = events.filter((e) => e.kind === "needs").length;
   const text = events.length === 1
-    ? (first.kind === "needs" ? `${name(first.a)} needs you: ${agentStatus(first.a).label}` : `${name(first.a)} finished`)
+    ? `${name(first.a)} · ${agentStatus(first.a).label}`
     : needCount ? `${needCount} ${needCount === 1 ? "agent needs" : "agents need"} you${events.length > needCount ? `, ${events.length - needCount} finished` : ""}`
       : `${events.length} agents finished`;
   toast(text, { action: { label: "Open", run: () => navigate(agentPath(first.p.workspaceId, first.a.id)) } });

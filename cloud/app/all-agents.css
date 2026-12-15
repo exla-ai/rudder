@@ -149,20 +149,20 @@ body.desktop .dsk-main .all-screen .scroller > .all-board-slot {
 }
 
 @container (max-width: 560px) {
-  .mc-kicker > span { display: none; }
+  .mc-metrics { order: 1; width: 100%; }
   .mc-stat-l { font-size: 11.5px; }
-  .mc-stat { padding: 0 8px; gap: 5px; }
+  .mc-stat { padding: 0 6px; gap: 4px; }
 }
 
 /* Swimlanes Body */
-.mc-body {
+.mc-deck-body {
   padding: 12px;
   max-height: min(44vh, 380px);
   overflow-y: auto;
   overscroll-behavior: contain;
   background: color-mix(in srgb, var(--bg) 52%, var(--surface));
 }
-.mc-deck.mc-page .mc-body {
+.mc-deck.mc-page .mc-deck-body {
   max-height: none;
   overflow-y: visible;
 }
@@ -218,7 +218,7 @@ body.desktop .dsk-main .all-screen .scroller > .all-board-slot {
 }
 .mc-card.lane-needs { --mc-accent: var(--needs); }
 .mc-card.lane-needs.is-failed { --mc-accent: var(--failed); }
-.mc-card.lane-review { --mc-accent: var(--done); }
+.mc-card.lane-finished { --mc-accent: var(--done); }
 .mc-card.lane-working { --mc-accent: var(--working); }
 
 @media (hover: hover) {
@@ -259,7 +259,7 @@ body.desktop .dsk-main .all-screen .scroller > .all-board-slot {
 .mc-card-mid {
   display: flex; align-items: center; gap: 7px; min-width: 0;
 }
-.mc-card-title {
+.mc-card-name {
   flex: 1; min-width: 0;
   font-size: 14px; font-weight: 600; line-height: 1.32; color: var(--ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -282,22 +282,25 @@ body.desktop .dsk-main .all-screen .scroller > .all-board-slot {
 .mc-matrix .m8 { animation-delay: 600ms; }
 
 .mc-card-foot {
-  display: flex; align-items: center; gap: 7px; min-width: 0;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-width: 0;
 }
 .mc-badge.pill {
-  height: 20px; padding: 0 7px; font-size: 11px; flex: none;
+  min-height: 20px; height: auto; padding: 2px 7px; font-size: 11px; white-space: normal;
 }
 .mc-sub {
   flex: 1; min-width: 0;
   font-size: 12.5px; color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.mc-diff-btn {
+.btn.small.mc-diff-btn {
   position: relative; z-index: 2; flex: none; margin-left: auto;
   height: 26px; min-height: 26px; padding: 0 9px; border-radius: 8px;
   font-size: 12px; gap: 5px;
 }
-.mc-diff-btn svg { width: 13.5px; height: 13.5px; color: var(--done); }
+.mc-diff-btn svg { width: 13.5px; height: 13.5px; color: currentColor; }
+@container (min-width: 680px) and (max-width: 825px) {
+  .mc-lanes[data-cols="3"] .mc-diff-btn span { display: none; }
+}
 
 .mc-idle {
   padding: 10px 6px; text-align: center;

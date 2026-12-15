@@ -1,15 +1,17 @@
 // "All agents" & Mission Control: one coordinator chat that talks to every
 // agent in every project, paired with a live visual Mission Control board over
-// Needs You, Ready for Review, and Working agents across the entire fleet.
+// work that needs attention, work in progress, and recent results.
 import { h, icon, reconcile, setText } from "/app/render.js";
 import { app, api, coarse, rel, track } from "/app/core.js";
-import { agentModelLabel, modelChip } from "/app/model-picker.js";
+import { modelChip } from "/app/model-picker.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { UpdateNow } from "/app/home-update.js";
 import { sendAttempts, withAttachments } from "/app/pending.js";
 import { openDiffPanel } from "/app/diff-panel.js";
 import { feedbackButton } from "/app/feedback.js";
-import { isNeedsYou, needsReasonOf, openNeedsDeck, pendingDeckAsks } from "/app/needs-deck.js";
+import { openNeedsDeck } from "/app/needs-deck.js";
+import { agentStatus, needsYou } from "./agent-status.js";
+import { classifyFleet } from "./all-agents-state.js";
 
 export const ALL_PATH = "/app/all";
 export const allAgentPath = (ws, run) => `${ALL_PATH}/${encodeURIComponent(ws)}/${encodeURIComponent(run)}`;
@@ -42,8 +44,8 @@ export function allAgentsButton({ variant }) {
       el.classList.toggle("on", !!on);
       if (on) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
       const latest = coordinatorAgents(state).find((a) => a.id === latestCoordinatorRun(state));
-      const needs = !!latest?.asks?.length || latest?.status === "waiting";
-      const working = latest?.status === "working" || latest?.status === "starting";
+      const needs = needsYou(latest);
+      const working = agentStatus(latest).live;
       dotWrap.hidden = !needs && !working;
       dotWrap.className = `all-dot ${needs ? "s-needs" : "s-working"}`;
       dotWrap.querySelector(".dot").classList.toggle("live", working && !needs);
@@ -89,17 +91,6 @@ export function coordinatorTool(tool) {
 
 /* ---------- Mission Control Fleet Classification ---------- */
 
-function backgroundSummary(b) {
-  if (!b || typeof b !== "object") return "";
-  const helpers = (b.agents || 0) + (b.teammates || 0);
-  const shells = b.shells || 0;
-  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-  if (helpers && shells) return `Waiting on ${plural(helpers, "helper")} and ${plural(shells, "command")}`;
-  if (helpers) return `Waiting on ${plural(helpers, "helper")}`;
-  if (shells) return `Waiting on ${plural(shells, "background command")}`;
-  return "Waiting on background work";
-}
-
 function askOneLiner(ask) {
   if (!ask) return "";
   const input = ask.input && typeof ask.input === "object" ? ask.input : {};
@@ -115,61 +106,9 @@ function askOneLiner(ask) {
   return ask.tool ? `Allow ${ask.tool}` : "";
 }
 
-function workingSubtitle(a) {
-  if (a.background) return backgroundSummary(a.background);
-  if (typeof a.phase === "string" && a.phase.trim() && a.phase.toLowerCase() !== "working") {
-    return a.phase.trim();
-  }
-  return agentModelLabel(a) || a.modelName || a.backend || "Working";
-}
-
-function reviewBadgeLabel(a) {
-  const pr = a?.pr?.state;
-  if (pr === "draft") return "Draft PR";
-  if (pr === "open") return "PR open";
-  return "Ready for review";
-}
-
 function findAgentInState(state, ws, run) {
   const p = state?.projects?.find((proj) => proj.workspaceId === ws);
   return p?.agents?.find((ag) => ag.id === run) || null;
-}
-
-function classifyFleet(state) {
-  const needs = [];
-  const review = [];
-  const working = [];
-  const projects = state?.projects || [];
-
-  for (const p of projects) {
-    for (const a of p.agents || []) {
-      if (!a || a.pending) continue;
-      const key = `${p.workspaceId}|${a.id}`;
-      const asks = pendingDeckAsks(a);
-      const isPureReview = !asks.length && (a.status === "review" || a.reason === "review");
-      if (isPureReview) {
-        review.push({ p, a, ws: p.workspaceId, run: a.id, key, lane: "review" });
-      } else if (isNeedsYou(a)) {
-        const reason = needsReasonOf(a);
-        needs.push({ p, a, ws: p.workspaceId, run: a.id, key, lane: "needs", reason, ask: asks[0] || null });
-      } else if (a.status === "working" || a.status === "starting") {
-        working.push({ p, a, ws: p.workspaceId, run: a.id, key, lane: "working" });
-      }
-    }
-  }
-
-  const byUpdated = (x, y) => (y.a.updatedAt || 0) - (x.a.updatedAt || 0);
-  needs.sort((x, y) => (x.reason.urgent - y.reason.urgent) || byUpdated(x, y));
-  review.sort(byUpdated);
-  working.sort(byUpdated);
-
-  return {
-    needs,
-    review,
-    working,
-    totalActive: needs.length + review.length + working.length,
-    projectCount: projects.length,
-  };
 }
 
 function morphCount(el, nextValue) {
@@ -235,49 +174,49 @@ export function MissionControlDeck({
         ${icon("chevron").replace("<svg", '<svg class="mc-caret" aria-hidden="true"')}
       </button>
       <div class="mc-metrics" role="group" aria-label="Fleet summary">
-        <button type="button" class="mc-stat s-needs" data-lane="needs" title="Filter or view Needs You">
+        <button type="button" class="mc-stat s-needs" data-lane="needs" title="Show chats that need you">
           <span class="dot"></span>
           <span class="mc-stat-n">0</span>
-          <span class="mc-stat-l">Needs You</span>
+          <span class="mc-stat-l">Needs you</span>
         </button>
-        <button type="button" class="mc-stat s-done" data-lane="review" title="Filter or view Ready to Merge">
-          <span class="dot"></span>
-          <span class="mc-stat-n">0</span>
-          <span class="mc-stat-l">Ready to Merge</span>
-        </button>
-        <button type="button" class="mc-stat s-working" data-lane="working" title="Filter or view Working">
+        <button type="button" class="mc-stat s-working" data-lane="working" title="Show work in progress">
           <span class="dot"></span>
           <span class="mc-stat-n">0</span>
           <span class="mc-stat-l">Working</span>
+        </button>
+        <button type="button" class="mc-stat s-done" data-lane="finished" title="Show chats finished in the last 36 hours">
+          <span class="dot"></span>
+          <span class="mc-stat-n">0</span>
+          <span class="mc-stat-l">Finished</span>
         </button>
       </div>
       <div class="mc-strip-end">
         <button type="button" class="btn small mc-triage-btn" hidden>
           <span class="mc-triage-dot" aria-hidden="true"></span>
-          <span>Triage</span>
+          <span>Review all</span>
         </button>
       </div>
     </div>
-    <div class="mc-body">
+    <div class="mc-deck-body">
       <div class="mc-lanes"></div>
       <div class="mc-idle" hidden></div>
     </div>
   </section>`);
 
   const foldBtn = el.querySelector(".mc-fold");
-  const bodyEl = el.querySelector(".mc-body");
+  const bodyEl = el.querySelector(".mc-deck-body");
   const lanesEl = el.querySelector(".mc-lanes");
   const idleEl = el.querySelector(".mc-idle");
   const triageBtn = el.querySelector(".mc-triage-btn");
   const statBtns = {
     needs: el.querySelector('.mc-stat[data-lane="needs"]'),
-    review: el.querySelector('.mc-stat[data-lane="review"]'),
+    finished: el.querySelector('.mc-stat[data-lane="finished"]'),
     working: el.querySelector('.mc-stat[data-lane="working"]'),
   };
 
   let userToggled = defaultExpanded !== null;
   let expanded = defaultExpanded !== null ? Boolean(defaultExpanded) : isPage;
-  let filterLane = ""; // "" (all) | "needs" | "review" | "working"
+  let filterLane = "";
 
   foldBtn.addEventListener("click", () => {
     userToggled = true;
@@ -305,14 +244,17 @@ export function MissionControlDeck({
   });
 
   function createLane() {
-    return h(`<div class="mc-lane">
+    const lane = h(`<div class="mc-lane">
       <div class="mc-lane-head">
         <span class="mc-lane-dot"></span>
         <h3 class="mc-lane-title"></h3>
         <span class="mc-lane-count"></span>
       </div>
       <div class="mc-lane-grid"></div>
+      <button type="button" class="btn small mc-more" hidden>Show all finished</button>
     </div>`);
+    lane.querySelector(".mc-more").addEventListener("click", () => statBtns.finished.click());
+    return lane;
   }
 
   function createCard() {
@@ -325,12 +267,12 @@ export function MissionControlDeck({
       </div>
       <div class="mc-card-mid">
         <span class="mc-working-ic" hidden>${MATRIX_SVG}</span>
-        <div class="mc-card-title"></div>
+        <div class="mc-card-name"></div>
       </div>
       <div class="mc-card-foot">
         <span class="mc-badge"></span>
         <span class="mc-sub"></span>
-        <button type="button" class="btn small mc-diff-btn" hidden>${icon("diff")}<span>Changes</span></button>
+        <button type="button" class="btn small mc-diff-btn" title="View changes" aria-label="View changes" hidden>${icon("diff")}<span>Changes</span></button>
       </div>
     </article>`);
 
@@ -368,7 +310,7 @@ export function MissionControlDeck({
     const href = `/app/p/${encodeURIComponent(ws)}/a/${encodeURIComponent(run)}`;
     const hit = card.querySelector(".mc-card-hit");
     if (hit.getAttribute("href") !== href) hit.setAttribute("href", href);
-    hit.setAttribute("aria-label", `${a.title || a.task || "Agent"} in ${p.name || p.repo || "project"}`);
+    hit.setAttribute("aria-label", `${a.title || a.task || "Agent"} in ${p.name || p.repo || "project"}, ${item.status.label}`);
 
     const projEl = card.querySelector(".mc-proj");
     if (p.color) projEl.dataset.color = p.color;
@@ -389,7 +331,7 @@ export function MissionControlDeck({
 
     const ago = rel(a.updatedAt);
     setText(card.querySelector(".mc-card-time"), ago === "now" ? "now" : ago);
-    setText(card.querySelector(".mc-card-title"), a.title || a.task || "Untitled agent");
+    setText(card.querySelector(".mc-card-name"), a.title || a.task || "Untitled agent");
 
     const workingIc = card.querySelector(".mc-working-ic");
     const badgeEl = card.querySelector(".mc-badge");
@@ -397,32 +339,13 @@ export function MissionControlDeck({
     const diffBtn = card.querySelector(".mc-diff-btn");
 
     workingIc.hidden = lane !== "working";
-    diffBtn.hidden = lane !== "review";
-
-    if (lane === "needs") {
-      const reason = item.reason;
-      card.className = `mc-card lane-needs ${reason.cls === "s-failed" ? "is-failed" : ""}`;
-      badgeEl.hidden = false;
-      badgeEl.className = `mc-badge pill ${reason.cls}`;
-      setText(badgeEl, reason.label);
-      const preview = askOneLiner(item.ask) || reason.detail || oneLine(a.lastMessage || a.summary || "");
-      subEl.hidden = !preview;
-      setText(subEl, preview);
-    } else if (lane === "review") {
-      card.className = "mc-card lane-review";
-      badgeEl.hidden = false;
-      badgeEl.className = "mc-badge pill s-done";
-      setText(badgeEl, reviewBadgeLabel(a));
-      const summary = oneLine(a.lastMessage || a.summary || "");
-      subEl.hidden = !summary;
-      setText(subEl, summary);
-    } else {
-      card.className = "mc-card lane-working";
-      badgeEl.hidden = true;
-      const liveSub = workingSubtitle(a);
-      subEl.hidden = !liveSub;
-      setText(subEl, liveSub);
-    }
+    diffBtn.hidden = !item.reason?.changes;
+    card.className = `mc-card lane-${lane}${item.status.cls === "s-failed" ? " is-failed" : ""}`;
+    badgeEl.className = `mc-badge pill ${item.status.cls}`;
+    setText(badgeEl, item.status.label);
+    const preview = askOneLiner(item.ask) || item.reason?.detail || oneLine(a.lastMessage || a.summary || "");
+    subEl.hidden = !preview;
+    setText(subEl, preview);
   }
 
   function update() {
@@ -432,7 +355,7 @@ export function MissionControlDeck({
     // Auto-sizing rule when the user hasn't manually toggled the deck:
     // Expanded on /app/all(/new), or in active chat when 1..6 items are active.
     if (!userToggled) {
-      expanded = isPage ? fleet.totalActive > 0 : (fleet.totalActive > 0 && fleet.totalActive <= 6);
+      expanded = isPage || (fleet.totalActive > 0 && fleet.totalActive <= 6);
     }
 
     // Reset filter if that lane emptied out
@@ -441,7 +364,7 @@ export function MissionControlDeck({
     // Morph live numbers in place
     const counts = {
       needs: fleet.needs.length,
-      review: fleet.review.length,
+      finished: fleet.finished.length,
       working: fleet.working.length,
     };
     for (const [k, btn] of Object.entries(statBtns)) {
@@ -457,16 +380,16 @@ export function MissionControlDeck({
     triageBtn.hidden = counts.needs === 0;
 
     el.classList.toggle("is-expanded", expanded);
-    el.classList.toggle("is-empty", fleet.totalActive === 0);
+    el.classList.toggle("is-empty", fleet.totalActive === 0 && !fleet.finished.length);
     foldBtn.setAttribute("aria-expanded", String(expanded));
     bodyEl.hidden = !expanded;
 
     if (!expanded) return;
 
     const laneDefs = [
-      { id: "needs", title: "Needs You", cls: "s-needs", items: fleet.needs },
-      { id: "review", title: "Ready for Review", cls: "s-done", items: fleet.review },
+      { id: "needs", title: "Needs you", cls: "s-needs", items: fleet.needs },
       { id: "working", title: "Working", cls: "s-working", items: fleet.working },
+      { id: "finished", title: "Recently finished", cls: "s-done", items: fleet.finished },
     ].filter((l) => l.items.length > 0 && (!filterLane || filterLane === l.id));
 
     if (!laneDefs.length) {
@@ -495,9 +418,12 @@ export function MissionControlDeck({
         laneEl.className = `mc-lane ${l.cls}`;
         setText(laneEl.querySelector(".mc-lane-title"), l.title);
         setText(laneEl.querySelector(".mc-lane-count"), String(l.items.length));
+        // Keep older results from pushing the composer off the screen.
+        const preview = l.id === "finished" && !filterLane && l.items.length > 3;
+        laneEl.querySelector(".mc-more").hidden = !preview;
         reconcile(
           laneEl.querySelector(".mc-lane-grid"),
-          l.items,
+          preview ? l.items.slice(0, 3) : l.items,
           (item) => item.key,
           createCard,
           paintCard,
@@ -530,7 +456,7 @@ export function MissionControlDeck({
 
 const EXAMPLES = [
   "What is every agent working on?",
-  "Triage everything waiting on me",
+  "What needs my attention?",
   "Start parallel agents on...",
 ];
 
@@ -564,7 +490,7 @@ export function AllAgentsScreen({ fresh, store, createComposer, navigate, goBack
       <div class="all-intro">
         <div class="all-mark">${icon("agents")}</div>
         <h2>Coordinate every agent at once</h2>
-        <p>Inspect live work across your projects, triage prompts in one place, spin up parallel runs, or ask what finished.</p>
+        <p>See what’s in progress, answer requests, or start new work across your projects.</p>
         <div class="all-examples" role="list"></div>
         <div class="all-status" role="status" hidden></div>
       </div>

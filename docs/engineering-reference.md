@@ -540,9 +540,9 @@ that merely claims `Running` after a crash is reconciled as orphaned instead.
 **Cross-referencing the panes (v2.4.0).** Plan node ids (`n0`, `n1`, …) are the
 join key everywhere: the orchestrator DAG row shows `n2 <title>`, the matching
 worker's agents-pane status line shows `run n2`, and the worker pane title shows
-`worker · n2 · <task summary>`. A finished-but-unmerged workspace run reads
-`done · needs merge` (`agent_awaits_merge`, render.rs) because a bare "done"
-misled users into thinking dependents would launch — only `Merged` unblocks.
+`worker · n2 · <task summary>`. A completed turn reads `Finished`. Manual
+workspaces with confirmed changes read `Review changes`, then `Ready to merge`
+after review. Only `Merged` unblocks dependent nodes.
 
 **Mouse hit-testing (v2.4.0).** Clicks resolve through `app.agent_row_map`, a
 row→agent-index map recorded from the ACTUALLY rendered frame (a thread-local
@@ -1799,10 +1799,10 @@ on the user's own Claude Code / Codex subscription.
   needs-you. Needs you = a prompt (`permission` / `question` / `plan`), a stopped
   turn (`input` / `interrupted` / `error`), `conflict`, `not-in-trunk`, missing
   delivery proof (`delivery`), `delivery-blocked`, `failed`, or finished
-  workspace work awaiting merge (`review`). A row whose PR is open or a draft
-  is waiting on GitHub, NOT on you; a conflict still needs you with a PR open.
-  The app labels by reason ("Needs permission", "Interrupted", "Turn failed",
-  "Merge conflict") and by PR ("PR open", "Draft PR", "PR merged").
+  workspace work awaiting review (`review`) or merge (`merge`). An open or draft
+  PR by itself needs no action. A conflict still needs you with a PR open.
+  The app labels by reason ("Needs approval", "Needs your reply", "Review plan",
+  "Resolve conflict") and by PR ("PR open", "Draft PR", "PR merged").
 - **A sleeping home's state is a memory.** `homeStates` keeps the socket that
   delivered each state; it is live only while that socket is the open control
   socket (`homeStateLive`). Otherwise working / starting / waiting rows are served
@@ -3183,7 +3183,7 @@ between them; wheel routes to whichever half is under the pointer.
 ### 14.10.6 Parallel isolated agents across tasks
 Parallel attempts or multi-part work run as ordinary isolated workers coordinated from `All agents` or decomposed through `/plan`:
 - `/plan` decomposes a goal into a task DAG (`PlanState` in `plan-queue.json`), presents it for approval, and launches ready workers up to `orchestrator.maxParallel`, each in its own jj workspace.
-- Separate tasks or variations started from the dashboard or `All agents` each get their own isolated workspace and land in `Needs you` (`ready for review`) when finished so the user chooses which changes to merge with `m`.
+- Separate tasks or variations started from the dashboard or `All agents` each get their own isolated workspace. A background jj diff checks for changes at the end of the turn. Only confirmed manual changes prompt review or merge with `m`.
 
 ### 14.10 Product decisions (the durable "why")
 Recorded so future contributors do not relitigate them:- **Autonomy without a confirm gate.** The conductor acts unilaterally (auto-expand,

@@ -67,7 +67,8 @@ export function phoneStatus(record, { dashboardRunning = true, alive = pidAlive 
     if (Number.isInteger(pid) && pid > 0 && !alive(pid)) {
       return "orphaned";
     }
-    return record.attention ? "waiting" : "working";
+    if (record.attention) return "waiting";
+    return phase === "idle" && !record.background ? "done" : "working";
   }
   if (status === "merged") {
     // Said merged, but the work left main: not a success to show.
@@ -77,13 +78,15 @@ export function phoneStatus(record, { dashboardRunning = true, alive = pidAlive 
     if (phase === "delivery blocked") {
       return "failed";
     }
-    if (status === "merge-conflict") {
+    if (hasConflict(record) || phase === "delivery proof needed") {
       return "review";
     }
-    if (pr?.state === "merged") {
+    if (pr?.state === "merged" && phase !== "deployed") {
       return "merged";
     }
-    if (phase === "review" || phase.includes("needs merge") || phase.includes("proof") || phase === "integration-blocked") {
+    // A workspace is created even for a one-line answer. Only a finished
+    // diff with changes can put an ordinary chat in the review queue.
+    if (record.workspace?.hasChanges === true && (phase === "review" || phase === "ready-to-merge")) {
       return "review";
     }
     return "done";

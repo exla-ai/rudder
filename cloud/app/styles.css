@@ -304,6 +304,11 @@ body.desktop .screen { background: transparent; }
 .topbar .title-project[hidden] { display: none; }
 .topbar .title-project::before { content: "\00b7\00a0"; }
 .topbar .subtitle { font-size: 12.5px; color: var(--muted); white-space: nowrap; display: flex; align-items: center; gap: 6px; min-width: 0; padding-left: 1px; }
+.topbar .st-action {
+  font: inherit; font-weight: 550; color: var(--needs); padding: 2px 0; margin: -2px 0;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0;
+  text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+}
 .topbar .subtitle > span:not(.dot) { overflow: clip; text-overflow: ellipsis; min-width: 0; }
 /* A subtitle that is one run of text, not parts: it ends in an ellipsis before the bar's buttons. */
 .topbar .subtitle.mp-sub-line { display: block; overflow: clip; text-overflow: ellipsis; }

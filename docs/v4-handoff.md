@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Conversation status (2026-12-15)
+
+- Finished marks a completed turn. Ready means the composer is idle. Neither requires a reply. Needs you names the specific request or blocker.
+- The native dashboard checks workspace changes in the background. Manual changes prompt Review changes, then Ready to merge after review. The worker and control plane carry the phase and action reason to clients. Checking and automatic merging stay in progress until they settle.
+
 Self-RSI v3 and managed skill evaluation (2026-12-15)
 
 - Settings shows seven Self-RSI views for an admin's own connected home. The worker retains up to 500 runs for 30 days and 128 typed events per run. Only aggregates reach the dashboard. Outcomes and comparisons with similar runs are observational. Missing evidence stays unknown.

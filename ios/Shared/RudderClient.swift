@@ -130,13 +130,22 @@ struct AppAgent: Decodable, Sendable, Identifiable {
     let title: String?
     let task: String?
     let status: String?
+    let needsYou: Bool
+    private let phase: String?
+    private let reason: String?
+    private let pr: PullRequest?
+
+    private struct PullRequest: Decodable, Sendable {
+        let state: String?
+    }
+
     let backend: String?
     let model: String?
     let lastMessage: String?
     let updatedAt: Double?
     let asks: [AppAsk]
 
-    private enum CodingKeys: String, CodingKey { case id, title, task, status, backend, model, lastMessage, updatedAt, asks }
+    private enum CodingKeys: String, CodingKey { case id, title, task, status, needsYou, phase, reason, pr, backend, model, lastMessage, updatedAt, asks }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -144,6 +153,12 @@ struct AppAgent: Decodable, Sendable, Identifiable {
         title = try container.decodeIfPresent(String.self, forKey: .title)
         task = try container.decodeIfPresent(String.self, forKey: .task)
         status = try container.decodeIfPresent(String.self, forKey: .status)
+        // The control plane knows which prompts are still open and which changes
+        // need review. A review row with an open PR can have needsYou == false.
+        needsYou = try container.decode(Bool.self, forKey: .needsYou)
+        phase = try container.decodeIfPresent(String.self, forKey: .phase)
+        reason = try container.decodeIfPresent(String.self, forKey: .reason)
+        pr = try container.decodeIfPresent(PullRequest.self, forKey: .pr)
         backend = try container.decodeIfPresent(String.self, forKey: .backend)
         model = try container.decodeIfPresent(String.self, forKey: .model)
         lastMessage = try? container.decodeIfPresent(String.self, forKey: .lastMessage)
@@ -160,31 +175,56 @@ struct AppAgent: Decodable, Sendable, Identifiable {
         return "Untitled agent"
     }
 
-    /// The web app's `needsYou`: an open prompt, or waiting, ready for review, or failed.
-    var needsYou: Bool {
-        !asks.isEmpty || ["waiting", "review", "failed"].contains(status ?? "")
+    private var progressLabel: String? {
+        guard status == "done" else { return nil }
+        switch phase {
+        case "auto-merging", "integrating": return "Merging"
+        case "checking-changes": return "Checking changes"
+        default: return nil
+        }
     }
 
     var isActive: Bool {
-        ["working", "starting"].contains(status ?? "")
+        status == "working" || status == "starting" || progressLabel != nil
     }
 
-    /// The web app's labels (ASK_LABEL and STATUS in app.js).
     var label: String {
-        if let ask = asks.first {
-            return ask.label
+        if needsYou {
+            switch reason {
+            case "permission": return "Needs approval"
+            case "question", "input": return "Needs your reply"
+            case "plan": return "Review plan"
+            case "interrupted": return "Interrupted"
+            case "error", "failed": return "Failed"
+            case "conflict": return "Resolve conflict"
+            case "not-in-trunk": return "Changes missing from main"
+            case "delivery": return "Verify delivery"
+            case "delivery-blocked": return "Delivery blocked"
+            case "review": return "Review changes"
+            case "merge": return "Ready to merge"
+            default: return "Needs you"
+            }
         }
-        switch status ?? "" {
+        if let progressLabel { return progressLabel }
+        if status == "done" && phase == "idle" { return "Ready" }
+        if status == "done" && phase == "deployed" { return "Deployed" }
+        if status == "review" || status == "done" {
+            if pr?.state == "draft" { return "Draft PR" }
+            if pr?.state == "open" { return "PR open" }
+        }
+        switch status {
+        case "working" where phase == "resolving": return "Resolving conflict"
         case "working": return "Working"
         case "starting": return "Starting"
-        case "waiting": return "Needs input"
-        case "review": return "Ready for review"
-        case "failed": return "Failed"
-        case "done": return "Done"
+        case "done": return "Finished"
+        case "merged" where phase == "merged-locally": return "Merged locally"
+        case "merged" where phase == "pushed": return "Pushed"
+        case "merged" where phase == "pr-merged" || pr?.state == "merged": return "PR merged"
         case "merged": return "Merged"
         case "paused": return "Paused"
         case "stopped": return "Stopped"
-        case let other: return other.capitalized
+        case "orphaned": return "Connection lost"
+        default: return "Status unavailable"
         }
     }
 }
@@ -224,14 +264,6 @@ struct AppAsk: Decodable, Sendable, Identifiable {
             return Question(question: question, options: options, multiSelect: raw["multiSelect"].bool ?? false)
         }
         detail = fields.lazy.compactMap { input[$0].string?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
-    }
-
-    var label: String {
-        switch kind {
-        case "question": return "Has a question"
-        case "plan": return "Plan ready"
-        default: return "Needs approval"
-        }
     }
 }
 

@@ -8,6 +8,10 @@ import {
   app, NATIVE, PLATFORM, postNative, openExternal, ls, coarse, fitTextarea, toMs, rel, ApiError, api, pollApi, toast, confirmDialog, track, showError, openSheet,
   noteAppOpened, noteSignInViewed, noteSignInClicked, noteSignedIn, noteScreenInVisit, watchVisits, accountUsageLabel,
 } from "/app/core.js";
+import {
+  agentStatus, answeredAsks, backgroundLabel, canMergeChanges, failedTurn, isFinished,
+  isRecentFinish, needsYou, pendingAsks, statusOf,
+} from "./agent-status.js";
 import { PlanView, planOf } from "/app/plan.js";
 import { AgentStats, PlanUsage } from "/app/agent-stats.js";
 import { ContextMeter } from "/app/context-meter.js";
@@ -160,23 +164,8 @@ function prepareThreadSend(ws) {
   };
 }
 
-const STATUS = {
-  starting: { label: "Starting", cls: "s-working", live: true },
-  working: { label: "Working", cls: "s-working", live: true },
-  waiting: { label: "Needs input", cls: "s-needs" },
-  review: { label: "Ready for review", cls: "s-done" },
-  failed: { label: "Failed", cls: "s-failed" },
-  done: { label: "Done", cls: "s-done" },
-  merged: { label: "Merged", cls: "s-accent" },
-  paused: { label: "Paused", cls: "s-idle" },
-  stopped: { label: "Stopped", cls: "s-idle" },
-  orphaned: { label: "Orphaned", cls: "s-idle" },
-};
-const statusOf = (s) => STATUS[s] || { label: s ? s[0].toUpperCase() + s.slice(1) : "Unknown", cls: "s-idle" };
 // A chat closed while open (AgentScreen paintClosedChat).
 const CLOSED_STATUS = { label: "Closed", cls: "s-idle" };
-// Prompts the agent is blocked on (permission, question, plan), newest last.
-// Ones answered from this phone are hidden at once, before the state agrees.
 // A finished turn shorter than this shows no "Worked for" line.
 const SHORT_TURN_MS = 5000;
 // A compaction marker this soon after the running card left settles in from it.
@@ -184,78 +173,6 @@ const COMPACT_FRESH_MS = 15_000;
 // A message from another agent longer than this shows its first lines and Show more.
 const PEER_LONG_CHARS = 320;
 const PEER_LONG_LINES = 5;
-const answeredAsks = new Set();
-const pendingAsks = (a) => (Array.isArray(a?.asks) ? a.asks : []).filter((q) => q && !answeredAsks.has(q.id));
-const ASK_LABEL = { permission: "Needs approval", question: "Has a question", plan: "Plan ready" };
-const askLabel = (q) => ASK_LABEL[q?.kind] || "Needs approval";
-// Why an agent needs you, as the control plane decided it (agent-status.ts
-// stamps `needsYou` + `reason` on every agent; AGENTS.md §9.8.2).
-const REASON = {
-  permission: { label: "Needs permission", cls: "s-needs" },
-  question: { label: "Asked a question", cls: "s-needs" },
-  plan: { label: "Plan ready", cls: "s-needs" },
-  input: { label: "Needs input", cls: "s-needs" },
-  interrupted: { label: "Interrupted", cls: "s-needs" },
-  error: { label: "Turn failed", cls: "s-failed" },
-  conflict: { label: "Merge conflict", cls: "s-needs" },
-  "not-in-trunk": { label: "Not in main", cls: "s-needs" },
-  delivery: { label: "Needs delivery proof", cls: "s-needs" },
-  "delivery-blocked": { label: "Delivery blocked", cls: "s-failed" },
-  review: { label: "Ready for review", cls: "s-done" },
-  failed: { label: "Failed", cls: "s-failed" },
-};
-const ASK_REASONS = new Set(["permission", "question", "plan"]);
-// A failed turn says why when the agent's hook did (agent-status.mjs
-// attentionDetail): a used-up quota reads as one, the agent's own message
-// ("Individual quota reached ... Resets in 1h50m") on hover.
-const QUOTA = /quota|usage limit|limit reached|rate.?limit|resource.?exhausted|out of credits|insufficient credits/i;
-const failedTurn = (a) => {
-  const detail = typeof a.attentionDetail === "string" ? a.attentionDetail : "";
-  if (!detail) return REASON.error;
-  return QUOTA.test(detail) ? { label: "Quota used up", cls: "s-failed", title: detail } : { ...REASON.error, title: detail };
-};
-const needsYou = (a) => {
-  if (!a || a.pending) return false;
-  if (pendingAsks(a).length) return true;
-  if (typeof a.needsYou === "boolean") {
-    // A prompt answered from this screen stops counting before the state agrees.
-    if (a.needsYou && ASK_REASONS.has(a.reason) && (a.asks || []).length) return false;
-    return a.needsYou;
-  }
-  // A control plane older than the needsYou field.
-  return a.status === "waiting" || a.status === "review" || a.status === "failed";
-};
-const prState = (a) => a?.pr?.state || null;
-// A working agent whose turn ended while work it started still runs
-// (agent-status.mjs backgroundWork): it is waiting on that, not typing.
-const backgroundLabel = (b) => {
-  const helpers = (b.agents || 0) + (b.teammates || 0);
-  const shells = b.shells || 0;
-  const n = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-  if (helpers && shells) return `Waiting on ${n(helpers, "helper")} and ${n(shells, "command")}`;
-  if (helpers) return `Waiting on ${n(helpers, "helper")}`;
-  if (shells) return `Waiting on ${n(shells, "background command")}`;
-  return "Waiting on background work";
-};
-// The row's label: the prompt it is blocked on, why it needs you, what its PR
-// is doing, or (from a sleeping machine) when it was last seen.
-const agentStatus = (a) => {
-  const asks = pendingAsks(a);
-  if (asks.length) return { label: askLabel(asks[0]), cls: "s-needs" };
-  if (a?.stale) {
-    const ago = rel(a.lastSeen);
-    return { label: ago && ago !== "now" ? `Paused · last seen ${/^\d/.test(ago) ? `${ago} ago` : ago}` : "Paused", cls: "s-idle" };
-  }
-  if (needsYou(a) && a.reason === "error") return failedTurn(a);
-  if (needsYou(a) && REASON[a.reason]) return REASON[a.reason];
-  const pr = prState(a);
-  if (a?.status === "merged" && pr === "merged") return { label: "PR merged", cls: "s-accent" };
-  if ((a?.status === "review" || a?.status === "done") && (pr === "open" || pr === "draft")) {
-    return { label: pr === "draft" ? "Draft PR" : "PR open", cls: "s-accent" };
-  }
-  if (a?.status === "working" && a.background) return { label: backgroundLabel(a.background), cls: "s-working", live: true };
-  return statusOf(a?.status);
-};
 // Threads mode reads the same labels and "needs you" as every other screen (slack-mode.js).
 configureThreads({
   statusLabel: (a) => agentStatus(a)?.label || a?.status || "Idle",
@@ -288,8 +205,7 @@ Object.assign(app, {
   openComputerSignIn: (c) => openComputerSignIn(c), openGithubConnect: () => openGithubConnect(),
   githubState: (st) => githubState(st), machineLabel: (hm) => machineLabel(hm), isDesktop: () => isDesktop(),
   // team.js: a teammate's agent reads with the same labels as your own.
-  teamStatus: (a) => (a.asking ? { label: ASK_LABEL[a.asking] || "Needs approval", cls: "s-needs" }
-    : a.needsYou && REASON[a.reason] ? REASON[a.reason] : statusOf(a.status)),
+  teamStatus: agentStatus,
   backendLabel: (a) => backendLabel(a),
   // org.js: Settings lists the same Claude Code / Codex rows as the home screen.
   accountsCard: () => AccountsCard(),
@@ -352,16 +268,16 @@ function notifyNewNeeds(needs) {
     for (const a of p.agents || []) {
       if (a.pending) continue;
       const key = agentKey(p.workspaceId, a.id);
-      const complete = a.status === "done" || a.status === "review" || a.status === "merged";
+      const complete = isFinished(a);
       const now = {
-        needs: needing.has(key) && a.reason !== "review",
+        needs: needing.has(key) ? pendingAsks(a)[0]?.id || a.reason || a.status : null,
         replyAt: complete && a.lastMessageAt >= (a.inputAt || 0) ? a.lastMessageAt : null,
       };
       const was = seenAgents?.get(key);
       seen.set(key, { ...now, replyAt: now.replyAt || was?.replyAt || null });
       if (!seenAgents) continue;
       const replied = now.replyAt && was && now.replyAt > (was.replyAt || 0);
-      const kind = now.needs && !was?.needs ? "needs" : replied ? "done" : null;
+      const kind = now.needs && now.needs !== was?.needs ? "needs" : replied ? "done" : null;
       if (!kind || chatInView(key)) continue;
       unreadAgents.add(key);
       events.push({ kind, p, a });
@@ -2692,7 +2608,7 @@ function updateAgentRow(el, { p, a }) {
   const phase = el.querySelector(".c-phase");
   const parent = a.parentRunId && (p.agents || []).find((x) => x.id === a.parentRunId);
   const phaseText = a.parentRunId ? `Helper of ${parent?.title || a.parentRunId}`
-    : a.nodeId ? a.nodeId : (a.phase && a.phase !== a.status ? a.phase : "");
+    : a.nodeId || "";
   setText(phase, phaseText); phase.hidden = !phaseText || el._showProject;
   const lock = el.querySelector(".c-lock");
   lock.hidden = a.visibility !== "private" || !hasTeam(store.state);
@@ -4151,7 +4067,7 @@ function createProjectCard() {
     <div class="p-stats">
       <span class="stat st-w s-working"><span class="dot"></span><b></b> working</span>
       <span class="stat st-n s-needs"><span class="dot"></span><b></b> need you</span>
-      <span class="stat st-d s-done"><span class="dot"></span><b></b> done</span>
+      <span class="stat st-d s-done"><span class="dot"></span><b></b> finished</span>
       <span class="p-time"></span>
     </div>
     <div class="p-err"></div></a>`);
@@ -4177,9 +4093,9 @@ const dashOf = (p) => (p.dashboard === "cloning" && !p.repo ? DASH.starting : DA
 function updateProjectCard(el, p) {
   el.href = projectPath(p.workspaceId);
   const agents = p.agents || [];
-  const w = agents.filter((a) => a.status === "working").length;
+  const w = agents.filter((a) => agentStatus(a).live).length;
   const n = agents.filter(needsYou).length;
-  const d = agents.filter((a) => a.status === "done" || a.status === "merged").length;
+  const d = agents.filter(isFinished).length;
   setText(el.querySelector(".p-name"), p.name || p.repo || "Project");
   setText(el.querySelector(".p-repo"), [p.repo || "Local project", p.ref].filter(Boolean).join(" @ "));
   for (const [sel, v] of [[".st-w", w], [".st-n", n], [".st-d", d]]) {
@@ -4235,7 +4151,7 @@ const DIGEST_EVENT = {
   updated: "Active",
 };
 const DIGEST_EVENT_CLS = { finished: "s-done", merged: "s-accent", pushed: "s-accent", deployed: "s-done", failed: "s-failed", conflict: "s-needs", message: "s-idle" };
-const DIGEST_STATUS = { ...STATUS, deployed: { label: "Deployed", cls: "s-done" } };
+
 
 function digestStats(t) {
   const out = [];
@@ -4430,7 +4346,7 @@ function digestProjectSection(p) {
 }
 
 function digestRunRow(p, r) {
-  const st = DIGEST_STATUS[r.status] || statusOf(r.status);
+  const st = agentStatus(r);
   const el = h(`<a class="row agent tap d-run ${st.cls}" data-link>
       <span class="a-dot"><span class="dot"></span></span>
       <div class="a-body">
@@ -4468,16 +4384,14 @@ const GROUPS = [
   { id: "pinned", label: "Pinned" },
   { id: "working", label: "Working" },
   { id: "needs", label: "Needs you" },
-  { id: "done", label: "Done" },
+  { id: "done", label: "Finished" },
   { id: "earlier", label: "Earlier" },
 ];
 function groupOf(a) {
   if (a.pinned) return "pinned";
-  if (pendingAsks(a).length) return "needs";
-  if (a.status === "working" || a.status === "starting") return "working";
   if (needsYou(a)) return "needs";
-  // Finished and not needing you (done, or review waiting on an open PR).
-  if ((a.status === "done" || a.status === "review") && Date.now() - (a.updatedAt || 0) < 36 * 3600 * 1000) return "done";
+  if (agentStatus(a).live) return "working";
+  if (isRecentFinish(a)) return "done";
   return "earlier";
 }
 
@@ -5108,7 +5022,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     <header class="topbar agent-bar">
       <a class="icon-btn back" aria-label="Back to project">${icon("back")}</a>
       <div class="titles"><div class="title-row"><div class="title"></div><span class="title-project" hidden></span></div>
-        <div class="subtitle"><span class="dot"></span><span class="st"></span></div></div>
+        <div class="subtitle"><span class="dot"></span><span class="st" role="status"></span><button type="button" class="st-action" hidden></button></div></div>
       <button type="button" class="icon-btn lock-toggle" hidden aria-pressed="false"></button>
       <button type="button" class="icon-btn more" aria-label="Agent actions" aria-haspopup="menu">${icon("more")}</button>
     </header>
@@ -5527,6 +5441,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     onSendReview: (text) => { void send(text); },
     onInsertReview: (text) => composer.restore(composer.textarea.value ? `${composer.textarea.value}\n\n${text}` : text),
   };
+  const statusAction = el.querySelector(".st-action");
+  statusAction.addEventListener("click", () => {
+    const agent = agentNow();
+    if (pendingAsks(agent).length) showAsk();
+    else if (canMergeChanges(agent) || ["conflict", "not-in-trunk"].includes(agent?.reason)) void openDiffPanel(diffTarget);
+    else composer.textarea.focus();
+  });
   const previewTarget = {
     ws,
     run,
@@ -5915,8 +5836,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     if (menuEl) return closeMenu();
     const a = agentNow();
     const status = a?.status || store.transcripts.get(key)?.status;
-    const canStop = !["stopped", "merged", "failed", "orphaned"].includes(status);
-    const canMerge = !allAgents && (status === "done" || status === "review");
+    const canStop = isRunning(status) || status === "waiting";
+    const canMerge = !allAgents && canMergeChanges(a);
     menuEl = h(`<div><div class="scrim"></div><div class="menu" role="menu"></div></div>`);
     const menu = menuEl.querySelector(".menu");
     const add = (html, fn) => { const b = h(html); b.addEventListener("click", () => { closeMenu(); fn(); }); menu.appendChild(b); };
@@ -5965,6 +5886,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       ? { title: "Merge this agent's work?", body: `Rudder merges "${name}" into the project's main checkout.`, confirm: "Merge" }
       : { title: "Stop this agent?", body: `"${name}" stops now. Its conversation and workspace are kept: send it a message to start it again.`, confirm: "Stop", danger: true });
     if (!ok) return;
+    if (action === "merge" && !canMergeChanges(agentNow())) return toast("These changes are no longer ready to merge.");
     try {
       await api("/api/app/action", { method: "POST", body: { workspace: ws, run, action } });
       toast(action === "merge" ? "Merge started" : "Agent stopped");
@@ -6354,17 +6276,31 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     }
     const status = rawStatus;
     const freezing = interruptedAt > 0 && isRunning(status);
+    const prompt = pendingAsks(a).length > 0;
+    const showAction = needsYou(a) && (prompt || !(transcriptStarted || pendingWorking));
     const st = closedNow ? CLOSED_STATUS
       : freezing ? { label: "Interrupted", cls: "s-needs", live: false }
-      : t?.attention === "error" && a?.reason !== "error" ? failedTurn({ attentionDetail: t.attentionDetail })
-      : (transcriptStarted || transcriptSettled || pendingWorking) ? statusOf(status)
-      : a ? agentStatus(a) : statusOf(status);
+      : showAction ? agentStatus(a)
+      : t?.attention === "error" && a?.reason !== "error" && (!a || transcriptSettled) ? failedTurn({ attentionDetail: t.attentionDetail })
+      : (transcriptStarted || transcriptSettled || !a) ? agentStatus(t)
+      : pendingWorking ? statusOf(status) : agentStatus(a);
     const sub = el.querySelector(".subtitle");
     sub.className = `subtitle ${st.cls}`;
     sub.querySelector(".dot").classList.toggle("live", !!st.live);
-    const phase = !freezing && a?.phase && (status === "working" || a.phase.toLowerCase() !== "working")
-      && a.phase.toLowerCase() !== st.label.toLowerCase() && a.phase.toLowerCase() !== status ? a.phase : "";
-    setText(sub.querySelector(".st"), phase ? `${st.label} · ${phase}` : st.label);
+    const changes = canMergeChanges(a) || ["conflict", "not-in-trunk"].includes(a?.reason);
+    const actionable = !ro && !closedNow && !freezing && showAction
+      && (prompt || a.reason === "input" || (!allAgents && changes));
+    const label = sub.querySelector(".st");
+    label.hidden = actionable;
+    statusAction.hidden = !actionable;
+    if (actionable) {
+      setText(statusAction, st.label);
+      const destination = prompt ? "Show request" : changes ? "Open changes" : "Write a reply";
+      statusAction.title = destination;
+      statusAction.setAttribute("aria-label", `${st.label}. ${destination}`);
+    } else {
+      setText(label, st.label);
+    }
     sub.title = st.title || "";
     // The goal first: the speed's fit measures the line with it.
     goalChip.update(t?.goal);
@@ -7089,7 +7025,7 @@ function paletteCommands() {
   const blockedCount = needsList().length;
   if (blockedCount > 0) {
     rows.push({
-      label: `Triage Needs you (${blockedCount})`,
+      label: `Review what needs you (${blockedCount})`,
       detail: /Mac/.test(navigator.platform) ? "Option+N" : "Alt+N",
       icon: icon("inbox"),
       keywords: ["triage", "needs", "approve", "questions", "inbox"],

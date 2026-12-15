@@ -1393,6 +1393,7 @@ const DIFF_SUMMARY_RUNNING_REFRESH: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DiffRevision {
     status: AgentStatus,
+    workspace_check: bool,
     wait: Option<std::mem::Discriminant<WaitSignal>>,
     completed_at: Option<Instant>,
 }
@@ -1401,6 +1402,7 @@ impl DiffRevision {
     fn of(run: &AgentRun) -> Self {
         Self {
             status: run.status,
+            workspace_check: agent_awaits_merge(run),
             wait: run.wait_signal.as_ref().map(std::mem::discriminant),
             completed_at: run.completed_at,
         }
@@ -2927,7 +2929,7 @@ impl App {
         {
             return '\u{2297}'; // ⊗ - something failed (a fresh dead run, or a live turn that ended on an API error)
         }
-        if self.agents.iter().any(|a| a.status == AgentStatus::Running) {
+        if self.agents.iter().any(agent_is_busy) {
             // Advance on a wall clock rather than per frame: the draw loop runs at
             // ~30fps and a glyph cycling that fast reads as flicker, not progress.
             let now = Instant::now();
@@ -3285,16 +3287,27 @@ impl App {
         let key = id.to_string();
         let path = cwd.to_path_buf();
         let change = change.map(str::to_string);
-        std::thread::Builder::new()
+        let branch = self.branch.clone();
+        if let Err(error) = std::thread::Builder::new()
             .name("rudder-diff-summary".to_string())
             .spawn(move || {
                 let value = match change {
                     Some(change) => change_diff_short_summary(&path, &change),
+                    None if revision.workspace_check => {
+                        finished_workspace_stat(&path, branch.as_deref())
+                    }
                     None => diff_short_summary_at(&path),
                 };
                 let _ = tx.send((key, revision, value));
             })
-            .ok();
+        {
+            // Release the in-flight slot and settle the turn even if the OS
+            // could not start the worker.
+            self.notice = Some(format!("Could not check changes for {id}: {error}"));
+            if let Some(tx) = &self.diff_summary_tx {
+                let _ = tx.send((id.to_owned(), revision, None));
+            }
+        }
         stale
     }
 
@@ -3314,11 +3327,59 @@ impl App {
             return;
         }
         let at = Instant::now();
+        let mut context_changed = false;
         for (id, revision, value) in received {
             self.diff_summary_inflight.remove(&id);
+            let empty = value.as_deref().is_some_and(|s| s.starts_with("0 files changed"));
+            if revision.workspace_check {
+                // A result from a previous turn must never change this turn's state.
+                if let Some(run) = self.agents.iter_mut().find(|r| r.id == id
+                    && DiffRevision::of(r) == revision && agent_awaits_merge(r))
+                {
+                    let changes = match &value {
+                        None => WorkspaceChanges::Unknown,
+                        Some(_) if empty => WorkspaceChanges::Empty,
+                        Some(_) => WorkspaceChanges::Changed,
+                    };
+                    let previous = run.integration.changes;
+                    if changes != previous {
+                        run.integration.changes = changes;
+                        if changes == WorkspaceChanges::Unknown {
+                            self.notice = Some(format!("Finished, but could not check changes for {id}"));
+                        }
+                        if let Err(error) = save_native_run_record(&self.cwd, run) {
+                            self.notice = Some(format!("Could not save the status of {id}: {error}"));
+                        }
+                        context_changed = true;
+                        if previous == WorkspaceChanges::Checking {
+                            announce_finished_run(run);
+                        }
+                    }
+                }
+            }
+            let value = value.filter(|_| !empty);
             self.diff_summary_cache.insert(id, DiffSummary { at, revision, value });
         }
+        if context_changed {
+            let _ = self.write_rudder_context_timed(None);
+        }
         self.dirty = true;
+    }
+
+    /// Headless dashboards and collapsed rows do not draw a sidebar. Queue
+    /// their missing observations too, at most a few at a time after startup.
+    fn check_finished_workspaces(&mut self) {
+        let pending: Vec<_> = self.agents.iter()
+            .filter(|r| agent_awaits_merge(r)
+                && matches!(r.integration.changes, WorkspaceChanges::Unknown | WorkspaceChanges::Checking)
+                && !self.diff_summary_inflight.contains(&r.id)
+                && !self.diff_summary_cache.get(&r.id).is_some_and(|entry| entry.revision == DiffRevision::of(r)))
+            .take(4usize.saturating_sub(self.diff_summary_inflight.len()))
+            .map(|r| (r.id.clone(), r.cwd.clone(), DiffRevision::of(r)))
+            .collect();
+        for (id, cwd, revision) in pending {
+            self.cached_diff_summary(&id, &cwd, revision, false, None);
+        }
     }
 
     /// ⌥h: hide or show the agent list and task composer. The worker expands
@@ -20276,6 +20337,7 @@ What to do\n\
             self.last_slow_poll = Instant::now();
             self.terminal_colors_watch.poll();
             self.drain_diff_summaries();
+            self.check_finished_workspaces();
             self.reconcile_cloud_moves();
             self.refresh_home_runs();
             self.write_watched_screens();
@@ -20669,7 +20731,7 @@ What to do\n\
                 let needs_user_input = !needs_permission
                     && (matches!(
                         run.wait_signal,
-                        Some(WaitSignal::Input | WaitSignal::Interrupted | WaitSignal::Idle)
+                        Some(WaitSignal::Input | WaitSignal::Interrupted)
                     ) || self.codex_waits.contains_key(&run.id)
                         || run.codex_goal_menu.is_some()
                         || run.codex_rate_limit_menu.is_some()
@@ -20690,7 +20752,6 @@ What to do\n\
                     && terminal_at_idle_prompt(run.backend, &terminal.live_lines_snapshot())
                 {
                     run.wait_signal = Some(WaitSignal::Idle);
-                    run.needs_user_input = true;
                     changed = true;
                 }
                 // The work a finished turn left running has all ended, and for a

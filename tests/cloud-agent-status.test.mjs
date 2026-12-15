@@ -35,11 +35,11 @@ nodeTest("a running row reads working only while its dashboard and process are a
 nodeTest("finished rows: delivery blocked fails, a merged PR is merged, work out of trunk is not merged", () => {
   assert.equal(phoneStatus({ status: "completed", lifecyclePhase: "delivery blocked" }), "failed");
   assert.equal(phoneStatus({ status: "completed", lifecyclePhase: "delivery proof needed" }), "review");
-  assert.equal(phoneStatus({ status: "completed", lifecyclePhase: "review" }), "review");
+  assert.equal(phoneStatus({ status: "completed", lifecyclePhase: "review" }), "done");
   assert.equal(phoneStatus({ status: "completed", lifecyclePhase: "completed" }), "done");
   assert.equal(phoneStatus({ status: "merge-conflict", lifecyclePhase: "integration-blocked" }), "review");
   assert.equal(phoneStatus({ status: "completed", lifecyclePhase: "review", publish: { number: 3, observedState: "merged" } }), "merged");
-  assert.equal(phoneStatus({ status: "completed", lifecyclePhase: "review", publish: { number: 3, observedState: "open" } }), "review");
+  assert.equal(phoneStatus({ status: "completed", lifecyclePhase: "review", workspace: { hasChanges: true }, publish: { number: 3, observedState: "open" } }), "review");
   assert.equal(phoneStatus({ status: "merged", lifecyclePhase: "merged-locally" }), "merged");
   assert.equal(phoneStatus({ status: "merged", lifecyclePhase: "merged-not-in-trunk" }), "review");
   assert.equal(phoneStatus({ status: "merged", integration: { inTrunk: false } }), "review");
@@ -119,4 +119,58 @@ test("annotate: a disconnected home freezes live rows as paused with when they w
   assert.deepEqual([review.status, review.stale, review.needsYou, review.reason], ["review", undefined, true, "review"]);
   const merged = annotateAgent({ id: "m", status: "done", pr: { state: "merged" } }, { live: true });
   assert.equal(merged.status, "merged");
+});
+
+test("a general chat, a user request and a merge have distinct labels, queues and actions", async () => {
+  const { agentStatus, needsYou, canMergeChanges, isFinished } = await import("../cloud/app/agent-status.js");
+  const chat = { status: "completed", workspace: { enabled: true, hasChanges: false } };
+  const edits = { status: "completed", workspace: { enabled: true, hasChanges: true } };
+  const cases = [
+    [chat, "completed", "Finished", null, false, true],
+    [chat, "review", "Finished", null, false, true],
+    [chat, "checking-changes", "Checking changes", null, false, false],
+    [{ status: "running" }, "idle", "Ready", null, false, false],
+    [{ status: "running", attention: "input" }, "working", "Needs your reply", "input", false, false],
+    [{ status: "running", attention: "permission" }, "working", "Needs approval", "permission", false, false],
+    [edits, "review", "Review changes", "review", true, false],
+    [edits, "ready-to-merge", "Ready to merge", "merge", true, false],
+    [edits, "auto-merging", "Merging", null, false, false],
+    [edits, "integration-blocked", "Resolve conflict", "conflict", false, false],
+    [{ ...edits, publish: { observedState: "open" } }, "review", "PR open", null, false, true],
+    [{ ...edits, publish: { observedState: "merged" } }, "delivery proof needed", "Verify delivery", "delivery", false, false],
+    [edits, "delivery blocked", "Delivery blocked", "delivery-blocked", false, false],
+    [edits, "deployed", "Deployed", null, false, true],
+    [{ status: "merged" }, "merged-locally", "Merged locally", null, false, true],
+    [{ status: "merged" }, "pushed", "Pushed", null, false, true],
+    [{ status: "merged", publish: { observedState: "merged" } }, "merged-not-in-trunk", "Changes missing from main", "not-in-trunk", false, false],
+  ];
+  for (const [record, lifecyclePhase, label, reason, merge, finished] of cases) {
+    const agent = plane.annotateAgent(statusFields({ ...record, lifecyclePhase }), { live: true });
+    assert.deepEqual([agentStatus(agent).label, agent.reason, needsYou(agent), canMergeChanges(agent), isFinished(agent)],
+      [label, reason, Boolean(reason), merge, finished], JSON.stringify(agent));
+  }
+});
+
+test("approving a request hides it immediately and automatic checks never announce a finish", async () => {
+  const { agentStatus, answeredAsks, needsYou, canMergeChanges } = await import("../cloud/app/agent-status.js");
+  const { agentReplyAlerts } = await import("../cloud/dist/agent-reply-alerts.js");
+  const ask = { id: "approval", kind: "permission" };
+  const agent = plane.annotateAgent({ status: "review", phase: "review", asks: [ask] }, { live: true });
+  assert.equal(agentStatus(agent).label, "Needs approval");
+  assert.equal(canMergeChanges(agent), false);
+  answeredAsks.add(ask.id);
+  try {
+    assert.equal(needsYou(agent), false);
+    assert.equal(agentStatus(agent).label, "Working");
+  } finally {
+    answeredAsks.delete(ask.id);
+  }
+  const now = Date.now();
+  const alerts = (phase) => agentReplyAlerts("owner", [{ name: "Notes", workspaceId: "ws", agents: [
+    { id: "r", status: "done", phase, inputAt: now - 100, lastMessageAt: now - 50, updatedAt: now },
+  ] }], now);
+  for (const phase of ["idle", "checking-changes", "auto-merging", "integrating"]) {
+    assert.deepEqual(alerts(phase), []);
+  }
+  assert.equal(alerts("completed")[0].source, "agent-reply");
 });

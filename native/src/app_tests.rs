@@ -7256,6 +7256,7 @@ fn native_save_preserves_launch_and_clean_merge_metadata() {
     let mut run = test_agent_run("merged-run", "ship it");
     run.status = AgentStatus::Merged;
     run.integration = IntegrationEvidence {
+        changes: WorkspaceChanges::Unknown,
         phase: IntegrationPhase::MergedLocal,
         bookmark: Some("main".to_string()),
         merge_change_id: Some("change-after".to_string()),
@@ -13754,7 +13755,7 @@ fn write_rudder_context_includes_global_job_snapshot() {
     let mut done = test_agent_run("run-claude", "finish claude worker");
     done.cwd = repo.join("claude-workspace");
     done.status = AgentStatus::Done;
-    done.node_id = Some("n3".to_string());
+    done.integration.changes = WorkspaceChanges::Changed;
     done.workspace_name = Some("rudder-run-claude-test".to_string());
     done.jj_change_id = Some("zzzzzzzz".to_string());
     fs::create_dir_all(&done.cwd).unwrap();
@@ -13789,11 +13790,11 @@ fn write_rudder_context_includes_global_job_snapshot() {
         "- totals: total=4 running=1 cloud-owned=0 waiting=1 done=1 merged=1 failed=0 stopped=0 orphaned=0 pending-starts=1"
     ));
     assert!(text.contains(
-        "- active-now: running=1 cloud-owned=0 waiting=1 review-ready=1 merge-ready=1 pending-starts=1"
+        "- active-now: running=1 cloud-owned=0 waiting=1 review-ready=1 merge-ready=0 pending-starts=1"
     ));
     assert!(text.contains("- completed: merged=1 failed=0 stopped=0 orphaned=0"));
     assert!(text.contains("- backends: claude=2 codex=1"));
-    assert!(text.contains("- ready-to-act: review-ready=1 merge-ready=1"));
+    assert!(text.contains("- ready-to-act: review-ready=1 merge-ready=0"));
     assert!(text.contains("## Active local Rudder agents"));
     assert!(text.contains("## Ready local Rudder agents"));
     assert!(text.contains("## Completed local Rudder agents"));
@@ -13815,7 +13816,7 @@ fn write_rudder_context_includes_global_job_snapshot() {
         .split("## Completed local Rudder agents")
         .next()
         .unwrap();
-    assert!(ready_section.contains("run-claude node=n3 mode=execute status=review backend=claude"));
+    assert!(ready_section.contains("run-claude node=- mode=execute status=review backend=claude"));
     assert!(ready_section.contains("integration=ready"));
     assert!(!ready_section.contains("run-merged"));
     let completed_section = text
@@ -16972,6 +16973,10 @@ fn status_bucket_maps_each_state() {
     let mut run = test_agent_run("a", "t");
     run.status = AgentStatus::Running;
     assert_eq!(status_bucket(&run), Bucket::InProgress);
+    run.wait_signal = Some(WaitSignal::Idle);
+    assert_eq!(status_bucket(&run), Bucket::Closed);
+    assert!(!agent_needs_you(&run));
+    run.wait_signal = None;
 
     run.status = AgentStatus::Done;
     assert_eq!(status_bucket(&run), Bucket::Review);
@@ -16997,6 +17002,8 @@ fn status_bucket_maps_each_state() {
     // Finished workspace work waits for your review.
     run.status = AgentStatus::Done;
     run.workspace_name = Some("ws-a".to_string());
+    assert!(!agent_needs_you(&run), "just having a workspace is not an action");
+    run.integration.changes = WorkspaceChanges::Changed;
     assert_eq!(status_bucket(&run), Bucket::NeedsYou);
     run.workspace_name = None;
 
@@ -23736,13 +23743,16 @@ fn a_minute_of_silence_at_the_composer_stops_a_running_row_spinning() {
     app.agents[0].last_output_at = Instant::now() - IDLE_WITHOUT_SIGNAL - Duration::from_secs(1);
     app.poll_agents();
     assert_eq!(app.agents[0].wait_signal, Some(WaitSignal::Idle));
-    assert!(app.agents[0].needs_user_input);
+    assert!(!app.agents[0].needs_user_input);
+    assert!(!agent_needs_you(&app.agents[0]));
+    assert_eq!(run_attention(&app.agents[0]), None);
+    assert_eq!(app.agents[0].lifecycle_label(), "idle");
     assert_eq!(app.agents[0].status, AgentStatus::Running, "not Done: no merge side effects");
     assert_eq!(
         crate::render::agent_status_label(&app.agents[0]),
-        "idle at its prompt"
+        "ready"
     );
-    assert_eq!(app.tab_status_glyph(), '⬓', "the tab stops turning");
+    assert_eq!(app.tab_status_glyph(), '○', "idle has no action");
 
     // The next prompt's `working` signal lifts it.
     std::fs::write(&sig, "{\"state\":\"working\"}").expect("write signal");
@@ -27902,6 +27912,7 @@ fn sync_summary_covers_running_and_review_agents_but_not_merged_ones() {
     review.task_summary = "Add sync command".to_string();
     review.status = AgentStatus::Done;
     review.workspace_name = Some("ws-sync".to_string());
+    review.integration.changes = WorkspaceChanges::Changed;
     review.done_summary = Some("Added the command with tests".to_string());
     review.wait_signal = None;
     let mut blocked = test_agent_run("run-docs", "Update the docs");
@@ -27923,8 +27934,8 @@ fn sync_summary_covers_running_and_review_agents_but_not_merged_ones() {
     let message = app.sync_message_for(1).expect("two or more agents to share");
     assert!(message.starts_with(SYNC_PREAMBLE));
     assert!(message.contains("- Fix auth retry (you) · codex · working"), "{message}");
-    assert!(message.contains("- main agent (shared checkout) · claude · idle at its prompt"), "{message}");
-    assert!(message.contains("- Add sync command · claude · finished, ready for review"), "{message}");
+    assert!(message.contains("- main agent (shared checkout) · claude · finished"), "{message}");
+    assert!(message.contains("- Add sync command · claude · review changes"), "{message}");
     assert!(message.contains("  task: Add a sync command to the task panel"), "{message}");
     assert!(message.contains("  latest: Added the command with tests"), "{message}");
     assert!(message.contains("  changes: 3 files, +40 -2"), "{message}");
@@ -30567,7 +30578,8 @@ fn agent_pin_keeps_a_planned_conversation_awake_and_out_of_automatic_review() {
     mark_run_done(&mut app.agents[0]);
     assert_eq!(app.agents[0].status, AgentStatus::Done, "the turn still ends honestly");
     assert!(app.agents[0].terminal.is_some(), "the conversation stays open");
-    assert_eq!(agent_status_label(&app.agents[0]), "idle · ready for your next message");
+    assert_eq!(agent_status_label(&app.agents[0]), "checking changes");
+    assert!(!agent_needs_you(&app.agents[0]));
     assert!(!app.is_auto_integration_candidate(&app.agents[0]));
     app.maybe_start_node_review();
     assert!(app.plan().node_reviewers.is_empty(), "a reply does not start automatic review");
@@ -31387,6 +31399,57 @@ fn chat_edit_after_a_turn_that_failed_goes_back_at_once() {
 }
 
 #[test]
+fn finished_workspace_status_follows_the_current_turn_diff() {
+    let repo = unique_test_repo("workspace-status");
+    let mut app = App::new();
+    app.cwd = repo.clone();
+    let mut run = test_agent_run("chat", "draft a reply");
+    run.cwd = repo.join("chat");
+    run.workspace_path = Some(run.cwd.clone());
+    run.status = AgentStatus::Running;
+    run.wait_signal = Some(WaitSignal::Idle);
+    run.reviewed_at = Some(now_stamp());
+    mark_run_done(&mut run);
+    assert!(run.reviewed_at.is_none(), "a previous review cannot cover new edits");
+    assert_eq!(agent_status_label(&run), "checking changes");
+    let first = DiffRevision::of(&run);
+    assert_eq!(run.lifecycle_label(), "checking-changes");
+    assert!(!agent_needs_you(&run));
+    // A previous turn's positive observation must not mask a clean current turn.
+    run.completed_at = Some(Instant::now());
+    let second = DiffRevision::of(&run);
+    app.agents.push(run);
+    let (tx, rx) = mpsc::channel();
+    app.diff_summary_rx = Some(rx);
+    tx.send(("chat".into(), first, Some("2 files changed".into()))).unwrap();
+    app.drain_diff_summaries();
+    assert_eq!(app.agents[0].lifecycle_label(), "checking-changes");
+    tx.send(("chat".into(), second, Some("0 files changed, 0 insertions(+), 0 deletions(-)".into()))).unwrap();
+    app.drain_diff_summaries();
+    let record = || serde_json::from_str::<serde_json::Value>(
+        &fs::read_to_string(native_run_dir(&repo, "chat").join("run.json")).unwrap()
+    ).unwrap();
+    assert_eq!(record()["workspace"]["hasChanges"], false);
+    assert_eq!(record()["lifecyclePhase"], "completed");
+    assert_eq!(agent_status_text(&app.agents[0]), "finished");
+    assert!(!agent_needs_you(&app.agents[0]));
+    tx.send(("chat".into(), second, Some("1 file changed, 1 insertion(+)".into()))).unwrap();
+    app.drain_diff_summaries();
+    assert_eq!(record()["workspace"]["hasChanges"], true);
+    assert_eq!(record()["lifecyclePhase"], "review");
+    let run = &mut app.agents[0];
+    assert!(agent_needs_you(run));
+    assert_eq!(agent_status_text(run), "review changes");
+    run.reviewed_at = Some(now_stamp());
+    assert_eq!(run.lifecycle_label(), "ready-to-merge");
+    assert_eq!(agent_status_text(run), "ready to merge");
+    run.node_id = Some("node".into());
+    assert_eq!(run.lifecycle_label(), "auto-merging");
+    assert!(!agent_needs_you(run));
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
 fn needs_you_groups_what_waits_on_you_like_the_app_does() {
     // The app's "Needs you": blocked prompts, failed turns and runs, conflicts
     // and finished work awaiting review. Not a plan node merging on its own or
@@ -31401,7 +31464,10 @@ fn needs_you_groups_what_waits_on_you_like_the_app_does() {
     };
     add("asking", &|r| r.needs_permission = true);
     add("busy", &|_| {});
-    add("review", &|r| r.status = AgentStatus::Done);
+    add("review", &|r| {
+        r.status = AgentStatus::Done;
+        r.integration.changes = WorkspaceChanges::Changed;
+    });
     add("node", &|r| {
         r.status = AgentStatus::Done;
         r.node_id = Some("n1".into());
@@ -31420,8 +31486,8 @@ fn needs_you_groups_what_waits_on_you_like_the_app_does() {
             .collect()
     };
     assert_eq!(names(Bucket::NeedsYou), ["asking", "review", "broke"]);
-    assert_eq!(names(Bucket::InProgress), ["busy"]);
-    assert_eq!(names(Bucket::Review), ["node", "pr"]);
+    assert_eq!(names(Bucket::InProgress), ["busy", "node"]);
+    assert_eq!(names(Bucket::Review), ["pr"]);
     assert_eq!(names(Bucket::Closed), ["stopped"]);
     // Needs you is listed first and never folds away.
     assert_eq!(crate::render::sectioned_agent_order(&agents)[..3], [0, 2, 5]);
@@ -31651,7 +31717,7 @@ fn a_done_codex_row_reopens_only_for_a_rollout_turn_read_after_it_finished() {
     deliver(&mut app, Instant::now(), false, vec![codex_rollout::CodexWait::Plan]);
     assert_eq!(app.agents[0].status, AgentStatus::Done);
     assert!(app.agents[0].needs_user_input);
-    assert_eq!(agent_status_label(&app.agents[0]), "needs input");
+    assert_eq!(agent_status_label(&app.agents[0]), "needs your reply");
     assert!(app.agents[0].codex_plan_menu);
     assert_eq!(recorded_menu(&repo), serde_json::json!(true));
     // The menu dismissed: the rollout still ends with the plan, the screen
@@ -31664,7 +31730,7 @@ fn a_done_codex_row_reopens_only_for_a_rollout_turn_read_after_it_finished() {
     deliver(&mut app, Instant::now(), false, vec![codex_rollout::CodexWait::Plan]);
     assert_eq!(app.agents[0].status, AgentStatus::Done);
     assert!(!app.agents[0].needs_user_input);
-    assert_ne!(agent_status_label(&app.agents[0]), "needs input");
+    assert_ne!(agent_status_label(&app.agents[0]), "needs your reply");
     assert!(!app.agents[0].codex_plan_menu);
     assert_eq!(recorded_menu(&repo), serde_json::json!(false));
     // A new turn read after it finished reopens it.

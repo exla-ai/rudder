@@ -284,6 +284,7 @@ export type ResolverContext = {
 export type RunRecord = {
   id: string;
   status: RunStatus;
+  lifecyclePhase?: string;
   mode?: RunMode;
   resolverFor?: string;
   resolverRunId?: string;
@@ -309,6 +310,7 @@ export type RunRecord = {
     path: string;
     workspaceName?: string;
     jjChangeId?: string;
+    hasChanges?: boolean | null;
   };
   process?: {
     /** Detached Rudder __worker process that owns verification/lifecycle. */
@@ -463,6 +465,7 @@ export type SpecContract = {
 };
 
 export type VerificationResult = {
+  hasChanges: boolean;
   satisfied: string[];
   missing: string[];
   notes: string;

@@ -9,100 +9,15 @@ import {
 import { app, api, coarse, rel, toast, postNative, track } from "/app/core.js";
 import { openDiffPanel } from "/app/diff-panel.js";
 import { agentModelLabel } from "/app/model-picker.js";
+import { answeredAsks } from "./agent-status.js";
+import { classifyFleet } from "./all-agents-state.js";
 import { harnessLogo } from "/app/harness-logos.js";
 
 const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
 const STACK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="6" width="16" height="13" rx="2.5"/><path d="M7 3.5h10"/><path d="M9.5 12.5l2 2 3.5-3.5"/></svg>`;
 
-// Prompts answered from the triage deck stop counting immediately before the
-// next /api/app/state poll lands, matching app.js answeredAsks semantics.
-const answeredAsks = new Set();
-
-const ASK_REASONS = new Set(["permission", "question", "plan"]);
-const QUOTA_RE = /quota|usage limit|limit reached|rate.?limit|resource.?exhausted|out of credits|insufficient credits/i;
-
-const REASON_META = {
-  permission: { kind: "permission", label: "Needs permission", cls: "s-needs", urgent: 1 },
-  question: { kind: "question", label: "Asked a question", cls: "s-needs", urgent: 1 },
-  plan: { kind: "plan", label: "Plan ready", cls: "s-needs", urgent: 1 },
-  conflict: { kind: "conflict", label: "Merge conflict", cls: "s-needs", urgent: 2 },
-  error: { kind: "error", label: "Turn failed", cls: "s-failed", urgent: 2 },
-  failed: { kind: "failed", label: "Turn failed", cls: "s-failed", urgent: 2 },
-  "delivery-blocked": { kind: "delivery-blocked", label: "Delivery blocked", cls: "s-failed", urgent: 2 },
-  input: { kind: "input", label: "Needs input", cls: "s-needs", urgent: 3 },
-  interrupted: { kind: "interrupted", label: "Interrupted", cls: "s-needs", urgent: 3 },
-  "not-in-trunk": { kind: "not-in-trunk", label: "Not in main", cls: "s-needs", urgent: 3 },
-  delivery: { kind: "delivery", label: "Needs delivery proof", cls: "s-needs", urgent: 3 },
-  review: { kind: "review", label: "Ready for review", cls: "s-done", urgent: 4 },
-};
-
-/** Asks still waiting on the user for agent `a`. */
-export function pendingDeckAsks(a) {
-  return (Array.isArray(a?.asks) ? a.asks : []).filter((q) => q && !answeredAsks.has(q.id));
-}
-
-/** Exact replica of app.js `needsYou(a)`. */
-export function isNeedsYou(a) {
-  if (!a || a.pending) return false;
-  if (pendingDeckAsks(a).length) return true;
-  if (typeof a.needsYou === "boolean") {
-    if (a.needsYou && ASK_REASONS.has(a.reason) && (a.asks || []).length) return false;
-    return a.needsYou;
-  }
-  return a.status === "waiting" || a.status === "review" || a.status === "failed";
-}
-
-/** Semantic reason badge metadata for a blocked agent. */
-export function needsReasonOf(a) {
-  const asks = pendingDeckAsks(a);
-  if (asks.length) {
-    const k = asks[0].kind;
-    if (k === "question") return REASON_META.question;
-    if (k === "plan") return REASON_META.plan;
-    return REASON_META.permission;
-  }
-  if (a?.reason === "error" || a?.status === "failed") {
-    const detail = typeof a?.attentionDetail === "string" ? a.attentionDetail.trim() : "";
-    if (detail && QUOTA_RE.test(detail)) {
-      return { kind: "quota", label: "Quota used up", cls: "s-failed", detail, urgent: 2 };
-    }
-    return { ...REASON_META.error, detail };
-  }
-  if (a?.reason && REASON_META[a.reason]) return REASON_META[a.reason];
-  if (a?.status === "review") return REASON_META.review;
-  return REASON_META.input;
-}
-
-/** All blocked agents across all projects, urgent prompts first then newest. */
-export function collectNeedsItems(state) {
-  // Prune answered ask ids once the state itself no longer carries them.
-  if (answeredAsks.size > 64 && state?.projects) {
-    const liveIds = new Set();
-    for (const p of state.projects) {
-      for (const a of p.agents || []) {
-        for (const q of a.asks || []) if (q?.id) liveIds.add(q.id);
-      }
-    }
-    for (const id of answeredAsks) if (!liveIds.has(id)) answeredAsks.delete(id);
-  }
-  const out = [];
-  for (const p of state?.projects || []) {
-    for (const a of p.agents || []) {
-      if (!isNeedsYou(a)) continue;
-      const reason = needsReasonOf(a);
-      out.push({
-        p,
-        a,
-        ws: p.workspaceId,
-        run: a.id,
-        key: `${p.workspaceId}|${a.id}`,
-        ask: pendingDeckAsks(a)[0] || null,
-        reason,
-      });
-    }
-  }
-  out.sort((x, y) => (x.reason.urgent - y.reason.urgent) || ((y.a.updatedAt || 0) - (x.a.updatedAt || 0)));
-  return out;
+function collectNeedsItems(state) {
+  return classifyFleet(state).needs;
 }
 
 function resolveCtx(ctx) {
@@ -186,9 +101,9 @@ export function triagePill({ store, navigate, variant = "" } = {}) {
         countEl.classList.add("bump");
       }
       setText(countEl, String(count));
-      const label = `${count} ${count === 1 ? "agent needs" : "agents need"} you. Open rapid triage (${kbdText})`;
+      const label = `${count} ${count === 1 ? "agent needs" : "agents need"} you. Review now (${kbdText})`;
       btn.setAttribute("aria-label", label);
-      btn.title = `Triage ${count} blocked ${count === 1 ? "agent" : "agents"} (${kbdText})`;
+      btn.title = `Review what needs you (${kbdText})`;
     }
     prevCount = count;
   };
@@ -331,19 +246,19 @@ export function openNeedsDeck({ store, navigate } = {}) {
   const ctx = resolveCtx({ store, navigate });
   ensureWatcher();
 
-  const dlg = h(`<dialog class="nd-dlg" aria-label="Rapid triage">
+  const dlg = h(`<dialog class="nd-dlg" aria-label="Needs you">
     <div class="nd-shell">
       <div class="nd-stack-bg s2" aria-hidden="true"></div>
       <div class="nd-stack-bg s1" aria-hidden="true"></div>
       <div class="nd-card">
         <header class="nd-head">
-          <span class="nd-brand">${STACK_ICON}<span>Rapid triage</span></span>
+          <span class="nd-brand">${STACK_ICON}<span>Needs you</span></span>
           <span class="nd-counter" aria-live="polite"></span>
           <div class="nd-step-group">
-            <button type="button" class="icon-btn nd-prev" aria-label="Previous blocked agent" title="Previous ([)">${icon("back")}</button>
-            <button type="button" class="icon-btn nd-next" aria-label="Next blocked agent" title="Next (])">${icon("chevron")}</button>
+            <button type="button" class="icon-btn nd-prev" aria-label="Previous request" title="Previous ([)">${icon("back")}</button>
+            <button type="button" class="icon-btn nd-next" aria-label="Next request" title="Next (])">${icon("chevron")}</button>
           </div>
-          <button type="button" class="icon-btn nd-close" aria-label="Close triage" title="Close (Esc)">${icon("x")}</button>
+          <button type="button" class="icon-btn nd-close" aria-label="Close" title="Close (Esc)">${icon("x")}</button>
         </header>
         <div class="nd-stage"></div>
         <footer class="nd-foot" aria-hidden="true"></footer>
@@ -422,7 +337,7 @@ export function openNeedsDeck({ store, navigate } = {}) {
     stageEl.replaceChildren(h(`<div class="nd-zero nd-celebrate" role="status" aria-live="polite">
       <div class="nd-zero-ring">${icon("check")}</div>
       <h3>All caught up</h3>
-      <p>Every blocked agent has what it needs.</p>
+      <p>Nothing needs your attention right now.</p>
     </div>`));
     clearTimeout(deckState.closeTimer);
     deckState.closeTimer = setTimeout(() => {
@@ -508,7 +423,7 @@ export function openNeedsDeck({ store, navigate } = {}) {
       parts.push(`<span><kbd>1-${sq.options.length}</kbd> or <kbd>↑↓</kbd> Pick</span>`);
     } else if (ask?.kind === "plan") {
       parts.push(`<span><kbd>1</kbd> Approve</span>`, `<span><kbd>2</kbd> Revise</span>`);
-    } else if (item.reason.kind === "review") {
+    } else if (item.reason.changes) {
       parts.push(`<span><kbd>D</kbd> Changes</span>`);
     }
     if (items.length > 1) parts.push(`<span><kbd>[</kbd><kbd>]</kbd> Step</span>`);
@@ -775,9 +690,9 @@ export function openNeedsDeck({ store, navigate } = {}) {
         else renderMarkdownExcerpt(excerpt, summaryText);
         contentEl.appendChild(excerpt);
       }
-      if (reason.kind === "review" || reason.kind === "conflict" || reason.kind === "not-in-trunk") {
-        actionsEl.appendChild(makeKeyBtn("D", "Open Changes", reason.kind === "review" ? "accent" : "", () => jumpToChanges(item)));
-        actionsEl.appendChild(makeKeyBtn("O", "Open Chat", reason.kind === "review" ? "" : "accent", () => jumpToChat(item)));
+      if (reason.changes) {
+        actionsEl.appendChild(makeKeyBtn("D", "View changes", reason.review ? "accent" : "", () => jumpToChanges(item)));
+        actionsEl.appendChild(makeKeyBtn("O", "Open chat", reason.review ? "" : "accent", () => jumpToChat(item)));
       } else {
         actionsEl.appendChild(makeKeyBtn("Enter", "Open chat", "accent", () => jumpToChat(item)));
       }
@@ -905,7 +820,7 @@ export function openNeedsDeck({ store, navigate } = {}) {
       }
     }
 
-    if ((e.key === "d" || e.key === "D") && (reason.kind === "review" || reason.kind === "conflict" || reason.kind === "not-in-trunk")) {
+    if ((e.key === "d" || e.key === "D") && reason.changes) {
       e.preventDefault();
       jumpToChanges(item);
       return;

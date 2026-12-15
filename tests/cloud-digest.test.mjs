@@ -51,7 +51,7 @@ nodeTest("a run's activity becomes ordered events with what it shipped", () => {
   assert.equal(run.summary, "Reaper retries every 30s.");
   assert.equal(run.merged, true);
   assert.equal(run.pushed, true);
-  assert.deepEqual(run.pr, { url: "https://github.com/o/r/pull/7", number: 7 });
+  assert.deepEqual(run.pr, { url: "https://github.com/o/r/pull/7", number: 7, state: null });
   assert.equal(run.tokens, 120);
 });
 
@@ -90,7 +90,7 @@ test("each digest picks up where the last one ended, at most a week back", () =>
 test("composeDigest groups runs by project with totals, a timeline and a headline", () => {
   const mk = (id, status, at, extra = {}) => ({ id, title: id, status, firstAt: at, lastAt: at + H, events: [{ at, kind: "started" }, { at: at + H, kind: status === "failed" ? "failed" : "finished" }], ...extra });
   const digest = lib.composeDigest([
-    { workspaceId: "w1", name: "rudder", repo: "exla-ai/rudder", runs: [mk("a", "done", SINCE + H), mk("b", "review", SINCE + 2 * H, { pr: { url: "u", number: 1 } })] },
+    { workspaceId: "w1", name: "rudder", repo: "exla-ai/rudder", runs: [mk("a", "done", SINCE + H), mk("b", "review", SINCE + 2 * H, { pr: { url: "u", number: 1, state: "open" } })] },
     { workspaceId: "w2", name: "wager", runs: [mk("c", "failed", SINCE + 3 * H)] },
     { workspaceId: "w3", name: "quiet", runs: [] },
   ], { day: "2026-10-20", timeZone: "America/Los_Angeles", since: SINCE, until: UNTIL, generatedAt: UNTIL });

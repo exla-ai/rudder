@@ -372,6 +372,7 @@ export async function verifyRun(
 
   const successLine = spec?.success?.trim();
   const result: VerificationResult = {
+    hasChanges: changed,
     satisfied,
     missing,
     notes: changed

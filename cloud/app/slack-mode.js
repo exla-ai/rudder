@@ -4,6 +4,7 @@
 // mode every agent, branched or not, is a regular separate agent.
 import { h, icon, setText, escapeHtml, reconcile } from "/app/render.js";
 import { ls, api, toast, showError, toMs, app } from "/app/core.js";
+import { agentStatus, isFinished } from "./agent-status.js";
 import { feel } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, dragColumn, placeSide } from "/app/side-panel.js";
@@ -147,9 +148,9 @@ function paintUnread(el, label, unread, pinned = false) {
 function statusClass(a) {
   if (!a) return "idle";
   if (needsYouOf(a)) return "needs";
-  if (a.status === "working" || a.status === "starting") return "working";
+  if (agentStatus(a).live) return "working";
   if (a.status === "failed" || a.status === "error") return "failed";
-  if (a.status === "done") return "done";
+  if (isFinished(a)) return "done";
   return "idle";
 }
 // Only a state that asks for a look is said in words; the rest is the dot.
@@ -804,7 +805,7 @@ export function SlackChannelScreen({
         group.replyAt = at;
       }
     }
-    const working = (a) => a.status === "working" || a.status === "starting";
+    const working = (a) => agentStatus(a).live;
     const byPin = (a, b) => Number(!!b.pinned) - Number(!!a.pinned);
     const groups = [...groupsById.values()];
     for (const g of groups) {

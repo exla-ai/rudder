@@ -22,8 +22,20 @@ impl IntegrationPhase {
     }
 }
 
+/// An isolated workspace is allocated before the first prompt. Its existence
+/// says nothing about whether a finished turn produced changes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum WorkspaceChanges {
+    #[default]
+    Unknown,
+    Checking,
+    Empty,
+    Changed,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct IntegrationEvidence {
+    pub(crate) changes: WorkspaceChanges,
     pub(crate) phase: IntegrationPhase,
     pub(crate) bookmark: Option<String>,
     pub(crate) merge_change_id: Option<String>,
@@ -326,6 +338,16 @@ impl AgentRun {
             && self.integration.merge_change_id.is_none()
     }
 
+    pub(crate) fn awaits_manual_merge(&self) -> bool {
+        agent_awaits_merge(self)
+            && self.integration.changes == WorkspaceChanges::Changed
+            && self.integration.phase == IntegrationPhase::Pending
+            && !self.has_merge_conflict()
+            && !self.plan_may_merge()
+            && !matches!(self.publish.state.as_deref(), Some("open" | "draft" | "merged"))
+            && !self.delivery.required
+    }
+
     pub(crate) fn lifecycle_label(&self) -> &'static str {
         if self.status == AgentStatus::Done && self.delivery.is_verified() {
             "deployed"
@@ -358,17 +380,13 @@ impl AgentRun {
             "merged-locally"
         } else {
             match self.status {
+                AgentStatus::Running if self.wait_signal == Some(WaitSignal::Idle) => "idle",
                 AgentStatus::Running => "working",
-                // Done == the review bucket (the board calls it "review", the
-                // completion path calls it "a task entering review"). The old
-                // "verifying" label read as active work when the agent had in
-                // fact finished and was awaiting review/merge.
-                AgentStatus::Done
-                    if self.is_main() || self.is_oneoff() =>
-                {
-                    "completed"
-                }
-                AgentStatus::Done => "review",
+                AgentStatus::Done if agent_awaits_merge(self) && self.plan_may_merge() => "auto-merging",
+                AgentStatus::Done if self.integration.changes == WorkspaceChanges::Checking => "checking-changes",
+                AgentStatus::Done if self.awaits_manual_merge() && self.reviewed_at.is_some() => "ready-to-merge",
+                AgentStatus::Done if self.awaits_manual_merge() => "review",
+                AgentStatus::Done => "completed",
                 AgentStatus::Failed => "failed",
                 AgentStatus::Stopped => "cancelled",
                 AgentStatus::Paused => "paused",

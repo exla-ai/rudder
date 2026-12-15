@@ -2,6 +2,7 @@
 // in Guide, Unified, or Split layout, step through individual revisions or the
 // whole branch, jump across modified files, mark files Viewed, and attach inline
 // line-level review comments directly back to the coding agent.
+import { canMergeChanges } from "./agent-status.js";
 import { api, app, coarse, confirmDialog, ls, pollApi, toast, track } from "/app/core.js";
 import { copyText, escapeHtml, h, icon, loadMarkdown, renderMarkdown, setText } from "/app/render.js";
 import { dropdown } from "/app/select.js";
@@ -381,7 +382,8 @@ mergeBtn.addEventListener("click", async () => {
   const run = state.workspace;
   if (!ws || !run || run === CHECKOUT) return;
   const agent = state.target?.findAgent?.(ws, run);
-  const name = agent?.title || "this agent";
+  if (!canMergeChanges(agent)) return;
+  const name = agent.title || "this agent";
   const ok = await confirmDialog({
     title: "Merge this agent's work?",
     body: `Rudder merges "${name}" into the project's main checkout.`,
@@ -787,8 +789,7 @@ function paintHeader() {
   scopeSelect.disabled = scopes.length < 2;
 
   const agentRow = state.workspace !== CHECKOUT ? target?.findAgent?.(target.ws, state.workspace) : null;
-  const st = agentRow?.status || data?.status;
-  mergeBtn.hidden = !(state.workspace !== CHECKOUT && (st === "done" || st === "review"));
+  mergeBtn.hidden = !canMergeChanges(agentRow) || data?.merged === true;
 
   const count = data?.fileCount ?? data?.files?.length ?? 0;
   setText(filesCountEl, `${count} ${count === 1 ? "file" : "files"}`);

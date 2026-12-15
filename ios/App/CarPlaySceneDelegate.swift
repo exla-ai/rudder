@@ -211,9 +211,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         return item
     }
 
-    /// `GET /api/app/state`, reduced to the agents that need the user, with
-    /// the same rule as the web app's `needsYou`: an open prompt, or waiting,
-    /// ready for review, or failed.
+    /// Use the same reasons and actions as Apple Watch.
     private func fetchNeeds() async -> Needs {
         guard let token = VoiceAssistant.storedToken() else { return .signedOut }
         var request = URLRequest(url: Session.resolvedServer().appendingPathComponent("api/app/state"), timeoutInterval: 20)
@@ -225,52 +223,27 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
         let (data, response) = result
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         if status == 401 { return .signedOut }
-        if status == 503, body["waking"] as? Bool == true { return .waking }
+        if status == 503, let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           body["waking"] as? Bool == true { return .waking }
         guard status == 200 else { return .failed("Rudder is not answering") }
-        // A home machine whose control socket is down is asleep or booting;
-        // opening the state wakes it, and its agents list is stale meanwhile.
-        if let home = body["home"] as? [String: Any], home["connected"] as? Bool == false {
-            return .waking
+        guard let state = try? JSONDecoder().decode(AppState.self, from: data) else {
+            return .failed("Couldn’t read agent status")
         }
+        if state.home?.connected == false { return .waking }
 
         var found: [(row: NeedsRow, updated: Double)] = []
-        for project in body["projects"] as? [[String: Any]] ?? [] {
-            let projectName = project["name"] as? String ?? "Project"
-            for agent in project["agents"] as? [[String: Any]] ?? [] {
-                let asks = (agent["asks"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
-                let agentStatus = agent["status"] as? String ?? ""
-                guard !asks.isEmpty || ["waiting", "review", "failed"].contains(agentStatus) else { continue }
-                let title = Self.nonEmpty(agent["title"]) ?? Self.nonEmpty(agent["task"]) ?? "Untitled agent"
-                let detail = "\(projectName) · \(Self.label(status: agentStatus, ask: asks.first))"
-                let updated = (agent["updatedAt"] as? NSNumber)?.doubleValue ?? 0
-                found.append((row: NeedsRow(title: title, detail: detail, focus: "\(projectName): \(title)"), updated: updated))
+        for project in state.projects {
+            for agent in project.agents where agent.needsYou {
+                let row = NeedsRow(
+                    title: agent.name,
+                    detail: "\(project.name) · \(agent.label)",
+                    focus: "\(project.name): \(agent.name)"
+                )
+                found.append((row: row, updated: agent.updatedAt ?? 0))
             }
         }
         found.sort { $0.updated > $1.updated }
         return .agents(found.map { $0.row })
-    }
-
-    private static func nonEmpty(_ value: Any?) -> String? {
-        guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-        return text
-    }
-
-    /// The web app's labels (ASK_LABEL and STATUS in app.js).
-    private static func label(status: String, ask: [String: Any]?) -> String {
-        if let ask {
-            switch ask["kind"] as? String {
-            case "question": return "Has a question"
-            case "plan": return "Plan ready"
-            default: return "Needs approval"
-            }
-        }
-        switch status {
-        case "waiting": return "Needs input"
-        case "review": return "Ready for review"
-        case "failed": return "Failed"
-        default: return status.capitalized
-        }
     }
 }

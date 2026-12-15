@@ -76,14 +76,14 @@ test("answering a waiting agent actually clears its badge", { timeout: 90_000 },
   await session.type("do the thing");
   await session.press("Enter");
 
-  await session.waitForText("needs input", { timeout: 30_000 });
+  await session.waitForText("needs your reply", { timeout: 30_000 });
 
   // The wait must SURVIVE across polls with the signal file already consumed:
   // the prompt scrolls out of the pane, so the latch is what remembers.
   await new Promise((r) => setTimeout(r, 2500));
   let screen = await session.screen();
   assert.ok(
-    screen.includes("needs input"),
+    screen.includes("needs your reply"),
     `the wait outlives the one-shot signal:\n${screen}`,
   );
 
@@ -93,7 +93,7 @@ test("answering a waiting agent actually clears its badge", { timeout: 90_000 },
   await session.type("use the second approach");
   await session.press("Enter");
 
-  await session.waitFor((s) => !s.includes("needs input"), {
+  await session.waitFor((s) => !s.includes("needs your reply"), {
     label: "the badge clears when you answer",
     timeout: 15_000,
   });
@@ -103,7 +103,7 @@ test("answering a waiting agent actually clears its badge", { timeout: 90_000 },
   await new Promise((r) => setTimeout(r, 3000));
   screen = await session.screen();
   assert.ok(
-    !screen.includes("needs input"),
+    !screen.includes("needs your reply"),
     `answering ends the wait for good:\n${screen}`,
   );
 });
@@ -119,10 +119,10 @@ test("a permission block reads as needing permission, not as a question", { time
   await session.type("do the thing");
   await session.press("Enter");
 
-  await session.waitForText("needs permission", { timeout: 30_000 });
+  await session.waitForText("needs approval", { timeout: 30_000 });
   const screen = await session.screen();
   assert.ok(
-    !screen.includes("needs input"),
+    !screen.includes("needs your reply"),
     `a decision and a question are different states:\n${screen}`,
   );
 });
@@ -142,8 +142,8 @@ test("the backend saying it resumed lifts the wait with no keystroke in rudder",
   await session.type("do the thing");
   await session.press("Enter");
 
-  await session.waitForText("needs input", { timeout: 30_000 });
-  await session.waitFor((s) => !s.includes("needs input"), {
+  await session.waitForText("needs your reply", { timeout: 30_000 });
+  await session.waitFor((s) => !s.includes("needs your reply"), {
     label: "the resume signal lifts the wait",
     timeout: 20_000,
   });

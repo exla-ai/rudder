@@ -2979,7 +2979,11 @@ pub(crate) fn finished_workspace_stat(cwd: &Path, branch: Option<&str>) -> Optio
     let mut args = vec!["diff", "--stat", "--no-pager", "--color=never"];
     let base;
     if let Some(branch) = branch {
-        base = format!("heads(::@ & ::bookmarks(exact:{}))", serde_json::to_string(branch).ok()?);
+        // Git names an unborn branch before it has a jj bookmark. Include
+        // the workspace parent unless it is already in the target history.
+        // This also keeps the diff empty when the target already contains @.
+        let target = format!("bookmarks(exact:{})", serde_json::to_string(branch).ok()?);
+        base = format!("fork_point(@ | {target} | (@- ~ ::{target}))");
         args.extend(["--from", &base, "--to", "@"]);
     }
     args.push(r#"all() ~ (root-file:"RUDDER.md" | root-file:"DECISIONS.md")"#);

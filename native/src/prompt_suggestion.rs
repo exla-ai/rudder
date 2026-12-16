@@ -1,6 +1,6 @@
 //! Claude Code's suggested next prompt, for the Rudder app's composer.
 //!
-//! Claude Code guesses the person's next prompt after a turn and shows it dim
+//! Claude Code guesses the person's next prompt after a turn and shows it gray
 //! in its prompt box, but saves it nowhere: the session JSONL never has it. So
 //! every Claude worker runs with a small Claude plugin (a `prompt.suggest` hook,
 //! `native/claude-plugin/rudder-prompt-suggestion`) that writes the suggestion
@@ -86,17 +86,6 @@ pub(crate) fn install(signals: &Path) -> io::Result<PathBuf> {
 
 pub(crate) fn suggestion_file(signals: &Path, run_id: &str) -> PathBuf {
     signals.join(format!("{run_id}-suggestion.json"))
-}
-
-/// The PTY wraps the suggestion at cell boundaries. Compare its visible
-/// characters across rows, without storing or logging any prompt text.
-pub(crate) fn matches_shown(run_id: &str, shown: &str) -> bool {
-    let Some(dir) = crate::signals::signals_dir() else { return false };
-    let Ok(bytes) = fs::read(suggestion_file(&dir, run_id)) else { return false };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
-    !shown.is_empty() && value["text"].as_str().is_some_and(|text| {
-        text.chars().filter(|c| !c.is_whitespace()).eq(shown.chars())
-    })
 }
 
 /// Remove a deleted run's suggestion file; one never written is fine.

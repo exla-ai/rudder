@@ -28810,9 +28810,11 @@ fn styled_screen(bytes: &str) -> Vec<Vec<StyledTerminalCell>> {
 }
 
 /// 9 glued turns in the hunt (11-23): a message typed onto text already in
-/// the composer went with it as one turn. Claude Code 2.1.330 and Codex 0.170
-/// draw their placeholder, suggestion and queued-message hint dim, and typed
-/// text plain (captured escapes).
+/// the composer went with it as one turn. Codex 0.170 draws its placeholder
+/// dim. Claude Code 2.1.348 draws its placeholder, suggested next prompt and
+/// queued-message hint in gray RGB, and typed text in the default color
+/// (escapes captured from a live pane, 12-16). 8 phone messages to two idle
+/// chats showing a suggestion were refused as `composer_not_empty`.
 #[test]
 fn a_draft_in_the_composer_blocks_a_typed_message_and_placeholders_do_not() {
     let rule = "\u{2500}".repeat(30);
@@ -28820,12 +28822,22 @@ fn a_draft_in_the_composer_blocks_a_typed_message_and_placeholders_do_not() {
     for empty in [
         "\u{276f}\u{a0}",
         "\u{276f}\u{a0}\x1b[2mTry \"edit <filepath> to\u{2026}\"\x1b[0m",
-        "\u{276f}\u{a0}\x1b[2mPress up to edit queued messages\x1b[0m",
+        "\u{276f}\u{a0}\x1b[38;2;95;95;95mTry \"fix typecheck errors\"\x1b[39m",
+        "\u{276f}\u{a0}\x1b[38;2;95;95;95mbuild the noise and train/test gate and ship it\x1b[39m",
+        "\x1b[38;2;95;95;95m\u{276f}\u{a0}Press up to edit queued messages\x1b[39m",
     ] {
         assert!(!composer_has_draft(Backend::Claude, &claude(empty)), "{empty:?}");
     }
-    assert!(composer_has_draft(Backend::Claude, &claude("\u{276f}\u{a0}a real draft")));
-    assert!(composer_has_draft(Backend::Claude, &claude("\u{276f}\u{a0}[Pasted text #1 +12 lines]")));
+    for draft in [
+        "\u{276f}\u{a0}a real draft",
+        "\u{276f}\u{a0}check @README.md please",
+        "\u{276f}\u{a0}[Pasted text #1 +29 lines]\r\n  \x1b[38;2;95;95;95mpaste again to expand\x1b[39m",
+        "\u{276f}\u{a0}\x1b[38;2;76;76;238m/compact\x1b[39m now",
+        "\u{276f}\u{a0}\x1b[38;2;76;76;238m/compact\x1b[39m",
+        "\u{276f}\u{a0}bui\x1b[38;2;95;95;95mld the noise and train/test gate\x1b[39m",
+    ] {
+        assert!(composer_has_draft(Backend::Claude, &claude(draft)), "{draft:?}");
+    }
 
     let codex = |input: &str| {
         styled_screen(&format!(
@@ -32138,13 +32150,7 @@ fn helper_reply_steer_defers_on_transient_menu_or_draft_while_human_steer_fails_
     env.set_home(&dir, &home);
     std::env::set_var("RUDDER_HOME", home.join(".rudder"));
 
-    // Even the exact words of a suggestion are a real draft after acceptance.
-    let signals = signals::signals_dir().unwrap();
-    fs::create_dir_all(&signals).unwrap();
-    fs::write(
-        prompt_suggestion::suggestion_file(&signals, "parent-agent"),
-        r#"{"text":"a draft in box","at":1}"#,
-    ).unwrap();
+    // The same words are a draft typed plain and a suggestion drawn gray.
     let script = r#"stty raw -echo 2>/dev/null || true
 printf '────────────────────\r\n❯ a draft in box\r\n────────────────────\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\r\n\033[2;3H'
 : > draft-ready

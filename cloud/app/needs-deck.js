@@ -3,7 +3,7 @@
 // (Cmd/Ctrl+Shift+U), lets you approve permissions, answer questions, approve
 // plans, or jump to diffs/chat in place, and slides to the next blocked agent.
 import {
-  h, icon, toolIcon, setText, renderMarkdown, renderMarkdownExcerpt,
+  h, icon, toolIcon, setText, renderMarkdown, renderMarkdownExcerpt, renderQuestion,
   loadMarkdown, markdownReady,
 } from "/app/render.js";
 import { app, api, coarse, rel, toast, postNative, track } from "/app/core.js";
@@ -561,14 +561,14 @@ export function openNeedsDeck({ store, navigate } = {}) {
     } else if (sq) {
       const qBox = h(`<div class="nd-ask-box">
         <div class="nd-q-header" hidden></div>
-        <div class="nd-q-title"></div>
+        <div class="nd-q-title" id="nd-question"></div>
       </div>`);
       if (sq.header) {
         const qh = qBox.querySelector(".nd-q-header");
         qh.hidden = false;
         setText(qh, sq.header);
       }
-      setText(qBox.querySelector(".nd-q-title"), sq.questionText || "The agent has a question");
+      renderQuestion(qBox.querySelector(".nd-q-title"), sq.questionText || "The agent has a question");
       if (typeof ask.input?.message === "string" && ask.input.message) {
         const msg = h(`<div class="nd-ask-cap"></div>`);
         setText(msg, ask.input.message);
@@ -577,7 +577,7 @@ export function openNeedsDeck({ store, navigate } = {}) {
 
       if (sq.options.length > 0) {
         const list = h(`<div class="nd-opt-list" role="listbox"></div>`);
-        list.setAttribute("aria-label", sq.questionText || "Choices");
+        list.setAttribute("aria-labelledby", "nd-question");
         sq.options.forEach((opt, i) => {
           const optBtn = h(`<button type="button" class="nd-opt-btn" role="option" aria-selected="false">
             <kbd class="nd-kbd">${i + 1}</kbd>
@@ -601,7 +601,7 @@ export function openNeedsDeck({ store, navigate } = {}) {
         qBox.appendChild(list);
       } else {
         const form = h(`<form class="nd-inline-form">
-          <input type="text" class="input nd-inline-input" placeholder="Type your answer and press Enter" autocomplete="off">
+          <input type="text" class="input nd-inline-input" aria-labelledby="nd-question" placeholder="Type your answer and press Enter" autocomplete="off">
           <button type="submit" class="btn small accent">Send</button>
         </form>`);
         const inp = form.querySelector("input");
@@ -744,7 +744,7 @@ export function openNeedsDeck({ store, navigate } = {}) {
       return;
     }
 
-    if (inField) return;
+    if (inField || e.target?.closest?.("a[href]")) return;
 
     if (e.key === "[" && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();

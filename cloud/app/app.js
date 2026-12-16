@@ -1,6 +1,6 @@
 // Rudder phone app. Plain ES modules, no build step.
 import {
-  icon, toolIcon, h, setText, reconcile, animateReorder, renderMarkdown, renderTyped, loadMarkdown, onMarkdownReady,
+  icon, toolIcon, h, setText, reconcile, animateReorder, renderMarkdown, renderQuestion, renderTyped, loadMarkdown, onMarkdownReady,
   markdownReady, markdownPreview, renderMarkdownExcerpt, copyText, escapeHtml,
 } from "/app/render.js";
 
@@ -4893,11 +4893,11 @@ function createAskCard(ask, { onAnswer }) {
       const field = h(`<fieldset class="ask-q"><legend><span class="ask-q-head"></span><span class="ask-q-text"></span></legend><div class="ask-opts"></div></fieldset>`);
       setText(field.querySelector(".ask-q-head"), q.header || "");
       field.querySelector(".ask-q-head").hidden = !q.header;
-      setText(field.querySelector(".ask-q-text"), q.question || "");
+      renderQuestion(field.querySelector(".ask-q-text"), q.question);
       const opts = field.querySelector(".ask-opts");
       const options = Array.isArray(q.options) ? q.options : [];
       const otherText = h(`<input type="text" class="ask-other-text" placeholder="Type your answer" enterkeyhint="send">`);
-      otherText.setAttribute("aria-label", `Your answer to: ${q.question || "this question"}`);
+      otherText.setAttribute("aria-label", "Your answer");
       otherText.addEventListener("input", () => refreshValidity());
       body.appendChild(field);
       if (!options.length) {
@@ -6564,7 +6564,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     const list = node.querySelector(".asked-list");
     list.replaceChildren(...questions.map((q) => {
       const row = h(`<div class="asked-row"><div class="asked-q"></div><div class="asked-a"></div></div>`);
-      setText(row.querySelector(".asked-q"), q.question);
+      renderQuestion(row.querySelector(".asked-q"), q.question);
       const a = row.querySelector(".asked-a");
       const answer = answers?.[q.question];
       if (answer) setText(a, answer);

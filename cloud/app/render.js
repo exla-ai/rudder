@@ -134,7 +134,11 @@ export function loadMarkdown() {
         if (/^vnc:/i.test(href)) node.setAttribute("title", href);
       }
     });
-    libs = { marked, purify, katex };
+    // Keep literal placeholders like <project> visible in agent questions.
+    const questionRenderer = new m.Renderer();
+    questionRenderer.html = escapeHtml;
+    questionRenderer.image = (_href, _title, alt) => alt;
+    libs = { marked, purify, katex, questionRenderer };
     const waiting = [...listeners];
     listeners.clear();
     for (const fn of waiting) { try { fn(); } catch (e) { console.error(e); } }
@@ -175,6 +179,31 @@ export function renderMarkdown(el, text, { fileRefs = false } = {}) {
   el.innerHTML = html;
   enhance(el);
   if (fileRefs) markFileRefs(el);
+}
+
+// Questions sit inside legends and next to answer controls. Keep the markup
+// inline and never let a prompt add controls, media or app actions of its own.
+export function renderQuestion(el, text) {
+  const src = String(text ?? "");
+  el.classList.add("md", "question-copy");
+  if (!libs) {
+    setText(el, src);
+    loadMarkdown().then(() => {
+      if (libs && el.isConnected && el.textContent === src) renderQuestion(el, src);
+    });
+    return;
+  }
+  const copy = libs.purify.sanitize(libs.marked.parseInline(src, { renderer: libs.questionRenderer }), {
+    ALLOWED_TAGS: ["a", "br", "code", "del", "em", "strong"],
+    ALLOWED_ATTR: ["href"],
+    ALLOW_ARIA_ATTR: false,
+    ALLOW_DATA_ATTR: false,
+    RETURN_DOM_FRAGMENT: true,
+  });
+  for (const link of copy.querySelectorAll("a")) {
+    if (!/^https?:\/\//i.test(link.getAttribute("href") || "")) link.replaceWith(...link.childNodes);
+  }
+  el.replaceChildren(copy);
 }
 
 // A web address in typed text, without the punctuation that ends a sentence.

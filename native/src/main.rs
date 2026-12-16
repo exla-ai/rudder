@@ -12070,7 +12070,7 @@ impl App {
         let terminal = run.terminal.as_mut()?;
         let lines = terminal.live_screen_lines();
         terminal_composer_blocked(backend, &lines).or_else(|| {
-            composer_has_draft(backend, &terminal.live_styled_rows()).then_some(InputBlock::ComposerNotEmpty)
+            terminal_has_draft(backend, &run.id, terminal).then_some(InputBlock::ComposerNotEmpty)
         })
     }
 
@@ -14617,7 +14617,7 @@ impl App {
                 if sent.is_empty()
                     || !terminal_at_idle_prompt(Backend::Claude, &lines)
                     || terminal_composer_blocked(Backend::Claude, &lines).is_some()
-                    || !composer_has_draft(Backend::Claude, &terminal.live_styled_rows())
+                    || !terminal_has_draft(Backend::Claude, &run.id, terminal)
                     || claude_composer_text(&lines).is_none_or(|draft| squeezed(&draft) != sent)
                 {
                     return false;
@@ -14749,7 +14749,7 @@ impl App {
         let backend = run.backend;
         run.last_worker_input_at.is_some_and(|at| at.elapsed() < delivery::SETTLE_WAIT)
             && run.terminal.as_mut().is_some_and(|terminal| {
-                terminal.is_alive() && composer_has_draft(backend, &terminal.live_styled_rows())
+                terminal.is_alive() && terminal_has_draft(backend, &run.id, terminal)
             })
     }
 

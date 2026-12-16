@@ -32138,14 +32138,21 @@ fn helper_reply_steer_defers_on_transient_menu_or_draft_while_human_steer_fails_
     env.set_home(&dir, &home);
     std::env::set_var("RUDDER_HOME", home.join(".rudder"));
 
+    // Even the exact words of a suggestion are a real draft after acceptance.
+    let signals = signals::signals_dir().unwrap();
+    fs::create_dir_all(&signals).unwrap();
+    fs::write(
+        prompt_suggestion::suggestion_file(&signals, "parent-agent"),
+        r#"{"text":"a draft in box","at":1}"#,
+    ).unwrap();
     let script = r#"stty raw -echo 2>/dev/null || true
-printf '────────────────────\r\n❯ a draft in box\r\n────────────────────\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\r\n'
+printf '────────────────────\r\n❯ a draft in box\r\n────────────────────\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\r\n\033[2;3H'
 : > draft-ready
 while [ ! -f show-menu ]; do sleep .01; done
 printf '\033[2J\033[HSelect model\r\n  enter to select · esc to close\r\n'
 : > menu-ready
 while [ ! -f show-idle ]; do sleep .01; done
-printf '\033[2J\033[H────────────────────\r\n❯ \r\n────────────────────\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\r\n'
+printf '\033[2J\033[H────────────────────\r\n❯ \033[38;2;95;95;95ma draft in box\033[0m\r\n────────────────────\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\r\n\033[2;3H'
 : > idle-ready
 dd bs=1 count=16 of=injected 2>/dev/null
 sleep 30"#;

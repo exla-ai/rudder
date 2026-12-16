@@ -1051,6 +1051,47 @@ pub(crate) fn codex_paused_goal_dialog(lines: &[String]) -> bool {
     })
 }
 
+/// Claude Code 2.1.347 paints a suggested next prompt in gray RGB without
+/// the dim attribute. A real draft can contain the same words. Require an
+/// empty-position cursor, suggestion styling and the plugin's live match.
+pub(crate) fn terminal_has_draft(backend: Backend, run_id: &str, terminal: &mut TerminalPane) -> bool {
+    let rows = terminal.live_styled_rows();
+    if !composer_has_draft(backend, &rows) {
+        return false;
+    }
+    if backend != Backend::Claude {
+        return true;
+    }
+    let cursor = terminal.cursor();
+    let input = cursor.row as usize;
+    let col = cursor.col as usize;
+    let Some(row) = rows.get(input) else { return true };
+    if col != 2 || row.first().is_none_or(|cell| cell.contents.as_str() != "❯")
+        || row.get(1).is_none_or(|cell| !cell.contents.as_str().trim().is_empty())
+    {
+        return true;
+    }
+    let Some(bottom) = rows.iter().rposition(|cells| {
+        is_claude_rule(&cells.iter().map(|cell| cell.contents.as_str()).collect::<String>())
+    }) else { return true };
+    if input >= bottom || row.len() <= col {
+        return true;
+    }
+    let mut shown = String::new();
+    for cell in row[col..].iter().chain(rows[input + 1..bottom].iter().flatten()) {
+        let text = cell.contents.as_str();
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !matches!(cell.fg, vt100::Color::Rgb(r, g, b) if r == g && g == b) {
+            return true;
+        }
+        shown.push_str(text);
+    }
+    // A missing or mid-write signal cannot prove the box is empty.
+    !prompt_suggestion::matches_shown(run_id, &shown)
+}
+
 /// Whether the composer already holds text: a draft someone is writing, or a
 /// message whose Enter never arrived. A message typed now would be glued onto
 /// it. Claude Code (2.1.330) and Codex (0.170) draw their placeholder and

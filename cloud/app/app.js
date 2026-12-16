@@ -5652,6 +5652,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
         ? { tone: "warn", head: "No reply from command", why: "Nothing showed up in chat. Check the terminal to see what ran.", acts: [["terminal", "Terminal"], ["retry", "Run again"], ["edit", "Edit"]] }
         : { tone: "warn", head: "Not received", why: "This never appeared in the conversation, so the agent may not have it.", acts: [["retry", "Send again"], ["edit", "Edit"]] };
     }
+    if (p.code === "composer_not_empty") {
+      return {
+        tone: "warn", head: "Draft in Terminal",
+        why: "Message saved here. Send or clear the draft in Terminal, then retry.",
+        acts: [["terminal", "Open Terminal"], ["retry", "Retry"], ["edit", "Edit"]],
+      };
+    }
     if (p.code === "menu_open") {
       return { tone: "err", head: "Terminal menu open", why: "A menu in the terminal blocked this message. Close it to send now.", acts: [["close-send", "Close menu & send"], ["terminal", "Terminal"], ["edit", "Edit"]] };
     }

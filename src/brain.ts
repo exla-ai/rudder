@@ -221,7 +221,7 @@ export const PARALLEL_WORK_RULE =
 // Waiting and reading guidance. Mirrors the Rust `wait_and_read_rule!` in
 // native/src/tasks.rs; keep the text in parity (PLAN.md section 20).
 export const WAIT_AND_READ_RULE =
-  "Skip checks on trivial edits. Prefer one integration or end-to-end test of real behavior. Reuse existing coverage. Avoid new unit tests unless requested or needed for tricky isolated logic. Wait directly (Codex write_stdin), never poll. Use rudder-burst for heavy checks and jj in workspaces. Cap long output (`| tail -50`). Read targeted ranges. No CI wait or git archaeology.";
+  "Skip checks on trivial edits. Reuse or extend one focused integration or end-to-end test of the changed workflow. Do not write unit tests unless the user explicitly asks. Wait directly (Codex write_stdin), never poll. Use rudder-burst for heavy checks and jj in workspaces. Cap long output (`| tail -50`). Read targeted ranges. No CI wait or git archaeology.";
 
 // Second opinions go through a helper agent that reads files itself. Mirrors
 // the Rust `helper_rule!` in native/src/tasks.rs; keep the text in parity.

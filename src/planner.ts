@@ -9,6 +9,7 @@ import type {
   PlanNode,
   ReconcileResult,
 } from "./types.js";
+import { PLAN_TEST_RULE } from "./plan-mode.js";
 import { callTextModel } from "./task-summary.js";
 import { isEffortLevel } from "./effort.js";
 import { loadInstructionFiles, suggestTests } from "./brain.js";
@@ -36,7 +37,7 @@ const PLAN_END = "RUDDER_PLAN_TASKS_END";
 const GOAL_RULES = [
   "Goal rules (REQUIRED for every task):",
   "- `goal`: one line naming the single objective the worker should accomplish.",
-  "- `success`: the DONE-WHEN condition, the observable outcome that means it is complete. For behavior changes, prefer one focused integration or end-to-end check of the real workflow. Avoid new unit tests unless requested or needed for a tricky isolated case. Skip checks for trivial edits. Never require a full suite or CI.",
+  "- `success`: the DONE-WHEN condition, the observable outcome that means it is complete. " + PLAN_TEST_RULE,
   "- Always include both. Never omit them and never leave them empty.",
 ].join("\n");
 

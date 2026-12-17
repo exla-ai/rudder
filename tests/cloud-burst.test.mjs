@@ -119,7 +119,7 @@ test("worktrees of one repo share a build key; rsync args protect builder output
   assert.ok(up.includes("--exclude=*.log"));
   assert.deepEqual(up.slice(-2), ["/r/", "burst:k/"]);
   assert.ok(!uploadArgs({ root: "/r", key: "k", git: true, exclude: [] }, "RSH").includes("--exclude=/.git"));
-  assert.deepEqual(pullArgs({ root: "/r", key: "k" }, "target/release/app", "RSH"), { dest: "/r/target/release", args: ["-a", "-e", "RSH", "burst:k/target/release/app", "/r/target/release/"] });
+  assert.deepEqual(pullArgs({ root: "/r", key: "k" }, "target/release/app", "RSH"), { dest: "/r/target/release", args: ["-a", "--checksum", "-e", "RSH", "burst:k/target/release/app", "/r/target/release/"] });
   assert.equal(pullArgs({ root: "/r", key: "k" }, "dist/", "RSH").dest, "/r/dist/");
 });
 
@@ -348,13 +348,29 @@ for (const transport of ["private network", "Cloud relay"]) test(`rudder-burst o
     assert.deepEqual(fs.readFileSync(path.join(repo, "target", "out.bin")), payload);
     assert.deepEqual(control, ["POST /api/rudder/workspace/home-t/builders/lease", "POST /api/rudder/workspace/home-t/builders/lease-1/release"]);
 
-    // A second run deletes sources removed at home and (GNU rsync) keeps the
+    // Preserve size and mtime in both directions, as simultaneous edits
+    // on workspaces sharing a builder can do.
+    const source = path.join(repo, "src", "input.txt");
+    const output = path.join(repo, "target", "out.txt");
+    const stamp = 1_700_000_000;
+    fs.utimesSync(path.join(root, key, "src", "input.txt"), stamp, stamp);
+    fs.writeFileSync(source, "edited\n");
+    fs.utimesSync(source, stamp, stamp);
+    fs.utimesSync(output, stamp, stamp);
+    const edited = await run(["--pull", "target/out.txt", "cat input.txt && mkdir -p ../target && echo fresh > ../target/out.txt && TZ=UTC touch -t 202311142213.20 ../target/out.txt"]);
+    assert.equal(edited.code, 0, edited.stderr);
+    assert.equal(edited.stdout, "edited\n");
+    assert.equal(fs.readFileSync(output, "utf8"), "fresh\n");
+
+    assert.ok(fs.statSync(path.join(root, key, "src", "input.txt")).mtimeMs > stamp * 1000);
+
+    // A subsequent run deletes sources removed at home and (GNU rsync) keeps the
     // builder's own outputs, which are ignored and so never deleted.
     fs.rmSync(path.join(repo, "src", "input.txt"));
     const second = await run(["ls", ".."]);
     assert.equal(second.code, 0, second.stderr + second.stdout);
     assert.ok(!fs.existsSync(path.join(root, key, "src", "input.txt")));
-    if (gnuRsync) assert.equal(fs.readFileSync(path.join(root, key, "target", "out.txt"), "utf8"), "built\n");
+    if (gnuRsync) assert.equal(fs.readFileSync(path.join(root, key, "target", "out.txt"), "utf8"), "fresh\n");
     assert.match(second.stderr, /queued 0\.0s, provisioning .*builder held .*total .*estimated lease compute USD 0\./);
     if (transport === "private network") {
       const check = ["cargo", "check"];
@@ -371,6 +387,9 @@ for (const transport of ["private network", "Cloud relay"]) test(`rudder-burst o
       assert.equal(control.length, before, "no lease or replay for a local failure");
       fs.unlinkSync(path.join(repo, "src", "fail"));
       assert.equal((await run(check)).stdout, "1\n", "failed local check resets the decision");
+      const missing = await run(["--pull", "target/missing", "true"]);
+      assert.equal(missing.code, EXIT.failed);
+      assert.match(missing.stderr, /build passed but could not pull/);
       saturated = true;
       const timeout = await run(["--wait", "0.001", "echo", "should never run"]);
       assert.equal(timeout.code, EXIT.busy, timeout.stderr);

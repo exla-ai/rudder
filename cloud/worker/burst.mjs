@@ -132,6 +132,12 @@ export function repoInfo(cwd, run = quiet) {
 export function uploadArgs({ root, key, git, exclude }, rsh) {
   return [
     "-a",
+    // Independent workspaces can produce different bytes with the same
+    // length and mtime. Size + timestamp would reuse another agent's file.
+    "--checksum",
+    // Changed inputs must be newer than the previous lease's build outputs,
+    // even when an agent switches back to an older revision.
+    "--no-times",
     "--delete",
     // Ignored paths are neither sent nor deleted on the builder, so its own
     // target/, node_modules/ and dist/ survive from run to run.
@@ -152,7 +158,7 @@ export function pullArgs({ root, key }, pulled, rsh) {
   // "dir/" copies the directory's contents into dir/; "dir" or "file" lands
   // beside its siblings, the way rsync treats a trailing slash.
   const dest = rel.endsWith("/") ? path.join(root, rel) : path.join(root, path.dirname(rel));
-  return { dest, args: ["-a", "-e", rsh, `burst:${key}/${rel}`, `${dest.replace(/\/+$/, "")}/`] };
+  return { dest, args: ["-a", "--checksum", "-e", rsh, `burst:${key}/${rel}`, `${dest.replace(/\/+$/, "")}/`] };
 }
 
 function brokerRequest(socketPath, method, pathname, body) {
@@ -410,17 +416,23 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     }
     let result;
     try {
-      result = await execRemote(granted, { key, cwd: repo.rel, command, env: opts.env }, { signal: abort.signal });
+      result = await execRemote(granted, { key, cwd: repo.rel, command, env: opts.env, pull: opts.pull }, { signal: abort.signal });
     } catch (error) {
       if (interrupted) return 130;
       throw error;
+    }
+    if (result.code === 0 && result.missing >= 0) {
+      throw new BurstError(`build passed but could not pull ${opts.pull[result.missing]} (missing on builder)`);
     }
     const pullStart = performance.now();
     for (const pulled of opts.pull) {
       const { dest, args } = pullArgs({ root: repo.root, key }, pulled, rsh);
       fs.mkdirSync(dest, { recursive: true });
       const code = await rsync(args, rsyncEnv);
-      if (code !== 0) process.stderr.write(`rudder-burst: could not pull ${pulled} (rsync exited ${code})\n`);
+      if (code !== 0) {
+        if (result.code === 0) throw new BurstError(`build passed but could not pull ${pulled} (rsync exited ${code})`);
+        process.stderr.write(`rudder-burst: could not pull ${pulled} (rsync exited ${code})\n`);
+      }
     }
     const code = result.code ?? (result.signal ? 128 + 9 : 1);
     const done = performance.now();

@@ -94,8 +94,9 @@ export function createBuilderServer({
     const input = await readBody(req, MAX_EXEC_BODY);
     const command = typeof input.command === "string" ? input.command : "";
     if (!command.trim()) return sendJson(res, 400, { error: "command is required" });
-    let cwd;
+    let cwd, outputs;
     try {
+      outputs = (input.pull ?? []).map((file) => buildDir(root, input.key, file));
       cwd = buildDir(root, input.key, typeof input.cwd === "string" ? input.cwd : "");
     } catch (error) {
       return sendJson(res, 400, { error: error.message });
@@ -159,7 +160,10 @@ export function createBuilderServer({
         finished = true;
         if (timeout) clearTimeout(timeout);
         if (killTimer) clearTimeout(killTimer);
-        res.end(encodeFrame(FRAME.exit, JSON.stringify({ code, signal, seconds: (now() - started) / 1000 })));
+        // The rsync tunnel carries stdout only. A missing remote file can
+        // otherwise look like an empty, successful transfer of a stale output.
+        const missing = outputs.findIndex((file) => !fs.existsSync(file));
+        res.end(encodeFrame(FRAME.exit, JSON.stringify({ code, signal, missing, seconds: (now() - started) / 1000 })));
         resolve();
       });
     });

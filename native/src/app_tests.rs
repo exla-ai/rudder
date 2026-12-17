@@ -953,8 +953,36 @@ fn web_steer_rejects_terminal_worker_statuses() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(windows))]
 #[test]
-fn routed_steer_refuses_when_the_destination_became_busy_or_blocked() {
+fn routed_steer_continues_the_live_thread_and_waits_for_acknowledgment() {
+    let repo = unique_test_repo("routed-live");
+    let mut app = App::new();
+    app.cwd = repo.clone();
+    let mut run = test_agent_run_with_terminal(&app, fleet_note_terminal(&repo, "live"));
+    run.id = "live".to_owned();
+    run.session_id = Some("live-session".to_owned());
+    app.agents.push(run);
+
+    let message = "Check token rotation too";
+    let delivery = app.deliver_routed_steer("live", message);
+    assert_eq!(awaited_launch(&app, &delivery), Some(false));
+    app.pending_enters[0].due = Instant::now();
+    app.flush_pending_enters();
+    wait_for_log(&repo, "live-input", message);
+    assert!(matches!(
+        app.deliver_routed_steer("live", "another message"),
+        SteerDelivery::Failed(FailCode::Refused, _)
+    ));
+    agent_takes_all(&mut app);
+    assert_eq!(app.agents.len(), 1);
+    assert_eq!(app.agents[0].current_prompt, message);
+    drop(app);
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn routed_steer_refuses_when_the_destination_is_disconnected_or_blocked() {
     let mut app = App::new();
     let mut run = test_agent_run("routed-worker", "Check APNs registration");
     run.status = AgentStatus::Running;

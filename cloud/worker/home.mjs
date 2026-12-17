@@ -2434,7 +2434,7 @@ async function publishState() {
   evalsManager.observeProjects(list);
   const httpsState = ports.length ? ports.every((entry) => entry.url.startsWith("https:")) : null;
   const state = { type: "state", projects: list, tailnet: { ...tailscale.snapshot(), https: httpsState }, credentials, logins: logins.snapshot(),
-    host: { ...hostInfo(process.env), threadRouting: baseChildEnv.GEMINI_API_KEY?.trim() ? "auto" : "manual" },
+    host: { ...hostInfo(process.env), threadRouting: baseChildEnv.GEMINI_API_KEY?.trim() ? "auto" : "local" },
   };
   const json = JSON.stringify(state);
   if (json === lastStateJson) {
@@ -2500,7 +2500,7 @@ function readAgents(repoDir, options = {}, summarize = agentSummary) {
   const recent = agents.slice(0, 60);
   // Keep the channel destination reachable even in a very busy project.
   if (agents.length > 60 && (summarize === agentSummary || summarize === threadRoutingContext)) {
-    recent.push(...agents.slice(60).filter(isGeneralChat));
+    recent.push(...agents.slice(60).filter((agent) => isGeneralChat(agent) || agent.active));
   }
   return recent;
 }
@@ -2540,14 +2540,16 @@ function threadRoutingContext(record, options, repoDir) {
   const account = credentials?.[agent.backend]?.find((entry) => entry.id === agent.account);
   const ledger = safeReadLedger(repoDir, record.id);
   const touchedFiles = Array.isArray(ledger?.touchedFiles) ? ledger.touchedFiles : [];
+  const active = record.status === "running" && agent.status === "working"
+    && Number.isInteger(record.process?.pid) && record.process.pid > 0;
+  const completed = record.status === "completed" && (agent.status === "done" || agent.status === "review");
   return {
     ...agent,
-    active: agent.status === "working",
+    active,
     hasOpenAsk: (agent.asks || []).length > 0,
     touchedFiles,
     ledger,
-    routeReady: options.dashboardRunning && record.status === "completed"
-      && (agent.status === "done" || agent.status === "review")
+    routeReady: options.dashboardRunning && (active || completed)
       && !!record.session?.nativeSessionId && !record.pendingModelSwitch
       && !agent.attention && !agent.conflict && !agent.asks.length
       && !record.codexPlanMenu && !record.codexGoalMenu && !record.codexRateLimitMenu

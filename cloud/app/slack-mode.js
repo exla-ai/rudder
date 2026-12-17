@@ -642,6 +642,7 @@ export function SlackChannelScreen({
     </select>${icon("chevron")}
   </label>`);
   const routeMode = destination.querySelector("select");
+  let explicitDestination = false;
   const taskModel = modelChip(ws);
   const routeHint = h('<span class="sl-route-hint"></span>');
   tools.append(destination, taskModel.el, routeHint);
@@ -656,21 +657,23 @@ export function SlackChannelScreen({
       return;
     }
     const routing = app.store.state.home?.threadRouting;
-    const manual = routing === "manual";
-    const updateNeeded = !manual && routing !== "auto";
-    routeMode.querySelector('[value="auto"]').disabled = routing !== "auto";
-    routeMode.querySelector('[value="general"]').disabled = updateNeeded;
-    if (routeMode.selectedOptions[0]?.disabled) routeMode.value = manual ? "general" : "new";
+    const local = routing === "local";
+    const updateNeeded = !local && routing !== "auto";
+    routeMode.querySelector('[value="auto"]').disabled = updateNeeded;
+    routeMode.querySelector('[value="general"]').disabled = !routing;
+    if (!explicitDestination || routeMode.selectedOptions[0]?.disabled) {
+      routeMode.value = !updateNeeded ? "auto" : routing ? "general" : "new";
+    }
     const label = routeMode.value === "new" ? `New thread in #${name}`
       : routeMode.value === "general" ? `Message General in #${name}`
       : `Message #${name}`;
     routeMode.title = routeMode.value === "auto"
-      ? "Gemini Decision 2 uses your message and thread titles to pick a conversation. Attachments stay out of routing."
+      ? "Continue matching active threads. Other messages go to " + (local ? "General." : "Gemini Decision 2 for routing by thread title.")
       : routeMode.value === "general" ? "Use this project's General chat" : "Start a separate conversation";
-    routeHint.hidden = routing === "auto" && routeMode.value !== "auto";
-    setText(routeHint, updateNeeded ? "Update your machine to use General and Auto-route."
-      : manual ? "Add GEMINI_API_KEY to your vault to enable Auto-route."
-      : "Gemini uses your message and thread titles");
+    routeHint.hidden = !updateNeeded && routeMode.value !== "auto";
+    setText(routeHint, updateNeeded ? "Update your machine to use Auto-route."
+      : local ? "Continues active threads or sends to General"
+      : "Active threads first. Gemini uses messages and titles for other matches.");
     taskModel.el.hidden = routeMode.value !== "new";
 
     composer.textarea.placeholder = label;
@@ -734,6 +737,7 @@ export function SlackChannelScreen({
         routeMode.disabled = false;
       }
 
+      explicitDestination = false;
       paintComposerDestination();
       const queued = result.status === "queued";
       const continued = result.decision.kind === "continue";
@@ -748,7 +752,10 @@ export function SlackChannelScreen({
       return true;
     },
   });
-  routeMode.addEventListener("change", paintComposerDestination);
+  routeMode.addEventListener("change", () => {
+    explicitDestination = true;
+    paintComposerDestination();
+  });
   el._composerDrop = composer;
   el.appendChild(composer.el);
   composer.el.prepend(tools);

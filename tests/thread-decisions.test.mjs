@@ -304,6 +304,20 @@ const response = (choice, confidence = 0.92) => Response.json({
   answers: { destination: { type: "choice", choice, confidence } },
 });
 
+test("auto continues matching live work and short follow-ups without calling Gemini", async () => {
+  const live = { ...apns, active: true, createdAt: now - 8 * 86400_000 };
+  const threads = [queue, live, general];
+  const options = { threads, apiKey: "test", fetchImpl: () => assert.fail("local decision") };
+  assert.deepEqual(await route({ ...options, text: "Check ios/Sources/PushToken.swift too" }), matched);
+  assert.deepEqual(await route({ threads, text: "APNs token registration" }), matched);
+  assert.deepEqual(await route({ ...options, text: "keep going" }), { ...matched, reason: "active_followup" });
+  assert.equal((await route({ ...options, mode: "new", text: "keep going" })).kind, "new");
+  assert.equal((await route({ ...options, mode: "general", text: "keep going" })).run, "lobby");
+  assert.equal((await route({ threads, text: "Redesign the checkout form" })).run, "lobby");
+  assert.equal((await route({ threads: [live, { ...queue, active: true }, general], text: "keep going" })).run, "lobby");
+  assert.equal((await route({ threads: [{ ...live, routeReady: false }, general], text: "keep going" })).run, "lobby");
+});
+
 test("Gemini can route a paraphrase only to a ready project thread and a retry keeps that exact choice", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-routing-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -312,7 +326,7 @@ test("Gemini can route a paraphrase only to a ready project thread and a retry k
     ...request, apiKey: "test",
     threads: [
       { ...queue, routeReady: false }, { ...queue, id: "child", parentRunId: apns.id },
-      { ...queue, id: "old", createdAt: now - 8 * 86400_000 }, apns, general,
+      { ...queue, id: "old", createdAt: now - 8 * 86400_000 }, { ...apns, active: true }, general,
     ],
     fetchImpl: async (url, init) => {
       assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/decisions");
@@ -322,7 +336,7 @@ test("Gemini can route a paraphrase only to a ready project thread and a retry k
       assert.equal(body.questions.destination.type, "choice");
       assert.deepEqual(Object.keys(body.questions.destination.criteria), ["general", "agent_0"]);
       assert.deepEqual(JSON.parse(body.input), {
-        topics: [{ key: "agent_0", title: apns.title, localMatch: false }],
+        topics: [{ key: "agent_0", title: apns.title, active: true, localMatch: false }],
         message: "Do devices need to enroll again?",
       });
       return response("agent_0");
@@ -343,7 +357,6 @@ test("General is reused for unrelated or uncertain messages, never silently dupl
 });
 
 test("invalid routes and outages stop before delivery, commands and new threads bypass Gemini", async () => {
-  await assert.rejects(route({}), /GEMINI_API_KEY/);
   await assert.rejects(route({ text: "Yes!", threads: [{ ...queue, routeReady: false, hasOpenAsk: true }, apns] }), /Needs you/);
   await assert.rejects(route({ apiKey: "test", fetchImpl: () => response("apns") }), /invalid destination/);
   await assert.rejects(route({ apiKey: "test", fetchImpl: () => response("agent_0", 2) }), /invalid destination/);

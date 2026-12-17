@@ -2092,7 +2092,10 @@ const server = http.createServer(async (req, res) => {
         if (!["auto", "new", "general"].includes(body.mode) || typeof body.text !== "string" || !body.text.trim() || !body.requestId) {
           return json(res, 400, { error: "A thread message requires text, a routing mode, and a request ID." });
         }
-        const threads = project.agents.map((a) => ({ ...a, routeReady: a.status === "done" || a.status === "review" }));
+        const threads = project.agents.map((a) => ({
+          ...a, active: a.status === "working", hasOpenAsk: !!a.asks?.length,
+          routeReady: ["working", "done", "review"].includes(a.status) && !a.asks?.length && !a.attention && !a.conflict,
+        }));
         try {
           decision = await decideThreadAsync({
             text: body.text, mode: body.mode, threads, apiKey: "mock",

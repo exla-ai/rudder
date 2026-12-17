@@ -14964,8 +14964,13 @@ impl App {
         let Some(index) = self.agents.iter().position(|run| run.id == run_id) else {
             return SteerDelivery::Failed(FailCode::NotFound, "The matching thread is no longer open.".to_owned());
         };
-        let run = &self.agents[index];
-        if run.status != AgentStatus::Done
+        let run = &mut self.agents[index];
+        let ready = match run.status {
+            AgentStatus::Running => run.terminal.as_mut().is_some_and(|pane| pane.is_alive()),
+            AgentStatus::Done => true,
+            _ => false,
+        };
+        if !ready
             || run.session_id.as_deref().is_none_or(str::is_empty)
             || run.merge_conflict
             || run.needs_permission

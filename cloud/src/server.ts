@@ -10120,8 +10120,20 @@ function voiceCallsReport(): Json {
 }
 
 async function homeWithControl(accountId: string): Promise<Workspace> {
-  const home = await ensureHomeRunning(accountId);
   const deadline = Date.now() + 90_000;
+  // An external host's supervisor redials by itself after a dropped link (a
+  // network blip, a Cloud restart): a write waits for it like one to a booting
+  // Fly machine, and says the host is offline only once the wait runs out.
+  const known = findHomeRow(accountId);
+  if (known?.hostKind === "external") {
+    while (!isOpen(homeControls.get(known.id))) {
+      if (Date.now() > deadline) {
+        throw httpError(503, HOME_HOST_OFFLINE);
+      }
+      await sleep(1000);
+    }
+  }
+  const home = await ensureHomeRunning(accountId);
   while (!isOpen(homeControls.get(home.id))) {
     if (Date.now() > deadline) {
       throw Object.assign(new Error("the cloud machine is still starting; try again in a moment"), { status: 503 });

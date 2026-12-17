@@ -282,6 +282,52 @@ serverTest("an external home never touches Fly while it lives: switch, fence, re
   assert.equal(await opens("home-a", update.params.workerToken), false, "the external host's token stops working");
 });
 
+serverTest("a write to an external home waits out a dropped control link instead of failing as host offline", async (t) => {
+  const { port, base, dbPath, log } = await bootServer(t, { RUDDER_HOME_IDLE_MS: String(60 * 60 * 1000) });
+  const old = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const db = new Database(dbPath);
+  t.after(() => db.close());
+  const token = "rdrw_redial_fixture_token";
+  db.prepare("insert into rudder_tokens (token_hash, account_id, email, created_at, last_used_at) values (?,?,?,?,?)")
+    .run(tokenHash("rdr_redial_cli"), "acct-w", "w@example.com", old, old);
+  const insert = db.prepare(`insert into rudder_workspaces (id, account_id, workspace_key, repo_name, status, host_kind, worker_token_hash,
+      source_kind, repo_url, home_id, created_at, updated_at, last_activity_at)
+    values (@id, 'acct-w', @key, @name, 'running', @host, @hash, @kind, @url, @home, @old, @old, @old)`);
+  insert.run({ id: "home-w", key: "home", name: "home", host: "external", hash: tokenHash(token), kind: "home", url: null, home: null, old });
+  insert.run({ id: "repo-w", key: "home:a/b", name: "b", host: null, hash: tokenHash(token), kind: "home-repo", url: "https://github.com/a/b.git", home: "home-w", old });
+  const connect = async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/rudder/home/home-w/control`, { headers: { authorization: `Bearer ${token}` } });
+    t.after(() => ws.close());
+    ws.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      if (message.type === "rpc") ws.send(JSON.stringify({ type: "rpc-result", id: message.id, result: { synced: message.method } }));
+    });
+    await new Promise((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
+    return ws;
+  };
+  const sync = () => fetch(`${base}/api/rudder/home/sync`, {
+    method: "POST",
+    headers: { authorization: "Bearer rdr_redial_cli", "content-type": "application/json" },
+    body: JSON.stringify({ repos: [] }),
+  });
+  const first = await connect();
+  assert.equal((await sync()).status, 200, log());
+
+  // The link drops; the supervisor redials 3 s later (worker/home.mjs connectControl).
+  const gone = new Promise((resolve) => first.once("close", resolve));
+  first.close();
+  await gone;
+  const startedAt = Date.now();
+  const pending = sync();
+  await sleep(3000);
+  await connect();
+  const res = await pending;
+  const body = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.ok(Date.now() - startedAt >= 3000, "the write waited for the redial");
+  assert.deepEqual(body.results, [{ repo: "a/b", report: { synced: "sync" } }]);
+});
+
 serverTest("a busy home asks to update now: Cloud offers the newer image, then updates it at once", async (t) => {
   const { port, dbPath, log } = await bootServer(t, {
     RUDDER_WORKER_IMAGE: NEW_IMAGE,

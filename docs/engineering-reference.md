@@ -1355,7 +1355,8 @@ brain lives in the cloud, and the phone is a first-class client.
   control plane has `RUDDER_BUILDERS=1`, as set in production. `rudder-burst <command>` on a home asks
   the supervisor's broker (`RUDDER_BURST_SOCKET`, `burst-broker.mjs`; agents
   never see the worker token) for a lease. The control plane reuses a free
-  builder (started first, then most recently used), creates one while the home
+  builder (healthy first, then recent repository match, running state and
+  last use), creates one while the home
   is under `RUDDER_BUILDERS_MAX_PER_HOME` (default 2), or answers 429 busy. A
   builder serves one lease at a time, so its warm `target/` is a serialized
   build service, never shared by concurrent agents. Defaults: 16 performance CPU,
@@ -1372,9 +1373,20 @@ brain lives in the cloud, and the phone is a first-class client.
   home is gone. Builder tokens are HMACs of a per-builder salt
   (`RUDDER_BUILDER_KEY`, else `BETTER_AUTH_SECRET`); the machine gets only the
   SHA-256, and a changed key recreates the machine on the same volume. The
-  `rudder-burst` skill tells agents when to use it. With the pool off, the supervisor unavailable, or every builder busy past
-  `--wait`, `rudder-burst` runs the command on the home and says so on stderr,
-  so following the skill never fails a build.
+  `rudder-burst` skill tells agents when to use it. The home broker
+  queues busy requests in arrival order and wakes the next one on release.
+  Queue timeout exits 75 unless the caller explicitly allows `--or-local`.
+  No pool or a missing supervisor runs locally unless `--remote` is set.
+  Portable checks on the allowlist use an hour of in-memory routing decisions
+  keyed by a hash of repo, working directory and command. Two successes of at
+  most five seconds, each faster than upload, qualify. Slow or failed local
+  runs clear the decision. Shell pipelines and artifact pulls stay remote.
+  CLI timings show queue, acquisition, upload, execution, pull and lease use.
+  Set `RUDDER_BUILDER_USD_PER_HOUR` on the caller to estimate lease compute
+  only. Startup, idle time, network and volume charges are excluded. A warm
+  machine or repository match does not prove a compiler cache hit. Compare
+  `sccache --show-stats` before and after Cargo within one lease for actual
+  hits. No timing history is sent to Cloud.
 - **Build caches on a Cloud machine.** Agents and the warm snapshot builder
   share `~/.cache/rudder/tool-cache` (on the volume through `persistHomeDirs`):
   npm, pnpm, uv, pip, cargo, Turborepo, Nx and sccache. It never moves: Cargo

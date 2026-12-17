@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Burst builds (2026-12-17)
+
+- A home queues heavy work and prefers builders with recent project caches. Two quick, upload-bound runs can move a portable check home. Queue timeouts exit 75 unless explicitly allowed to run locally.
+- Burst Cargo uses sccache with incremental compilation off. Each command reports timing locally. Routing decisions expire in memory.
+
 Threads (2026-12-17)
 
 - Channels open on recent replies. Unread positions stay on the device. Open a reply in its own thread or expand it inline.

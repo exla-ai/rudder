@@ -163,7 +163,7 @@ test("scales out while busy, answers busy at the maximum, then reuses warm build
   const busy = await pool.lease(home);
   assert.equal(busy.kind, "busy");
   assert.equal(busy.builders, 2);
-  assert.ok(busy.retryAfterSeconds >= 5 && busy.retryAfterSeconds <= 300);
+  assert.equal(busy.retryAfterSeconds, 5);
   assert.deepEqual(pool.snapshot(), { leased: 2, idle: 0, creating: 0, failed: 0, destroying: 0 });
 
   assert.equal(pool.release(home.id, first.leaseId), true);
@@ -174,6 +174,39 @@ test("scales out while busy, answers busy at the maximum, then reuses warm build
   assert.equal(again.warm, true, "the machine was still running");
   assert.equal(fly.volumes.size, 2, "no new builder for a free one");
   assert.equal(again.token, first.token, "same builder, same token");
+});
+
+test("parallel leases scale during startup and prefer the matching free volume without waiting for it", async () => {
+  const { pool, fly, advance, now, db } = setup();
+  const project = { cacheKey: lib.sha256Hex("project-a"), seconds: 60 };
+  const first = pool.lease(home, project);
+  advance(65_000);
+  const second = pool.lease(home, { cacheKey: lib.sha256Hex("project-b") });
+  assert.deepEqual(await pool.lease(home), { kind: "busy", builders: 2, retryAfterSeconds: 5 });
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.expiresAt, new Date(now() + 60_000).toISOString(), "startup does not consume the build lease");
+  pool.release(home.id, a.leaseId);
+  advance(1_000);
+  pool.release(home.id, b.leaseId);
+
+  const matching = await pool.lease(home, project);
+  assert.equal(matching.builderId, a.builderId, "the older volume has this project's cache");
+  const other = await pool.lease(home, project);
+  assert.equal(other.builderId, b.builderId, "the matching builder is busy");
+  assert.equal(fly.volumes.size, 2);
+  assert.equal(JSON.stringify(db.prepare("select * from rudder_builders").all()).includes(project.cacheKey), false);
+});
+
+test("a fresh request can use a failed slot before the next sweep without allocating a second volume", async () => {
+  const { pool, fly } = setup({ env: { RUDDER_BUILDERS_MAX_PER_HOME: "1" } });
+  const createMachine = fly.createMachine;
+  fly.createMachine = async () => { throw new Error("capacity"); };
+  await assert.rejects(pool.lease(home), /capacity/);
+  fly.createMachine = createMachine;
+  const grant = await pool.lease(home);
+  assert.equal(grant.kind, "granted");
+  assert.deepEqual(fly.calls, ["createVolume rdb_home_a_0", "createMachine vol_1"]);
+  assert.equal(pool.list(home.id)[0].error, null);
 });
 
 test("a stopped builder is started again on its old volume", async () => {

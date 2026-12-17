@@ -284,7 +284,10 @@ test("the broker forwards with the worker token and passes only lease fields", a
 });
 
 for (const transport of ["private network", "Cloud relay"]) test(`rudder-burst over ${transport}: upload, run, pull back, release`, { skip: hasRsync ? false : "no rsync" }, async () => {
-  const { builder, root, url } = await startBuilder();
+  const bin = tmp("rudder-test-tools-");
+  const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH };
+  fs.writeFileSync(path.join(bin, "cargo"), '#!/bin/sh\necho "${RUDDER_BURST:-local}"\nif [ -f fail ]; then exit 7; fi\n', { mode: 0o755 });
+  const { builder, root, url } = await startBuilder({ env });
   const repo = tmp("rudder-burst-repo-");
   fs.mkdirSync(path.join(repo, "src"));
   fs.mkdirSync(path.join(repo, "target"));
@@ -295,6 +298,7 @@ for (const transport of ["private network", "Cloud relay"]) test(`rudder-burst o
   fs.writeFileSync(path.join(repo, "target", "stale"), "never uploaded\n");
   spawnSync("git", ["init", "-q"], { cwd: repo });
   const control = [];
+  let saturated = false;
   const grantToken = transport === "Cloud relay" ? "external-test-grant" : TOKEN;
   const relay = createBuilderRelay((builderId, leaseId, token) =>
     builderId === "bld-t" && leaseId === "lease-1" && token === "external-test-grant" ? { url, token: TOKEN } : null);
@@ -304,6 +308,10 @@ for (const transport of ["private network", "Cloud relay"]) test(`rudder-burst o
     control.push(`${req.method} ${req.url}`);
     req.resume();
     req.on("end", () => {
+      if (saturated && req.url.endsWith("/lease")) {
+        res.writeHead(429);
+        return res.end(JSON.stringify({ retryAfterSeconds: 300 }));
+      }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(req.url.endsWith("/lease") ? { kind: "granted", leaseId: "lease-1", builderId: "bld-t", url: grantUrl, token: grantToken, warm: true, cpus: 16, memoryMb: 32768 } : { ok: true }));
     });
@@ -319,7 +327,7 @@ for (const transport of ["private network", "Cloud relay"]) test(`rudder-burst o
   await new Promise((resolve) => broker.once("listening", resolve));
   try {
     const run = (args) => new Promise((resolve) => {
-      const child = spawn(process.execPath, [BURST, ...args], { cwd: path.join(repo, "src"), env: { ...process.env, RUDDER_BURST_SOCKET: socketPath } });
+      const child = spawn(process.execPath, [BURST, ...args], { cwd: path.join(repo, "src"), env: { ...env, RUDDER_BURST_SOCKET: socketPath, RUDDER_BUILDER_USD_PER_HOUR: "3.60" } });
       let stdout = "";
       let stderr = "";
       child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -347,11 +355,35 @@ for (const transport of ["private network", "Cloud relay"]) test(`rudder-burst o
     assert.equal(second.code, 0, second.stderr + second.stdout);
     assert.ok(!fs.existsSync(path.join(root, key, "src", "input.txt")));
     if (gnuRsync) assert.equal(fs.readFileSync(path.join(root, key, "target", "out.txt"), "utf8"), "built\n");
+    assert.match(second.stderr, /queued 0\.0s, provisioning .*builder held .*total .*estimated lease compute USD 0\./);
+    if (transport === "private network") {
+      const check = ["cargo", "check"];
+      for (let i = 0; i < 2; i++) {
+        const remote = await run(check);
+        assert.equal(remote.stdout, "1\n", remote.stderr);
+      }
+      assert.equal((await run(["--remote", ...check])).stdout, "1\n");
+      const before = control.length;
+      const local = await run(check);
+      assert.equal(local.stdout, "local\n", local.stderr);
+      fs.writeFileSync(path.join(repo, "src", "fail"), "");
+      assert.equal((await run(check)).code, 7);
+      assert.equal(control.length, before, "no lease or replay for a local failure");
+      fs.unlinkSync(path.join(repo, "src", "fail"));
+      assert.equal((await run(check)).stdout, "1\n", "failed local check resets the decision");
+      saturated = true;
+      const timeout = await run(["--wait", "0.001", "echo", "should never run"]);
+      assert.equal(timeout.code, EXIT.busy, timeout.stderr);
+      assert.equal(timeout.stdout, "");
+      const allowed = await run(["--wait", "0", "--or-local", "--env", "TEST_FLAG=yes", 'echo "$TEST_FLAG"']);
+      assert.equal(allowed.stdout, "yes\n", allowed.stderr);
+    }
   } finally {
     builder.close();
     broker.close();
     controlServer.close();
     fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(bin, { recursive: true, force: true });
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(path.dirname(socketPath), { recursive: true, force: true });
   }

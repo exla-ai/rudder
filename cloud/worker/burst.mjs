@@ -37,9 +37,11 @@ options:
   --key <name>       build directory on the builder (default: from the repo)
   --minutes <n>      lease length, renewed while the command runs (default 10)
   --wait <minutes>   how long to wait when every builder is busy (default 10)
+  --remote           require a builder even for short checks
+  --or-local         allow running here after a queue timeout
 
-When this home has no build pool or every builder stays busy, the command runs
-here instead.`;
+Portable checks learn from recent timings. Without a pool commands run here.
+A queue timeout exits 75. A failed command is never replayed.`;
 
 class BurstError extends Error {
   constructor(message, code = EXIT.failed) {
@@ -73,13 +75,14 @@ export function parseArgs(argv) {
       opts.env[pair.slice(0, eq)] = pair.slice(eq + 1);
     } else if (arg === "--git") opts.git = true;
     else if (arg === "--no-sync") opts.sync = false;
+    else if (arg === "--remote") opts.remote = true;
     else if (arg === "--key") opts.key = value(++i, arg);
     else if (arg === "--minutes" || arg === "--wait") {
       const n = Number(value(++i, arg));
       if (!Number.isFinite(n) || n < 0) throw new BurstError(`${arg} wants a number of minutes`, EXIT.usage);
       opts[arg.slice(2)] = n;
     } else if (arg === "--or-local") {
-      // Older callers ask for the fallback; it is how rudder-burst always works now.
+      opts.orLocal = true;
     }
     else if (arg === "-h" || arg === "--help") throw new BurstError(USAGE, 0);
     else if (arg.startsWith("-")) throw new BurstError(`unknown option ${arg}\n${USAGE}`, EXIT.usage);
@@ -88,6 +91,7 @@ export function parseArgs(argv) {
       break;
     }
   }
+  if (opts.remote && opts.orLocal) throw new BurstError("--remote conflicts with --or-local", EXIT.usage);
   for (const pulled of opts.pull) {
     if (path.isAbsolute(pulled) || pulled.split(/[\\/]/).includes("..")) throw new BurstError(`--pull paths are relative to the repo root: ${pulled}`, EXIT.usage);
   }
@@ -156,6 +160,7 @@ function brokerRequest(socketPath, method, pathname, body) {
     const text = body === undefined ? "" : JSON.stringify(body);
     const req = http.request({ socketPath, method, path: pathname, headers: text ? { "content-type": "application/json", "content-length": Buffer.byteLength(text) } : {} }, (res) => {
       const chunks = [];
+      res.on("error", reject);
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => {
         let parsed = {};
@@ -233,14 +238,9 @@ function spawnExit(program, args, { cwd = process.cwd(), env = process.env, stdi
   });
 }
 
-function runLocal(command, cwd) {
-  return spawnExit("bash", ["-c", command], { cwd });
-}
-
-/** No builder to use: the command still runs, on this machine. */
-function runHere(reason, command, cwd) {
+function runHere(reason, command, cwd, env) {
   process.stderr.write(`rudder-burst: ${reason}; running here instead\n`);
-  return runLocal(command, cwd);
+  return spawnExit("bash", ["-c", command], { cwd, env: { ...process.env, ...env } });
 }
 
 function rsync(args, env) {
@@ -291,29 +291,47 @@ export function execRemote(lease, body, { stdout = process.stdout, stderr = proc
   });
 }
 
-async function lease(socketPath, opts, holder) {
-  const deadline = Date.now() + opts.wait * 60_000;
-  for (;;) {
-    let reply;
-    try {
-      reply = await brokerRequest(socketPath, "POST", "/lease", { seconds: Math.round(Math.max(1, opts.minutes) * 60), holder });
-    } catch (error) {
-      throw new BurstError(`the home supervisor did not answer (${error.message})`, EXIT.unavailable);
-    }
-    if (reply.status === 200) return reply.body;
-    if (reply.status === 404) throw new BurstError(reply.body.error || "the build pool is not enabled", EXIT.unavailable);
-    if (reply.status !== 429) throw new BurstError(reply.body.error || `lease failed (HTTP ${reply.status})`, reply.status >= 500 ? EXIT.unavailable : EXIT.failed);
-    const retry = Math.max(5, Number(reply.body.retryAfterSeconds) || 30);
-    if (Date.now() + retry * 1000 > deadline) throw new BurstError(reply.body.error || "every builder is busy", EXIT.busy);
-    process.stderr.write(`rudder-burst: ${reply.body.error || "every builder is busy"}; retrying in ${retry}s\n`);
-    await new Promise((resolve) => setTimeout(resolve, retry * 1000));
+// Only move portable checks. Never redirect arbitrary shell scripts, builds
+// with requested artifacts, or commands depending on a builder's environment.
+function portable(opts, command) {
+  if (opts.action !== "run" || opts.remote || opts.key || opts.pull.length || opts.git ||
+      !opts.sync || opts.exclude.length || Object.keys(opts.env).length) return false;
+  return /^(?:cargo (?:check|test)(?: --(?:workspace|locked|all-targets|all-features))*|(?:npm|pnpm) (?:test|run (?:check|test|typecheck|lint))|go test \.\/\.\.\.|(?:buck2|bazel) test \/\/\.\.\.|node --test)$/.test(command);
+}
+
+async function schedule(socketPath, route, body) {
+  const reply = await brokerRequest(socketPath, "POST", route, body);
+  if (reply.status !== 200) throw new BurstError(`scheduler ${route} failed (HTTP ${reply.status})`);
+  return reply.body;
+}
+
+async function remember(socketPath, key, local, code, runMs, uploadMs) {
+  // A completed command's exit code is authoritative even if the home stops.
+  try {
+    await schedule(socketPath, "/outcome", { key, local, ok: code === 0, runMs, uploadMs });
+  } catch (error) {
+    process.stderr.write(`rudder-burst: could not update routing (${error.message})\n`);
   }
+}
+
+async function lease(socketPath, opts, cacheKey) {
+  const tool = opts.command[0];
+  const holder = opts.action === "clean" ? "clean" :
+    /^(cargo|npm|pnpm|go|bazel|buck2|node|make|pytest)$/.test(tool) ? tool : "build";
+  const reply = await brokerRequest(socketPath, "POST", "/lease", {
+    seconds: Math.round(Math.max(1, opts.minutes) * 60), holder, cacheKey, waitMs: Math.round(opts.wait * 60_000),
+  });
+  if (reply.status === 200) return reply.body;
+  if (reply.status === 404) throw new BurstError(reply.body.error || "the build pool is not enabled", EXIT.unavailable);
+  if (reply.status === 429) throw new BurstError(`all builders busy after ${opts.wait} min. No command ran. Increase --wait for the next attempt.`, EXIT.busy);
+  throw new BurstError(reply.body.error || `lease failed (HTTP ${reply.status})`);
 }
 
 async function status(socketPath) {
   const reply = await brokerRequest(socketPath, "GET", "/builders");
   if (reply.status !== 200) throw new BurstError(reply.body.error || `HTTP ${reply.status}`, reply.status === 404 ? EXIT.unavailable : EXIT.failed);
-  const { policy, builders } = reply.body;
+  const { policy, builders, queued } = reply.body;
+  process.stdout.write(`queued: ${queued}\n`);
   process.stdout.write(`build pool: up to ${policy.maxPerHome} builders, ${policy.cpus} CPU / ${Math.round(policy.memoryMb / 1024)} GB each, stop after ${policy.idleSeconds}s idle\n`);
   if (!builders.length) process.stdout.write("no builders yet; the first rudder-burst creates one\n");
   for (const b of builders) {
@@ -329,21 +347,37 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const command = commandLine(opts.command);
   const cwd = process.cwd();
   if (!socketPath) {
-    if (opts.action === "run") return await runHere("no build pool here (RUDDER_BURST_SOCKET is not set)", command, cwd);
+    if (opts.action === "run" && !opts.remote) return await runHere("no build pool here (RUDDER_BURST_SOCKET is not set)", command, cwd, opts.env);
     throw new BurstError("no build pool here: rudder-burst runs on Rudder Cloud homes (RUDDER_BURST_SOCKET is not set)", EXIT.unavailable);
   }
   if (opts.action === "status") return await status(socketPath);
   const repo = repoInfo(cwd);
   const key = opts.key ? safeKey(opts.key) : repo.key;
+  const rate = env.RUDDER_BUILDER_USD_PER_HOUR;
+  if (rate !== undefined && (!rate.trim() || !Number.isFinite(Number(rate)) || Number(rate) < 0)) {
+    throw new BurstError("RUDDER_BUILDER_USD_PER_HOUR must be a nonnegative hourly rate", EXIT.usage);
+  }
+  const fingerprint = portable(opts, command) ? sha256Hex(JSON.stringify([key, repo.rel, command])) : null;
+  const requested = performance.now();
   let granted;
   try {
-    granted = await lease(socketPath, opts, `${path.basename(repo.root)}: ${opts.action === "clean" ? "clean" : command}`.slice(0, 120));
+    if (fingerprint && (await schedule(socketPath, "/plan", { key: fingerprint })).local) {
+      const start = performance.now();
+      const code = await runHere("two recent runs took less time than uploading", command, cwd, opts.env);
+      const runMs = performance.now() - start;
+      await remember(socketPath, fingerprint, true, code, runMs);
+      process.stderr.write(`rudder-burst: local ${(runMs / 1000).toFixed(1)}s, exit ${code}\n`);
+      return code;
+    }
+    granted = await lease(socketPath, opts, sha256Hex(key));
   } catch (error) {
-    if (opts.action === "run" && error instanceof BurstError && (error.code === EXIT.unavailable || error.code === EXIT.busy)) {
-      return await runHere(error.message, command, cwd);
+    const noPool = error.code === EXIT.unavailable || error.code === "ECONNREFUSED" || error.code === "ENOENT";
+    if (opts.action === "run" && !opts.remote && (noPool || (error.code === EXIT.busy && opts.orLocal))) {
+      return runHere(error.message, command, cwd, opts.env);
     }
     throw error;
   }
+  const acquired = performance.now();
   const abort = new AbortController();
   let interrupted = false;
   const onSignal = () => {
@@ -366,11 +400,13 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     }
     const rsh = `${process.execPath} ${fileURLToPath(import.meta.url)} --rsh`;
     const rsyncEnv = { ...process.env, RUDDER_BURST_URL: granted.url, RUDDER_BURST_TOKEN: granted.token };
+    let uploadMs = 0;
     if (opts.sync) {
-      const started = Date.now();
+      const started = performance.now();
       const code = await rsync(uploadArgs({ root: repo.root, key, git: opts.git, exclude: opts.exclude }, rsh), rsyncEnv);
       if (code !== 0) throw new BurstError(`upload failed (rsync exited ${code})`);
-      process.stderr.write(`rudder-burst: uploaded in ${((Date.now() - started) / 1000).toFixed(1)}s\n`);
+      uploadMs = performance.now() - started;
+      process.stderr.write(`rudder-burst: uploaded in ${(uploadMs / 1000).toFixed(1)}s\n`);
     }
     let result;
     try {
@@ -379,14 +415,21 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       if (interrupted) return 130;
       throw error;
     }
+    const pullStart = performance.now();
     for (const pulled of opts.pull) {
       const { dest, args } = pullArgs({ root: repo.root, key }, pulled, rsh);
       fs.mkdirSync(dest, { recursive: true });
       const code = await rsync(args, rsyncEnv);
       if (code !== 0) process.stderr.write(`rudder-burst: could not pull ${pulled} (rsync exited ${code})\n`);
     }
-    process.stderr.write(`rudder-burst: finished in ${Number(result.seconds || 0).toFixed(1)}s\n`);
-    return result.code ?? (result.signal ? 128 + 9 : 1);
+    const code = result.code ?? (result.signal ? 128 + 9 : 1);
+    const done = performance.now();
+    const sec = (ms) => (ms / 1000).toFixed(1);
+    const queueMs = granted.queueMs;
+    const estimate = rate === undefined ? "" : `, estimated lease compute USD ${((done - acquired) * Number(rate) / 3_600_000).toFixed(5)}`;
+    process.stderr.write(`rudder-burst: finished in ${Number(result.seconds).toFixed(1)}s (exit ${code}, queued ${sec(queueMs)}s, provisioning ${sec(Math.max(0, acquired - requested - queueMs))}s, pull ${sec(done - pullStart)}s, builder held ${sec(done - acquired)}s, total ${sec(done - requested)}s${estimate})\n`);
+    if (fingerprint) await remember(socketPath, fingerprint, false, code, result.seconds * 1000, uploadMs);
+    return code;
   } finally {
     clearInterval(renew);
     process.off("SIGINT", onSignal);

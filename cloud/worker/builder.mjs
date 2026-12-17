@@ -124,11 +124,18 @@ export function createBuilderServer({
     }
     if (res.destroyed) return;
     const started = now();
+    const commandEnv = { ...env, ...extra, RUDDER_BURST: "1" };
+    // sccache refuses CARGO_INCREMENTAL=1 even on Cargo's rustc -vV probe.
+    // Apply the choice per command so opting out cannot affect the next lease.
+    if (commandEnv.RUSTC_WRAPPER === "sccache") {
+      if (commandEnv.CARGO_INCREMENTAL === "1") commandEnv.RUSTC_WRAPPER = "";
+      else commandEnv.CARGO_INCREMENTAL = "0";
+    }
     // Not a login shell: Debian's /etc/profile resets PATH and would drop the
     // volume's cargo and go.
     const child = spawn("bash", ["-c", command], {
       cwd,
-      env: { ...env, ...extra, RUDDER_BURST: "1" },
+      env: commandEnv,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -318,7 +325,9 @@ async function ensureToolchains(home, toolsDir, env) {
 export async function useToolCache(env, root, modulePath = "/opt/rudder/dist/tool-cache.js") {
   try {
     const { toolCacheEnv, pruneToolCache } = await import(modulePath);
-    Object.assign(env, toolCacheEnv("builder", { root, env }));
+    const cache = toolCacheEnv("builder", { root, env });
+    if (env.RUSTC_WRAPPER !== undefined) delete cache.RUSTC_WRAPPER;
+    Object.assign(env, cache);
     pruneToolCache(root);
   } catch (error) {
     console.error(`rudder builder: tool cache unavailable: ${error instanceof Error ? error.message : String(error)}`);
@@ -342,7 +351,6 @@ async function main() {
     ...process.env,
     HOME: home,
     PATH: `${path.join(toolsDir, "bin")}:${path.join(home, ".cargo", "bin")}:${path.join(home, "go", "bin")}:${path.join(home, ".local", "bin")}:${process.env.PATH || ""}`,
-    CARGO_INCREMENTAL: process.env.CARGO_INCREMENTAL || "1",
   };
   const builderId = process.env.RUDDER_BUILDER_ID;
   const cacheProxy = startCacheProxy({

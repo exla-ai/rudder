@@ -1,6 +1,6 @@
 ---
 name: rudder-burst
-description: Use on a Rudder Cloud home (when `rudder-burst` is on PATH) before running a heavy command such as a release build, a full test suite, a large cargo/npm/pnpm/go/bazel build, or anything that pegs the CPU for minutes. Runs the command on a dedicated 16 CPU builder machine from the home's burst build pool instead of on the shared home, with the same exit code and streamed output; without a pool it runs the command on the home. Not for quick commands, interactive programs, or work that needs services running on the home.
+description: Use rudder-burst on a Rudder Cloud home for portable builds and full test suites. Submit once and wait. Rudder queues builds, prefers warm project caches and learns which quick checks to keep local. Keep interactive work and commands requiring home services local.
 ---
 
 # Heavy builds on the burst build pool
@@ -16,7 +16,9 @@ plain VM), run the command normally.
 
 ## Run a command
 
-From anywhere inside the repository:
+Run the command once from inside the repository and wait for it to finish.
+Skip availability checks and status loops. The queue dispatches automatically
+as builders free up. Keep quick single-file tests and trivial commands local.
 
 ```sh
 rudder-burst cargo build --release
@@ -42,22 +44,20 @@ rudder-burst --pull dist/ npm run build
 
 A trailing slash copies a directory's contents into the same directory at home.
 
-## Options worth knowing
+## Scheduling
 
-- `--env NAME=VALUE`: environment for the command (the home's environment is
-  not copied; secrets the build needs must be passed explicitly).
-- `--git`: also upload `.git` (left out by default) for builds that run git.
-- `--minutes N`: lease length, renewed while the command runs (default 10).
-- `rudder-burst status`: the home's builders and who holds them.
-- `rudder-burst clean`: delete this repo's build directory on a builder, for a
-  corrupted cache.
-
-## When there is no builder
-
-External homes connect through the authenticated Rudder Cloud relay.
-If the build pool is off or every builder stays busy past `--wait` (default 10 minutes),
-`rudder-burst` says so on stderr ("running here instead") and runs the command
-on the home with the same output and exit code. There is no need to retry or
-to run it again yourself.
-- A cold start (first build in a while) takes a minute while the machine
-  starts; the first build ever on a builder also installs Rust and Go.
+- Two successful checks that each run in at most five seconds and less time
+  than their upload put that same check on the home next time. A slow or
+  failed local run clears the decision. Use `--remote` to require a builder.
+- `--wait N` sets the queue budget in minutes (default 10). Zero requests an
+  immediate slot. Timeout exits 75 without running the command. Use
+  `--or-local` only when the home can safely handle it. Without a configured
+  pool the command runs on the home unless you require a builder.
+- `--minutes N` sets the renewable lease after startup (default 10). A cold
+  start may take a minute. The builder installs Rust and Go on first boot.
+- `--env NAME=VALUE` sets a command variable. Keep secrets out of arguments.
+  Rust uses sccache by default. `--env CARGO_INCREMENTAL=1` selects incremental
+  compilation for that command and disables sccache.
+- `--git` includes Git metadata. Use it only for builds that require it.
+- `rudder-burst status` shows queue depth and leases for diagnosis.
+  `rudder-burst clean` deletes this repo's build directory on one builder.

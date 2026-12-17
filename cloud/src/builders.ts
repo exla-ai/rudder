@@ -139,6 +139,9 @@ export class BuilderPoolError extends Error {
 }
 
 const START_TIMEOUT_MS = 120_000;
+// Reserve a slot for provisioning and startup. The build lease starts on grant.
+const START_RESERVATION_MS = 2 * START_TIMEOUT_MS;
+const RECENT_REPOS_PER_BUILDER = 16;
 const FAILED_CLEANUP_MS = 60_000;
 const STUCK_CREATING_MS = 10 * 60_000;
 
@@ -250,6 +253,9 @@ export function createBuilderPool({
 }) {
   if (!key) throw new Error("a builder token key is required");
   ensureBuilderSchema(db);
+  // Scheduling hints only. A volume may have several projects, and a grant
+  // doesn't guarantee that the client populated its cache.
+  const recentRepos = new Map<string, string[]>();
   const q = {
     forHome: db.prepare("select * from rudder_builders where home_id = ? order by slot"),
     all: db.prepare("select * from rudder_builders order by home_id, slot"),
@@ -263,8 +269,9 @@ export function createBuilderPool({
       @lease_id, @lease_holder, @lease_expires_at, @now, @now, @now
     )`),
     claim: db.prepare(`update rudder_builders
-      set lease_id = @lease_id, lease_holder = @lease_holder, lease_expires_at = @lease_expires_at, error = null, updated_at = @now
-      where id = @id and lease_id is null and status = 'ready'`),
+      set lease_id = @lease_id, lease_holder = @lease_holder, lease_expires_at = @lease_expires_at, error = null, updated_at = @now,
+          status = case when status = 'failed' then 'creating' else status end
+      where id = @id and lease_id is null and status in ('ready', 'failed')`),
     renew: db.prepare("update rudder_builders set lease_expires_at = @lease_expires_at, updated_at = @now where home_id = @home_id and lease_id = @lease_id"),
     release: db.prepare(`update rudder_builders
       set lease_id = null, lease_holder = null, lease_expires_at = null, last_used_at = @now, updated_at = @now
@@ -349,9 +356,8 @@ export function createBuilderPool({
       row.status = "ready";
       q.status.run({ id: row.id, status: "ready", error: null, now: now() });
       persist();
-    } else if (!current || sha256Hex(token) !== row.token_sha256 || current.workerImage !== fly.image) {
-      // The image or key changed, or the machine is gone: a fresh machine on the
-      // same volume keeps the caches and picks up the current token hash.
+    } else if (!current || current.state === "failed" || sha256Hex(token) !== row.token_sha256 || current.workerImage !== fly.image) {
+      // Replace a failed, missing or outdated machine on the existing volume.
       if (current) await fly.destroyMachine(current.id);
       row.token_sha256 = sha256Hex(token);
       q.token.run({ id: row.id, token_sha256: row.token_sha256, now: now() });
@@ -380,19 +386,23 @@ export function createBuilderPool({
     }
   }
 
-  async function lease(home: BuilderHome, options: { holder?: string; seconds?: number } = {}): Promise<LeaseGrant | LeaseBusy> {
+  async function lease(home: BuilderHome, options: { holder?: string; seconds?: number; cacheKey?: string } = {}): Promise<LeaseGrant | LeaseBusy> {
     if (!policy.enabled) throw new BuilderPoolError("the build pool is not enabled", 404);
     expireLeases();
-    const seconds = Math.min(policy.maxLeaseSeconds, Math.max(60, Math.round(options.seconds ?? policy.leaseSeconds)));
     const holder = (options.holder || "").replace(/[^\x20-\x7e]/g, "").slice(0, 120) || null;
     const leaseId = randomUUID();
     const at = now();
-    const leaseFields = { lease_id: leaseId, lease_holder: holder, lease_expires_at: at + seconds * 1000, now: at };
+    const leaseFields = { lease_id: leaseId, lease_holder: holder, lease_expires_at: at + START_RESERVATION_MS, now: at };
     const rows = q.forHome.all(home.id) as Row[];
-    // Warm first (already started), then the most recently used caches.
+    // Only rank unclaimed slots. Use a healthy builder before repairing a
+    // failed one, even if the failed one has the right cache.
+    const { cacheKey } = options;
+    const matches = (row: Row) => Number(Boolean(cacheKey && recentRepos.get(row.id)?.includes(cacheKey)));
+    const unhealthy = (row: Row) => Number(row.status === "failed" || row.error !== null || row.machine_state === "failed");
     const free = rows
-      .filter((row) => row.status === "ready" && !row.lease_id)
-      .sort((a, b) => Number(b.machine_state === "started") - Number(a.machine_state === "started") || b.last_used_at - a.last_used_at);
+      .filter((row) => (row.status === "ready" || row.status === "failed") && !row.lease_id)
+      .sort((a, b) => unhealthy(a) - unhealthy(b) || matches(b) - matches(a)
+        || Number(b.machine_state === "started") - Number(a.machine_state === "started") || b.last_used_at - a.last_used_at);
     let row: Row | undefined;
     for (const candidate of free) {
       if ((q.claim.run({ id: candidate.id, ...leaseFields }) as { changes: number }).changes === 1) {
@@ -402,9 +412,9 @@ export function createBuilderPool({
     }
     if (!row) {
       if (rows.length >= policy.maxPerHome) {
-        const expiries = rows.map((r) => r.lease_expires_at).filter((t): t is number => typeof t === "number");
-        const soonest = expiries.length ? Math.ceil((Math.min(...expiries) - at) / 1000) : 30;
-        return { kind: "busy", retryAfterSeconds: Math.min(300, Math.max(5, soonest)), builders: rows.length };
+        // The broker wakes on release. Lease expiry is a poor prediction of
+        // when the build ends, so keep the retry short for missed wakeups.
+        return { kind: "busy", retryAfterSeconds: 5, builders: rows.length };
       }
       const used = new Set(rows.map((r) => r.slot));
       let slot = 0;
@@ -427,16 +437,22 @@ export function createBuilderPool({
     persist();
     try {
       const wasRunning = await ensureRunning(row);
-      const fresh = get(row.id)!;
-      if (fresh.lease_id !== leaseId) throw new BuilderPoolError("the lease expired while the builder started", 409);
+      const fresh = get(row.id);
+      const grant = fresh?.status === "ready" && renew(home.id, leaseId, options.seconds);
+      if (!fresh || !grant) throw new BuilderPoolError("the lease expired while the builder started", 409);
+      persist();
       const external = isExternalHome(home.id);
+      if (cacheKey) {
+        const previous = recentRepos.get(row.id) ?? [];
+        recentRepos.set(row.id, [cacheKey, ...previous.filter((key) => key !== cacheKey)].slice(0, RECENT_REPOS_PER_BUILDER));
+      }
       return {
         kind: "granted",
         leaseId,
         builderId: row.id,
         url: external ? new URL(`/api/rudder/builder-relay/${row.id}/${leaseId}`, cloudUrl).href : urlFor(fresh),
         token: external ? relayToken(fresh, leaseId) : builderToken(key, row.id, row.token_salt),
-        expiresAt: iso(fresh.lease_expires_at!),
+        expiresAt: grant.expiresAt,
         warm: wasRunning,
         cpus: policy.cpus,
         memoryMb: policy.memoryMb,
@@ -444,11 +460,14 @@ export function createBuilderPool({
     } catch (error) {
       const reason = message(error);
       log(`[builders] ${home.id} ${row.id} failed to start: ${reason}`);
-      // A builder that never finished creating is torn down by the sweep; a
-      // ready one keeps its volume (the cache) and is retried next lease.
-      if (get(row.id)?.status === "creating") q.status.run({ id: row.id, status: "failed", error: reason, now: now() });
-      q.clearLease.run({ id: row.id, error: reason, now: now() });
-      persist();
+      // A late failure must never clear a newer claim. Failed creations can
+      // resume on demand on their original volume until the sweep removes them.
+      const current = get(row.id);
+      if (current?.lease_id === leaseId) {
+        if (current.status === "creating") q.status.run({ id: row.id, status: "failed", error: reason, now: now() });
+        q.clearLease.run({ id: row.id, error: reason, now: now() });
+        persist();
+      }
       throw error instanceof BuilderPoolError ? error : new BuilderPoolError(`could not start a builder: ${reason}`, 503);
     }
   }
@@ -503,6 +522,7 @@ export function createBuilderPool({
     if (machine) await fly.destroyMachine(machine.id);
     if (row.volume_id) await fly.destroyVolume(row.volume_id);
     q.remove.run(row.id);
+    recentRepos.delete(row.id);
   }
 
   /** Mark every builder of a deleted home for teardown, then tear down. */

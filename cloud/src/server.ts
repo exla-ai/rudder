@@ -3234,10 +3234,15 @@ async function handleHomeBuilders(req: IncomingMessage, res: ServerResponse, hom
   const input = body && typeof body === "object" && !Array.isArray(body) ? body as JsonRecord : {};
   const seconds = typeof input.seconds === "number" && Number.isFinite(input.seconds) ? input.seconds : undefined;
   if (action === "lease") {
+    const { cacheKey } = input;
+    if (cacheKey !== undefined && (typeof cacheKey !== "string" || !/^[0-9a-f]{64}$/.test(cacheKey))) {
+      sendJson(res, 400, { error: "cacheKey must be a lowercase SHA-256 digest" });
+      return;
+    }
     try {
       const result = await pool.lease(
         { id: homeId, accountId: String(row.account_id), region: optionalString(row.region) || flyRegion },
-        { seconds, holder: typeof input.holder === "string" ? input.holder : undefined },
+        { seconds, holder: typeof input.holder === "string" ? input.holder : undefined, cacheKey },
       );
       if (result.kind === "busy") {
         telemetry.recordBuilderLease("busy");

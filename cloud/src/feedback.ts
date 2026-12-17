@@ -280,8 +280,13 @@ export class FeedbackRoutes {
     const rawError = typeof body?.errorText === "string" ? body.errorText.trim() : "";
     const routeShape = sanitizeRouteShape(typeof body?.route === "string" ? body.route : "/app");
     const appVersion = scrubFeedbackText(typeof body?.appVersion === "string" ? body.appVersion.slice(0, 40) : "web", []);
-    const screenshotKind = body?.screenshotKind === "user" ? "user" : "wireframe";
+    const screenshotKind = body?.screenshotKind;
     const pngBytes = decodePngDataUrl(body?.screenshot);
+    // Only layout snapshots omit all DOM text. Never publish an unclassified image.
+    if (pngBytes && screenshotKind !== "layout" && screenshotKind !== "user") {
+      this.deps.sendJson(res, 400, { error: "Reload Rudder or remove the screenshot before sending feedback." });
+      return true;
+    }
 
     if (!rawMessage && !rawError) {
       this.deps.sendJson(res, 400, { error: "Describe the feedback or error to report." });
@@ -346,7 +351,7 @@ export class FeedbackRoutes {
     const canEmbedPng = Boolean(
       pngBytes
       && this.deps.bucket
-      && (screenshotKind === "wireframe" || polished?.allowUserScreenshot === true),
+      && (screenshotKind === "layout" || polished?.allowUserScreenshot === true),
     );
     let screenshotUrl: string | null = null;
     if (canEmbedPng && pngBytes) {

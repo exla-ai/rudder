@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { registerHooks } from "node:module";
 import http from "node:http";
 import { FeedbackRoutes, computeErrorFingerprint, sanitizeRouteShape, scrubFeedbackText } from "../cloud/dist/feedback.js";
 
@@ -32,6 +33,43 @@ const TINY_PNG = "data:image/png;base64," + Buffer.concat([
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
   Buffer.alloc(64, 0x42),
 ]).toString("base64");
+
+test("the feedback canvas never prints a private agent title or other DOM labels", async (t) => {
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      return next(specifier.startsWith("/app/") ? new URL(`../cloud${specifier}`, import.meta.url).href : specifier, context);
+    },
+  });
+  const printed = [];
+  const ctx = {
+    scale() {}, fillRect() {}, beginPath() {}, moveTo() {}, arcTo() {}, closePath() {},
+    fill() {}, stroke() {}, save() {}, restore() {}, rect() {}, clip() {},
+    fillText(text) { printed.push(text); },
+  };
+  const title = {
+    textContent: "Private client proposal",
+    closest: () => null,
+    matches: (selector) => selector.includes(".topbar .title"),
+    classList: { contains: (name) => name === "title" },
+    getBoundingClientRect: () => ({ left: 80, top: 8, right: 360, bottom: 32, width: 280, height: 24 }),
+  };
+  globalThis.window = { innerWidth: 1200, innerHeight: 800, addEventListener() {} };
+  globalThis.matchMedia = () => ({ matches: false });
+  globalThis.ResizeObserver = class {};
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
+  globalThis.document = {
+    documentElement: { dataset: {} },
+    createElement: () => ({ getContext: () => ctx, toDataURL: () => TINY_PNG }),
+    querySelectorAll: (selector) => title.matches(selector) ? [title] : [],
+  };
+  t.after(() => {
+    hooks.deregister();
+    for (const key of ["window", "matchMedia", "ResizeObserver", "getComputedStyle", "document"]) delete globalThis[key];
+  });
+  const { captureAnonymizedScreenPng } = await import("../cloud/app/feedback.js");
+  assert.equal(captureAnonymizedScreenPng(), TINY_PNG);
+  assert.deepEqual(printed, ["Rudder anonymized UI snapshot"]);
+});
 
 test("scrubFeedbackText strips emails, tokens, Fly machine/volume ids, paths, and known customer repo/account terms", () => {
   const raw = [
@@ -128,7 +166,15 @@ test("FeedbackRoutes uploads anonymized PNG, creates scrubbed GitHub issue, and 
     return res;
   };
 
-  // First auto-error creates a scrubbed GitHub issue with embedded wireframe PNG.
+  // Unmarked PNGs and wireframes that may contain titles must never go public.
+  for (const screenshotKind of [undefined, "wireframe"]) {
+    const rejected = await callReport({ message: "Report", screenshot: TINY_PNG, screenshotKind });
+    assert.equal(rejected.statusCode, 400);
+    assert.equal(s3Objects.size, 0);
+    assert.equal(createdIssues.length, 0);
+  }
+
+  // First auto-error creates a scrubbed GitHub issue with a layout-only PNG.
   const first = await callReport({
     kind: "auto-error",
     errorKind: "machine_failed",
@@ -136,7 +182,7 @@ test("FeedbackRoutes uploads anonymized PNG, creates scrubbed GitHub issue, and 
     route: "/app/projects/acme-secret-repo",
     appVersion: "5.1.23",
     screenshot: TINY_PNG,
-    screenshotKind: "wireframe",
+    screenshotKind: "layout",
   });
   assert.equal(first.statusCode, 200);
   assert.equal(first._json.deduplicated, false);

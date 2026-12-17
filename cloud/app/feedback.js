@@ -1,8 +1,7 @@
 // In-app anonymized feedback & automatic UI error reporting -> GitHub issues.
 //
-// Captures a privacy-safe `<canvas>` UI snapshot of the current viewport
-// (redacting emails, repo slugs, chat message bodies, paths, and tokens on the
-// client before upload) and posts to `/api/app/feedback`, where the server
+// Captures a privacy-safe `<canvas>` UI snapshot of viewport geometry
+// without copying any DOM text and posts to `/api/app/feedback`, where the server
 // applies deterministic + Haiku scrubbing, deduplicates auto-errors, uploads
 // the scrubbed PNG, and creates an anonymous GitHub issue on `exla-ai/rudder`.
 import { h, setText } from "/app/render.js";
@@ -155,7 +154,6 @@ export function captureAnonymizedScreenPng() {
     const bg = rootStyle.getPropertyValue("--bg").trim() || (dark ? "#111215" : "#f6f4ef");
     const surface = rootStyle.getPropertyValue("--surface").trim() || (dark ? "#191b20" : "#ffffff");
     const surface2 = rootStyle.getPropertyValue("--surface-2").trim() || (dark ? "#22252c" : "#efede7");
-    const ink = rootStyle.getPropertyValue("--ink").trim() || (dark ? "#f3f4f6" : "#18181b");
     const muted = rootStyle.getPropertyValue("--muted").trim() || (dark ? "#9ca3af" : "#71717a");
     const line = rootStyle.getPropertyValue("--line-strong").trim() || (dark ? "#2e323b" : "#dedad0");
     const danger = rootStyle.getPropertyValue("--danger").trim() || "#dc2626";
@@ -212,7 +210,7 @@ export function captureAnonymizedScreenPng() {
       ctx.fill();
     }
 
-    // 3. Safe UI chrome labels (clipped to their own box, skipping private chat/sidebar text).
+    // Even headings, buttons and errors can contain private text. Draw only geometry.
     const labels = document.querySelectorAll(
       ".topbar .title, h1, h2, h3, button.btn, .toast, .empty p, .err",
     );
@@ -224,30 +222,18 @@ export function captureAnonymizedScreenPng() {
       if (r.width < 12 || r.height < 10 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
       if (drawn.some((b) => !(r.right <= b.left || r.left >= b.right || r.bottom <= b.top || r.top >= b.bottom))) continue;
 
-      const clean = clientScrubLabel(el.textContent || "");
-      if (!clean) continue;
       drawn.push(r);
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(r.left, r.top, r.width, r.height);
-      ctx.clip();
-      if (el.matches("button.btn")) {
-        const isAccent = el.classList.contains("accent") || el.classList.contains("primary");
-        ctx.fillStyle = isAccent ? accent : surface2;
+      const button = el.matches("button.btn");
+      const highlighted = button && (el.classList.contains("accent") || el.classList.contains("primary"));
+      if (button) {
+        ctx.fillStyle = highlighted ? accent : surface2;
         roundRect(ctx, r.left, r.top, r.width, r.height, 8);
         ctx.fill();
-        ctx.fillStyle = isAccent ? "#ffffff" : ink;
-        ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.fillText(clean.slice(0, 22), r.left + 8, r.top + r.height / 2, Math.max(16, r.width - 16));
-      } else {
-        const isErr = el.classList.contains("err") || (el.classList.contains("toast") && el.classList.contains("error"));
-        const isHeading = el.matches("h1, h2, h3, .topbar .title");
-        ctx.fillStyle = el.classList.contains("toast") && isErr ? "#ffffff" : isErr ? danger : isHeading ? ink : muted;
-        ctx.font = `${isHeading ? "600 12px" : "400 11px"} -apple-system, BlinkMacSystemFont, sans-serif`;
-        ctx.fillText(clean, r.left + 4, r.top + r.height / 2, Math.max(24, r.width - 8));
       }
-      ctx.restore();
+      const onDanger = el.matches(".toast.error");
+      ctx.fillStyle = highlighted || onDanger ? "#ffffff" : el.classList.contains("err") ? danger : skelStrong;
+      roundRect(ctx, r.left + 4, r.top + (r.height - 7) / 2, Math.min(r.width - 8, 180), 7, 3.5);
+      ctx.fill();
     }
 
     // Watermark badge in bottom-right corner confirming redaction.
@@ -343,7 +329,7 @@ export function autoReportUiError({ errorKind = "ui_error", errorText = "" } = {
           route: location.pathname,
           appVersion: typeof NATIVE?.version === "string" ? NATIVE.version : "web",
           screenshot,
-          screenshotKind: "wireframe",
+          screenshotKind: "layout",
           diagnostics: recentUiDiagnostics(),
         },
       });
@@ -366,7 +352,7 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
   });
 
   let currentPng = snapshot;
-  let screenshotKind = "wireframe";
+  let screenshotKind = "layout";
   let includeShot = Boolean(snapshot);
 
   const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);

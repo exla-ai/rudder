@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Feedback privacy (2026-12-17)
+
+- Manual and automatic feedback snapshots draw layout shapes only. Reload an open client before reporting with a snapshot. Cloud rejects older wireframes that could show private chat titles.
+
 Threads (2026-12-17)
 
 - Recent, Unread and Inactive show formatted replies. Open side threads from the channel. The conversation header no longer repeats them as tabs.

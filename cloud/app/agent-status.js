@@ -120,3 +120,13 @@ export function isFinished(a) {
 export function isRecentFinish(a) {
   return isFinished(a) && Date.now() - (a.updatedAt || 0) < 36 * 3600 * 1000;
 }
+
+// Read state belongs to this device. Folding a chat never closes or stops it.
+export function agentGroup(a, unread) {
+  if (a.pinned) return "pinned";
+  if (needsYou(a)) return "needs";
+  if (a.pending || agentStatus(a).live) return "working";
+  if (unread) return "unread";
+  if (["done", "merged", "paused", "stopped"].includes(a.status)) return "inactive";
+  return "review";
+}

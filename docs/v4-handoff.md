@@ -1,5 +1,13 @@
 # Rudder v4 handoff (2026-11-04)
 
+Threads (2026-12-17)
+
+- Recent, Unread and Inactive show formatted replies. Open side threads from the channel. The conversation header no longer repeats them as tabs.
+
+Inactive chats (2026-12-17)
+
+- In Chat, expand Inactive in a project or its sidebar to find finished, merged, paused and stopped conversations. Threads has an Inactive filter that includes side threads. Pins, unread replies, ongoing work and requests for attention stay visible. Grouping leaves retention and cleanup unchanged.
+
 Burst builds (2026-12-17)
 
 - A home queues heavy work and prefers builders with recent project caches. Two quick, upload-bound runs can move a portable check home. Queue timeouts exit 75 unless explicitly allowed to run locally.

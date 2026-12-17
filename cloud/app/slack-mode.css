@@ -223,7 +223,7 @@ body.slack-mode .card.project .p-name::before { content: "# "; color: var(--fain
 }
 .sl-msg.quiet .sl-snippet { color: var(--muted); }
 .sl-snippet-source { color: var(--ink-2); font-weight: 600; }
-.sl-snippet-source:not([hidden])::after { content: " · "; white-space: pre; color: var(--faint); }
+.sl-feed:not(.activity) .sl-snippet-source:not([hidden])::after { content: " · "; white-space: pre; color: var(--faint); }
 
 /* Its side threads, on a rail under the snippet. */
 .sl-kids { display: flex; flex-direction: column; margin-top: 4px; padding-left: 8px; border-left: 1px solid var(--sl-rail); }
@@ -385,42 +385,8 @@ body.slack-mode .card.project .p-name::before { content: "# "; color: var(--fain
 .sl-thread-panel.side-sheet .sl-th-close,
 .sl-thread-panel.side-sheet .sl-th-full { display: none; }
 
-/* Main and its side threads, as tabs. */
-.sl-tabs {
-  flex: none;
-  display: flex;
-  align-items: stretch;
-  gap: 16px;
-  height: 36px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--line);
-  background: inherit;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.sl-tabs[hidden] { display: none; }
-.sl-tab {
-  appearance: none;
-  border: 0;
-  background: none;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 160px;
-  flex: none;
-  font: 500 12.5px/1 var(--font);
-  color: var(--muted);
-  cursor: pointer;
-}
-.sl-tab:hover { color: var(--ink-2); }
-.sl-tab[aria-selected="true"] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
-.sl-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
-.sl-tab-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
 .sl-msg.unread .sl-title::before,
-.sl-kid.unread .sl-kid-t::before,
-.sl-tab.unread .sl-tab-l::before {
+.sl-kid.unread .sl-kid-t::before {
   content: "";
   display: inline-block;
   width: 7px;
@@ -499,13 +465,48 @@ body.slack-mode .card.project .p-name::before { content: "# "; color: var(--fain
   color: var(--ink-2);
   font-size: 14px;
   line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.sl-feed.activity .sl-snippet-source:not([hidden]) {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: 3px;
+}
+.sl-snippet-source svg { display: none; }
+.sl-feed.activity .sl-snippet-source svg { display: inline-block; width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; }
+.sl-feed:not(.activity) .sl-snippet-text { display: inline; }
+.sl-feed.activity .sl-msg:not(.expanded) .sl-snippet-text {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  overflow: hidden;
 }
-.sl-feed.activity .expanded .sl-snippet { display: block; white-space: pre-wrap; user-select: text; }
+.sl-snippet-text :is(p, pre, blockquote, ol, ul, h1, h2, h3, h4, h5, h6) { margin: 0; font: inherit; }
+.sl-snippet-text :is(strong, h1, h2, h3, h4, h5, h6) { color: var(--ink); font-weight: 620; }
+.sl-snippet-text a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.sl-snippet-text a strong { color: inherit; }
+.sl-snippet-text :is(ul, ol) { padding-left: 1.45em; }
+.sl-snippet-text blockquote { padding-left: 10px; border-left: 2px solid var(--line); color: var(--muted); }
+.sl-snippet-text pre { white-space: pre-wrap; }
+.sl-snippet-text code {
+  font: 0.89em/1 var(--mono);
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+.sl-snippet-text table { border-collapse: collapse; }
+.sl-snippet-text :is(td, th) { padding: 0 10px 0 0; text-align: left; }
+.sl-snippet-text hr { border: 0; border-top: 1px solid var(--line); }
+.expanded .sl-snippet-text > * + * { margin-top: 0.5em; }
+.expanded .sl-snippet-text pre { background: var(--surface-2); padding: 8px 12px; border-radius: 6px; }
+.sl-snippet-text pre code { padding: 0; background: none; }
 .sl-reply-tools, .sl-route-result {
   display: flex;
   align-items: center;

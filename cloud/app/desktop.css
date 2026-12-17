@@ -409,7 +409,7 @@ body.ds-moving, body.ds-moving * { cursor: grabbing !important; }
 @media (prefers-reduced-motion: reduce) {
   .sorting > .ds-agent, .ds-lift.settling { transition: none; }
 }
-.ds-more { display: block; font-size: 12.5px; color: var(--muted); text-decoration: none; padding: 2px 10px 8px 52px; }
+.ds-more { display: block; background: none; border: 0; font-size: 12.5px; color: var(--muted); text-decoration: none; padding: 2px 10px 8px 52px; }
 .ds-none { font-size: 13px; color: var(--faint); padding: 6px 10px; }
 .ds-foot { border-top: 1px solid var(--line); padding: 8px 8px calc(var(--sab) + 10px); display: flex; flex-direction: column; gap: 2px; }
 .ds-link { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; text-decoration: none; color: var(--ink-2); font-size: 14.5px; font-weight: 500; min-height: 40px; transition: background 130ms ease, color 130ms ease; }

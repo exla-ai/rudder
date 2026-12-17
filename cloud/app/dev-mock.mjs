@@ -2093,14 +2093,18 @@ const server = http.createServer(async (req, res) => {
           return json(res, 400, { error: "A thread message requires text, a routing mode, and a request ID." });
         }
         const threads = project.agents.map((a) => ({ ...a, routeReady: a.status === "done" || a.status === "review" }));
-        decision = await decideThreadAsync({
-          text: body.text, mode: body.mode, threads, apiKey: "mock",
-          fetchImpl: async (_, request) => {
-            const { topics } = JSON.parse(JSON.parse(request.body).input);
-            const choice = topics.find((topic) => topic.localMatch)?.key || "general";
-            return Response.json({ answers: { destination: { type: "choice", choice, confidence: 1 } } });
-          },
-        });
+        try {
+          decision = await decideThreadAsync({
+            text: body.text, mode: body.mode, threads, apiKey: "mock",
+            fetchImpl: async (_, request) => {
+              const { topics } = JSON.parse(JSON.parse(request.body).input);
+              const choice = topics.find((topic) => topic.localMatch)?.key || "general";
+              return Response.json({ answers: { destination: { type: "choice", choice, confidence: 1 } } });
+            },
+          });
+        } catch (error) {
+          return json(res, 409, { error: error.message });
+        }
         if (decision.kind === "new") {
           const run = startMockTask(project, body.text);
           if (decision.reason === "general") project.agents.find((a) => a.id === run).title = "General";

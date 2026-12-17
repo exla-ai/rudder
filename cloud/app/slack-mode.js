@@ -651,7 +651,14 @@ export function SlackChannelScreen({
   const paintComposerDestination = () => {
     const p = findProject(ws);
     const name = p?.name || p?.repo || "channel";
-    const routing = app.store.state?.home?.threadRouting;
+    destination.hidden = !p;
+    if (!p) {
+      taskModel.el.hidden = true;
+      routeHint.hidden = false;
+      setText(routeHint, "Waiting for the channel to load…");
+      return;
+    }
+    const routing = app.store.state.home?.threadRouting;
     const manual = routing === "manual";
     const updateNeeded = !manual && routing !== "auto";
     routeMode.querySelector('[value="auto"]').disabled = routing !== "auto";
@@ -685,6 +692,10 @@ export function SlackChannelScreen({
       }
       if (!text) { toast("Write a message to send", { error: true }); return false; }
       feel("send");
+      if (!findProject(ws)) {
+        toast("Wait for the channel to load before sending.", { error: true });
+        return false;
+      }
       const mode = routeMode.value;
       const requestId = starts.id(JSON.stringify([mode, text, ...files.map((f) => [f.name, f.file?.size])]));
       let result;

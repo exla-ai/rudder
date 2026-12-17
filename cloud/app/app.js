@@ -10,7 +10,7 @@ import {
 } from "/app/core.js";
 import {
   agentStatus, answeredAsks, backgroundLabel, canMergeChanges, failedTurn, isFinished,
-  isRecentFinish, needsYou, pendingAsks, statusOf,
+  agentGroup, needsYou, pendingAsks, statusOf,
 } from "./agent-status.js";
 import { PlanView, planOf } from "/app/plan.js";
 import { AgentStats, PlanUsage } from "/app/agent-stats.js";
@@ -1697,7 +1697,7 @@ function DesktopShell() {
     drag.raf = requestAnimationFrame(autoScroll);
   }
   // The lifted row under the pointer, and where it would land: in its own
-  // project (anywhere over it, header and "earlier" link included), on a
+  // project (anywhere over it, header and disclosure included), on a
   // pane of the main area, or nowhere.
   function follow() {
     const d = drag;
@@ -1874,11 +1874,18 @@ function DesktopShell() {
     a.title = stepHint;
     return a;
   };
-  // A project's rows: live and recent agents (the project screen has the
-  // rest), plus the one on screen even when it is older, in the account's
-  // order (orderAgents).
-  const sideAgents = (p) => orderAgents(p, (p.agents || []).filter((a) => groupOf(a) !== "earlier" || route?.run === a.id)
-    .sort((x, y) => comparePins(x, y) || (y.updatedAt || 0) - (x.updatedAt || 0)).slice(0, 12));
+  // Keep an open conversation in the list when reading it clears its dot.
+  const expandedProjects = new Set();
+  function sidebarRows(p) {
+    const all = orderAgents(p, p.agents || []);
+    const current = all.filter((a) => groupOf(p, a) !== "inactive" || (route?.ws === p.workspaceId && route.run === a.id));
+    const visible = current.filter((a, i) => i < 12 || a.pinned || threadUnread(p.workspaceId, a.id)
+      || (route?.ws === p.workspaceId && route.run === a.id));
+    const hidden = all.length - visible.length;
+    const expanded = hidden > 0 && expandedProjects.has(p.workspaceId);
+    return { agents: expanded ? all : visible, hidden, expanded, overflow: current.length > visible.length };
+  }
+  const sideAgents = (p) => sidebarRows(p).agents;
 
   // Alt+[ and Alt+] step to the previous and next agent in the sidebar's
   // project lists (folded projects included), wrapping at the ends, as the
@@ -1911,7 +1918,7 @@ function DesktopShell() {
     const st = agentStatus(ag);
     // A row being renamed keeps saying so through every refresh (renameRow).
     a.className = `ds-agent ${st.cls}${isRenaming(a.querySelector(".ds-an")) ? " renaming" : ""}`;
-    a.classList.toggle("unread", isUnread(p.workspaceId, ag.id));
+    a.classList.toggle("unread", threadUnread(p.workspaceId, ag.id));
     const dot = a.querySelector(".dot");
     dot.classList.toggle("live", !!st.live);
     dot.classList.toggle("waiting", ag?.status === "working" && !!ag.background);
@@ -2107,15 +2114,25 @@ function DesktopShell() {
         if (list === drag?.list) return;
         list.hidden = !open;
         if (!open) { list.replaceChildren(); pEl.querySelector(".ds-more")?.remove(); return; }
-        const agents = sideAgents(p);
+        const { agents, hidden, expanded, overflow } = sidebarRows(p);
+        if (!hidden) expandedProjects.delete(ws);
         if (agents.length) list.querySelector(":scope > .ds-none")?.remove();
         reconcile(list, agents, (a) => a.id, sideAgent, (a, ag) => paintAgent(a, { p, a: ag }));
-        const hidden = (p.agents || []).length - agents.length;
         let moreEl = pEl.querySelector(".ds-more");
         if (hidden > 0) {
-          if (!moreEl) { moreEl = h(`<a class="ds-more" data-link></a>`); pEl.appendChild(moreEl); }
-          moreEl.href = projectPath(ws);
-          setText(moreEl, `${hidden} earlier`);
+          if (!moreEl) {
+            moreEl = h(`<button type="button" class="ds-more"></button>`);
+            moreEl.onclick = () => {
+              if (expandedProjects.has(ws)) expandedProjects.delete(ws);
+              else expandedProjects.add(ws);
+              update();
+            };
+            pEl.appendChild(moreEl);
+          }
+          moreEl.setAttribute("aria-expanded", String(expanded));
+          setText(moreEl, overflow
+            ? (expanded ? "Show less" : `Show ${hidden} more`)
+            : (expanded ? "Hide inactive" : `Inactive (${hidden})`));
         } else moreEl?.remove();
         if (!agents.length && !hidden) list.replaceChildren(h(`<div class="ds-none">No agents yet</div>`));
       });
@@ -2637,7 +2654,7 @@ function updateAgentRow(el, { p, a }) {
   el._target = { p, a };
   if (a.pending) el.removeAttribute("href"); else el.href = agentPath(p.workspaceId, a.id);
   el.className = `row agent tap ${st.cls}`;
-  el.classList.toggle("unread", isUnread(p.workspaceId, a.id));
+  el.classList.toggle("unread", threadUnread(p.workspaceId, a.id));
   const rowDot = el.querySelector(".dot");
   rowDot.classList.toggle("live", !!st.live);
   rowDot.classList.toggle("waiting", a?.status === "working" && !!a.background);
@@ -4430,15 +4447,12 @@ const GROUPS = [
   { id: "pinned", label: "Pinned" },
   { id: "working", label: "Working" },
   { id: "needs", label: "Needs you" },
-  { id: "done", label: "Finished" },
-  { id: "earlier", label: "Earlier" },
+  { id: "unread", label: "Unread" },
+  { id: "review", label: "Review" },
+  { id: "inactive", label: "Inactive" },
 ];
-function groupOf(a) {
-  if (a.pinned) return "pinned";
-  if (needsYou(a)) return "needs";
-  if (agentStatus(a).live) return "working";
-  if (isRecentFinish(a)) return "done";
-  return "earlier";
+function groupOf(p, a) {
+  return agentGroup(a, threadUnread(p.workspaceId, a.id));
 }
 
 // Reopen a closed chat (Show closed, or the chat's own screen): the
@@ -4731,17 +4745,39 @@ function ProjectScreen(ws) {
       });
 
     // Groups, each in the order the sidebar keeps (orderAgents)
+    const byGroup = new Map(GROUPS.map((g) => [g.id, []]));
+    for (const a of p.agents || []) byGroup.get(groupOf(p, a)).push(a);
     const groups = GROUPS.map((g) => ({
       ...g,
-      rows: orderAgents(p, (p.agents || []).filter((a) => groupOf(a) === g.id)).map((a) => ({ p, a })),
+      rows: orderAgents(p, byGroup.get(g.id)).map((a) => ({ p, a })),
     })).filter((g) => g.rows.length);
     emptySlot.querySelectorAll(".sk").forEach((n) => n.remove());
     reconcile(groupsEl, groups, (g) => g.id,
-      () => h(`<div class="section"><div class="section-head"><h2></h2><span class="count"></span></div><div class="list grouped card"></div></div>`),
+      (g) => {
+        const sec = h(`<div class="section"><div class="list grouped card"></div></div>`);
+        if (g.id === "inactive") {
+          const toggle = h(`<button type="button" class="btn small" aria-expanded="false"></button>`);
+          toggle.onclick = () => {
+            toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
+            update();
+          };
+          sec.prepend(toggle);
+        } else {
+          sec.prepend(h(`<div class="section-head"><h2></h2><span class="count"></span></div>`));
+        }
+        return sec;
+      },
       (sec, g) => {
-        setText(sec.querySelector("h2"), g.label);
-        setText(sec.querySelector(".count"), String(g.rows.length));
-        reconcile(sec.querySelector(".list"), g.rows, (x) => x.a.id, agentRow(), updateAgentRow);
+        const list = sec.querySelector(".list");
+        if (g.id === "inactive") {
+          const toggle = sec.firstElementChild;
+          list.hidden = toggle.getAttribute("aria-expanded") !== "true";
+          setText(toggle, list.hidden ? `Inactive (${g.rows.length})` : "Hide inactive");
+        } else {
+          setText(sec.querySelector("h2"), g.label);
+          setText(sec.querySelector(".count"), String(g.rows.length));
+        }
+        reconcile(list, list.hidden ? [] : g.rows, (x) => x.a.id, agentRow(), updateAgentRow);
       });
     if (!groups.length) {
       if (!emptySlot.querySelector(".empty")) {
@@ -7116,7 +7152,7 @@ function paletteCommands() {
     const st = agentStatus(a);
     rows.push({ label: a.title || a.task || "Untitled agent", detail: `${name(p)} · ${st.label}`,
       icon: `<span class="dot ${st.cls}${st.live ? " live" : ""}"></span>`, keywords: [name(p)],
-      searchOnly: groupOf(a) === "earlier", run: go(agentPath(p.workspaceId, a.id)) });
+      searchOnly: groupOf(p, a) === "inactive", run: go(agentPath(p.workspaceId, a.id)) });
   }
   for (const p of projects) rows.push({ label: name(p), detail: p.repo && p.repo !== p.name ? p.repo : "", icon: icon("code"), run: go(projectPath(p.workspaceId)) });
   for (const p of projects) {

@@ -663,6 +663,7 @@ body.desktop .screen { background: transparent; }
 .row .chev { color: var(--faint); width: 16px; height: 16px; flex: none; }
 
 /* Show closed (ProjectScreen): chats deleted in the last day */
+.groups .section > button + .list { margin-top: 12px; }
 .closed-toggle { color: var(--muted); }
 .closed-group { margin-top: 12px; }
 .closed-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }

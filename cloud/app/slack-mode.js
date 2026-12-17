@@ -4,7 +4,7 @@
 // mode every agent, branched or not, is a regular separate agent.
 import { h, icon, setText, escapeHtml, reconcile } from "/app/render.js";
 import { ls, api, toast, showError, toMs, app } from "/app/core.js";
-import { agentStatus, isFinished } from "./agent-status.js";
+import { agentGroup, agentStatus, isFinished } from "./agent-status.js";
 import { feel } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, dragColumn, placeSide } from "/app/side-panel.js";
@@ -499,6 +499,7 @@ export function SlackChannelScreen({
       <button type="button" class="sl-filter" data-f="all" aria-pressed="false">All <span class="sl-filter-count"></span></button>
       <button type="button" class="sl-filter" data-f="active" aria-pressed="false">Active <span class="sl-filter-count"></span></button>
       <button type="button" class="sl-filter" data-f="needs" aria-pressed="false">Needs you <span class="sl-filter-count"></span></button>
+      <button type="button" class="sl-filter" data-f="inactive" aria-pressed="false">Inactive <span class="sl-filter-count"></span></button>
     </div>
     <div class="scroller has-composer">
       <div class="ptr">${icon("down")}</div>
@@ -532,7 +533,7 @@ export function SlackChannelScreen({
   });
   resize.observe(scroller);
   resize.observe(feedEl);
-  const activityView = () => filter === "recent" || filter === "unread";
+  const activityView = () => filter === "recent" || filter === "unread" || filter === "inactive";
   const filterBtns = [...el.querySelectorAll(".sl-filter")];
   const setFilter = (next) => {
     filter = next;
@@ -790,6 +791,8 @@ export function SlackChannelScreen({
       row.classList.toggle("filtered", item.filter !== "all");
       if (item.filter === "unread") {
         row.innerHTML = `<h3>All caught up</h3><p>New replies will appear here. <button type="button" class="sl-show-all">Browse threads</button></p>`;
+      } else if (item.filter === "inactive") {
+        row.innerHTML = `<p>No inactive threads. <button type="button" class="sl-show-all">Show all</button></p>`;
       } else if (item.filter === "all" || item.filter === "recent") {
         row.innerHTML = `<h3><span aria-hidden="true">#</span> ${escapeHtml(item.name)}</h3>
           <p>Send a message to continue a thread or chat in General.</p>`;
@@ -908,7 +911,8 @@ export function SlackChannelScreen({
     }
     const count = (test) => groups.filter(({ a, kids }) => [a, ...kids].some(test)).length;
     const unread = (a) => isUnreadOf(ws, a.id);
-    const counts = { all: groups.length, unread: allAgents.filter(unread).length, active: count(working), needs: count(needsYouOf) };
+    const inactive = (a) => agentGroup(a, unread(a)) === "inactive";
+    const counts = { all: groups.length, inactive: allAgents.filter(inactive).length, unread: allAgents.filter(unread).length, active: count(working), needs: count(needsYouOf) };
     for (const b of filterBtns) setText(b.querySelector(".sl-filter-count"), counts[b.dataset.f] ? String(counts[b.dataset.f]) : "");
 
     const open = activeSlackThread()?.ws === ws ? activeSlackThread().run : null;
@@ -925,9 +929,9 @@ export function SlackChannelScreen({
         const at = Math.max(replyAt, toMs(a.inputAt) || 0, toMs(a.createdAt) || 0);
         return { a, kids: [], reply: a, at, replyAt, parentTitle: parent !== a ? parent?.title : null };
       }).sort((x, y) => x.at - y.at);
-      ordered = filter === "unread"
-        ? replies.filter(({ a }) => unread(a))
-        : replies.filter(({ a }, index) => index >= replies.length - RECENT_SHOWN || a.id === open);
+      if (filter === "inactive") ordered = replies.filter(({ a }) => inactive(a));
+      else if (filter === "unread") ordered = replies.filter(({ a }) => unread(a));
+      else ordered = replies.filter(({ a }, index) => index >= replies.length - RECENT_SHOWN || a.id === open);
     } else {
       ordered = groups
         .filter(({ a, kids }) => filter === "all" || [a, ...kids].some(filter === "active" ? working : needsYouOf))

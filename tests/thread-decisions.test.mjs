@@ -51,7 +51,7 @@ test("an ambiguous or unavailable match starts work through the project composer
   assert.deepEqual(decide("/main APNs token registration", [apns]), { kind: "new", reason: "command" });
 });
 
-test("retries keep the same decision across changed context and do not save the message", (t) => {
+test("retries keep the same decision across changed context and do not save the message", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-thread-decisions-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const request = {
@@ -59,9 +59,9 @@ test("retries keep the same decision across changed context and do not save the 
     text: "Keep testing APNs token registration after reinstall",
     mode: "auto",
   };
-  assert.deepEqual(rememberThreadDecision(dir, request, () => decide(request.text, [apns])), matched);
-  assert.deepEqual(rememberThreadDecision(dir, request, () => assert.fail("retry recomputed its destination")), matched);
-  assert.throws(() => rememberThreadDecision(dir, { ...request, mode: "new" }, () => {}), { code: "bad_request" });
+  assert.deepEqual(await rememberThreadDecision(dir, request, () => decide(request.text, [apns])), matched);
+  assert.deepEqual(await rememberThreadDecision(dir, request, () => assert.fail("retry recomputed its destination")), matched);
+  await assert.rejects(() => rememberThreadDecision(dir, { ...request, mode: "new" }, () => {}), { code: "bad_request" });
   const record = fs.readFileSync(path.join(dir, ".rudder", "thread-decisions", `${request.requestId}.json`), "utf8");
   assert.equal(record.includes(request.text), false);
 });
@@ -295,103 +295,59 @@ test("collision guard prevents duplicate writers on overlapping paths in auto mo
   );
 });
 
-test("decideThreadAsync calls bounded semanticTieBreak only when ambiguous and validates its answer", async () => {
-  const tieA = { ...apns, id: "apns-a", title: "APNs token registration A" };
-  const tieB = { ...apns, id: "apns-b", title: "APNs token registration B" };
+const general = { ...apns, id: "lobby", title: "General" };
+const route = (overrides) => decideThreadAsync({
+  text: "Do devices need to enroll again?", now, mode: "auto", threads: [apns, queue, general],
+  ...overrides,
+});
+const response = (choice, confidence = 0.92) => Response.json({
+  answers: { destination: { type: "choice", choice, confidence } },
+});
 
-  // Non-ambiguous decisions skip semanticTieBreak completely.
-  let tieBreakCalled = false;
-  const clear = await decideThreadAsync({
-    text: "APNs token registration",
-    mode: "auto",
-    threads: [apns, queue],
-    now,
-    semanticTieBreak: async () => {
-      tieBreakCalled = true;
-      return { run: "queue" };
+test("Gemini can route a paraphrase only to a ready project thread and a retry keeps that exact choice", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-routing-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const request = { text: "Do devices need to enroll again?\n\nAttached files:\n- private.png", mode: "auto", requestId: "4c54250d-6d40-4ca9-af22-aeb00b9d9bc4" };
+  const decision = await rememberThreadDecision(dir, request, () => route({
+    ...request, apiKey: "test",
+    threads: [
+      { ...queue, routeReady: false }, { ...queue, id: "child", parentRunId: apns.id },
+      { ...queue, id: "old", createdAt: now - 8 * 86400_000 }, apns, general,
+    ],
+    fetchImpl: async (url, init) => {
+      assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/decisions");
+      assert.equal(init.headers["x-goog-api-key"], "test");
+      const body = JSON.parse(init.body);
+      assert.equal(body.model, "gemini-decision-2");
+      assert.equal(body.questions.destination.type, "choice");
+      assert.deepEqual(Object.keys(body.questions.destination.criteria), ["general", "agent_0"]);
+      assert.deepEqual(JSON.parse(body.input), {
+        topics: [{ key: "agent_0", title: apns.title, localMatch: false }],
+        message: "Do devices need to enroll again?",
+      });
+      return response("agent_0");
     },
-  });
-  assert.equal(tieBreakCalled, false);
-  assert.deepEqual(clear, matched);
-
-  // Ambiguous decision invokes semanticTieBreak with bounded candidates and routes cleanly.
-  const manyTies = Array.from({ length: 8 }, (_, idx) => ({
-    ...apns,
-    id: `apns-${idx}`,
-    title: `APNs token registration ${idx}`,
   }));
-  let receivedCandidates = null;
-  const broken = await decideThreadAsync({
-    text: "APNs token registration",
-    mode: "auto",
-    threads: manyTies,
-    now,
-    semanticTieBreak: async ({ text, candidates }) => {
-      assert.equal(text, "APNs token registration");
-      receivedCandidates = candidates;
-      return { run: "apns-2" };
-    },
-  });
-  assert.equal(receivedCandidates.length, 5);
-  assert.deepEqual(broken, {
-    kind: "continue",
-    reason: "semantic_tiebreak",
-    run: "apns-2",
-    title: "APNs token registration 2",
-  });
+  assert.deepEqual(decision, { ...matched, reason: "gemini" });
+  assert.deepEqual(await rememberThreadDecision(dir, request, () => assert.fail("duplicate classification")), decision);
+});
 
-  // Accepts plain string candidate ID as well.
-  const byString = await decideThreadAsync({
-    text: "APNs token registration",
-    mode: "auto",
-    threads: [tieA, tieB],
-    now,
-    semanticTieBreak: async () => "apns-b",
-  });
-  assert.deepEqual(byString, {
-    kind: "continue",
-    reason: "semantic_tiebreak",
-    run: "apns-b",
-    title: tieB.title,
-  });
+test("General is reused for unrelated or uncertain messages, never silently duplicating a blocked chat", async () => {
+  const lobby = { kind: "continue", reason: "general", run: "lobby", title: "General" };
+  assert.deepEqual(await route({ mode: "general" }), lobby);
+  assert.deepEqual(await route({ apiKey: "test", fetchImpl: () => response("general") }), lobby);
+  assert.deepEqual(await route({ apiKey: "test", fetchImpl: () => response("agent_0", 0.3) }), lobby);
+  assert.deepEqual(await route({ threads: [] }), { kind: "new", reason: "general", title: "General" });
+  await assert.rejects(route({ threads: [{ ...general, routeReady: false }] }), /busy/);
+  await assert.rejects(route({ mode: "general", threads: [general, { ...general, id: "other" }] }), /More than one/);
+});
 
-  // Rejects unknown/hallucinated candidate IDs and falls back to ambiguous.
-  const hallucinated = await decideThreadAsync({
-    text: "APNs token registration",
-    mode: "auto",
-    threads: [tieA, tieB],
-    now,
-    semanticTieBreak: async () => ({ run: "does-not-exist" }),
-  });
-  assert.deepEqual(hallucinated, { kind: "new", reason: "ambiguous" });
-
-  // Respects routeReady: false on a candidate selected by tie-break.
-  const blockedPick = await decideThreadAsync({
-    text: "APNs token registration",
-    mode: "auto",
-    threads: [{ ...tieA, routeReady: false }, tieB],
-    now,
-    semanticTieBreak: async () => ({ run: "apns-a" }),
-  });
-  assert.deepEqual(blockedPick, { kind: "new", reason: "blocked" });
-
-  // Recovers gracefully when semanticTieBreak throws or times out.
-  const onThrow = await decideThreadAsync({
-    text: "APNs token registration",
-    mode: "auto",
-    threads: [tieA, tieB],
-    now,
-    semanticTieBreak: async () => { throw new Error("model offline"); },
-  });
-  assert.deepEqual(onThrow, { kind: "new", reason: "ambiguous" });
-
-  const onTimeout = await decideThreadAsync({
-    text: "APNs token registration",
-    mode: "auto",
-    threads: [tieA, tieB],
-    now,
-    tieBreakTimeoutMs: 20,
-    semanticTieBreak: () => new Promise(() => {}),
-  });
-  assert.deepEqual(onTimeout, { kind: "new", reason: "ambiguous" });
+test("invalid routes and outages stop before delivery, commands and new threads bypass Gemini", async () => {
+  await assert.rejects(route({}), /GEMINI_API_KEY/);
+  await assert.rejects(route({ text: "Yes!", threads: [{ ...queue, routeReady: false, hasOpenAsk: true }, apns] }), /Needs you/);
+  await assert.rejects(route({ apiKey: "test", fetchImpl: () => response("apns") }), /invalid destination/);
+  await assert.rejects(route({ apiKey: "test", fetchImpl: () => response("agent_0", 2) }), /invalid destination/);
+  await assert.rejects(route({ apiKey: "test", fetchImpl: () => new Response(null, { status: 429 }) }), /could not route/);
+  assert.deepEqual(await route({ text: "  $ echo test" }), { kind: "new", reason: "command" });
+  assert.deepEqual(await route({ mode: "new" }), { kind: "new", reason: "explicit_new" });
 });

@@ -177,7 +177,7 @@ const PEER_LONG_LINES = 5;
 configureThreads({
   statusLabel: (a) => agentStatus(a)?.label || a?.status || "Idle",
   needsYou,
-  isUnread: (ws, run) => isUnread(ws, run),
+  isUnread: (ws, run) => threadUnread(ws, run),
   select: selectSlackThread,
   dismiss: dismissSlackThread,
   prepareSend: prepareThreadSend,
@@ -225,6 +225,42 @@ let seenAgents = null;
 const unreadAgents = new Set();
 const agentKey = (ws, run) => `${ws}|${run}`;
 const isUnread = (ws, run) => unreadAgents.has(agentKey(ws, run));
+// Device-local read positions for Threads. Only timestamps and IDs persist.
+// Baseline on first visit, then include replies received while the app was shut.
+let channelHome;
+let readThrough = {};
+const newReplies = new Set();
+const threadUnread = (ws, run) => isUnread(ws, run) || newReplies.has(agentKey(ws, run));
+const threadReplyAt = (a) => {
+  const at = toMs(a?.lastMessageAt);
+  return a?.lastMessage && at >= (toMs(a.createdAt) || 0) ? at : 0;
+};
+function syncThreadReads() {
+  const home = store.state?.home?.id;
+  if (!home) return;
+  const storageKey = `rudder.threadReads.${home}`;
+  if (home !== channelHome) {
+    channelHome = home;
+    readThrough = ls.get(storageKey, {});
+    newReplies.clear();
+  }
+  const next = {};
+  const first = !Object.keys(readThrough).length;
+  for (const p of store.state.projects || []) {
+    for (const a of p.agents || []) {
+      const key = agentKey(p.workspaceId, a.id);
+      const at = threadReplyAt(a);
+      const last = readThrough[key] || 0;
+      next[key] = first || chatInView(key) ? Math.max(at, last) : last;
+      if (at > next[key]) newReplies.add(key);
+      else newReplies.delete(key);
+    }
+  }
+  if (Object.keys(next).length && JSON.stringify(next) !== JSON.stringify(readThrough)) {
+    readThrough = next;
+    ls.set(storageKey, next);
+  }
+}
 // The agent screens mounted now (AgentScreen): a chat in view is read as it changes.
 const mountedChats = new Set();
 function chatInView(key) {
@@ -237,7 +273,12 @@ function chatInView(key) {
 function markRead(key) {
   const sep = key.indexOf("|");
   if (sep > 0) clearAgentNotification(key.slice(0, sep), key.slice(sep + 1));
-  if (unreadAgents.delete(key)) queueMicrotask(updateScreen);
+  const readReply = newReplies.delete(key);
+  if (readReply) {
+    readThrough[key] = threadReplyAt(findAgent(key.slice(0, sep), key.slice(sep + 1)));
+    ls.set(`rudder.threadReads.${channelHome}`, readThrough);
+  }
+  if (unreadAgents.delete(key) || readReply) queueMicrotask(updateScreen);
 }
 // What a row waits on, as its preview: the question or request, else the
 // agent's last words, else the task as it was typed.
@@ -321,6 +362,7 @@ async function refreshState({ poll = false } = {}) {
       const sysUnread = Number(store.state?.notifications?.unreadCount || 0);
       const count = needs.length + sysUnread;
       if (count !== store.badge) { store.badge = count; postNative({ type: "badge", count }); }
+      syncThreadReads();
       notifyNewNeeds(needs);
       syncSystemNotifications(store.state?.notifications, { navigate });
       // First open on this device: the tour, once, when the app opens on the
@@ -2047,9 +2089,12 @@ function DesktopShell() {
         const n = (p.agents || []).filter(needsYou).length;
         const live = (p.agents || []).filter((a) => a.status === "working" || a.status === "starting").length;
         const pc = pEl.querySelector(".ds-pc");
-        setText(pc, n ? String(n) : live ? String(live) : "");
+        const unread = isSlackMode() ? (p.agents || []).filter((a) => threadUnread(ws, a.id)).length : 0;
+        link.classList.toggle("has-unread", unread > 0);
+        setText(pc, String(unread || n || live || ""));
         pc.className = `ds-pc ${n ? "s-needs" : live ? "s-working" : ""}`;
-        pc.title = n ? `${n} need you` : live ? `${live} working` : "";
+        pc.title = unread ? `${unread} unread` : n ? `${n} need you` : live ? `${live} working` : "";
+        pc.setAttribute("aria-label", pc.title);
         const onProject = route?.name === "project" && route.ws === ws;
         pEl.classList.toggle("on", onProject);
         if (onProject) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
@@ -4096,7 +4141,8 @@ function updateProjectCard(el, p) {
   const w = agents.filter((a) => agentStatus(a).live).length;
   const n = agents.filter(needsYou).length;
   const d = agents.filter(isFinished).length;
-  setText(el.querySelector(".p-name"), p.name || p.repo || "Project");
+  const unread = isSlackMode() ? agents.filter((a) => threadUnread(p.workspaceId, a.id)).length : 0;
+  setText(el.querySelector(".p-name"), (p.name || p.repo || "Project") + (unread ? ` · ${unread} unread` : ""));
   setText(el.querySelector(".p-repo"), [p.repo || "Local project", p.ref].filter(Boolean).join(" @ "));
   for (const [sel, v] of [[".st-w", w], [".st-n", n], [".st-d", d]]) {
     const s = el.querySelector(sel);

@@ -255,7 +255,10 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
   });
   assert.equal((await routeThread({ requestId: undefined })).status, 400);
   assert.equal((await routeThread({ mode: "anything" })).status, 400);
-  assert.equal(messages.filter((message) => message.method === "threadMessage").length, 1);
+  const general = await routeThread({ mode: "general", requestId: "add9ac1b-910a-4b80-af79-13aa9d3152aa" });
+  assert.equal(general.status, 200);
+  assert.equal((await general.json()).params.mode, "general");
+  assert.equal(messages.filter((message) => message.method === "threadMessage").length, 2);
 
   // Long messages reach the home intact, including the attachment suffix.
   const end = "\n\nAttached files:\n- /workspace/code/libra/.rudder/uploads/notes.txt";

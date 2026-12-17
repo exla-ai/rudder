@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Threads (2026-12-17)
+
+- Channels open on recent replies. Unread positions stay on the device. Open a reply in its own thread or expand it inline.
+- General and New thread send directly. Auto-route requires GEMINI_API_KEY in the home vault. Gemini Decision 2 receives the message text and candidate titles, with a local match hint. Attachments and transcripts stay out of routing.
+
 Home startup (2026-12-17)
 
 - Workspace requests wait for preceding project lists to apply in order. A slow vault refresh can no longer make a send miss a reopening project or let an older list close a newly added project.

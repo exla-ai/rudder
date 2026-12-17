@@ -453,6 +453,7 @@ function snippetOf(a) {
 }
 
 const KIDS_SHOWN = 3;
+const RECENT_SHOWN = 5;
 
 export function SlackChannelScreen({
   ws,
@@ -490,16 +491,22 @@ export function SlackChannelScreen({
       <a class="icon-btn back" href="/app" aria-label="Back to channels">${icon("back")}</a>
       <div class="titles">
         <div class="sl-head-row"><span class="sl-hash" aria-hidden="true">#</span><div class="title"></div></div>
-        <div class="sl-filters" role="group" aria-label="Filter threads">
-          <button type="button" class="sl-filter on" data-f="all" aria-pressed="true">All <span class="sl-filter-count"></span></button>
-          <button type="button" class="sl-filter" data-f="active" aria-pressed="false">Active <span class="sl-filter-count"></span></button>
-          <button type="button" class="sl-filter" data-f="needs" aria-pressed="false">Needs you <span class="sl-filter-count"></span></button>
-        </div>
       </div>
     </header>
+    <div class="sl-filters" role="group" aria-label="Filter threads">
+      <button type="button" class="sl-filter on" data-f="recent" aria-pressed="true">Recent</button>
+      <button type="button" class="sl-filter" data-f="unread" aria-pressed="false">Unread <span class="sl-filter-count"></span></button>
+      <button type="button" class="sl-filter" data-f="all" aria-pressed="false">All <span class="sl-filter-count"></span></button>
+      <button type="button" class="sl-filter" data-f="active" aria-pressed="false">Active <span class="sl-filter-count"></span></button>
+      <button type="button" class="sl-filter" data-f="needs" aria-pressed="false">Needs you <span class="sl-filter-count"></span></button>
+    </div>
     <div class="scroller has-composer">
       <div class="ptr">${icon("down")}</div>
       <div class="sl-feed"></div>
+    </div>
+    <div class="sl-route-result" role="status" hidden>
+      <span></span><button class="sl-open" type="button">Open thread</button>
+      <button type="button" class="icon-btn" aria-label="Dismiss destination">${icon("x")}</button>
     </div>
   </section>`);
 
@@ -510,10 +517,26 @@ export function SlackChannelScreen({
   feedEl.dataset.pinAgents = ws;
   el.querySelector(".back").addEventListener("click", (e) => { e.preventDefault(); goBack("/app"); });
 
-  let filter = "all";
+  let filter = "recent";
+  let scrolledOnce = false;
+  let following = true;
+  let lastScroll = 0;
+  scroller.addEventListener("scroll", () => {
+    const top = scroller.scrollTop;
+    if (scroller.scrollHeight - scroller.clientHeight - top <= 56) following = true;
+    else if (top < lastScroll) following = false;
+    lastScroll = top;
+  });
+  const resize = new ResizeObserver(() => {
+    if (following) scroller.scrollTop = scroller.scrollHeight;
+  });
+  resize.observe(scroller);
+  resize.observe(feedEl);
+  const activityView = () => filter === "recent" || filter === "unread";
   const filterBtns = [...el.querySelectorAll(".sl-filter")];
   const setFilter = (next) => {
     filter = next;
+    scrolledOnce = false;
     for (const b of filterBtns) {
       const on = b.dataset.f === filter;
       b.classList.toggle("on", on);
@@ -550,6 +573,15 @@ export function SlackChannelScreen({
 
   const threadOpts = { ws, findProject, findAgent, branchAgent };
   const openThread = (runId) => selectThread(ws, runId);
+  const receipt = el.querySelector(".sl-route-result");
+  const showDestination = (label, run) => {
+    receipt.hidden = false;
+    setText(receipt.querySelector("span"), label);
+    const open = receipt.querySelector(".sl-open");
+    open.hidden = !run;
+    open.onclick = () => openThread(run);
+  };
+  receipt.querySelector(".icon-btn").onclick = () => { receipt.hidden = true; };
   const sideThread = (a) => { feel("thread"); newSideThread(threadOpts, { run: a.id }); };
   const threadMenu = (a) => [
     { icon: "branch", label: "New side thread", run: () => sideThread(a) },
@@ -572,8 +604,14 @@ export function SlackChannelScreen({
     const a = rowAgent(row);
     if (!a) return;
     const act = e.target.closest("[data-act]");
+    if (!act && e.target.closest(".sl-snippet") && !window.getSelection()?.isCollapsed) return;
     if (!act) { feel("tap"); openThread(a.id); return; }
-    if (act.dataset.act === "side") sideThread(a);
+    if (act.dataset.act === "expand") {
+      const expanded = row.classList.toggle("expanded");
+      act.setAttribute("aria-expanded", String(expanded));
+      setText(act, expanded ? "Show less" : "Show more");
+    } else if (act.dataset.act === "open") openThread(a.id);
+    else if (act.dataset.act === "side") sideThread(a);
     else if (act.dataset.act === "full") navigate(agentPath(ws, a.id));
     else showAgentMenu({ anchor: act, label: a.title || "Thread actions", returnFocus: act, items: threadMenu(a) });
   });
@@ -602,16 +640,35 @@ export function SlackChannelScreen({
   const destination = h(`<label class="sl-route tool-chip">
     <select aria-label="Thread destination">
       <option value="auto">Auto-route</option>
+      <option value="general">General</option>
       <option value="new">New thread</option>
     </select>${icon("chevron")}
   </label>`);
   const routeMode = destination.querySelector("select");
   const taskModel = modelChip(ws);
-  tools.append(destination, taskModel.el);
+  const routeHint = h('<span class="sl-route-hint"></span>');
+  tools.append(destination, taskModel.el, routeHint);
   const paintComposerDestination = () => {
     const p = findProject(ws);
     const name = p?.name || p?.repo || "channel";
-    const label = routeMode.value === "new" ? `New thread in #${name}` : `Message #${name}`;
+    const routing = app.store.state?.home?.threadRouting;
+    const manual = routing === "manual";
+    const updateNeeded = !manual && routing !== "auto";
+    routeMode.querySelector('[value="auto"]').disabled = routing !== "auto";
+    routeMode.querySelector('[value="general"]').disabled = updateNeeded;
+    if (routeMode.selectedOptions[0]?.disabled) routeMode.value = manual ? "general" : "new";
+    const label = routeMode.value === "new" ? `New thread in #${name}`
+      : routeMode.value === "general" ? `Message General in #${name}`
+      : `Message #${name}`;
+    routeMode.title = routeMode.value === "auto"
+      ? "Gemini Decision 2 uses your message and thread titles to pick a conversation. Attachments stay out of routing."
+      : routeMode.value === "general" ? "Use this project's General chat" : "Start a separate conversation";
+    routeHint.hidden = routing === "auto" && routeMode.value !== "auto";
+    setText(routeHint, updateNeeded ? "Update your machine to use General and Auto-route."
+      : manual ? "Add GEMINI_API_KEY to your vault to enable Auto-route."
+      : "Gemini uses your message and thread titles");
+    taskModel.el.hidden = routeMode.value !== "new";
+
     composer.textarea.placeholder = label;
     composer.textarea.setAttribute("aria-label", label);
   };
@@ -645,13 +702,14 @@ export function SlackChannelScreen({
         const message = withAttachments(text, paths);
         const sizeError = chatMessageSizeError(message);
         if (sizeError) { toast(sizeError, { error: true }); return false; }
-        if (mode === "auto") trackSend = prepareThreadSend(ws);
+        if (mode !== "new") trackSend = prepareThreadSend(ws);
+        if (mode === "auto") showDestination("Finding the right conversation…");
         result = await api("/api/app/thread-decisions", {
           method: "POST", body: { workspace: ws, text: message, requestId, files: files.length, mode },
         });
         if (result?.status === "refused") {
           starts.settle();
-          toast(result.error || "The thread declined this message. Your draft is still here.", { error: true });
+          showDestination(result.error || "The thread declined this message. Your draft is still here.", result.decision?.run);
           return false;
         }
         if (!result?.ok || !["delivered", "queued"].includes(result.status)
@@ -662,24 +720,23 @@ export function SlackChannelScreen({
         starts.settle();
       } catch (err) {
         starts.settle(err);
-        if (err.status !== 401) toast(err.message, { error: true });
+        if (err.status !== 401) showDestination(err.message);
         return false;
       } finally {
         routeMode.disabled = false;
       }
 
-      routeMode.value = "auto";
       paintComposerDestination();
       const queued = result.status === "queued";
       const continued = result.decision.kind === "continue";
       if (continued) {
         trackSend?.({ run: result.decision.run, requestId: result.requestId ?? requestId, text, files, queued });
-        toast(`${queued ? "Queued in" : "Routed to"} ${result.decision.title || "the matching thread"}`);
-      } else if (queued) toast("New thread queued");
-      await refreshState();
+      }
       const run = continued ? result.decision.run : result.run;
-      if (run && el.isConnected) openThread(run);
-      if (!continued) scroller.scrollTop = scroller.scrollHeight;
+      const target = result.decision.title || (result.decision.reason === "command" ? "the dashboard" : "a new thread");
+      showDestination(`${queued ? "Queued for" : "Sent to"} ${target}`, run);
+      if (el.isConnected) setFilter("recent");
+      await refreshState();
       return true;
     },
   });
@@ -699,6 +756,11 @@ export function SlackChannelScreen({
           <span class="sl-when"><span class="pin-indicator" hidden aria-hidden="true">${icon("pin")}</span><span class="dot sl-dot"></span><span class="sl-st"></span><span class="sl-time"></span></span>
         </div>
         <div class="sl-snippet"><span class="sl-snippet-source" hidden></span><span class="sl-snippet-text"></span></div>
+        <div class="sl-reply-tools" hidden>
+          <span class="sl-new">New reply</span>
+          <button type="button" data-act="expand" aria-expanded="false">Show more</button>
+          <button type="button" data-act="open">Open thread ${icon("chevron")}</button>
+        </div>
         <div class="sl-kids" hidden></div>
       </div>
       <div class="sl-hover-acts">
@@ -715,9 +777,11 @@ export function SlackChannelScreen({
       if (row.dataset.sig === item.key) return;
       row.dataset.sig = item.key;
       row.classList.toggle("filtered", item.filter !== "all");
-      if (item.filter === "all") {
+      if (item.filter === "unread") {
+        row.innerHTML = `<h3>All caught up</h3><p>New replies will appear here. <button type="button" class="sl-show-all">Browse threads</button></p>`;
+      } else if (item.filter === "all" || item.filter === "recent") {
         row.innerHTML = `<h3><span aria-hidden="true">#</span> ${escapeHtml(item.name)}</h3>
-          <p>Send a message to pick up a matching thread or start a new one.</p>`;
+          <p>Send a message to continue a thread or chat in General.</p>`;
       } else {
         row.innerHTML = `<p>${item.filter === "needs" ? "Nothing needs you" : "No agents are working"} in #${escapeHtml(item.name)}. <button type="button" class="sl-show-all">Show all</button></p>`;
       }
@@ -735,7 +799,23 @@ export function SlackChannelScreen({
       avatar.innerHTML = harnessLogo(backend);
     }
     const title = a.title || "Untitled thread";
-    paintUnread(row, title, isUnreadOf(ws, a.id), a.pinned);
+    const unread = isUnreadOf(ws, a.id);
+    paintUnread(row, title, unread, a.pinned);
+    const actions = row.querySelector(".sl-reply-tools");
+    actions.hidden = !activityView();
+    const badge = actions.querySelector(".sl-new");
+    badge.hidden = !unread;
+    setText(badge, needsYouOf(a) ? "Needs you" : "New reply");
+    const expand = actions.querySelector('[data-act="expand"]');
+    const waiting = activityView() && agentStatus(a).live && toMs(a.inputAt) > replyAt;
+    const snippet = waiting ? "Waiting for a reply…" : activityView() && replyAt ? reply.lastMessage.trim() : snippetOf(reply);
+    expand.hidden = !activityView() || snippet.length < 95;
+    if (expand.hidden || row.dataset.replyVersion !== String(replyAt)) {
+      row.classList.remove("expanded");
+      expand.setAttribute("aria-expanded", "false");
+      setText(expand, "Show more");
+    }
+    row.dataset.replyVersion = String(replyAt);
     setText(row.querySelector(".sl-title"), title);
     row.title = [title, agentModelLabel(a)].filter(Boolean).join(" · ");
     const when = row.querySelector(".sl-when");
@@ -749,7 +829,11 @@ export function SlackChannelScreen({
     const source = row.querySelector(".sl-snippet-source");
     source.hidden = reply === a;
     if (!source.hidden) setText(source, reply.title || "Side thread");
-    setText(row.querySelector(".sl-snippet-text"), snippetOf(reply));
+    if (activityView() && item.parentTitle) {
+      source.hidden = false;
+      setText(source, item.parentTitle);
+    }
+    setText(row.querySelector(".sl-snippet-text"), snippet);
 
     // Its side threads, each a row of its own under the snippet.
     const kidsEl = row.querySelector(".sl-kids");
@@ -780,8 +864,6 @@ export function SlackChannelScreen({
         b.title = [k.title, agentModelLabel(k)].filter(Boolean).join(" · ");
       });
   };
-
-  let scrolledOnce = false;
 
   function update() {
     const p = findProject(ws);
@@ -814,21 +896,37 @@ export function SlackChannelScreen({
       g.reply ??= g.a;
     }
     const count = (test) => groups.filter(({ a, kids }) => [a, ...kids].some(test)).length;
-    const counts = { all: groups.length, active: count(working), needs: count(needsYouOf) };
+    const unread = (a) => isUnreadOf(ws, a.id);
+    const counts = { all: groups.length, unread: allAgents.filter(unread).length, active: count(working), needs: count(needsYouOf) };
     for (const b of filterBtns) setText(b.querySelector(".sl-filter-count"), counts[b.dataset.f] ? String(counts[b.dataset.f]) : "");
 
     const open = activeSlackThread()?.ws === ws ? activeSlackThread().run : null;
     el.classList.toggle("thread-open", Boolean(open));
 
-    // New replies bring a conversation back to the bottom of the channel.
-    const ordered = groups
-      .filter(({ a, kids }) => filter === "all" || [a, ...kids].some(filter === "active" ? working : needsYouOf))
-      .sort((x, y) => byPin(x.a, y.a) || x.at - y.at);
+    // Activity is per conversation. A branch's reply opens that branch, even
+    // when it is buried under a quiet parent in the full directory.
+    feedEl.classList.toggle("activity", activityView());
+    let ordered;
+    if (activityView()) {
+      const replies = allAgents.map((a) => {
+        const replyAt = latestReply(a);
+        const parent = groupsById.get(findThreadRoot(a.id, parents))?.a;
+        const at = Math.max(replyAt, toMs(a.inputAt) || 0, toMs(a.createdAt) || 0);
+        return { a, kids: [], reply: a, at, replyAt, parentTitle: parent !== a ? parent?.title : null };
+      }).sort((x, y) => x.at - y.at);
+      ordered = filter === "unread"
+        ? replies.filter(({ a }) => unread(a))
+        : replies.filter(({ a }, index) => index >= replies.length - RECENT_SHOWN || a.id === open);
+    } else {
+      ordered = groups
+        .filter(({ a, kids }) => filter === "all" || [a, ...kids].some(filter === "active" ? working : needsYouOf))
+        .sort((x, y) => byPin(x.a, y.a) || x.at - y.at);
+    }
 
     const items = [];
     let lastDay = "";
     for (const g of ordered) {
-      const day = g.a.pinned ? "Pinned" : dayBucket(g.at);
+      const day = !activityView() && g.a.pinned ? "Pinned" : dayBucket(g.at);
       if (day !== lastDay) {
         lastDay = day;
         items.push({ key: `day:${day}`, day });
@@ -836,7 +934,7 @@ export function SlackChannelScreen({
       items.push({ key: g.a.id, ...g, open });
     }
     if (!ordered.length) items.push({ key: `empty:${filter}:${name}`, empty: true, filter, name });
-    const follow = !scrolledOnce || scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 56;
+    const follow = !scrolledOnce || following;
     const focused = feedEl.contains(document.activeElement) ? document.activeElement : null;
     let anchor;
     let anchorTop;
@@ -857,7 +955,9 @@ export function SlackChannelScreen({
     if (focused?.isConnected && focused !== document.activeElement) focused.focus({ preventScroll: true });
     if (follow && ordered.length) {
       scrolledOnce = true;
+      following = true;
       scroller.scrollTop = scroller.scrollHeight;
+      lastScroll = scroller.scrollTop;
     } else if (anchor) {
       scroller.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
     }
@@ -867,6 +967,7 @@ export function SlackChannelScreen({
     el,
     update,
     destroy() {
+      resize.disconnect();
       previewBtn.destroy?.();
     },
   };

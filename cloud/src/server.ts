@@ -7534,6 +7534,7 @@ function homeSummary(home: Workspace | null): JsonRecord | null {
     stateLive: homeStateLive(home.id),
     hostKind: home.hostKind ?? "fly",
     hostImage: image,
+    threadRouting: state?.host?.threadRouting ?? null,
     // The app's Update now (home-update.js): the Rudder it runs, the one Cloud
     // would move it to (null when it already runs that), and whether an update
     // is on its way until the machine connects on the new version.
@@ -8809,7 +8810,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     const text = appPrompt(body, "text");
     const mode = stringField(body, "mode");
     const { requestId } = retryId(body);
-    if (!text || !requestId || (mode !== "auto" && mode !== "new")) {
+    if (!text || !requestId || (mode !== "auto" && mode !== "new" && mode !== "general")) {
       throw badRequest("A thread message requires text, a routing mode, and a request ID.");
     }
     const result = await homeRpc(home.id, "threadMessage", { workspaceId: repo.id, text, mode, requestId });

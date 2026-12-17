@@ -47,7 +47,7 @@ import { createMachineShell } from "./machine-shell.mjs";
 import { createProjectControl } from "./project-control.mjs";
 import { RUN_WATCH_MS, createRunWatch, runSignature } from "./run-watch.mjs";
 import { queueSteer, readSteerReceipt, waitRunWorking, waitSteerReceipt, withdrawSteer } from "./steer-inbox.mjs";
-import { decideThread, rememberThreadDecision } from "./thread-decisions.mjs";
+import { decideThreadAsync, isGeneralChat, rememberThreadDecision } from "./thread-decisions.mjs";
 import { cleanupPaths, createCleanupJob, readProcesses } from "./cleanup.mjs";
 import { startHomeTelemetry } from "./telemetry.mjs";
 import { startBurstBroker } from "./burst-broker.mjs";
@@ -1631,16 +1631,17 @@ async function dispatchRpc(method, params) {
     return await withdrawSteer(project.dir, String(params.requestId || ""));
   }
   if (method === "threadMessage") {
-    const decision = rememberThreadDecision(project.dir, params, () => decideThread({
+    const decision = await rememberThreadDecision(project.dir, params, () => decideThreadAsync({
+      apiKey: baseChildEnv.GEMINI_API_KEY,
       text: params.text,
       mode: params.mode,
-      threads: !/^[$/]/.test(params.text)
+      threads: !/^\s*[$/]/.test(params.text)
         ? project.agents(threadRoutingContext).filter((agent) => !agent.pending)
         : [],
     }));
     const runId = decision.run;
     const send = () => deliveryQueue.send(project, {
-      kind: runId ? "routed-steer" : "task",
+      kind: runId ? "routed-steer" : decision.reason === "general" ? "general" : "task",
       taskId: runId ?? "conductor",
       instruction: params.text,
       requestId: params.requestId,
@@ -2432,7 +2433,9 @@ async function publishState() {
   flowManager.observeProjects(list);
   evalsManager.observeProjects(list);
   const httpsState = ports.length ? ports.every((entry) => entry.url.startsWith("https:")) : null;
-  const state = { type: "state", projects: list, tailnet: { ...tailscale.snapshot(), https: httpsState }, credentials, logins: logins.snapshot(), host: hostInfo(process.env) };
+  const state = { type: "state", projects: list, tailnet: { ...tailscale.snapshot(), https: httpsState }, credentials, logins: logins.snapshot(),
+    host: { ...hostInfo(process.env), threadRouting: baseChildEnv.GEMINI_API_KEY?.trim() ? "auto" : "manual" },
+  };
   const json = JSON.stringify(state);
   if (json === lastStateJson) {
     return;
@@ -2494,7 +2497,12 @@ function readAgents(repoDir, options = {}, summarize = agentSummary) {
     // no tasks waiting
   }
   agents.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-  return agents.slice(0, 60);
+  const recent = agents.slice(0, 60);
+  // Keep the channel destination reachable even in a very busy project.
+  if (agents.length > 60 && (summarize === agentSummary || summarize === threadRoutingContext)) {
+    recent.push(...agents.slice(60).filter(isGeneralChat));
+  }
+  return recent;
 }
 
 

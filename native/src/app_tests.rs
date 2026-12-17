@@ -15333,6 +15333,50 @@ fn plan_only_compatibility_alias_keeps_discussion_scope() {
 
 #[cfg(not(windows))]
 #[test]
+fn general_chat_inbox_starts_once_and_returns_its_run() {
+    let _env = env_guard();
+    let repo = unique_test_repo("general-chat");
+    let worker = repo.join("fake-worker.sh");
+    write_fake_bin(&worker, FAKE_CONDUCTOR_WORKER);
+    let previous = std::env::var_os("RUDDER_CODEX_BIN");
+    std::env::set_var("RUDDER_CODEX_BIN", &worker);
+    let mut app = App::new();
+    app.cwd = repo.clone();
+    app.backend = Backend::Codex;
+    let inbox = repo.join(".rudder/steer");
+    fs::create_dir_all(&inbox).unwrap();
+    for (id, prompt) in [("general-1", "/help"), ("general-2", "How does this work?"), ("general-3", "Another question")] {
+        let request = serde_json::json!({
+            "requestId": id, "kind": "general", "taskId": "conductor", "instruction": prompt
+        });
+        fs::write(inbox.join(format!("{id}.json")), request.to_string()).unwrap();
+    }
+    app.poll_steer_inbox();
+    if let Some(value) = previous {
+        std::env::set_var("RUDDER_CODEX_BIN", value);
+    } else {
+        std::env::remove_var("RUDDER_CODEX_BIN");
+    }
+    let receipt = |id| -> serde_json::Value {
+        let file = repo.join(format!(".rudder/steer-receipts/general-{id}.json"));
+        serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+    };
+    assert_eq!(app.agents.len(), 1);
+    let general = &app.agents[0];
+    assert_eq!(general.task_summary, "General");
+    assert_eq!(general.task, "How does this work?");
+    assert!(general.current_prompt.starts_with(DISCUSSION_PROMPT_PREFIX));
+    assert!(app.pending_titles.is_empty());
+    assert_eq!(receipt(1)["status"], "failed");
+    assert_eq!(receipt(2)["status"], "delivered");
+    assert_eq!(receipt(2)["run"], general.id);
+    assert_eq!(receipt(3)["status"], "failed");
+    drop(app);
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[cfg(not(windows))]
+#[test]
 fn remote_home_task_uses_the_same_discussion_routing_once() {
     let _env = env_guard();
     let repo = unique_test_repo("remote-discussion");

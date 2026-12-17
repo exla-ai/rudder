@@ -7748,11 +7748,16 @@ impl App {
         self.route_fresh_task(input)
     }
 
-    fn route_fresh_task(&mut self, input: &str) -> Result<(), String> {
+    fn check_new_agent_account(&self) -> Result<(), String> {
         let preferred = config::load_rudder_config().as_ref()
             .and_then(|config| config::config_account(config, self.backend));
-        if let Err(error) = config::usage_account_route(self.backend, preferred.as_deref(), &self.model) {
-            let error = error.to_string();
+        config::usage_account_route(self.backend, preferred.as_deref(), &self.model)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn route_fresh_task(&mut self, input: &str) -> Result<(), String> {
+        if let Err(error) = self.check_new_agent_account() {
             if self.task_input.is_empty() {
                 self.replace_task_input(input.to_string());
             }
@@ -7826,19 +7831,57 @@ impl App {
     }
 
     fn start_discussion_task(&mut self, task: &str) {
+        self.launch_discussion(task, None);
+    }
+
+    fn launch_discussion(&mut self, task: &str, title: Option<&str>) {
         // A fresh session cannot inherit implementation instructions from an
         // older main agent. Keep the user's task verbatim in the row and apply
         // the discussion scope only to the backend's launch prompt.
         let mut run = create_main_agent(&self.cwd, self.backend, &self.model, self.effort, task);
         // A discussion about deploying is not an authorized delivery request.
         run.delivery = DeliveryEvidence::default();
-        let run_id = run.id.clone();
+        if let Some(title) = title {
+            run.task_summary = title.to_owned();
+        } else {
+            self.queue_task_title(run.id.clone(), task.to_string());
+        }
         self.agents.insert(0, run);
         self.agent_row_map.clear();
         self.selected_agent = 0;
         self.focus_or_spawn_main_with_prompt(&discussion_task_prompt(task), false);
-        self.notice = Some("discussion session in this checkout; implementation workers were not started".to_string());
-        self.queue_task_title(run_id, task.to_string());
+        if self.agents[0].status == AgentStatus::Running {
+            self.notice = Some("discussion session in this checkout; implementation workers were not started".to_string());
+        }
+    }
+
+    /// Two phones can both see a channel without a General chat. Only the
+    /// dashboard can check and create it atomically. Never steer the winner
+    /// with the second request, which was authorized to start a chat.
+    fn start_general_chat(&mut self, instruction: &str) -> Result<String, String> {
+        let task = sanitize_steer_instruction(instruction);
+        if task.is_empty() || task.starts_with(['/', '$']) {
+            return Err("Write a message to start General.".to_string());
+        }
+        if self.agents.iter().any(|run| {
+            let title = run.task_summary.trim();
+            run.parent_run.is_none()
+                && matches!(run.mode, AgentMode::Main | AgentMode::OneOff | AgentMode::Execute)
+                && (title.eq_ignore_ascii_case("General") || title.eq_ignore_ascii_case("General chat"))
+        }) {
+            return Err("General already exists. Open it to send this message.".to_string());
+        }
+        self.check_new_agent_account()?;
+        if let Some(reason) = openrouter_key_refusal(self.backend, &self.model) {
+            return Err(reason.to_owned());
+        }
+        self.launch_discussion(&task, Some("General"));
+        self.dirty = true;
+        let run = &self.agents[0];
+        if run.status != AgentStatus::Running {
+            return Err(run.last_error.clone().unwrap_or_else(|| "General could not start.".to_string()));
+        }
+        Ok(run.id.clone())
     }
 
     /// Queue a deferred Enter for `run_id`, flushed by `flush_pending_enters`
@@ -14057,7 +14100,7 @@ impl App {
                 let _ = std::fs::remove_file(&path);
                 continue;
             }
-            if instruction.is_empty() {
+            if instruction.is_empty() && kind != "general" {
                 let _ = std::fs::remove_file(&path);
                 continue;
             }
@@ -14193,6 +14236,18 @@ impl App {
                             let _ = std::fs::remove_file(&path);
                             continue;
                         }
+                    }
+                }
+                "general" if valid_request_id && task_id == "conductor" => {
+                    match self.start_general_chat(&instruction) {
+                        Ok(run) => {
+                            if let Err(error) = self.write_steer_receipt(&request_id, Ok(Some(&run))) {
+                                self.push_activity(format!("General started, but its receipt failed: {error}"));
+                            }
+                            let _ = std::fs::remove_file(&path);
+                            continue;
+                        }
+                        Err(reason) => SteerDelivery::Failed(FailCode::Refused, reason),
                     }
                 }
                 "routed-steer" => self.deliver_routed_steer(&task_id, &instruction),

@@ -42,7 +42,7 @@ import { annotateAgent } from "../dist/agent-status.js";
 import { digestRun } from "../worker/digest.mjs";
 import { readTranscript, showAttachments } from "../worker/transcripts.mjs";
 import { artifactsRpc } from "../worker/artifacts.mjs";
-import { decideThread } from "../worker/thread-decisions.mjs";
+import { decideThreadAsync } from "../worker/thread-decisions.mjs";
 import { emptyFlow, publicFlow, validateDesign } from "../worker/flow-store.mjs";
 import { buildShell, buildVendor } from "../scripts/build-app.mjs";
 
@@ -185,6 +185,7 @@ const home = () => homeMode === "none" ? null : ({
   activeAgents: projects.reduce((n, p) => n + p.agents.filter((a) => a.status === "working").length, 0),
   lastActivityAt: iso(now() - 2 * MIN),
   tailnet: tailnet(),
+  threadRouting: "auto",
   credentials: homeMode === "running" ? { ...creds, github: githubConnected ? { ok: true, account: "viraatdas", detail: null } : { ok: false, account: null, detail: "no GitHub token in the vault" }, checkedAt: iso(now()) } : null,
   logins,
 });
@@ -2088,13 +2089,21 @@ const server = http.createServer(async (req, res) => {
       if (p === "/api/app/thread-decisions") {
         const project = projects.find((x) => x.workspaceId === body.workspace);
         if (!project) return json(res, 404, { error: "Project not found" });
-        if (!["auto", "new"].includes(body.mode) || typeof body.text !== "string" || !body.text.trim() || !body.requestId) {
+        if (!["auto", "new", "general"].includes(body.mode) || typeof body.text !== "string" || !body.text.trim() || !body.requestId) {
           return json(res, 400, { error: "A thread message requires text, a routing mode, and a request ID." });
         }
         const threads = project.agents.map((a) => ({ ...a, routeReady: a.status === "done" || a.status === "review" }));
-        decision = decideThread({ text: body.text, mode: body.mode, threads });
+        decision = await decideThreadAsync({
+          text: body.text, mode: body.mode, threads, apiKey: "mock",
+          fetchImpl: async (_, request) => {
+            const { topics } = JSON.parse(JSON.parse(request.body).input);
+            const choice = topics.find((topic) => topic.localMatch)?.key || "general";
+            return Response.json({ answers: { destination: { type: "choice", choice, confidence: 1 } } });
+          },
+        });
         if (decision.kind === "new") {
           const run = startMockTask(project, body.text);
+          if (decision.reason === "general") project.agents.find((a) => a.id === run).title = "General";
           return json(res, 200, { ok: true, status: "delivered", decision, run });
         }
       }

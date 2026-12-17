@@ -243,14 +243,43 @@ export function renderTyped(el, text) {
 
 const PREVIEW_BLOCKS = "blockquote, div, h1, h2, h3, h4, h5, h6, li, ol, p, pre, table, tbody, td, th, thead, tr, ul";
 
-function markdownExcerpt(text) {
-  const excerpt = libs.purify.sanitize(libs.marked.parse(text), {
+function previewFragment(text, linked) {
+  const html = libs.marked.parse(text, linked ? { renderer: libs.questionRenderer } : {});
+  return libs.purify.sanitize(html, {
     ALLOWED_TAGS: ["a", "b", "br", "code", "del", "em", "hr", "i", "s", "strong", ...PREVIEW_BLOCKS.split(", ")],
-    ALLOWED_ATTR: [],
+    ALLOWED_ATTR: linked ? ["href"] : [],
     ALLOW_ARIA_ATTR: false,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
+}
+
+// Channel replies can contain links, but never media, controls or agent-supplied app actions.
+export function renderThreadReply(el, text) {
+  if (!libs) {
+    setText(el, text);
+    if (text) loadMarkdown();
+    return;
+  }
+  const reply = previewFragment(text, true);
+  for (const link of reply.querySelectorAll("a")) {
+    const href = link.getAttribute("href") || "";
+    if (!/^(?:https?:\/\/|\/app\/)/i.test(href) || !URL.canParse(href, location.href)) {
+      link.replaceWith(...link.childNodes);
+      continue;
+    }
+    const url = new URL(href, location.href);
+    if ([location.origin, "https://rudder.exla.ai", "https://app.rudder.exla.ai"].includes(url.origin) && url.pathname.startsWith("/app/")) {
+      link.setAttribute("href", url.pathname + url.search + url.hash);
+      link.removeAttribute("target");
+      link.dataset.link = "";
+    }
+  }
+  el.replaceChildren(reply);
+}
+
+function markdownExcerpt(text) {
+  const excerpt = previewFragment(text, false);
   for (const separator of excerpt.querySelectorAll("br, hr")) separator.replaceWith(" ");
   for (const block of excerpt.querySelectorAll(PREVIEW_BLOCKS)) block.replaceWith(" ", ...block.childNodes, " ");
   // The whole agent row is a link. Keep each label and its emphasis in the preview.

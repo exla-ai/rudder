@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Home startup (2026-12-17)
+
+- Workspace requests wait for preceding project lists to apply in order. A slow vault refresh can no longer make a send miss a reopening project or let an older list close a newly added project.
+
 Voice and Self-RSI (2026-12-16)
 
 - Voice gives one priority item with separate counts for requests, reviews and finished work. Ask for a project or more detail. A queued task and a requested interruption have distinct acknowledgments.

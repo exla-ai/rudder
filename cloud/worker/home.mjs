@@ -44,6 +44,7 @@ import { discoverProjectPreviewProcesses, ignoredPreviewProcess, probeTailnetUrl
 import { createTailscale } from "./tailscale-login.mjs";
 import { createTerminalTransport } from "./terminal-transport.mjs";
 import { createMachineShell } from "./machine-shell.mjs";
+import { createProjectControl } from "./project-control.mjs";
 import { RUN_WATCH_MS, createRunWatch, runSignature } from "./run-watch.mjs";
 import { queueSteer, readSteerReceipt, waitRunWorking, waitSteerReceipt, withdrawSteer } from "./steer-inbox.mjs";
 import { decideThread, rememberThreadDecision } from "./thread-decisions.mjs";
@@ -618,6 +619,14 @@ const monitors = createMonitorManager({
   log,
 });
 
+const projectControl = createProjectControl({
+  refresh: refreshVaultRepoFiles,
+  reconcile(repos) {
+    reconcileProjects(repos);
+    lastStateJson = "";
+  },
+  handleRpc,
+});
 connectControl();
 monitors.start();
 void tailscale.boot().then(() => scanPorts()).catch((error) => log(`tailscale: ${error.message}`));
@@ -1078,10 +1087,7 @@ function connectControl() {
     if (message?.type === "repos" && Array.isArray(message.repos)) {
       // The list is re-sent whenever a laptop runs `rudder cloud`, which may
       // have just put a repo's .env files in the vault: pick those up first.
-      void refreshVaultRepoFiles().finally(() => {
-        reconcileProjects(message.repos);
-        lastStateJson = "";
-      });
+      void projectControl.update(message.repos).catch((error) => log(`project list: ${error.message}`));
       return;
     }
     if (message?.type === "update-available") {
@@ -1104,7 +1110,7 @@ function connectControl() {
       return;
     }
     if (message?.type === "rpc" && typeof message.id === "string") {
-      void handleRpc(message.method, message.params ?? {})
+      void projectControl.rpc(message.method, message.params ?? {})
         .then((result) => sendControl({ type: "rpc-result", id: message.id, result: result ?? null }))
         .catch((error) => sendControl({ type: "rpc-result", id: message.id, error: error?.message || String(error) }));
     }

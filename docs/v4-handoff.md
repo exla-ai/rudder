@@ -7,6 +7,7 @@ Burst builds (2026-12-17)
 
 Threads (2026-12-17)
 
+- On desktop, the tab strip slides away in Threads and returns in Chat. Open tabs stay in place.
 - Channels open on recent replies. Unread positions stay on the device. Open a reply in its own thread or expand it inline.
 - General and New thread send directly. Auto-route requires GEMINI_API_KEY in the home vault. Gemini Decision 2 receives the message text and candidate titles, with a local match hint. Attachments and transcripts stay out of routing.
 

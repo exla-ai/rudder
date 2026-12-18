@@ -163,8 +163,8 @@ pub(crate) fn codex_goal_menu_from_lines(lines: &[String]) -> Option<(String, bo
 /// This rate-limit menu is drawn by Codex after a turn and has no rollout event.
 pub(crate) fn codex_rate_limit_menu_from_lines(lines: &[String]) -> Option<(&str, usize)> {
     let header = lines.iter().rposition(|row| row.trim() == "Approaching rate limits")?;
-    let mut rows = lines[header + 1..].iter().map(|row| row.trim()).filter(|row| !row.is_empty());
-    let model = rows.next()?.strip_prefix("Switch to ")?.strip_suffix(" for lower credit usage?")?;
+    let mut rows = lines[header + 1..].iter().map(|row| row.trim_end()).filter(|row| !row.is_empty()).peekable();
+    let model = rows.next()?.trim_start().strip_prefix("Switch to ")?.strip_suffix(" for lower credit usage?")?;
     if model.is_empty() || !model.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'.' | b'_')) {
         return None;
     }
@@ -175,20 +175,28 @@ pub(crate) fn codex_rate_limit_menu_from_lines(lines: &[String]) -> Option<(&str
         "2. Keep current model".to_owned(),
         "3. Keep current model (never show again)".to_owned(),
     ].iter().enumerate() {
-        let row = rows.next()?;
+        let line = rows.next()?;
+        let row = line.trim_start();
         let (highlighted, row) = match row.strip_prefix("› ") {
             Some(row) => (true, row),
             None => (false, row),
         };
         let description = row.strip_prefix(label)?;
-        if !description.is_empty() && !description.starts_with("  ") {
-            return None;
+        if !description.is_empty() {
+            if !description.starts_with("  ") {
+                return None;
+            }
+            // Codex wraps help text under its own column on an 80-column
+            // pane. Only consume continuations at that exact indentation.
+            // The selection chevron takes one terminal cell, not three bytes.
+            let column = line.chars().count() - description.trim_start().chars().count();
+            while rows.next_if(|next| next.len() - next.trim_start().len() == column).is_some() {}
         }
         if highlighted && selected.replace(index).is_some() {
             return None;
         }
     }
-    if rows.next()? != "enter select · esc back" {
+    if rows.next()?.trim_start() != "enter select · esc back" || rows.next().is_some() {
         return None;
     }
     Some((model, selected?))

@@ -31698,14 +31698,20 @@ fn codex_rate_limit_prompt_keeps_the_current_model_when_switch_is_highlighted() 
     let mut app = App::new();
     app.cwd = repo.clone();
     let script = r#"stty -icanon -echo -icrnl
-printf '%s\n' '    Approaching rate limits' '    Switch to gpt-6-luna for lower credit usage?' '' '  › 1. Switch to gpt-6-luna  Fast and affordable model for easier tasks.' '    2. Keep current model' '    3. Keep current model (never show again)  Hide future rate limit reminders' '' '    enter select · esc back'
+printf '%s\n' '  Approaching rate limits' '  Switch to gpt-6-luna for lower credit usage?' '' \
+  '› 1. Switch to gpt-6-luna                   Fast and affordable model for easier' \
+  '                                            tasks.' \
+  '  2. Keep current model' \
+  '  3. Keep current model (never show again)  Hide future rate limit reminders' \
+  '                                            about switching models' \
+  '' '  enter select · esc back'
 keys=$(dd bs=1 count=4 2>/dev/null | od -An -tx1)
 printf '\033[2J\033[H%s\n' "$keys"
 sleep 5"#;
     let pane = TerminalPane::spawn_shell_or_command(
         Some(TerminalCommand::with_args("/bin/sh", ["-c", script])),
         TerminalPaneOptions {
-            size: TerminalSize { rows: 24, cols: 85 },
+            size: TerminalSize { rows: 24, cols: 80 },
             cwd: Some(repo.clone()),
             ..Default::default()
         },
@@ -31722,6 +31728,8 @@ sleep 5"#;
         app.poll_agents();
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert_eq!(app.live_input_state("codex-rate-limit"), Some("rate_limit_prompt"));
+    assert!(app.dismissible_picker_at("codex-rate-limit").is_none());
     let menu = app.agents[0].codex_rate_limit_menu.as_ref().expect("rate-limit menu detected");
     assert_eq!(menu.model, "gpt-6-luna");
     let answer = format!("{} keep", menu.opened_at);

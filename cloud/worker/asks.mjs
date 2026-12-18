@@ -704,7 +704,8 @@ export function createCodexAnswerQueue({ changed, queue = queueSteer, wait = wai
       try {
         for (const step of steps) {
           if (!isCurrent()) throw new Error("The agent’s terminal changed while sending the answer.");
-          const requestId = queue(project.dir, { ...step, taskId: runId });
+          // Every step answers the user's own choice in the app.
+          const requestId = queue(project.dir, { ...step, taskId: runId, from: "user" });
           waitingForReceipt = true;
           const receipt = await wait(project.dir, requestId, 120_000);
           if (!receipt) {

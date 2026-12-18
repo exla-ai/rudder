@@ -722,7 +722,9 @@ async function writeSteerRequest(
   const sequence = process.hrtime.bigint().toString().padStart(20, "0");
   const file = path.join(dir, `${String(ts).padStart(13, "0")}-${sequence}-${safeId}-${requestId}.json`);
   const tmp = `${file}.${process.pid}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify({ requestId, kind, taskId, instruction, ts: new Date(ts).toISOString() }));
+  // The board's requests are what the user typed or clicked: a chat on its
+  // fallback model takes only those (fallback_hold in native/src/main.rs).
+  await fsp.writeFile(tmp, JSON.stringify({ requestId, kind, taskId, instruction, from: "user", ts: new Date(ts).toISOString() }));
   await fsp.rename(tmp, file);
   return { ok: true, requestId, status: "queued", mode: "queued", taskId };
 }

@@ -18,8 +18,11 @@ const REQUEST_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
  * answered (its receipt), is not queued a second time, so one message or new
  * task reaches the dashboard once however often it is sent.
  */
-export function queueSteer(repoDir, { kind, taskId, instruction, requestId = randomUUID() }) {
+export function queueSteer(repoDir, { kind, taskId, instruction, requestId = randomUUID(), from }) {
   if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) throw new Error("bad request id");
+  // "user" marks what the user sent from the app. A chat on a fallback model
+  // takes nothing else (the dashboard's fallback_hold).
+  if (from !== undefined && from !== "user") throw new Error(`bad sender: ${String(from)}`);
   const inbox = path.join(repoDir, ".rudder", "steer");
   fs.mkdirSync(inbox, { recursive: true });
   if (fs.existsSync(path.join(repoDir, ".rudder", "steer-receipts", `${requestId}.json`))
@@ -30,7 +33,7 @@ export function queueSteer(repoDir, { kind, taskId, instruction, requestId = ran
   const name = `${String(Date.now()).padStart(13, "0")}-${String(process.hrtime.bigint()).padStart(20, "0")}-${safeId}-${requestId}.json`;
   const file = path.join(inbox, name);
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ requestId, kind, taskId, instruction, ts: new Date().toISOString() }));
+  fs.writeFileSync(tmp, JSON.stringify({ requestId, kind, taskId, instruction, ...(from ? { from } : {}), ts: new Date().toISOString() }));
   fs.renameSync(tmp, file);
   return requestId;
 }

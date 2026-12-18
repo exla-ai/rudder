@@ -50,6 +50,9 @@ pub(crate) enum FailCode {
     /// The chat's account has reached its provider usage limit and no other
     /// signed-in account can take the message.
     UsageLimit,
+    /// The chat carries on on a fallback model because its own ran out
+    /// (usage-fallback.json `preferred`): only the user's messages reach it.
+    FallbackModel,
     /// Not acted on: the request is invalid or the chat cannot take it now.
     Refused,
 }
@@ -68,6 +71,7 @@ impl FailCode {
             Self::ChatClosed => "chat_closed",
             Self::NotFound => "not_found",
             Self::UsageLimit => "usage_limit",
+            Self::FallbackModel => "fallback_model",
             Self::Refused => "refused",
         }
     }

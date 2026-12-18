@@ -28,7 +28,8 @@ export function lastSwitchText(last) {
   if (last.restored && last.to) return `Usage reset on your prioritized model. Switched back to ${last.to}.`;
   if (!last.to) return `Usage ran out on ${last.from}. No model was left to continue with${last.error ? ` (${last.error})` : ""}.`;
   if (last.error) return `Usage ran out on ${last.from}. Could not continue with ${last.to}: ${last.error}`;
-  return `Usage ran out on ${last.from}. Continued with ${last.to}.`;
+  // The dashboard holds monitors' and other agents' messages meanwhile (fallback_hold).
+  return `Usage ran out on ${last.from}. Continued with ${last.to}. Only your own messages reach it until ${last.from} is back.`;
 }
 
 /**
@@ -95,7 +96,7 @@ function openFallbackSheet({ workspace, run, agent, picker, onSaved }) {
     <div class="sheet-grab"></div>
     <div class="add-head"><h3>When usage runs out</h3><button type="button" class="icon-btn" data-act="close" aria-label="Close">${icon("x")}</button></div>
     <section class="uf-view uf-list-view">
-      <p class="uf-lead">If this chat runs out of usage, it switches to the next model here and carries on where it stopped.</p>
+      <p class="uf-lead">If this chat runs out of usage, it switches to the next model here and carries on where it stopped. On a backup model it takes only your own messages, not ones from monitors or other agents.</p>
       <ol class="uf-list" aria-label="Models to continue with, in order"></ol>
       <div class="uf-empty">Off. The chat stops when its usage runs out.</div>
       <button type="button" class="btn block uf-add">${icon("plus")}<span>Add a model</span></button>

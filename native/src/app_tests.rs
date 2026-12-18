@@ -768,6 +768,60 @@ fn steer_inbox_submits_each_message_before_pasting_the_next() {
 }
 
 #[test]
+fn a_chat_on_its_fallback_model_takes_only_the_users_messages() {
+    let repo = unique_test_repo("steer-fallback-hold");
+    let mut app = App::new();
+    app.cwd = repo.clone();
+    let mut run = test_agent_run_with_terminal(&app, fleet_note_terminal(&repo, "live"));
+    run.id = "live".to_string();
+    app.agents.push(run);
+    // usage-fallback.mjs moved it off Fable when Fable ran out.
+    fs::create_dir_all(repo.join(".rudder")).unwrap();
+    fs::write(
+        repo.join(".rudder/usage-fallback.json"),
+        serde_json::json!({"live": {"models": [], "preferred": {"backend": "claude", "model": "claude-fable-5-2", "effort": "xhigh", "account": "main"}}}).to_string(),
+    )
+    .unwrap();
+    let inbox = repo.join(".rudder/steer");
+    let receipts = repo.join(".rudder/steer-receipts");
+    fs::create_dir_all(&inbox).unwrap();
+    let receipt = |id: &str| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(receipts.join(format!("{id}.json"))).unwrap()).unwrap()
+    };
+
+    // A monitor's (or another agent's) message is refused, and says why.
+    fs::write(
+        inbox.join("request-0.json"),
+        serde_json::json!({"requestId": "monitor-0001", "kind": "steer", "taskId": "live", "instruction": "keep all branches running"}).to_string(),
+    )
+    .unwrap();
+    app.poll_steer_inbox();
+    let refused = receipt("monitor-0001");
+    assert_eq!(refused["status"], "failed");
+    assert_eq!(refused["code"], "fallback_model");
+    assert!(refused["error"].as_str().unwrap().contains("claude-fable-5-2 ran out of usage"), "{refused}");
+    assert!(!inbox.join("request-0.json").exists(), "the refused request is consumed");
+    assert!(app.pending_enters.is_empty(), "nothing was typed into the chat");
+
+    // The user's own message goes through.
+    fs::write(
+        inbox.join("request-1.json"),
+        serde_json::json!({"requestId": "user-0001", "kind": "steer", "taskId": "live", "instruction": "your own message", "from": "user"}).to_string(),
+    )
+    .unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(app.pending_enters.len(), 1, "the user's message was pasted");
+    app.pending_enters[0].due = Instant::now();
+    app.flush_pending_enters();
+    agent_takes_all(&mut app);
+    assert_eq!(app.agents[0].current_prompt, "your own message");
+    let typed = wait_for_log(&repo, "live-input", "your own message");
+    assert!(!typed.contains("keep all branches running"), "the monitor's words never reached the chat");
+    drop(app);
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
 fn web_approve_steer_clears_the_named_plans_gate() {
     let dir = unique_test_repo("steer-approve");
     let steer = dir.join(".rudder").join("steer");

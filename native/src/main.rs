@@ -14106,7 +14106,7 @@ impl App {
             Ok(entries) => entries,
             Err(_) => return,
         };
-        let mut requests: Vec<(std::path::PathBuf, String, String, String, String)> = Vec::new();
+        let mut requests: Vec<(std::path::PathBuf, String, String, String, String, bool)> = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
@@ -14145,11 +14145,14 @@ impl App {
                 .unwrap_or("steer")
                 .trim()
                 .to_string();
-            requests.push((path, task_id, instruction, request_id, kind));
+            // The app marks what the user sent (home.mjs deliver). Monitors,
+            // other agents and the machine's own follow-ups send without it.
+            let from_user = value.get("from").and_then(serde_json::Value::as_str) == Some("user");
+            requests.push((path, task_id, instruction, request_id, kind, from_user));
         }
         // Stable order so multiple queued steers apply in filename (timestamp) order.
         requests.sort_by(|a, b| a.0.cmp(&b.0));
-        for (path, task_id, instruction, request_id, kind) in requests {
+        for (path, task_id, instruction, request_id, kind, from_user) in requests {
             let valid_request_id = request_id.len() >= 8
                 && request_id.len() <= 128
                 && request_id
@@ -14239,6 +14242,20 @@ impl App {
                         self.steer_inbox_due = Some(self.steer_inbox_due.map_or(due, |next| next.min(due)));
                         continue;
                     }
+                }
+            }
+            // A chat moved to a fallback model because its own ran out takes
+            // only the user's messages, so a monitor or another agent cannot
+            // keep it working on the backup allowance. A helper's reply still
+            // arrives: it finishes what the user already asked for.
+            if !from_user
+                && matches!(kind.as_str(), "steer" | "routed-steer" | "opencode-prompt" | "interrupt-send" | "interrupt-opencode-prompt")
+                && !request_id.starts_with("helper-reply-")
+            {
+                if let Some(reason) = self.fallback_hold(&task_id) {
+                    self.settle_steer(&request_id, SteerDelivery::Failed(FailCode::FallbackModel, reason));
+                    let _ = std::fs::remove_file(&path);
+                    continue;
                 }
             }
             if valid_request_id && matches!(kind.as_str(), "steer" | "routed-steer" | "opencode-prompt")
@@ -14622,6 +14639,31 @@ impl App {
 
     /// Answer a request, or for a message typed into an agent or given to it
     /// at launch, wait for the agent to take it before answering.
+    /// Why a message that is not the user's must not reach the chat `token`
+    /// names: it runs on a fallback model because the one it was on ran out
+    /// (cloud/worker/usage-fallback.mjs keeps that model as `preferred` until
+    /// it is back or the user picks another). None when it is on its own model.
+    fn fallback_hold(&self, token: &str) -> Option<String> {
+        let index = self.agent_index_for_token(token)?;
+        let file = self.cwd.join(".rudder").join("usage-fallback.json");
+        let raw = match std::fs::read_to_string(&file) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+            Err(error) => return Some(format!("not delivered: cannot read {}: {error}", file.display())),
+        };
+        let all: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(all) => all,
+            Err(error) => return Some(format!("not delivered: {} is not valid JSON: {error}", file.display())),
+        };
+        let preferred = all.get(&self.agents[index].id)?.get("preferred")?;
+        let model = preferred.get("model").and_then(serde_json::Value::as_str)?;
+        Some(format!(
+            "not delivered: this chat is on its fallback model because {model} ran out of usage. \
+             Only the user's own messages reach it until {model} is back, so monitors and other agents \
+             cannot keep it working on the backup allowance."
+        ))
+    }
+
     fn settle_steer(&mut self, request_id: &str, result: SteerDelivery) {
         match result {
             SteerDelivery::Delivered => {

@@ -1613,7 +1613,7 @@ async function dispatchRpc(method, params) {
     // A message the dashboard refused is an answer about the message, not a
     // failed call: the app keeps it on its bubble, with the receipt's `code`
     // (menu_open, permission_prompt, ...) saying what it waited on.
-    const sent = await deliveryQueue.send(project, { kind, taskId: runId, instruction: text, requestId: params.requestId });
+    const sent = await deliveryQueue.send(project, { kind, taskId: runId, instruction: text, requestId: params.requestId, from: "user" });
     if (sent.status === "failed") return { ok: false, status: "refused", error: sent.error, code: sent.code };
     // A new request: a used-up model it ran out on before may carry on again,
     // and the completion gate starts fresh for this user turn.
@@ -1641,6 +1641,7 @@ async function dispatchRpc(method, params) {
       taskId: runId ?? "conductor",
       instruction: params.text,
       requestId: params.requestId,
+      from: "user",
     });
     const sent = runId
       ? await selfRsiActions.observeRpc("send", { ...params, runId }, send, "thread_router")
@@ -2334,7 +2335,7 @@ async function steer(project, request) {
 // or queued with the id its receipt will carry. `requestId` is the app's id
 // for a message or new task it may send again: the same id is queued once
 // (steer-inbox.mjs queueSteer) and every send of it gets the one answer.
-async function deliver(project, { kind, taskId, instruction, requestId: asked }) {
+async function deliver(project, { kind, taskId, instruction, requestId: asked, from }) {
   if (!instruction.trim()) {
     throw Object.assign(new Error("message is empty"), { code: "bad_request" });
   }
@@ -2352,7 +2353,7 @@ async function deliver(project, { kind, taskId, instruction, requestId: asked })
     || kind === "interrupt-opencode-prompt";
   const record = startsTurn && typeof taskId === "string" && /^[A-Za-z0-9._-]+$/.test(taskId) ? readRunJson(path.join(project.dir, ".rudder", "runs", taskId, "run.json")) : null;
   const idle = !!record && record.status !== "running";
-  const requestId = queueSteer(project.dir, { kind, taskId, instruction, requestId: asked });
+  const requestId = queueSteer(project.dir, { kind, taskId, instruction, requestId: asked, from });
   const receipt = await waitSteerReceipt(project.dir, requestId, 12_000);
   if (receipt?.status === "delivered") {
     if (idle) {

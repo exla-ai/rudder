@@ -45,13 +45,13 @@ test("the next Codex answer step waits for the prior receipt and a duplicate can
   const { input, read, submit, move, dir, dependencies } = fixture(t);
   assert.equal(submit().status, "queued");
   assert.deepEqual(read(), { askId, status: "queued" });
-  assert.deepEqual(input, [{ ...steps[0], taskId: runId }]);
+  assert.deepEqual(input, [{ ...steps[0], taskId: runId, from: "user" }]);
   assert.equal(submit(askId, [{ kind: "keys", instruction: "enter" }]).status, "queued");
   assert.throws(() => submit("2-12345678"), /already queued/);
   assert.equal(input.length, 1);
 
   await move({ status: "delivered" });
-  assert.deepEqual(input, steps.map((step) => ({ ...step, taskId: runId })));
+  assert.deepEqual(input, steps.map((step) => ({ ...step, taskId: runId, from: "user" })));
   assert.equal(read().status, "queued");
   const interrupted = createCodexAnswerQueue(dependencies);
   assert.equal(interrupted.status(dir, runId).status, "unknown");

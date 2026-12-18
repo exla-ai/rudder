@@ -4,7 +4,9 @@
 // mode every agent, branched or not, is a regular separate agent.
 import { h, icon, setText, escapeHtml, reconcile, markdownReady, onMarkdownReady, renderMarkdownExcerpt, renderThreadReply } from "/app/render.js";
 import { ls, api, toast, showError, toMs, app } from "/app/core.js";
-import { agentGroup, agentStatus, canMergeChanges, isFinished } from "./agent-status.js";
+import { inputBlocked, inputNotice, watchInput } from "./input-block.js";
+import { setTerminal } from "/app/terminal-panel.js";
+import { pendingAsks, agentGroup, agentStatus, canMergeChanges, isFinished } from "./agent-status.js";
 import { feel } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, dragColumn, placeSide } from "/app/side-panel.js";
@@ -608,15 +610,43 @@ export function SlackChannelScreen({
   const openThread = (runId) => selectThread(ws, runId);
   const receipt = el.querySelector(".sl-route-result");
   const separate = receipt.querySelector(".sl-separate");
+  let stopReceiptCheck;
+  function clearReceipt() {
+    stopReceiptCheck?.();
+    stopReceiptCheck = null;
+    receipt.hidden = true;
+  }
   const showDestination = (label, run, offerNew = false) => {
     separate.hidden = !offerNew;
     receipt.hidden = false;
     setText(receipt.querySelector("span"), label);
     const open = receipt.querySelector(".sl-existing");
+    setText(open, "Open thread");
     open.hidden = !run;
     open.onclick = () => openThread(run);
   };
-  receipt.querySelector(".icon-btn").onclick = () => { receipt.hidden = true; };
+  receipt.querySelector(".icon-btn").onclick = clearReceipt;
+  function showBlockedThread(run, title, offerNew) {
+    const update = state => {
+      const ask = pendingAsks(findAgent(ws, run))[0];
+      const [status, action, label] = inputNotice(state, ask);
+      showDestination(title + " · " + status, run, offerNew);
+      const open = receipt.querySelector(".sl-existing");
+      if (action === "ask") setText(open, label);
+      if (action === "terminal") {
+        setText(open, label);
+        open.onclick = () => {
+          const current = stopReceiptCheck;
+          void setTerminal({ ws, run, findAgent, reviewInput: true, onClose: () => {
+            if (el.isConnected && current === stopReceiptCheck) showBlockedThread(run, title, offerNew);
+          } }, true);
+        };
+      }
+    };
+    stopReceiptCheck?.();
+    update("checking");
+    stopReceiptCheck = watchInput(ws, run, update);
+  }
   const sideThread = (a) => { feel("thread"); newSideThread(threadOpts, { run: a.id }); };
   const expandRow = (a) => {
     if (currentThread?.ws === ws && currentThread.run === a.id) {
@@ -774,7 +804,7 @@ export function SlackChannelScreen({
       let result;
       let trackSend;
       let submitted = false;
-      receipt.hidden = true;
+      clearReceipt();
       routeMode.disabled = true;
       composer.el.setAttribute("aria-busy", "true");
       try {
@@ -798,13 +828,13 @@ export function SlackChannelScreen({
         if (result?.status === "refused") {
           starts.settle();
           const target = result.decision?.title || "the matching thread";
-          const blocked = result.code === "menu_open" || result.code === "composer_not_empty";
-          const reason = result.code === "menu_open" ? "A menu is open" : "Another draft is open";
-          const unchanged = composer.textarea.value.trim() === text;
-          showDestination(blocked ? `${reason} in ${target}. Your message is saved here.`
-            : result.code === "not_submitted" ? "Delivery unconfirmed. Check the thread before sending again."
-            : result.error || "The thread declined this message. Your draft is still here.",
-            result.decision?.run, blocked && unchanged && mode !== "new" && !!result.decision?.run);
+          const run = result.decision?.run;
+          if (inputBlocked(result.code) && run) {
+            showBlockedThread(run, target, composer.textarea.value.trim() === text && mode !== "new");
+          } else {
+            showDestination(result.code === "not_submitted" ? "Delivery unconfirmed. Check the thread before sending again."
+              : result.error || "The thread declined this message. Your draft is still here.", run);
+          }
           return false;
         }
         if (!result?.ok || !["delivered", "queued"].includes(result.status)
@@ -855,12 +885,12 @@ export function SlackChannelScreen({
     composer.el.querySelector("form").requestSubmit();
   };
   composer.textarea.addEventListener("input", () => {
-    separate.hidden = true;
+    clearReceipt();
     if (!routeMode.disabled && composer.textarea.value) progress.replaceChildren();
   });
   routeMode.addEventListener("change", () => {
     progress.replaceChildren();
-    separate.hidden = true;
+    clearReceipt();
     explicitDestination = true;
     paintComposerDestination();
   });
@@ -1106,6 +1136,7 @@ export function SlackChannelScreen({
     el,
     update,
     destroy() {
+      clearReceipt();
       stopMarkdown();
       resize.disconnect();
       previewBtn.destroy?.();

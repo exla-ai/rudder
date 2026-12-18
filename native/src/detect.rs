@@ -884,6 +884,15 @@ pub(crate) fn terminal_composer_shown(backend: Backend, lines: &[String]) -> boo
     }
 }
 
+/// After a possible block, require a visible input target. OpenCode accepts
+/// input during startup, but that alone does not prove a picker has closed.
+pub(crate) fn terminal_input_ready(backend: Backend, lines: &[String]) -> bool {
+    match backend {
+        Backend::Opencode => terminal_at_idle_prompt(backend, lines),
+        _ => terminal_composer_shown(backend, lines),
+    }
+}
+
 /// Where Claude Code's composer box starts (its top rule), when the box is on
 /// screen: its last two rules enclose the `❯` input row (with the rows its
 /// text wraps onto), and the mode footer is among the rows under the box. A
@@ -959,7 +968,7 @@ impl InputBlock {
                 "the agent is waiting for approval. Open its Terminal to review the prompt, then retry"
             }
             Self::GoalMenu => "Codex is asking whether to replace its goal. Answer it first",
-            Self::MenuOpen => "a menu is open in its pane (Esc closes it)",
+            Self::MenuOpen => "a menu is open. Review it in the terminal before sending",
             Self::ComposerNotEmpty => {
                 "its input box already has text. Send or clear it in the Terminal, then retry"
             }

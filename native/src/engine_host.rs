@@ -939,7 +939,7 @@ impl EngineControl {
             let valid = request.authenticates(&owner.record);
             let response = if !valid {
                 serde_json::json!({"ok":false,"error":"engine control identity or epoch mismatch"})
-            } else if !matches!(request.op.as_str(), "status" | "shutdown" | "files" | "screen" | "results" | "await" | "previews" | "preview-register") {
+            } else if !matches!(request.op.as_str(), "status" | "shutdown" | "files" | "screen" | "input-state" | "results" | "await" | "previews" | "preview-register") {
                 serde_json::json!({"ok":false,"error":"unknown engine control operation"})
             } else if !owner.is_fabric() && matches!(request.op.as_str(), "shutdown" | "preview-register" | "previews" | "results" | "await") {
                 serde_json::json!({"ok":false,"error":format!("the project owner (legacy-native) does not serve {}; use its own dashboard", request.op)})
@@ -972,6 +972,18 @@ impl EngineControl {
                 }
                 if request.op == "files" {
                     status["file_grants"] = app.fabric_runtime.file_grants(app, &owner.fence, owner.is_fabric());
+                }
+                if request.op == "input-state" {
+                    let state = request.run_id.as_deref().and_then(|id| app.live_input_state(id));
+                    status["input_state"] = serde_json::json!({
+                        "state": state.unwrap_or("unavailable"),
+                        "updatedAt": state.map(|_| crate::delivery::unix_ms()),
+                    });
+                    if state == Some("menu_open") {
+                        if let Some(picker) = request.run_id.as_deref().and_then(|id| app.dismissible_picker_at(id)) {
+                            status["input_state"]["pickerId"] = serde_json::json!(picker);
+                        }
+                    }
                 }
                 if request.op == "screen" {
                     // Historical mirrors remain readable only after this exact
@@ -1249,7 +1261,7 @@ pub(crate) fn run_engine_command(args: &[String]) -> Result<()> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "serve" | "status" | "shutdown" | "files" | "screen" | "migration" | "results" | "await" | "previews" | "preview-register" | "adopt-migration" => operation = arg,
+            "serve" | "status" | "shutdown" | "files" | "screen" | "input-state" | "migration" | "results" | "await" | "previews" | "preview-register" | "adopt-migration" => operation = arg,
             "--run" => { run_id = Some(iter.next().context("missing run identity")?.clone()); }
             "--command"=>command_id=Some(iter.next().context("missing command identity")?.clone()),
             "--timeout-ms"=>timeout_ms=Some(iter.next().context("missing wait timeout")?.parse::<u64>()?),
@@ -1265,7 +1277,7 @@ pub(crate) fn run_engine_command(args: &[String]) -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "rudder-native engine [serve|status|shutdown|results|await|files|screen|previews|preview-register|migration|adopt-migration] [--repo <checkout>] [--run <id>] [--command <id>] [--timeout-ms <0..2000>] [--json]"
+                    "rudder-native engine [serve|status|shutdown|results|await|files|screen|input-state|previews|preview-register|migration|adopt-migration] [--repo <checkout>] [--run <id>] [--command <id>] [--timeout-ms <0..2000>] [--json]"
                 );
                 return Ok(());
             }
@@ -1289,21 +1301,21 @@ pub(crate) fn run_engine_command(args: &[String]) -> Result<()> {
         env::set_current_dir(&repo)?;
         let ownership = EngineOwnership::acquire(&repo, NativeAuthority::Fabric)?;
         run_app_loop(None, ownership)
-    } else if matches!(operation, "files" | "screen" | "results" | "await" | "previews" | "preview-register") {
+    } else if matches!(operation, "files" | "screen" | "input-state" | "results" | "await" | "previews" | "preview-register") {
         anyhow::ensure!(ownership_lock_held(&repo)?, "no live dashboard or engine owns this project");
         let record: OwnerRecord = serde_json::from_slice(&fs::read(repo.join(".rudder/engine/owner.json"))?)?;
         anyhow::ensure!(record.repo == repo, "the project owner record names a different checkout");
         // A dashboard owner (legacy-native) answers the same authenticated
-        // control socket for reads that need no journal: files and screen.
+        // control socket for reads that need no journal: files, screen and input state.
         // Command history (results, await) and preview registrations live in
         // the Fabric journal: Fabric only.
         let serves = match operation {
-            "files" | "screen" => matches!(record.authority.as_str(), "fabric" | "legacy-native"),
+            "files" | "screen" | "input-state" => matches!(record.authority.as_str(), "fabric" | "legacy-native"),
             _ => record.authority == "fabric",
         };
         anyhow::ensure!(serves, "the project owner ({}) does not serve {operation}", record.authority);
-        if operation == "screen" {
-            let id = run_id.as_ref().context("screen requires --run")?;
+        if matches!(operation, "screen" | "input-state") {
+            let id = run_id.as_ref().with_context(|| format!("{operation} requires --run"))?;
             anyhow::ensure!(!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control), "invalid run identity");
         }
         println!("{}", request_control_observation(&record, operation, run_id,command_id,timeout_ms,preview)?);

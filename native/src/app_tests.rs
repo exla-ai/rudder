@@ -32564,7 +32564,10 @@ fn input_recovery_rechecks_a_live_picker_and_retries_only_an_unchanged_paste() {
     std::env::set_var("RUDDER_HOME", dir.join("home/.rudder"));
     let script = r#"stty raw -echo
 printf 'Select model\r\nenter to select · esc to close\r\n'
+while [ ! -f redraw ]; do sleep .01; done
+printf '\033[2J\033[HSelect theme\r\nenter to select · esc to close\r\n'
 dd bs=1 count=1 of=key 2>/dev/null
+while [ ! -f closing ]; do sleep .01; done
 printf '\033[2J\033[HYour menu says enter to select · esc to close\r\n› \033[2mAsk Codex to do anything\033[0m\r\n\r\nesc again to edit previous message\r\n'
 dd bs=1 count=18 of=paste 2>/dev/null
 printf '\033[2J\033[HYour menu says enter to select · esc to close\r\n› hello\r\n\r\nesc again to edit previous message\r\n'
@@ -32588,10 +32591,49 @@ exec cat > remaining"#;
     }
     let inbox = dir.join(".rudder/steer");
     fs::create_dir_all(&inbox).unwrap();
+    // This live menu advertises a dismissal key. A remote send must never
+    // press it. Refuse with the still-visible menu and leave the pane alone.
+    let blocked = serde_json::json!({"kind":"routed-steer", "requestId":"input-recovery-0","taskId":"smol","instruction":"hello"});
+    fs::write(inbox.join("send.json"), blocked.to_string()).unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(app.held_inputs.len(), 1);
+    while !app.held_inputs.is_empty() {
+        assert!(Instant::now() < until, "picker never settled");
+        app.drive_held_inputs();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let receipt = fs::read(dir.join(".rudder/steer-receipts/input-recovery-0.json")).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&receipt).unwrap()["code"], "menu_open");
+    assert_eq!(app.agents[0].terminal.as_ref().unwrap().input_sequence(), 0);
+
+    // A click belongs to one observed picker, even across two menus
+    // with exactly the same keyboard hints.
+    let first = app.dismissible_picker_at("smol").unwrap();
+    assert!(matches!(app.deliver_dismiss_picker_request("other", &first), SteerDelivery::Failed(FailCode::Refused, _)));
+    fs::write(dir.join("redraw"), "").unwrap();
+    while !app.agents[0].terminal.as_mut().unwrap().live_screen_lines().iter().any(|line| line.contains("Select theme")) {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(matches!(app.deliver_dismiss_picker_request("smol", &first), SteerDelivery::Failed(FailCode::Refused, _)));
+    let second = app.dismissible_picker_at("smol").unwrap();
+    app.agents[0].needs_permission = true;
+    assert!(matches!(app.deliver_dismiss_picker_request("smol", &second), SteerDelivery::Failed(FailCode::Refused, _)));
+    app.agents[0].needs_permission = false;
+    assert_eq!(app.agents[0].terminal.as_ref().unwrap().input_sequence(), 0);
+    let close = serde_json::json!({"kind":"dismiss-picker", "requestId":"input-dismiss-1","taskId":"smol","instruction":second});
+    fs::write(inbox.join("close.json"), close.to_string()).unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(app.agents[0].terminal.as_ref().unwrap().input_sequence(), 1);
+    assert!(matches!(app.deliver_dismiss_picker_request("smol", &second), SteerDelivery::Failed(FailCode::Refused, _)));
+    assert!(app.pending_enters.is_empty() && app.pending_deliveries.is_empty());
+
+    // When the picker is already on its way out, let the redraw finish.
     let request = serde_json::json!({"kind":"routed-steer", "requestId":"input-recovery-1","taskId":"smol","instruction":"hello"});
     fs::write(inbox.join("send.json"), request.to_string()).unwrap();
     app.poll_steer_inbox();
     assert_eq!(app.held_inputs.len(), 1);
+    fs::write(dir.join("closing"), "").unwrap();
     while app.composer_blocked_at(0) != Some(InputBlock::ComposerNotEmpty) {
         assert!(Instant::now() < until, "picker did not close or message was not pasted");
         app.drive_held_inputs();

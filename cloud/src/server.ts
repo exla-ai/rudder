@@ -8848,6 +8848,25 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, started);
     return;
   }
+  if (req.method === "GET" && url.pathname === "/api/app/input-state") {
+    const { home, repo } = requireHomeRepo(account.accountId, url.searchParams.get("workspace") ?? "");
+    const runId = url.searchParams.get("run");
+    if (!runId) throw badRequest("run is required");
+    res.setHeader("Cache-Control", "private, no-store");
+    sendJson(res, 200, await homeRpc(home.id, "inputState", { workspaceId: repo.id, runId }, 4000));
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/app/dismiss-picker") {
+    const body = await readJsonBody(req);
+    const { home, repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
+    const runId = stringField(body, "run");
+    const pickerId = stringField(body, "pickerId");
+    if (!runId || !/^[A-Za-z0-9._-]{1,256}$/.test(runId) || !pickerId || !/^[0-9a-f]{64}$/.test(pickerId)) {
+      throw badRequest("A current picker and chat are required.");
+    }
+    sendJson(res, 200, await homeRpc(home.id, "dismissPicker", { workspaceId: repo.id, runId, pickerId }));
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/api/app/screen") {
     const { repo } = requireHomeRepo(account.accountId, url.searchParams.get("workspace") ?? "");
     sendJson(res, 200, await homeRpc(home.id, "screen", { workspaceId: repo.id, runId: url.searchParams.get("run") ?? "" }));

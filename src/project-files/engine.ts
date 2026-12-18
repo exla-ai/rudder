@@ -36,7 +36,7 @@ export async function engineFileGrants(repo: string, signal: AbortSignal, native
  * dashboard (legacy-native), which answer the same control socket. Responses
  * are bounded and the actual canonical checkout must match before
  * caller-specific data is used. */
-export async function queryOwnerSurface(repo: string, operation: "files" | "screen", signal: AbortSignal,
+export async function queryOwnerSurface(repo: string, operation: "files" | "screen" | "input-state", signal: AbortSignal,
   nativeBinary = resolveNativeBinaryPath(), runId?: string) {
   signal.throwIfAborted();
   if (!nativeBinary) throw new ProjectFileError("denied", "Rudder's native binary is missing from this install");

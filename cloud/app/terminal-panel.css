@@ -87,3 +87,11 @@
 
 .tp > .key-strip { flex: none; border-top: 1px solid var(--line); background: var(--bg-elev); }
 .tp > .key-strip[hidden] { display: none; }
+
+.tp-review {
+  flex: none; display: flex; align-items: center; gap: 12px; padding: 12px 14px calc(12px + var(--sab));
+  border-top: 1px solid var(--line); background: var(--surface); font-size: 13px; color: var(--ink-2);
+}
+.tp-review span { flex: 1; }
+.tp-review .btn { min-height: 38px; color: var(--accent); background: var(--accent-soft); border: 0; }
+.tp-review[hidden], .tp-review button[hidden] { display: none; }

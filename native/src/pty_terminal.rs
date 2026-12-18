@@ -1597,6 +1597,12 @@ impl TerminalPane {
     /// pending output: what the pane shows now, styles included.
     pub fn live_styled_rows(&mut self) -> Vec<Vec<StyledTerminalCell>> {
         self.drain_output();
+        self.live_styled_snapshot()
+    }
+
+    /// Styles from the same parser frame as live_lines_snapshot, without
+    /// consuming more output between the two reads.
+    pub fn live_styled_snapshot(&mut self) -> Vec<Vec<StyledTerminalCell>> {
         let view = self.parser.screen().scrollback();
         self.parser.screen_mut().set_scrollback(0);
         let rows = self.current_styled_screen_rows();

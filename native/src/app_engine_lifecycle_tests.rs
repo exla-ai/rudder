@@ -116,9 +116,9 @@ impl Harness {
         .unwrap()
     }
 
-    fn screen(&mut self, run_id: &str) -> serde_json::Value {
+    fn observe(&mut self, op: &str, run_id: &str) -> serde_json::Value {
         let owner = self.projection();
-        let request = serde_json::json!({"format_version":1,"op":"screen","run_id":run_id,
+        let request = serde_json::json!({"format_version":1,"op":op,"run_id":run_id,
             "instance_id":owner["instance_id"],"epoch":owner["owner"]["epoch"],
             "nonce":owner["control_nonce"]});
         let socket = PathBuf::from(owner["control_socket"].as_str().unwrap());
@@ -136,7 +136,7 @@ impl Harness {
         let result = loop {
             assert!(!self.lifecycle.as_mut().unwrap().poll(&mut self.app, &mut self.owner).unwrap());
             if let Ok(value) = rx.try_recv() { break value; }
-            assert!(Instant::now() < deadline, "screen request did not settle");
+            assert!(Instant::now() < deadline, "owner observation did not settle");
             thread::sleep(Duration::from_millis(5));
         };
         thread.join().unwrap();
@@ -173,19 +173,68 @@ fn owner_screen_control_distinguishes_live_history_and_unknown_runs() {
     let mut h = Harness::new();
     h.start();
     h.fake_backend();
-    let live = h.screen("run-1");
+    let live = h.observe("screen", "run-1");
     assert_eq!(live["ok"], true);
     assert_eq!(live["status"]["terminal_screen"]["type"], "terminal-screen");
     assert_eq!(live["status"]["terminal_screen"]["screen"]["format"], "vt100-ansi-v1");
-    assert_eq!(h.screen("unknown")["ok"], false);
+    assert_eq!(h.observe("screen", "unknown")["ok"], false);
     h.app.agents[0].status = AgentStatus::Paused;
     // A status flag alone cannot authorize an old mirror over a live PTY.
-    assert_eq!(h.screen("run-1")["status"]["terminal_screen"]["type"], "terminal-screen");
+    assert_eq!(h.observe("screen", "run-1")["status"]["terminal_screen"]["type"], "terminal-screen");
     shutdown_app(&mut h.app, "test pause").unwrap();
-    let history = h.screen("run-1");
+    let history = h.observe("screen", "run-1");
     assert_eq!(history["ok"], true);
     assert_eq!(history["status"]["terminal_screen"]["type"], "terminal-history");
     assert_eq!(history["status"]["terminal_screen"]["runId"], "run-1");
+    h.finish(Ok(())).unwrap();
+}
+
+#[test]
+fn owner_input_state_rechecks_the_live_pane_without_sending_keys_or_returning_text() {
+    let mut h = Harness::new();
+    h.start();
+    let script = r#"stty raw -echo
+printf 'Select model\r\nenter to select · esc to close\r\n'
+dd bs=1 count=1 of=/dev/null 2>/dev/null
+printf '\033[2J\033[H› private draft\r\n\r\nesc again to edit previous message\r\n'
+dd bs=1 count=1 of=/dev/null 2>/dev/null
+printf '\033[2J\033[H› \033[2mAsk Codex to do anything\033[0m\r\n\r\nesc again to edit previous message\r\n'
+exec cat"#;
+    let terminal = TerminalPane::spawn_shell_or_command(
+        Some(TerminalCommand::with_args("/bin/sh", ["-c", script])),
+        TerminalPaneOptions { cwd: Some(h.app.cwd.clone()), ..Default::default() },
+    ).unwrap();
+    let mut run = crate::app_tests::test_agent_run_with_terminal(&h.app, terminal);
+    run.backend = Backend::Codex;
+    h.app.agents.push(run);
+    for (step, expected) in ["menu_open", "composer_not_empty", "clear"].into_iter().enumerate() {
+        let terminal = h.app.agents[0].terminal.as_mut().unwrap();
+        if step > 0 {
+            terminal.write_input(b"x").unwrap();
+        }
+        let until = Instant::now() + Duration::from_secs(3);
+        let footer = if step == 0 { "esc to close" } else { "edit previous message" };
+        while !terminal.live_screen_lines().iter().any(|line| line.contains(footer))
+            || (step == 2 && terminal.live_lines_snapshot().iter().any(|line| line.contains("private draft")))
+        {
+            assert!(Instant::now() < until, "waiting for {expected}");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let response = h.observe("input-state", "run-1");
+        let status = &response["status"];
+        assert_eq!(status["input_state"]["state"], expected);
+        assert!(status["input_state"]["updatedAt"].as_i64().unwrap() > 0);
+        let picker = status["input_state"].get("pickerId");
+        assert_eq!(picker.is_some(), step == 0);
+        if let Some(id) = picker {
+            assert_eq!(id.as_str().unwrap().len(), 64);
+        }
+        assert!(status.get("terminal_screen").is_none());
+        assert!(!response.to_string().contains("private draft"));
+        assert_eq!(h.app.agents[0].terminal.as_ref().unwrap().input_sequence(), step as u64);
+    }
+    let missing = h.observe("input-state", "missing");
+    assert_eq!(missing["status"]["input_state"], serde_json::json!({"state":"unavailable", "updatedAt":null}));
     h.finish(Ok(())).unwrap();
 }
 

@@ -13,6 +13,7 @@
 import { api, coarse, postNative, toast, track } from "/app/core.js";
 import { h, icon, setText } from "/app/render.js";
 import { FONT_FAMILY, FONT_SIZE, newTerm, termTheme } from "/app/xterm-kit.js";
+import { watchInput } from "/app/input-block.js";
 import { CanonicalTerminalView } from "/app/terminal-client.js";
 import { openSide, closeSide, placeSide, dragColumn } from "/app/side-panel.js";
 
@@ -28,6 +29,7 @@ const state = {
   open: false,
   target: null,     // { ws, run, findAgent }
   view: null,       // the target's CanonicalTerminalView
+  painted: false,   // first live terminal frame rendered for this target
   canonical: false, // its live screen arrived; until then, and for saved runs, the HTTP screen
   epoch: 0,         // bumps on every target and mode change, so a late poll is dropped
   timer: 0,         // the HTTP screen's next poll
@@ -44,6 +46,10 @@ const el = h(`<section class="tp" aria-label="Terminal">
     <button type="button" class="icon-btn tp-close" aria-label="Close terminal" title="Close terminal (Ctrl+\`)">${icon("x")}</button>
   </header>
   <div class="tp-body"><div class="tp-term" role="region" aria-label="Agent terminal"></div><div class="tp-msg" hidden></div></div>
+  <div class="tp-review" hidden>
+    <span role="status"></span>
+    <button type="button" class="btn small"></button>
+  </div>
   <div class="key-strip" role="toolbar" aria-label="Keys" hidden>
     <button type="button" data-key="esc">Esc</button><button type="button" data-key="up" aria-label="Up">↑</button>
     <button type="button" data-key="down" aria-label="Down">↓</button><button type="button" data-key="left" aria-label="Left">←</button>
@@ -55,6 +61,63 @@ const el = h(`<section class="tp" aria-label="Terminal">
 </section>`);
 const $ = (s) => el.querySelector(s);
 const bodyEl = $(".tp-body"), hostEl = $(".tp-term"), msgEl = $(".tp-msg"), agentEl = $(".tp-agent"), roEl = $(".tp-ro"), keysEl = $(".key-strip");
+
+// Recovery is separate from the raw key strip. Only an explicit click
+// can dismiss a verified picker, and that never submits the saved message.
+const review = $(".tp-review"), action = review.querySelector("button");
+let stopReview;
+function reviewInput(target) {
+  stopReview?.();
+  review.hidden = !target.reviewInput;
+  if (review.hidden) return;
+  const { ws, run } = target;
+  const status = (text, label, click) => {
+    setText(review.querySelector("span"), text);
+    action.hidden = !label;
+    action.disabled = false;
+    setText(action, label || "");
+    action.onclick = click || null;
+  };
+  if (!state.painted) {
+    status("Opening live terminal…");
+    const timer = setTimeout(() => {
+      status("Couldn’t load the live terminal.", "Reconnect", () => retarget(target));
+    }, 4500);
+    stopReview = () => clearTimeout(timer);
+    return;
+  }
+  status("Checking input…");
+  let firstPicker;
+  stopReview = watchInput(ws, run, (input, pickerId) => {
+    if (firstPicker && firstPicker !== pickerId && input === "menu_open") {
+      status("Menu changed.", "Check again", () => reviewInput(target));
+    } else if (pickerId) {
+      firstPicker = pickerId;
+      status("Your message will stay unsent.", "Close menu", async () => {
+        action.disabled = true;
+        stopReview();
+        try {
+          const result = await api("/api/app/dismiss-picker", { method: "POST", body: { workspace: ws, run, pickerId } });
+          if (!state.open || state.target !== target) return;
+          if (!result?.ok || !["delivered", "queued"].includes(result.status)) throw new Error("Couldn’t confirm the menu closed.");
+          status("Checking input…");
+          const timer = setTimeout(() => reviewInput(target), 300);
+          stopReview = () => clearTimeout(timer);
+        } catch (err) {
+          if (!state.open || state.target !== target) return;
+          status(err.status === 400 ? "Menu changed. Check again." : "Couldn’t confirm the menu closed.", "Check input", () => reviewInput(target));
+        }
+      });
+    } else if (input === "clear") {
+      status("Input clear. Message still unsent.", "Done", closePanel);
+    } else if (input === "composer_not_empty") {
+      status("A draft is in the terminal. Your message is still saved.", "Check again", () => reviewInput(target));
+    } else {
+      status(input === "unavailable" || input === "expired" || input === "update"
+        ? "Input unconfirmed. Your message is saved." : "Finish the selection in the agent’s session.", "Check again", () => reviewInput(target));
+    }
+  });
+}
 
 $(".tp-close").addEventListener("click", () => closePanel());
 $(".side-grip").addEventListener("pointerdown", dragColumn);
@@ -151,14 +214,21 @@ function drawScreen(screen, done) {
   let added = historyDelta(state.history, screen.scrollback);
   if (added === null) { term.reset(); added = screen.scrollback; }
   if (screen.scrollback.length) state.history = screen.scrollback;
-  term.write(intoScrollback(added, screen.rows) + screen.screen, done);
+  const target = state.target;
+  term.write(intoScrollback(added, screen.rows) + screen.screen, () => {
+    done();
+    if (state.open && state.target === target && target.reviewInput && !state.painted) {
+      state.painted = true;
+      reviewInput(target);
+    }
+  });
 }
 
 /** Saved runs and legacy owners: the agent's screen as text, fitted to the panel. */
 async function pollScreen() {
   state.timer = 0;
   const target = state.target, epoch = state.epoch;
-  if (!state.open || state.canonical || !target || !term) return;
+  if (!state.open || state.canonical || !target || target.reviewInput || !term) return;
   if (!document.hidden) {
     try {
       const res = await api(`/api/app/screen?workspace=${encodeURIComponent(target.ws)}&run=${encodeURIComponent(target.run)}`);
@@ -185,9 +255,11 @@ function setMode(canonical) {
   term.reset();
   hostEl.classList.toggle("tp-fill", !canonical);
   roEl.hidden = !canonical;
-  keysEl.hidden = canonical;
+  keysEl.hidden = canonical || !!state.target?.reviewInput;
   if (canonical) showMessage("");
-  else { fit.fit(); void pollScreen(); }
+  else if (state.target?.reviewInput) {
+    showMessage("Live screen unavailable. Your message is saved.");
+  } else { fit.fit(); void pollScreen(); }
 }
 
 function startStream() {
@@ -245,7 +317,7 @@ export async function setTerminal(target, on) {
   state.open = true;
   if (!wasOpen) track("feature_used", { feature: "terminal" });
   if (term) term.options.theme = termTheme(el);
-  if (!sameTarget(state.target, target) || !state.view) await retarget(target);
+  if (!sameTarget(state.target, target) || !state.view || target.reviewInput || state.target.reviewInput) await retarget(target);
   else if (!wasOpen) startStream();
   if (term && state.open && !coarse) term.focus();
 }
@@ -264,6 +336,8 @@ async function retarget(target) {
   state.view?.stop();
   state.view = null;
   state.target = target;
+  state.painted = false;
+  reviewInput(target);
   state.epoch++;
   clearTimeout(state.timer);
   setText(agentEl, target.findAgent(target.ws, target.run)?.title || "");
@@ -286,7 +360,10 @@ async function retarget(target) {
 }
 
 function stopPanel() {
+  const onClose = state.open && state.target?.onClose;
   state.open = false;
+  stopReview?.();
+  if (onClose) requestAnimationFrame(onClose);
   state.epoch++;
   clearTimeout(state.timer);
   state.view?.stop();

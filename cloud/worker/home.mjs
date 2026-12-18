@@ -1723,6 +1723,15 @@ async function dispatchRpc(method, params) {
     await scanPorts();
     return (await privatePreviewService()).snapshot(project.workspaceId);
   }
+  if (method === "dismissPicker") {
+    // The owner rechecks the exact picker revision at delivery. Never pass
+    // arbitrary text or keys through this operation.
+    return steer(project, { kind: "dismiss-picker", taskId: params.runId, instruction: params.pickerId });
+  }
+  if (method === "inputState") {
+    const { readOwnedInputState } = await import(fromDist("terminal-screen.js"));
+    return readOwnedInputState(project.dir, String(params.runId || ""));
+  }
   if (method === "screen") {
     const { projectEngineAuthority } = await import(fromDist("engine-authority.js"));
     if (projectEngineAuthority(project.dir) === "fabric") {

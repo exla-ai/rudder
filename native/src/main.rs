@@ -7915,7 +7915,7 @@ impl App {
         }
         let now = Instant::now();
         let mut remaining: Vec<PendingEnter> = Vec::new();
-        for pending in std::mem::take(&mut self.pending_enters) {
+        for mut pending in std::mem::take(&mut self.pending_enters) {
             if pending.due > now {
                 remaining.push(pending);
                 continue;
@@ -7936,9 +7936,18 @@ impl App {
                         let Some(sent) = self.pending_deliveries.iter_mut().find(|p| p.id == id) else {
                             continue;
                         };
-                        if sequence != terminal.input_sequence()
-                            || terminal_composer_blocked(run.backend, &terminal.live_screen_lines()).is_some()
-                        {
+                        if sequence != terminal.input_sequence() {
+                            continue;
+                        }
+                        let lines = terminal.live_screen_lines();
+                        if terminal.has_pending_output() {
+                            if sent.sent.elapsed() < delivery::SETTLE_WAIT {
+                                pending.due = now + TICK_RATE;
+                                remaining.push(pending);
+                            }
+                            continue;
+                        }
+                        if terminal_composer_blocked(run.backend, &lines).is_some() {
                             continue;
                         }
                         Some(sent)
@@ -12140,9 +12149,40 @@ impl App {
         let backend = run.backend;
         let terminal = run.terminal.as_mut()?;
         let lines = terminal.live_screen_lines();
-        terminal_composer_blocked(backend, &lines).or_else(|| {
-            composer_has_draft(backend, &terminal.live_styled_rows()).then_some(InputBlock::ComposerNotEmpty)
+        Self::composer_block_snapshot(backend, terminal, &lines)
+    }
+
+    fn composer_block_snapshot(backend: Backend, terminal: &mut TerminalPane, lines: &[String]) -> Option<InputBlock> {
+        terminal_composer_blocked(backend, lines).or_else(|| {
+            composer_has_draft(backend, &terminal.live_styled_snapshot()).then_some(InputBlock::ComposerNotEmpty)
         })
+    }
+
+    /// Only the owner can identify the live input target. Never consult a
+    /// saved screen, drain a pending repaint or type anything for a probe.
+    fn live_input_state(&mut self, id: &str) -> Option<&'static str> {
+        let index = self.agents.iter().position(|run| run.id == id)?;
+        let protected = self.input_in_flight(index);
+        let run = &mut self.agents[index];
+        if run.is_orchestrator() || run.plain_process {
+            return None;
+        }
+        let terminal = run.terminal.as_mut()?;
+        if terminal.has_pending_output() || terminal.is_output_only()
+            || !matches!(terminal.execution_profile(), None | Some("native"))
+            || !matches!(terminal.try_wait(), Ok(None))
+        {
+            return None;
+        }
+        let lines = terminal.live_lines_snapshot();
+        let block = Self::composer_block_snapshot(run.backend, terminal, &lines);
+        if terminal.has_pending_output() {
+            return None;
+        }
+        if let Some(block) = block {
+            return Some(block.code().as_str());
+        }
+        (!protected && terminal_input_ready(run.backend, &lines)).then_some("clear")
     }
 
     /// The home machine staged an agent a laptop moved here (`rudder __adopt-moved`
@@ -14217,6 +14257,7 @@ impl App {
                 // Raw keys for a live agent (the phone's key strip): what a
                 // picker opened by `/model` or `/resume` waits for.
                 "keys" => self.deliver_keys_request(&task_id, &instruction),
+                "dismiss-picker" if valid_request_id => self.deliver_dismiss_picker_request(&task_id, &instruction),
                 "codex-rate-limit-answer" => self.deliver_codex_rate_limit_answer(&task_id, &instruction),
                 "codex-goal-answer" => self.deliver_codex_goal_answer(&task_id, &instruction),
                 // The home machine staged an agent moved off a laptop: load

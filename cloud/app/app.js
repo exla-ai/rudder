@@ -12,6 +12,7 @@ import {
   agentStatus, answeredAsks, backgroundLabel, canMergeChanges, failedTurn, isFinished,
   agentGroup, needsYou, pendingAsks, statusOf,
 } from "./agent-status.js";
+import { inputBlocked, inputNotice, inputNoteHtml, watchInput } from "./input-block.js";
 import { PlanView, planOf } from "/app/plan.js";
 import { AgentStats, PlanUsage } from "/app/agent-stats.js";
 import { ContextMeter } from "/app/context-meter.js";
@@ -5747,9 +5748,30 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     if (act) void onProblem(act.closest(".msg").dataset.key, act.dataset.act);
   });
 
-  // What happened to a message that did not get through, in words the app
-  // user can act on, and the ways on from there: `head` and `why` say it,
-  // `acts` are [action, label] with the one most likely wanted first.
+  // Only check blocked messages in this visible conversation.
+  let inputState, checkingItem, stopCheck;
+  function resetInput() {
+    stopCheck?.();
+    stopCheck = checkingItem = null;
+    inputState = "checking";
+  }
+  function recheckInput() {
+    if (destroyed || ro) return;
+    resetInput();
+    paint({ hold: true });
+  }
+  function checkBlockedInput(pending, agent) {
+    if (ro || destroyed) return;
+    const item = !pendingAsks(agent).length && pending.findLast(p => p.state === "failed" && inputBlocked(p.code));
+    if (!item || !chatInView(key)) return resetInput();
+    if (item === checkingItem) return;
+    resetInput();
+    checkingItem = item;
+    stopCheck = watchInput(ws, run, state => {
+      inputState = state;
+      paint({ hold: true });
+    });
+  }
   function problemOf(p) {
     if (p.code === "upload_interrupted") {
       const missingFiles = (p.files || []).filter((file) => !file.path).map((file) => file.name);
@@ -5763,30 +5785,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
         ? { tone: "warn", head: "No reply from command", why: "Nothing showed up in chat. Check the terminal to see what ran.", acts: [["terminal", "Terminal"], ["retry", "Run again"], ["edit", "Edit"]] }
         : { tone: "warn", head: "Not received", why: "This never appeared in the conversation, so the agent may not have it.", acts: [["retry", "Send again"], ["edit", "Edit"]] };
     }
-    if (p.code === "composer_not_empty") {
-      return {
-        tone: "warn", head: "Another draft is open",
-        why: "Your message is saved here. Review the other draft before sending.",
-        acts: [["terminal", "Review draft"], ["retry", "Try again"], ["edit", "Edit"]],
-      };
-    }
-    if (p.code === "menu_open") {
-      return { tone: "warn", head: "Message saved", why: "A menu blocked this send. Try again or open the menu to finish your selection.", acts: [["retry", "Try again"], ["terminal", "View menu"], ["edit", "Edit"]] };
-    }
-    const prompt = p.code === "permission_prompt" || p.code === "rate_limit_prompt";
-    const asking = prompt && pendingAsks(agentNow()).length > 0;
-    if (asking) p.sawAsk = true;
-    if (asking) {
-      return { tone: "err", head: "Waiting on prompt", why: "Answer the prompt below first, then resend this message.", acts: [["ask", "Go to prompt"], ["retry", "Retry"], ["edit", "Edit"]] };
-    }
-    if (prompt && p.sawAsk) {
-      return { tone: "err", head: "Ready to send", why: "That prompt is answered now, so this message can go through.", acts: [["retry", "Send now"], ["edit", "Edit"]] };
-    }
-    if (p.code === "permission_prompt") {
-      return { tone: "err", head: "Approval needed", why: "Review the request before sending this message.", acts: [["terminal", "Review request"], ["retry", "Try again"], ["edit", "Edit"]] };
-    }
-    if (p.code === "rate_limit_prompt") {
-      return { tone: "err", head: "Usage limit prompt", why: "The terminal is asking what to do after a usage limit.", acts: [["terminal", "Terminal"], ["retry", "Retry"], ["edit", "Edit"]] };
+    if (inputBlocked(p.code)) {
+      return { tone: "blocked", input: inputNotice(inputState, pendingAsks(agentNow())[0]) };
     }
     if (p.code === "turn_did_not_stop") {
       return { tone: "err", head: "Turn still running", why: "The current turn did not stop, so your message did not interrupt it.", acts: [["retry", "Retry"], ["edit", "Edit"]] };
@@ -5798,7 +5798,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     return { tone: "err", head: "Not sent", why: `${why.charAt(0).toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}`, acts: [["retry", "Retry"], ["edit", "Edit"]] };
   }
   const PROBLEMS = new Set(["failed", "stuck", "lost"]);
-  const noteHtml = (n, acting, actingLabel) => `<div class="m-note">
+  const noteHtml = (n, acting, actingLabel) => n.input ? inputNoteHtml(n.input, acting) : `<div class="m-note">
     <div class="m-head">${icon("alert")}<span>${escapeHtml(n.head)}</span><button type="button" class="m-dismiss" data-act="drop" aria-label="Dismiss" title="Dismiss"${acting ? " disabled" : ""}>${icon("x")}</button></div>
     <p class="m-why">${escapeHtml(n.why)}</p>
     <div class="m-acts">${n.acts.map(([action, label], i) => `<button type="button" class="btn small${i === 0 ? " accent" : " m-sec"}" data-act="${action}"${acting ? " disabled" : ""}>${escapeHtml(i === 0 && acting && actingLabel ? actingLabel : label)}</button>`).join("")}</div>
@@ -5840,8 +5840,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   async function onProblem(id, action) {
     const item = (store.pending.get(key) || []).find((x) => x.id === id);
     if (!item || item.acting) return;
-    if (action === "terminal") return setTerm(true);
+    if (action === "terminal") {
+      if (!inputBlocked(item.code)) return setTerm(true);
+      return setTerminal({ ...termTarget, reviewInput: true, onClose: recheckInput }, true);
+    }
+    if (action === "check") return recheckInput();
     if (action === "ask") return showAsk();
+    if (action !== "edit" && action !== "retry" && action !== "drop") return;
     if (action === "edit") return editPending(id);
     item.acting = true;
     item.actingLabel = action === "retry" ? "Sending…" : null;
@@ -6441,6 +6446,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     // the last is the chat's latest prompt, which every edit names.
     chatEdits = [...(earlier?.edits || []), ...(t.edits || [])];
     const pendingList = store.pending.get(key) || [];
+    checkBlockedInput(pendingList, agent);
     const activeEdit = pendingList.find((p) => p.editTarget) || null;
     let editPlaced = false;
     const items = [];
@@ -6593,7 +6599,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       const html = problem
         ? noteHtml(problem, p.acting, p.actingLabel)
         : `<span>${escapeHtml(label)}</span>${canEditPending ? `<button type="button" class="edit-pending" aria-label="Edit pending message">Edit</button>` : ""}`;
-      foot.setAttribute("role", problem ? "alert" : "status");
+      foot.setAttribute("role", problem && !problem.input ? "alert" : "status");
       if (foot.dataset.h !== html) { foot.innerHTML = html; foot.dataset.h = html; }
       return;
     }
@@ -6929,6 +6935,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   let lastWakeAt = 0;
   const wakeChat = (replace = false) => {
     if (destroyed || document.hidden || el.classList.contains("tab-off")) return;
+    if (checkingItem) recheckInput();
     lastWakeAt = Date.now();
     clearTimeout(timer);
     if (replace) {
@@ -6944,7 +6951,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   };
   const onVis = () => {
     clearTimeout(timer);
-    if (!document.hidden) wakeChat(true);
+    if (document.hidden) resetInput();
+    else wakeChat(true);
   };
   const onWinFocus = () => {
     if (Date.now() - lastWakeAt < 1000) return;
@@ -6993,6 +7001,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     find,
     destroy() {
       destroyed = true;
+      resetInput();
       clearTimeout(timer);
       inflight?.abort();
       for (const k of store.details.keys()) if (k.startsWith(`${key}|`)) store.details.delete(k);

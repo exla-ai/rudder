@@ -2119,7 +2119,8 @@ const server = http.createServer(async (req, res) => {
       if (!t) return reply(404, { error: "Agent not found" });
       if (/fail/i.test(body.text || "")) return reply(502, { error: "The agent's terminal is not accepting input right now." });
       // The dashboard's refusals (native terminal_composer_blocked), as worker/home.mjs answers them.
-      if (sendMode === "menu") return reply(200, { ok: false, status: "refused", error: "not sent: a menu is open in its pane (Esc closes it)", code: "menu_open" });
+      if (sendMode === "draft") return reply(200, { ok: false, status: "refused", code: "composer_not_empty" });
+      if (sendMode === "menu") return reply(200, { ok: false, status: "refused", error: "not sent: a menu is open. Review it in the terminal before sending", code: "menu_open" });
       if (sendMode === "prompt") return reply(200, { ok: false, status: "refused", error: "not sent: the agent is waiting for approval. Open its Terminal to review the prompt, then retry", code: "permission_prompt" });
       if (sendMode === "queued") return reply(200, { ok: true, status: "queued", requestId: body.requestId ?? randomUUID() });
       if (sendMode === "lost") return reply(200, { ok: true, status: "delivered" });
@@ -2493,6 +2494,15 @@ const server = http.createServer(async (req, res) => {
       setTimeout(() => { homeMode = "running"; }, 8000);
       return json(res, 200, { home: home() });
     }
+    if (p === "/api/app/input-state") {
+      const state = sendMode === "menu" ? "menu_open" : sendMode === "prompt" ? "permission_prompt" : sendMode === "draft" ? "composer_not_empty" : "clear";
+      return json(res, 200, { state, updatedAt: Date.now(), pickerId: state === "menu_open" ? "a".repeat(64) : undefined });
+    }
+    if (p === "/api/app/dismiss-picker" && req.method === "POST") {
+      if (sendMode !== "menu" || body.pickerId !== "a".repeat(64)) return json(res, 400, { error: "Menu changed" });
+      sendMode = "ok";
+      return json(res, 200, { ok: true, status: "delivered" });
+    }
     if (p === "/api/app/screen") {
       return json(res, 200, { updatedAt: Date.now(), text: [
         " Select model",
@@ -2658,7 +2668,9 @@ function mockTerminalScreen() {
   const columns = 100, rows = 30;
   const E = "\x1b[", sgr = (c, t) => `${E}${c}m${t}${E}0m`;
   const prompt = (cmd) => `${sgr("36", "~/code/rudder")} ${sgr("35", "main")} ${sgr("32", "$")} ${cmd}`;
-  const lines = [
+  const lines = sendMode === "menu" ? [
+    "Select model", "", "  1. Default", "❯ 2. Sonnet", "  3. Haiku", "", "Enter to select · Esc to close",
+  ] : [
     prompt("ls --color"),
     `${sgr("1;34", "cloud")}  ${sgr("1;34", "docs")}  ${sgr("1;34", "engine")}  ${sgr("1;34", "mac")}  ${sgr("1;34", "native")}  ${sgr("1;34", "node_modules")}  package.json  README.md  ${sgr("1;32", "rudder.sh")}  ${sgr("1;34", "src")}  ${sgr("1;34", "tests")}`,
     prompt("git diff --stat"),

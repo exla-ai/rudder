@@ -10,6 +10,7 @@ import { formatWorkspaceMode } from "/app/machine-panel.js";
 const SVG = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const GAUGE = SVG('<path d="M4.5 17.5a8.5 8.5 0 1 1 15 0"/><path d="M12 13.5l3.5-4"/><circle cx="12" cy="14" r="1.2" fill="currentColor"/>');
 const REFRESH = SVG('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>');
+const RESET_ICON = SVG('<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 4v5h5"/>');
 
 /* Formatting ------------------------------------------------------------ */
 
@@ -233,7 +234,9 @@ function renderAgentPop(stats, problem, workspaceMode) {
 
 /* Plan usage ------------------------------------------------------------ */
 
-const PROVIDERS = [{ id: "claude", title: "Claude" }, { id: "codex", title: "Codex" }, { id: "antigravity", title: "Antigravity" }];
+// The trigger has room for a short name: Antigravity's tile is its Gemini
+// pool's. The popover names the harness and shows every pool.
+const PROVIDERS = [{ id: "claude", title: "Claude", short: "Claude" }, { id: "codex", title: "Codex", short: "Codex" }, { id: "antigravity", title: "Antigravity", short: "Gemini" }];
 const POLL_MS = 60_000;
 
 // The meter can be hidden on this device: "Hide" in its popover, and
@@ -248,13 +251,14 @@ export function setPlanUsageShown(shown) {
   for (const onToggle of usageMeters) onToggle();
 }
 
-// Keep account names, meters and reset controls inside the usage popover.
+// The trigger shows each harness at a glance (name, percent, a thin bar);
+// accounts, every window and the reset controls are in its popover.
 export function PlanUsage() {
   const el = h(`<button type="button" class="pu" hidden>
-    <span class="pu-ic">${GAUGE}</span>Usage<span class="pu-summary"></span>
+    <span class="pu-ic">${GAUGE}</span><span class="pu-tiles"></span>
     ${SVG('<path d="m6 15 6-6 6 6"/>')}
   </button>`);
-  const summary = el.querySelector(".pu-summary");
+  const tiles = el.querySelector(".pu-tiles");
   let report = null;       // the last QuotaReport from the home
   let problem = null;      // why the last fetch failed, shown in the popover
   let updater = null;      // Update now, while the machine is too old to report usage
@@ -330,8 +334,24 @@ export function PlanUsage() {
   function paint() {
     el.hidden = usageHidden || !signedIn.length || (!report && !problem);
     if (el.hidden) { pop.close(); return; }
-    const limited = report && reportedAccounts(report, signedIn).some(({ account }) => account.blocked);
-    setText(summary, problem ? (report ? "Outdated" : "Unavailable") : limited ? "Limit reached" : "");
+    // Bars from the last good check stay, dimmed, when a refresh fails.
+    el.classList.toggle("stale", !!(report && problem));
+    if (!report) {
+      tiles.replaceChildren(h(`<span class="pu-msg">Usage unavailable</span>`));
+      el.setAttribute("aria-label", `Plan usage unavailable: ${problem}`);
+    } else {
+      const shown = harnessSummaries(report, signedIn);
+      tiles.replaceChildren(...shown.map(({ short, top, blocked }) => {
+        const tile = h(`<span class="pu-tile"><span class="pu-tn"></span><span class="pu-tm"><span class="pu-bar"><i></i></span><b class="pu-tp"></b></span></span>`);
+        tile.classList.add(`lv-${blocked ? "hot" : top ? level(top.percent) : "none"}`);
+        setText(tile.querySelector(".pu-tn"), short);
+        setText(tile.querySelector(".pu-tp"), top ? `${top.percent}%` : "n/a");
+        tile.querySelector(".pu-bar i").style.width = `${top ? Math.min(100, top.percent) : 0}%`;
+        return tile;
+      }));
+      const said = shown.map(({ short, top, blocked }) => `${short} ${top ? `${top.percent}% used` : "not available"}${blocked ? ", at its limit" : ""}`);
+      el.setAttribute("aria-label", `Plan usage: ${said.join(", ")}${problem ? ". The last refresh failed" : ""}. Opens the details.`);
+    }
     if (pop.open) pop.paint();
   }
 
@@ -364,13 +384,25 @@ export function PlanUsage() {
 
 const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
-// The signed-in accounts the report has, in display order. A harness with
-// more than one names each by its email.
+// The signed-in accounts the report has, in display order. The popover
+// tells a harness's accounts apart by their email.
 function reportedAccounts(report, signedIn) {
+  return PROVIDERS.flatMap((p) => (report.accounts ?? [])
+    .filter((a) => a.provider === p.id && signedIn.includes(`${p.id}:${a.account}`))
+    .map((account) => ({ title: p.title, account })));
+}
+
+// One tile per harness for the trigger: the account Rudder sends new work to
+// (an unblocked one with the most room), so a spent second account does not
+// paint a harness that still works as out. Blocked only when every account is.
+function harnessSummaries(report, signedIn) {
+  const accounts = reportedAccounts(report, signedIn);
   return PROVIDERS.flatMap((p) => {
-    const mine = (report.accounts ?? []).filter((a) => a.provider === p.id && signedIn.includes(`${p.id}:${a.account}`));
-    const name = (label, account) => (mine.length > 1 && account.email ? `${label} · ${account.email.split("@")[0]}` : label);
-    return mine.map((account) => ({ title: name(p.title, account), account }));
+    const mine = accounts.filter(({ account }) => account.provider === p.id).map(({ account }) => ({ account, top: bindingWindow(account) }));
+    if (!mine.length) return [];
+    const rank = ({ account, top }) => (account.blocked ? 1000 : 0) + (top ? top.percent : 500);
+    const best = mine.reduce((a, b) => (rank(b) < rank(a) ? b : a));
+    return [{ short: p.short, top: best.top, blocked: !!best.account.blocked }];
   });
 }
 
@@ -392,7 +424,6 @@ export function bindingWindow(account) {
 }
 
 const resetKey = (account, reset) => `${account.provider}:${account.account}:${reset.id}`;
-const resetCount = (account) => (account.resets ?? []).reduce((n, reset) => n + reset.count, 0);
 
 // "Expires in 5h", "Expires tomorrow 2:46 PM", "Expires Dec 26".
 function expiryText(iso) {
@@ -405,23 +436,29 @@ function expiryText(iso) {
   return `Expires ${new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
 }
 
-// An account's resets in its popover section: each with Use, which asks once
-// ("Use this reset?") with what it refills before anything is spent.
+// An account's resets in its popover section, one row per kind: resets with
+// the same title fold together, and Use spends the one that expires first
+// (a usable one before one that must wait). Use asks once ("Use this
+// reset?") with what it refills before anything is spent.
 function resetBlock(account, { ask, problem, choose, use }) {
-  const box = h(`<div class="pu-rs"><div class="pu-rs-h"></div></div>`);
-  const list = account.resets ?? [];
-  setText(box.querySelector(".pu-rs-h"), list.length ? `Resets · ${resetCount(account)} available` : "Resets");
+  const box = h(`<div class="pu-rs"></div>`);
   if (account.resetsError) {
     const e = h(`<div class="pu-err"></div>`);
     setText(e, `Resets unavailable: ${account.resetsError}`);
     box.appendChild(e);
   }
-  for (const reset of list) {
+  const groups = new Map();
+  for (const reset of account.resets ?? []) groups.set(reset.title, [...(groups.get(reset.title) ?? []), reset]);
+  const expires = (reset) => Date.parse(reset.expiresAt) || Infinity;
+  for (const group of groups.values()) {
+    const reset = [...group].sort((a, b) => (!!a.unavailable - !!b.unavailable) || (expires(a) - expires(b)))[0];
+    const count = group.reduce((n, r) => n + r.count, 0);
     const key = resetKey(account, reset);
     const step = ask?.key === key ? ask.step : null;
-    const item = h(`<div class="pu-rs-item"><div class="pu-rs-row"><div class="pu-rs-t"><b></b><span></span></div><button type="button" class="pu-rs-use">Use</button></div></div>`);
-    setText(item.querySelector(".pu-rs-t b"), reset.count > 1 ? `${reset.title} (${reset.count} left)` : reset.title);
-    setText(item.querySelector(".pu-rs-t span"), expiryText(reset.expiresAt));
+    const item = h(`<div class="pu-rs-item"><div class="pu-rs-row"><span class="pu-rs-ic">${RESET_ICON}</span><div class="pu-rs-t"><b></b><span></span></div><button type="button" class="pu-rs-use">Use</button></div></div>`);
+    setText(item.querySelector(".pu-rs-t b"), count > 1 ? `${reset.title} (${count})` : reset.title);
+    const expiry = expiryText(reset.expiresAt);
+    setText(item.querySelector(".pu-rs-t span"), count > 1 && reset.expiresAt ? `Next ${expiry.charAt(0).toLowerCase()}${expiry.slice(1)}` : expiry);
     const useBtn = item.querySelector(".pu-rs-use");
     useBtn.hidden = !!step || !!reset.unavailable;
     if (reset.unavailable) {
@@ -451,6 +488,27 @@ function resetBlock(account, { ask, problem, choose, use }) {
   return box;
 }
 
+// An account's popover rows. Antigravity names each window "<pool> ·
+// <window>": its primary Gemini pool (the one that decides, bindingWindow)
+// gets a heading and a row per window, and every other pool one row, under
+// "Other models", with the window closest to its limit.
+function windowRows(account) {
+  const windows = account.windows || [];
+  if (account.provider !== "antigravity") return windows.map((w) => ({ label: w.label, pool: null, w }));
+  const pools = new Map();
+  for (const w of windows) {
+    const [head, ...rest] = w.label.includes(" · ") ? w.label.split(" · ") : ["", w.label];
+    pools.set(head, [...(pools.get(head) ?? []), { label: rest.join(" · "), w }]);
+  }
+  let others = 0;
+  return [...pools].flatMap(([pool, rows]) => {
+    if (!pool) return rows.map(({ label, w }) => ({ label, pool: null, w }));
+    if (pool === "Gemini") return rows.map(({ label, w }, i) => ({ label, pool: i ? null : pool, w }));
+    const top = rows.reduce((a, b) => (b.w.percent > a.w.percent ? b : a));
+    return [{ label: pool, pool: others++ ? null : "Other models", w: top.w }];
+  });
+}
+
 function renderUsagePop({ report, problem, updater, signedIn, refresh, hide, resets }) {
   const box = h(`<div class="st-body pu-pop"></div>`);
   if (!report) {
@@ -460,30 +518,38 @@ function renderUsagePop({ report, problem, updater, signedIn, refresh, hide, res
     if (updater) box.appendChild(updater.el);
   }
   for (const { title, account } of report ? reportedAccounts(report, signedIn) : []) {
-    const sec = h(`<section class="st-sec">
-      <div class="st-h"><span class="pu-acct"></span><b class="pu-plan"></b></div>
-      <div class="pu-email"></div>
+    const sec = h(`<section class="st-sec pu-acc">
+      <div class="pu-ah"><b class="pu-acct"></b><span class="pu-plan"></span><span class="pu-email"></span></div>
       <div class="pu-wins"></div>
     </section>`);
     setText(sec.querySelector(".pu-acct"), title);
     setText(sec.querySelector(".pu-plan"), account.plan || "");
-    setText(sec.querySelector(".pu-email"), account.email || "");
+    const email = sec.querySelector(".pu-email");
+    setText(email, account.email || "");
+    if (account.email) email.title = account.email;
     const wins = sec.querySelector(".pu-wins");
+    // Which limit: the spent window's row below says when it resets.
     if (account.blocked) {
       const b = h(`<div class="pu-blocked"></div>`);
-      const top = bindingWindow(account);
-      const until = top?.percent >= 100 ? resetText(top.resetsAt) : "";
-      setText(b, [sentence(account.blocked), until].filter(Boolean).join(" · "));
+      setText(b, sentence(account.blocked));
       wins.appendChild(b);
     }
-    for (const w of account.windows || []) {
+    for (const { label, pool, w } of windowRows(account)) {
+      if (pool) {
+        const ph = h(`<div class="pu-pool"></div>`);
+        setText(ph, pool);
+        wins.appendChild(ph);
+      }
       const extra = w.label === "Extra usage";
-      const row = h(`<div class="pu-win"><div class="pu-wh"><span></span><b class="mono"></b></div><div class="st-meter"><i></i></div><div class="pu-reset"></div></div>`);
-      setText(row.querySelector(".pu-wh span"), w.label);
-      setText(row.querySelector(".pu-wh b"), `${w.percent}% used`);
+      const row = h(`<div class="pu-win"><div class="pu-wl"><span></span><small></small></div><div class="st-meter"><i></i></div><b class="pu-wp"></b></div>`);
+      setText(row.querySelector(".pu-wl span"), label);
+      // A window nothing has used yet has no reset to wait for.
+      const reset = w.percent > 0 ? resetText(w.resetsAt) : "";
+      setText(row.querySelector(".pu-wl small"), reset);
+      setText(row.querySelector(".pu-wp"), `${w.percent}%`);
       row.querySelector(".st-meter").className = `st-meter lv-${extra ? "ok" : level(w.percent)}`;
       row.querySelector(".st-meter i").style.width = `${Math.min(100, w.percent)}%`;
-      setText(row.querySelector(".pu-reset"), resetText(w.resetsAt));
+      row.setAttribute("aria-label", `${w.label}: ${w.percent}% used${reset ? `. ${reset}` : ""}`);
       wins.appendChild(row);
     }
     if (account.error) {
@@ -497,7 +563,7 @@ function renderUsagePop({ report, problem, updater, signedIn, refresh, hide, res
   const foot = h(`<div class="st-foot pu-foot"><span class="pu-when"></span><button type="button" class="pu-hide pu-spend" title="Open Usage & Spend in Settings">Spend</button><button type="button" class="pu-hide" title="Show it again in Settings">Hide</button><button type="button" class="pu-refresh" aria-label="Refresh plan usage" title="Refresh">${REFRESH}</button></div>`);
   // Last data with a failed refresh: the bars are from the last good check,
   // and the foot says why the refresh failed.
-  const when = report?.fetchedAt ? `Checked with the providers ${ago(report.fetchedAt)}` : "";
+  const when = report?.fetchedAt ? `Updated ${ago(report.fetchedAt)}` : "";
   setText(foot.querySelector(".pu-when"), report && problem ? sentence(problem) : when);
   foot.querySelector(".pu-spend").addEventListener("click", (e) => { e.stopPropagation(); openPop?.close(); app.navigate?.("/app/settings#spend"); });
   foot.querySelectorAll(".pu-hide")[1].addEventListener("click", (e) => { e.stopPropagation(); hide(); });

@@ -4,7 +4,8 @@
 // Serves /app/* built from this folder, as Cloud does, and mocks /api/app/*.
 // Mock helpers: /app/__mock/signout (simulate signed out), /app/login (sign back in),
 // /app/__mock/home/<running|stopped|failed|none> (machine states),
-// /app/__mock/creds/<out|claude|both|expired|two|three> (agent sign-ins; two, three: more Claude accounts),
+// /app/__mock/creds/<out|claude|both|expired|two|three|codex2> (agent sign-ins; two, three: more Claude accounts;
+// codex2: a second Codex account at its weekly limit while the first has room),
 // /app/__mock/usage/<ok|old> (plan usage, or the error of a home too old to report it),
 // /app/__mock/subagents/<ok|old> (the chat's subagent tray, or a home too old to list them),
 // /app/__mock/compact/<live|done|off> (run_a1 compacting its context now, then the marker it leaves),
@@ -101,6 +102,7 @@ const CREDS = {
     codex: [signedIn("codex")],
     ...OTHERS(),
   }),
+  codex2: () => ({ claude: [signedIn("claude")], codex: [signedIn("codex"), { ...signedIn("codex", "mxkahmbo", "second@example.com"), plan: "plus" }], ...OTHERS() }),
 };
 // One account of a harness, signed in (or added) on the mock machine.
 const putAccount = (provider, row) => {
@@ -2011,6 +2013,9 @@ const server = http.createServer(async (req, res) => {
       const fetchedAt = iso(now() - 2 * MIN);
       const win = (label, percent, inMin) => ({ label, percent, resetsAt: iso(now() + inMin * MIN) });
       const extra = (creds.claude ?? []).filter((a) => a.id !== "main" && a.ok);
+      // codex2: the first Codex account has room, the second is at its weekly limit.
+      const extraCodex = (creds.codex ?? []).filter((a) => a.id !== "main" && a.ok);
+      const codexBlocked = !extraCodex.length && mockResets.length >= 2;
       return { fetchedAt, ttlSeconds: 300, accounts: [
         { provider: "claude", account: "main", default: accountRow("claude", "main")?.default ?? true, email: "viraat@example.com", plan: "Max 20x", blocked: null, error: null, fetchedAt,
           windows: [win("Session (5h)", 42, 134), win("Weekly", 61, 3 * 24 * 60 + 200), win("Weekly · Opus", 74, 3 * 24 * 60 + 200)],
@@ -2019,9 +2024,11 @@ const server = http.createServer(async (req, res) => {
         ...extra.map((a) => ({ provider: "claude", account: a.id, default: a.default, email: a.account, plan: "Pro", blocked: null, error: null, fetchedAt,
           windows: [win("Session (5h)", 8, 212), win("Weekly", 12, 4 * 24 * 60)] })),
         { provider: "codex", account: "main", default: true, email: "viraat@example.com", plan: "Pro", fetchedAt, error: null,
-          blocked: mockResets.length < 2 ? null : "weekly limit reached",
-          windows: mockResets.length < 2 ? [win("Session (5h)", 0, 300), win("Weekly", 0, 7 * 24 * 60)] : [win("Session (5h)", 18, 251), win("Weekly", 100, 5 * 24 * 60 + 30)],
+          blocked: codexBlocked ? "weekly limit reached" : null,
+          windows: codexBlocked ? [win("Session (5h)", 18, 251), win("Weekly", 100, 5 * 24 * 60 + 30)] : [win("Session (5h)", 0, 300), win("Weekly", 1, 7 * 24 * 60)],
           resets: mockResets.map((r) => ({ ...r, count: 1, unavailable: null, refills: "Refills your 5-hour and weekly Codex usage now. Your next weekly reset moves to 7 days after your next request." })) },
+        ...extraCodex.map((a) => ({ provider: "codex", account: a.id, default: a.default, email: a.account, plan: "Plus", fetchedAt, error: null,
+          blocked: "weekly limit reached", windows: [win("Session (5h)", 0, 300), win("Weekly", 100, 22 * 60)] })),
         // agy's quota summary: one pool per model group; a full bucket has no reset.
         // Matches real Google AI Pro where Gemini 4 Argon has 0 remaining (100% used)
         // while the primary Gemini pool (Neon/Hydrogen/Flash) still has quota.

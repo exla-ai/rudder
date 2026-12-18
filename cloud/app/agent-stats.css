@@ -74,10 +74,11 @@
 .st-meter.lv-warm i { background: var(--needs); }
 .st-meter.lv-hot i { background: var(--failed); }
 
-/* The same compact usage trigger opens the meters on desktop and phone. */
+/* Plan usage trigger: one tile per harness (name, percent, a thin bar), the
+   same on desktop and phone. It opens the popover above it. */
 .pu {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  margin: 0 0 2px; padding: 8px 10px; border: 0; border-radius: 10px; background: none;
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px;
+  margin: 0 0 2px; padding: 7px 10px; border: 0; border-radius: 10px; background: none;
   font: inherit; text-align: left; color: var(--ink-2); cursor: pointer;
 }
 .pu[hidden] { display: none; }
@@ -86,49 +87,77 @@
 .pu:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .pu-ic { flex: none; display: flex; color: var(--muted); }
 .pu-ic svg { width: 18px; height: 18px; }
-.pu { min-height: 40px; font-size: 14.5px; font-weight: 500; }
-.pu-summary { margin-left: auto; font-size: 12px; color: var(--muted); }
+/* The sidebar is 272px: three tiles fit without the icon. */
+.ds-foot .pu-ic { display: none; }
 .pu > svg { flex: none; width: 16px; height: 16px; color: var(--muted); }
 .pu[aria-expanded="true"] > svg { transform: rotate(180deg); }
 @media (prefers-reduced-motion: no-preference) { .pu > svg { transition: transform 160ms ease; } }
+.pu-tiles { flex: 1; min-width: 0; display: flex; gap: 12px; }
+.pu-tile { flex: 1 1 0; min-width: 0; max-width: 140px; display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; line-height: 1.2; white-space: nowrap; }
+.pu-tn { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.pu-tm { display: flex; align-items: center; gap: 5px; }
+.pu-tp { flex: none; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.pu-bar { flex: 1; min-width: 12px; display: block; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+.pu-bar i { display: block; height: 100%; border-radius: 2px; background: var(--working); }
+.pu-tile.lv-warm .pu-bar i { background: var(--needs); }
+.pu-tile.lv-hot .pu-bar i { background: var(--failed); }
+.pu-tile.lv-hot .pu-tp { color: var(--failed); }
+.pu-tile.lv-none .pu-tp { color: var(--faint); font-weight: 500; }
+.pu-msg { font-size: 13px; color: var(--muted); }
+.pu.stale .pu-tiles { opacity: 0.55; }
 .pu-card { margin-top: 10px; padding: 0; overflow: hidden; }
 .pu-card:has(> .pu[hidden]) { display: none; }
-.pu-card .pu { margin: 0; padding: 12px 16px; gap: 12px; min-height: 64px; border-radius: 0; }
+.pu-card .pu { margin: 0; padding: 12px 16px; gap: 14px; min-height: 64px; border-radius: 0; }
 .pu-card .pu-ic { width: 38px; height: 38px; border-radius: 11px; place-items: center; display: grid; background: var(--surface-2); color: var(--ink-2); }
-.pu-pop .st-h b { color: var(--muted); font-weight: 500; font-size: 12px; }
-.pu-email { color: var(--muted); font-size: 12px; margin-top: -4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pu-email:empty { display: none; }
-.pu-wins { display: flex; flex-direction: column; gap: 10px; margin-top: 2px; }
-.pu-win { display: flex; flex-direction: column; gap: 4px; }
-.pu-wh { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--ink-2); }
-.pu-wh b { font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pu-reset { font-size: 11.5px; color: var(--muted); }
-.pu-reset:empty { display: none; }
-.pu-blocked { font-size: 12.5px; font-weight: 600; color: var(--failed); }
-/* Resets an account holds (src/usage.ts UsageReset): a line under the meters, Use in the popover. */
-.pu-rs { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; padding-top: 10px; border-top: 1px solid var(--line); }
-.pu-rs-h { font-size: 12px; font-weight: 600; color: var(--ink-2); }
-.pu-rs-item { display: flex; flex-direction: column; gap: 8px; }
-.pu-rs-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.pu-rs-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.pu-rs-t b { font-size: 12.5px; font-weight: 500; color: var(--ink); }
-.pu-rs-t span { font-size: 11.5px; color: var(--muted); }
-.pu-rs-use, .pu-rs-yes, .pu-rs-no { flex: none; height: 28px; padding: 0 12px; border-radius: 8px; font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
-.pu-rs-use, .pu-rs-no { border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); }
+.pu-card .pu-tile { font-size: 12.5px; gap: 4px; }
+.pu-card .pu-tiles { gap: 16px; }
+
+/* Popover: a section per account, one row per window. */
+.st-pop:has(> .pu-pop) { width: min(336px, calc(100vw - 16px)); padding: 4px 14px 10px; }
+.pu-pop { gap: 0; }
+.pu-acc { gap: 8px; padding: 11px 0; }
+.pu-ah { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.pu-acct { flex: none; font-size: 13.5px; font-weight: 600; }
+.pu-plan { flex: none; font-size: 11.5px; color: var(--muted); padding: 1px 6px; border-radius: 6px; background: var(--surface-2); }
+.pu-plan:empty { display: none; }
+.pu-email { flex: 1; min-width: 0; text-align: right; font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pu-wins { display: flex; flex-direction: column; gap: 7px; }
+.pu-win { display: grid; grid-template-columns: minmax(0, 132px) minmax(40px, 1fr) 38px; align-items: center; column-gap: 10px; min-height: 18px; }
+.pu-wl { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.pu-wl span { font-size: 12.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pu-wl small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pu-wl small:empty { display: none; }
+.pu-wp { font-size: 12.5px; font-weight: 600; text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+.pu-win:has(.lv-hot) .pu-wp { color: var(--failed); }
+.pu-pool { margin-top: 2px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.pu-pool:first-child { margin-top: 0; }
+.pu-blocked { font-size: 12px; font-weight: 500; color: var(--failed); }
+/* Resets an account holds (src/usage.ts UsageReset): a row per kind, Use asks first. */
+.pu-rs { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.pu-rs:empty { display: none; }
+.pu-rs-item { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
+.pu-rs-row { display: flex; align-items: center; gap: 10px; }
+.pu-rs-ic { flex: none; display: flex; color: var(--accent); }
+.pu-rs-ic svg { width: 15px; height: 15px; }
+.pu-rs-t { flex: 1; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pu-rs-t b { font-size: 12.5px; font-weight: 500; color: var(--ink); line-height: 1.3; }
+.pu-rs-t span { font-size: 11px; color: var(--muted); }
+.pu-rs-use, .pu-rs-yes, .pu-rs-no { flex: none; height: 26px; padding: 0 12px; border-radius: 8px; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.pu-rs-use, .pu-rs-no { border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); }
 .pu-rs-use:hover, .pu-rs-no:hover { background: var(--surface-3); }
 .pu-rs-yes { border: 0; background: var(--accent); color: var(--accent-ink); }
 .pu-rs-yes:disabled, .pu-rs-no:disabled { opacity: 0.6; cursor: default; }
-.pu-rs-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--surface-2); }
+.pu-rs-ask { display: flex; flex-direction: column; gap: 8px; }
 .pu-rs-ask p { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-2); }
 .pu-rs-btns { display: flex; justify-content: flex-end; gap: 8px; }
 .pu-rs-fail { font-size: 12px; color: var(--failed); }
-.pu-rs-why { font-size: 12px; color: var(--muted); }
+.pu-rs-why { font-size: 11.5px; color: var(--muted); padding-left: 25px; }
 .pu-err { font-size: 12px; color: var(--muted); }
-.pu-fail { font-size: 13px; color: var(--ink-2); }
-.pu-foot { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; margin-top: -2px; }
-.pu-when { flex: 1; min-width: 0; }
-.pu-hide { flex: none; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.pu-fail { font-size: 13px; color: var(--ink-2); padding: 10px 0 4px; }
+.pu-foot { display: flex; align-items: center; gap: 4px; border-top: 1px solid var(--line); padding-top: 8px; }
+.pu-when { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pu-hide { flex: none; height: 26px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
 .pu-hide:hover { background: var(--surface-2); color: var(--ink); }
-.pu-refresh { flex: none; display: flex; width: 28px; height: 28px; align-items: center; justify-content: center; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; }
+.pu-refresh { flex: none; display: flex; width: 26px; height: 26px; align-items: center; justify-content: center; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; }
 .pu-refresh:hover { background: var(--surface-2); color: var(--ink); }
-.pu-refresh svg { width: 15px; height: 15px; }
+.pu-refresh svg { width: 14px; height: 14px; }

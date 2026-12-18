@@ -32211,7 +32211,32 @@ fn delivery_scan_and_claude_transcript_path_resolve_custom_accounts() {
     assert!(results[1].taken);
     assert!(results[2].taken);
 
-    let _ = fs::remove_dir_all(&root);
+    // Codex paginates a long conversation into a new file with the same
+    // thread id. The original path and its read offset are already cached.
+    let dir = codex_account.join("sessions/2026/12/03");
+    fs::create_dir_all(&dir).unwrap();
+    let segment = dir.join(format!(
+        "rollout-2026-12-03T12-00-00-{codex_sid}_01a28667-0000-7000-8000-000000000000.jsonl"
+    ));
+    let mut next = codex_turn;
+    next["payload"]["content"][0]["text"] = "next request".into();
+    fs::write(&segment, format!("{next}\n")).unwrap();
+    let scan = |account: Option<&str>| delivery::ScanRequest {
+        id: 4,
+        backend: Backend::Codex,
+        cwd: cwd.clone(),
+        session_id: Some(codex_sid.into()),
+        account: account.map(str::to_owned),
+        text: "next request".into(),
+        sent_ms,
+        launched: false,
+        path: results[2].path.clone(),
+        offset: results[2].offset,
+    };
+    let after = delivery::scan(vec![scan(Some("work")), scan(None)]);
+    assert_eq!(after[0].path.as_ref(), Some(&segment));
+    assert!(after[0].taken);
+    assert!(!after[1].taken, "a different account cannot confirm this send");
 }
 
 #[cfg(not(windows))]

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { activeClaudeLines, codexLineage, editablePrompts, readSessionLines } from "../cloud/worker/session-lineage.mjs";
-import { readTranscript } from "../cloud/worker/transcripts.mjs";
+import { readTranscript, transcriptPoll } from "../cloud/worker/transcripts.mjs";
 
 const jsonl = (entries) => entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
 const uuids = (lines) => lines.filter(Boolean).map((line) => JSON.parse(line).uuid).filter(Boolean);
@@ -256,6 +256,23 @@ test("a chat reads back page by page to the session's start, past the tail read,
     assert.equal(codex.pages.length, 3);
     assert.deepEqual(codex.messages.map((m) => m.text), [...Array.from({ length: 30 }, (_, i) => `base ${i}`), ...Array.from({ length: 30 }, (_, i) => `fork ${i}`)]);
     assert.equal(new Set(codex.messages.map((m) => m.id)).size, 60);
+
+    // Codex can resume in a new file under the same thread ID. Even a
+    // cached poll must see the new turn and drop the rolled-back suffix.
+    const poll = () => transcriptPoll(repo, codexRecord.id, { home });
+    const old = poll();
+    const nextDay = path.join(day, "..", "03");
+    fs.mkdirSync(nextDay);
+    const segmentId = "01a28667-0000-7000-8000-000000000000";
+    const original = path.join(day, "rollout-2026-01-02T00-10-00-thread-d.jsonl");
+    const kept = fs.statSync(original).size - Buffer.byteLength(jsonl([said2("fork 29")]));
+    fs.writeFileSync(path.join(nextDay, `rollout-2026-01-03T00-00-00-thread-d_${segmentId}.jsonl`), jsonl([
+      { type: "session_meta", payload: { id: "thread-d", history_base: { thread_id: "thread-d", end_byte_offset: kept } } },
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "follow-up" }] } },
+    ]));
+    const resumed = poll();
+    assert.notEqual(resumed.etag, old.etag);
+    assert.deepEqual(resumed.body.messages.map((m) => m.text), [...codex.messages.slice(0, -1).map((m) => m.text), "follow-up"]);
 
     // Antigravity editable prompts and record-level edit gates.
     const agyId = "aaaa1111-2222-3333-4444-555555555555";

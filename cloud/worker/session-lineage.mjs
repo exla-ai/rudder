@@ -17,6 +17,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { statOrNull } from "./utils.mjs";
 
 // ---------------------------------------------------------------------------
 // Claude: the active branch.
@@ -181,43 +182,54 @@ export function activeClaudeLines(lines, leaf = "", fromStart = false) {
 // Codex: follow history_base back through the forks.
 // ---------------------------------------------------------------------------
 
-const rolloutPaths = new Map(); // thread id -> rollout file (rollouts never move)
+// A resumed thread can start a new rollout on another day, leaving its
+// original file intact. Index each day's names once across all threads and
+// watch directory changes, including new year/month/day folders.
+const rolloutDirs = new Map();
+const ROLLOUT = /^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([A-Za-z0-9-]+)(?:_[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})?\.jsonl$/i;
 
-/** A Codex thread's rollout, ~/.codex/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl, or null. */
-export function codexRolloutFile(home, threadId) {
-  const known = rolloutPaths.get(threadId);
-  if (known && fs.existsSync(known)) {
-    return known;
-  }
-  const suffix = `-${threadId}.jsonl`;
-  const walk = (dir, depth) => {
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (error) {
-      if (error?.code === "ENOENT") {
-        return null; // no sessions yet
-      }
-      throw error;
-    }
+function rolloutDir(dir, depth, depend) {
+  const stat = statOrNull(dir);
+  depend?.(dir, stat);
+  if (!stat) return null;
+  const cached = rolloutDirs.get(dir);
+  if (cached?.mtime === stat.mtimeMs && cached.ino === stat.ino) return cached;
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const index = { mtime: stat.mtimeMs, ino: stat.ino, dirs: [], files: new Map() };
+  if (depth < 3) {
+    index.dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse();
+  } else {
     for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (depth < 3 && entry.isDirectory()) {
-        const found = walk(full, depth + 1);
-        if (found) {
-          return found;
-        }
-      } else if (depth === 3 && entry.isFile() && entry.name.startsWith("rollout-") && entry.name.endsWith(suffix)) {
-        return full;
-      }
+      const id = entry.isFile() && ROLLOUT.exec(entry.name)?.[1];
+      if (!id) continue;
+      if (!index.files.has(id)) index.files.set(id, []);
+      index.files.get(id).push(entry.name);
+    }
+    for (const names of index.files.values()) names.sort().reverse();
+  }
+  rolloutDirs.set(dir, index);
+  return index;
+}
+
+/** Most recent rollout of a thread, optionally as of a fork. */
+export function codexRolloutFile(home, threadId, { depend, child } = {}) {
+  const walk = (dir, depth) => {
+    const index = rolloutDir(dir, depth, depend);
+    if (!index) return null;
+    for (const name of index.files.get(threadId) ?? []) {
+      const file = path.join(dir, name);
+      // A resumed rollout's history_base can name its own thread. Follow
+      // the preceding file, never the new head or a later continuation.
+      if (child && name.includes("_") && file >= child) continue;
+      return file;
+    }
+    for (const subdir of index.dirs) {
+      const found = walk(path.join(dir, subdir), depth + 1);
+      if (found) return found;
     }
     return null;
   };
-  const found = walk(path.join(home, ".codex", "sessions"), 0);
-  if (found) {
-    rolloutPaths.set(threadId, found);
-  }
-  return found;
+  return walk(path.join(home, ".codex", "sessions"), 0);
 }
 
 // The first line of a rollout is its session_meta.
@@ -260,16 +272,16 @@ function historyBase(file) {
  */
 export function codexLineage(file, home) {
   const segments = [{ file, end: fs.statSync(file).size }];
-  const seen = new Set();
+  const seen = new Set([file]);
   for (let base = historyBase(file); base; base = historyBase(segments[0].file)) {
-    if (seen.has(base.threadId)) {
-      throw new Error(`Codex conversation ${base.threadId} refers back to itself`);
-    }
-    seen.add(base.threadId);
-    const baseFile = codexRolloutFile(home, base.threadId);
+    const baseFile = codexRolloutFile(home, base.threadId, { child: segments[0].file });
     if (!baseFile) {
       throw new Error(`This chat continues Codex conversation ${base.threadId}, which is missing from ${path.join(home, ".codex", "sessions")}`);
     }
+    if (seen.has(baseFile)) {
+      throw new Error(`Codex conversation ${base.threadId} refers back to itself`);
+    }
+    seen.add(baseFile);
     if (fs.statSync(baseFile).size < base.end) {
       throw new Error(`${baseFile} is shorter than the ${base.end} bytes this chat builds on`);
     }

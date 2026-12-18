@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Codex message receipts (2026-12-18)
+
+- When Codex continues a thread in a new rollout file, Rudder checks that file for the sent message and shows the continuation in chat. Chat history respects the byte cutoff recorded for each earlier file. A send still needs a matching user turn to confirm delivery.
+
 Feedback privacy (2026-12-17)
 
 - Manual and automatic feedback snapshots draw layout shapes only. Reload an open client before reporting with a snapshot. Cloud rejects older wireframes that could show private chat titles.

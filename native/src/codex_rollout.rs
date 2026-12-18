@@ -1,5 +1,5 @@
 //! A Codex worker's turn and waiting prompts, read from its rollout
-//! (`<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl`).
+//! (`<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-<time>-<thread>[_<segment>].jsonl`).
 //!
 //! Two facts the dashboard row needs and no hook gives (measured on 0.170):
 //! - **The turn.** `task_started` opens one and `task_complete` or
@@ -35,8 +35,6 @@ pub(crate) const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 const TAIL_BYTES: u64 = 512 * 1024;
 /// asks.mjs `CODEX_HEAD_BYTES`: a rollout's first line is its `session_meta`.
 const HEAD_BYTES: u64 = 16 * 1024;
-/// A thread whose rollout is not on disk yet is looked for again after this.
-const MISS_RECHECK: Duration = Duration::from_secs(5);
 /// The title of Codex's plan menu, on the pane's live screen while it is up.
 pub(crate) const PLAN_MENU: &str = "Implement this plan?";
 
@@ -358,43 +356,56 @@ fn cache<K, V>(cell: &'static OnceLock<Mutex<HashMap<K, V>>>) -> std::sync::Mute
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// `<sessions>/YYYY/MM/DD/rollout-<time>-<thread>.jsonl`. Rollouts never move,
-/// so a found path is kept; a miss is looked for again after `MISS_RECHECK`
-/// (Codex writes the file at its first turn).
+/// Codex can resume a paginated thread in a new file on a later day,
+/// leaving the previous file intact. Search newest first, sharing each
+/// day's index across scans and threads, scoped to the account's path.
 pub(crate) fn rollout_file(sessions: &Path, thread: &str) -> Option<PathBuf> {
-    static FOUND: OnceLock<Mutex<HashMap<String, (Option<PathBuf>, Instant)>>> = OnceLock::new();
-    if let Some((path, checked)) = cache(&FOUND).get(thread) {
-        if path.as_ref().is_some_and(|path| path.exists()) {
-            return path.clone();
+    fn newest(dir: &Path, depth: usize, thread: &str) -> Option<PathBuf> {
+        if depth == 3 {
+            return day_rollout(dir, thread);
         }
-        if path.is_none() && checked.elapsed() < MISS_RECHECK {
-            return None;
+        let mut dirs: Vec<_> = std::fs::read_dir(dir).ok()?.flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .collect();
+        dirs.sort_unstable();
+        dirs.iter().rev().find_map(|day| newest(day, depth + 1, thread))
+    }
+    newest(sessions, 0, thread)
+}
+
+fn day_rollout(dir: &Path, thread: &str) -> Option<PathBuf> {
+    type Day = (SystemTime, HashMap<String, PathBuf>);
+    static DAYS: OnceLock<Mutex<HashMap<PathBuf, Day>>> = OnceLock::new();
+    let modified = std::fs::metadata(dir).ok()?.modified().ok()?;
+    if let Some((at, files)) = cache(&DAYS).get(dir) {
+        if *at == modified {
+            return files.get(thread).cloned();
         }
     }
-    let suffix = format!("-{thread}.jsonl");
-    let mut found = None;
-    let mut dirs = vec![(sessions.to_path_buf(), 0)];
-    'walk: while let Some((dir, depth)) = dirs.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+    let mut files = HashMap::<String, PathBuf>::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str()
+            .and_then(|name| name.strip_prefix("rollout-"))
+            .and_then(|name| name.get(19..)) // YYYY-MM-DDTHH-MM-SS
+            .and_then(|name| name.strip_prefix('-'))
+            .and_then(|name| name.strip_suffix(".jsonl"))
+        else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if depth < 3 {
-                if path.is_dir() {
-                    dirs.push((path, depth + 1));
-                }
-                continue;
-            }
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("rollout-") && name.ends_with(&suffix) {
-                found = Some(path);
-                break 'walk;
-            }
+        let id = match id.split_once('_') {
+            Some((id, segment)) if uuid::Uuid::parse_str(segment).is_ok() => id,
+            Some(_) => continue,
+            None => id,
+        };
+        let path = entry.path();
+        if files.get(id).is_none_or(|known| path > *known) {
+            files.insert(id.to_owned(), path);
         }
     }
-    cache(&FOUND).insert(thread.to_string(), (found.clone(), Instant::now()));
+    let found = files.get(thread).cloned();
+    cache(&DAYS).insert(dir.to_owned(), (modified, files));
     found
 }
 

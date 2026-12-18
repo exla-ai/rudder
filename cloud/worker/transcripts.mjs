@@ -2,7 +2,7 @@
 //
 // Claude Code keeps one JSONL per session at
 //   ~/.claude/projects/<cwd with every non-alphanumeric char as "->/<id>.jsonl
-// Codex keeps rollouts at ~/.codex/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl,
+// Codex keeps rollouts at ~/.codex/sessions/YYYY/MM/DD/rollout-*-<id>[_<segment>].jsonl,
 // and Antigravity (agy) keeps one per conversation at
 //   ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl.
 // All are normalized to { id, role, ts, text, tool } messages; a user message
@@ -675,12 +675,9 @@ function readRunRecord(repoDir, runId) {
   return record?.id === runId ? record : null;
 }
 
-// Where each session's transcript lives, found once. A miss means searching
-// every Claude project folder (hundreds on a long-lived home) or every Codex
-// day folder, so it is remembered too and searched again at most every
-// MISS_RECHECK_MS. Where the session would appear now is checked every time
-// (Claude: its own folder, one stat; Codex: today's folders), so a session
-// that starts writing after a miss (a new agent, a branch) shows at once.
+// A Claude miss means searching every project folder (hundreds on a
+// long-lived home). Check its own folder each time and repeat the full
+// search at most every MISS_RECHECK_MS.
 // A branch copies its parent's Claude session, id and all, into its own
 // folder, so the path is remembered per workspace too.
 const MISS_RECHECK_MS = 30_000;
@@ -706,13 +703,16 @@ export function transcriptFile(record, home, now = Date.now()) {
     }
     return null;
   }
+  if (record.backend === "codex") {
+    return codexRolloutFile(home, sessionId, { depend });
+  }
   const key = `${record.workspace?.path ?? ""}|${sessionId}`;
   const known = transcriptPaths.get(key);
   if (known?.file && fs.existsSync(known.file)) {
     return known.file;
   }
   if (known && !known.file && now - known.checkedAt < MISS_RECHECK_MS) {
-    const file = record.backend === "codex" ? codexNewRollout(home, sessionId, now) : claudeCwdTranscript(record, home, sessionId);
+    const file = claudeCwdTranscript(record, home, sessionId);
     if (file) {
       transcriptPaths.set(key, { file, checkedAt: now });
     }
@@ -724,9 +724,6 @@ export function transcriptFile(record, home, now = Date.now()) {
 }
 
 function findTranscript(record, home, sessionId) {
-  if (record.backend === "codex") {
-    return codexRolloutFile(home, sessionId);
-  }
   const direct = claudeCwdTranscript(record, home, sessionId);
   if (direct) {
     return direct;
@@ -754,40 +751,11 @@ function findTranscript(record, home, sessionId) {
 // except that a long cwd is cut and hashed: those are found by name.
 function claudeCwdTranscript(record, home, sessionId) {
   const cwd = record.workspace?.path;
-  if (record.backend === "codex" || typeof cwd !== "string" || !cwd) {
+  if (typeof cwd !== "string" || !cwd) {
     return null;
   }
   const direct = path.join(home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9-]/g, "-"), `${sessionId}.jsonl`);
   return fs.existsSync(direct) ? direct : null;
-}
-
-// Codex writes a thread's rollout at its first turn, so a run can name its
-// thread before the rollout exists (a managed launch learns it when the
-// thread starts). The rollout then lands in the folder of the day it is
-// written: today. Codex names that folder in local time, so the UTC day and
-// the days either side cover every zone.
-const DAY_MS = 86_400_000;
-
-function codexNewRollout(home, threadId, now) {
-  const suffix = `-${threadId}.jsonl`;
-  for (const offset of [0, -1, 1]) {
-    const day = new Date(now + offset * DAY_MS);
-    const dir = path.join(home, ".codex", "sessions", String(day.getUTCFullYear()), String(day.getUTCMonth() + 1).padStart(2, "0"), String(day.getUTCDate()).padStart(2, "0"));
-    let names;
-    try {
-      names = fs.readdirSync(dir);
-    } catch (error) {
-      if (error?.code === "ENOENT") {
-        continue; // no rollout that day
-      }
-      throw error;
-    }
-    const name = names.find((entry) => entry.startsWith("rollout-") && entry.endsWith(suffix));
-    if (name) {
-      return path.join(dir, name);
-    }
-  }
-  return null;
 }
 
 // Each harness's session reader and its stats.

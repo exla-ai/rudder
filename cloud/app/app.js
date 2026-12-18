@@ -1290,9 +1290,6 @@ function DesktopShell() {
       </div>
       <div class="ds-foot">
         <a class="ds-link ds-team" href="/app/team" data-link hidden>${icon("users")}<span>Team</span></a>
-        <a class="ds-link ds-files" href="/app/files" data-link>${icon("folder")}<span>Files</span></a>
-        <a class="ds-link ds-machine" href="/app/machine" data-link>${icon("server")}<span>Machine & Cache</span></a>
-        <a class="ds-link ds-digest" href="/app/digest" data-link>${icon("sun")}<span>Digest</span></a>
         <a class="ds-link ds-settings" href="/app/settings" data-link><span class="avatar"></span><span class="ds-who"><span class="ds-email"></span><span class="ds-org"></span></span>${icon("settings")}</a>
       </div>
     </nav>
@@ -2073,9 +2070,6 @@ function DesktopShell() {
     const org = (s?.orgs || []).find((o) => o.id === orgId);
     setText(el.querySelector(".ds-org"), org ? org.name : "Personal");
     el.querySelector(".ds-settings").classList.toggle("on", route?.name === "settings");
-    el.querySelector(".ds-machine").classList.toggle("on", route?.name === "machine");
-    el.querySelector(".ds-digest").classList.toggle("on", route?.name === "digest");
-    el.querySelector(".ds-files").classList.toggle("on", route?.name === "files");
     allBtn.paint(s, route?.name === "all" || route?.name === "all-agent");
     el.querySelector(".ds-team").hidden = !hasTeam(s);
     el.querySelector(".ds-team").classList.toggle("on", route?.name === "team" || route?.name === "team-agent");
@@ -6186,7 +6180,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       if (controller.signal.aborted) return;
       // A dropped read says nothing about the agent or pending sends. Keep the
       // cached page and its ETag so the next poll can pick up where it left off.
-      transcriptNotice = err.transcriptUnavailable ? err.message : "";
+      transcriptNotice = err.transcriptUnavailable ? err.message
+        : err.status === 502 || err.status === 504 ? "Rudder lost the connection while loading messages. Reconnecting…" : "";
       if (transcriptNotice) {
         waking = false;
         return;

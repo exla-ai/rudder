@@ -214,7 +214,7 @@ export function SettingsScreen() {
   paintLook();
   // The plan usage meter (agent-stats.js), shown or hidden on this device.
   const usageRow = h(`<button type="button" class="card set-switch" role="switch">
-    <span class="ss-text"><span class="ss-name">Plan usage meter</span><span class="ss-sub">How much of your Claude and Codex plans is used</span></span>
+    <span class="ss-text"><span class="ss-name">Usage button</span><span class="ss-sub">Show a shortcut to plan limits and reset times</span></span>
     <span class="ss-track" aria-hidden="true"><span class="ss-knob"></span></span>
   </button>`);
   const paintUsage = () => usageRow.setAttribute("aria-checked", String(planUsageShown()));

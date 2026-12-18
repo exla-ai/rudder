@@ -254,29 +254,27 @@ export function captureAnonymizedScreenPng() {
   }
 }
 
-function readUploadedImageAsPng(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read image"));
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxSide = 1280;
-        const ratio = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
-        const w = Math.max(1, Math.round(img.width * ratio));
-        const hgt = Math.max(1, Math.round(img.height * ratio));
-        const c = document.createElement("canvas");
-        c.width = w;
-        c.height = hgt;
-        const ctx = c.getContext("2d");
-        ctx.drawImage(img, 0, 0, w, hgt);
-        resolve(c.toDataURL("image/png"));
-      };
-      img.onerror = () => reject(new Error("Invalid image file"));
-      img.src = String(reader.result || "");
-    };
-    reader.readAsDataURL(file);
-  });
+async function readUploadedImageAsPng(file) {
+  // Match the server's 1,500,000 byte ceiling so a selected image can't vanish silently.
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const ratio = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * ratio));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * ratio));
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    const png = canvas.toDataURL("image/png");
+    if (!png.startsWith("data:image/png;base64,")) throw new Error("Could not prepare the image.");
+    if (png.length > 2_000_000 + "data:image/png;base64,".length) {
+      throw new Error("Image too large. Crop the screenshot and try again.");
+    }
+    return png;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 function shouldIgnoreAutoError(text) {
@@ -346,43 +344,48 @@ export function autoReportUiError({ errorKind = "ui_error", errorText = "" } = {
  */
 export function openFeedbackModal({ errorText = "", title = "" } = {}) {
   const snapshot = captureAnonymizedScreenPng();
+  const diagnostics = recentUiDiagnostics();
+  const route = location.pathname;
   const { dlg, body, close } = openSheet({
-    title: errorText ? "Report this issue" : (title || "Report feedback"),
+    title: errorText ? "Report this issue" : (title || "Send feedback"),
     className: "fb-sheet",
   });
 
   let currentPng = snapshot;
   let screenshotKind = "layout";
-  let includeShot = Boolean(snapshot);
+  let preparing = false;
+  let sending = false;
 
-  const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
-  const pasteKey = mac ? "⌘V" : "Ctrl+V";
   const form = h(`<form class="fb-form">
-    <p class="fb-note">Creates a scrubbed, anonymous GitHub issue for the Rudder team. Emails, repo names, secrets, and chat messages are stripped automatically.</p>
-    <label class="fb-label" for="fb-msg">${errorText ? "What were you doing when this happened? (optional)" : "What broke, felt confusing, or could be better?"}</label>
-    <textarea id="fb-msg" class="fb-ta" rows="4" placeholder="${errorText ? "Add any extra context... (paste a screenshot with " + pasteKey + ")" : "Tell us what happened or what you would love to see... (paste a screenshot with " + pasteKey + ")"}"></textarea>
-    <div class="fb-err-box" hidden>
-      <div class="fb-err-head">Error captured (auto-scrubbed before posting)</div>
-      <pre class="fb-err-pre"></pre>
-    </div>
-    <div class="fb-shot-card">
-      <div class="fb-shot-top">
-        <label class="fb-check-row">
-          <input type="checkbox" class="fb-inc" ${snapshot ? "checked" : ""}>
-          <span class="fb-inc-lbl">${snapshot ? "Include anonymized UI snapshot" : "Attach a screenshot"}</span>
-        </label>
-        <div class="fb-shot-acts">
-          <span class="pill s-done fb-scrub-pill"${snapshot ? "" : " hidden"}>Auto-redacted</span>
-          <label class="btn small fb-upload-lbl">${snapshot ? "Replace image" : "Upload image"}<input type="file" accept="image/*" hidden></label>
-        </div>
+    <div class="fb-fields">
+      <label class="fb-label" for="fb-msg">${errorText ? "What were you doing? (optional)" : "What could we improve?"}</label>
+      <textarea id="fb-msg" class="fb-ta" rows="4" placeholder="What happened? What did you expect?" aria-describedby="fb-privacy"></textarea>
+      <div class="fb-err-box" hidden>
+        <div class="fb-err-head">Reported error</div>
+        <pre class="fb-err-pre"></pre>
       </div>
-      <div class="fb-shot-preview"${snapshot ? "" : " hidden"}><img alt="Screenshot preview"></div>
-      <div class="fb-shot-hint">Tip: paste (${pasteKey}) or drop a screenshot anywhere in this window.</div>
+      <div class="fb-shot-card">
+        <div class="fb-shot-top">
+          <label class="fb-check-row">
+            <input type="checkbox" class="fb-inc" ${snapshot ? "checked" : ""}>
+            <span class="fb-inc-lbl">${snapshot ? "Include text-free layout" : "Include screenshot"}</span>
+          </label>
+          <button type="button" class="btn small fb-upload-lbl">Choose image</button>
+          <input type="file" accept="image/*" hidden>
+        </div>
+        <div class="fb-shot-preview"${snapshot ? "" : " hidden"}><img alt="Attached image preview"></div>
+        <div class="fb-shot-hint" role="status"></div>
+        <div class="fb-shot-err" role="alert" hidden></div>
+      </div>
+      <label class="fb-check-row"${diagnostics.length ? "" : " hidden"}>
+        <input type="checkbox" class="fb-diag" checked>Include recent app diagnostics
+      </label>
     </div>
-    <div class="fb-submit-err err" hidden></div>
+    <div id="fb-privacy" class="fb-note">This creates a <strong>public GitHub issue</strong>. <span></span></div>
+    <div class="fb-submit-err" role="alert" hidden></div>
     <div class="fb-foot">
       <button type="button" class="btn fb-cancel">Cancel</button>
-      <button type="submit" class="btn accent fb-send">Send anonymous report</button>
+      <button type="submit" class="btn accent fb-send">Create issue</button>
     </div>
   </form>`);
 
@@ -394,7 +397,11 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
   const shotPreviewWrap = form.querySelector(".fb-shot-preview");
   const incCheck = form.querySelector(".fb-inc");
   const incLbl = form.querySelector(".fb-inc-lbl");
-  const scrubPill = form.querySelector(".fb-scrub-pill");
+  const shotHint = form.querySelector(".fb-shot-hint");
+  const shotError = form.querySelector(".fb-shot-err");
+  const privacy = form.querySelector(".fb-note span");
+  const choose = form.querySelector(".fb-upload-lbl");
+  const diagCheck = form.querySelector(".fb-diag");
   const fileIn = form.querySelector('input[type="file"]');
   const submitErr = form.querySelector(".fb-submit-err");
   const sendBtn = form.querySelector(".fb-send");
@@ -403,43 +410,53 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
     errBox.hidden = false;
     setText(errPre, clientScrubLabel(errorText));
   }
-  if (currentPng) {
-    shotImg.src = currentPng;
+  function updateAttachment() {
+    const included = incCheck.checked && Boolean(currentPng);
+    shotPreviewWrap.hidden = !included;
+    if (included) shotImg.src = currentPng;
+    setText(shotHint, preparing ? "Preparing image…" : "You can also paste or drop a screenshot here.");
+    setText(privacy, included && screenshotKind === "user"
+      ? "Remove private details first. Anthropic checks screenshots before publication."
+      : "Remove private details before sending.");
+    sendBtn.disabled = preparing || sending;
+    incCheck.disabled = choose.disabled = preparing || sending;
   }
+  updateAttachment();
 
-  async function attachImageFile(file, source = "attached") {
-    if (!file || !file.type?.startsWith("image/")) return;
+  async function attachImageFile(file) {
+    if (sending || preparing) return;
+    preparing = true;
+    shotError.hidden = true;
+    updateAttachment();
     try {
+      if (!file.type.startsWith("image/")) throw new Error("Choose an image file.");
       currentPng = await readUploadedImageAsPng(file);
       screenshotKind = "user";
-      includeShot = true;
       incCheck.checked = true;
-      setText(incLbl, "Include attached screenshot");
-      shotPreviewWrap.hidden = false;
-      shotImg.src = currentPng;
-      scrubPill.hidden = false;
-      setText(scrubPill, "Checked for PII on send");
-      scrubPill.className = "pill s-needs fb-scrub-pill";
-      if (source === "pasted") toast("Screenshot pasted");
+      setText(incLbl, "Include screenshot");
     } catch (err) {
-      toast(err?.message || "Could not attach image", { error: true });
+      setText(shotError, err instanceof DOMException ? "Could not read this image. Choose another file." : err.message);
+      shotError.hidden = false;
+    } finally {
+      preparing = false;
+      updateAttachment();
     }
   }
 
+  choose.addEventListener("click", () => fileIn.click());
   incCheck.addEventListener("change", () => {
-    includeShot = incCheck.checked && Boolean(currentPng);
     if (!currentPng && incCheck.checked) {
       incCheck.checked = false;
       fileIn.click();
       return;
     }
-    shotPreviewWrap.hidden = !includeShot;
+    updateAttachment();
   });
 
   fileIn.addEventListener("change", async () => {
     const file = fileIn.files?.[0];
     fileIn.value = "";
-    if (file) await attachImageFile(file, "uploaded");
+    if (file) await attachImageFile(file);
   });
 
   dlg.addEventListener("paste", async (e) => {
@@ -447,7 +464,7 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
     const file = item?.getAsFile();
     if (!file) return;
     e.preventDefault();
-    await attachImageFile(file, "pasted");
+    await attachImageFile(file);
   });
 
   form.addEventListener("dragover", (e) => {
@@ -461,16 +478,27 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
   });
   form.addEventListener("drop", async (e) => {
     shotCard.classList.remove("fb-drop-active");
-    const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith("image/"));
+    const file = e.dataTransfer?.files?.[0];
     if (!file) return;
     e.preventDefault();
-    await attachImageFile(file, "dropped");
+    await attachImageFile(file);
   });
 
-  form.querySelector(".fb-cancel").addEventListener("click", close);
+  const cancel = form.querySelector(".fb-cancel");
+  cancel.addEventListener("click", close);
+  ta.addEventListener("input", () => { submitErr.hidden = true; });
+
+  function setSending(value) {
+    sending = value;
+    ta.readOnly = diagCheck.disabled = value;
+    setText(cancel, value ? "Close" : "Cancel");
+    setText(sendBtn, value ? "Creating issue…" : "Create issue");
+    updateAttachment();
+  }
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (preparing || sending) return;
     const message = ta.value.trim();
     if (!message && !errorText) {
       ta.focus();
@@ -479,8 +507,8 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
       return;
     }
     submitErr.hidden = true;
-    sendBtn.disabled = true;
-    setText(sendBtn, "Scrubbing & sending...");
+    const includeShot = incCheck.checked && Boolean(currentPng);
+    setSending(true);
     try {
       const res = await api("/api/app/feedback", {
         method: "POST",
@@ -488,29 +516,35 @@ export function openFeedbackModal({ errorText = "", title = "" } = {}) {
           kind: "feedback",
           message,
           errorText: errorText || "",
-          route: location.pathname,
+          route,
           appVersion: typeof NATIVE?.version === "string" ? NATIVE.version : "web",
           screenshot: includeShot ? currentPng : null,
           screenshotKind,
-          diagnostics: recentUiDiagnostics(),
+          diagnostics: diagCheck.checked ? diagnostics : [],
         },
       });
       close();
       track("feedback_submitted", { hasError: Boolean(errorText), hasScreenshot: Boolean(includeShot && currentPng), platform: PLATFORM || "browser" });
+      const receipt = res.issueNumber ? `Issue #${res.issueNumber} created` : "Issue created";
       toast(
-        res?.issueNumber ? `Anonymous report #${res.issueNumber} created` : "Anonymous report sent. Thank you!",
+        includeShot && !res.screenshotUrl ? `${receipt} without the image` : receipt,
         res?.issueUrl ? { action: { label: "View issue", run: () => openExternal(res.issueUrl) } } : {},
       );
     } catch (err) {
-      sendBtn.disabled = false;
-      setText(sendBtn, "Send anonymous report");
-      setText(submitErr, err?.message || "Could not send report right now.");
+      if (!dlg.open) {
+        toast("Could not confirm feedback submission.", { urgent: true });
+        return;
+      }
+      setSending(false);
+      setText(submitErr, [0, 502, 504].includes(err.status)
+        ? "We lost the connection. Check GitHub for your issue before trying again."
+        : err.message);
       submitErr.hidden = false;
     }
   });
 
   body.appendChild(form);
-  setTimeout(() => { if (dlg.open) ta.focus(); }, 60);
+  ta.focus({ preventScroll: true });
 }
 
 /**

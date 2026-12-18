@@ -703,8 +703,23 @@ export function SlackChannelScreen({
   let explicitDestination = false;
   const taskModel = modelChip(ws);
   const routeHint = h('<span class="sl-route-hint"></span>');
-  tools.append(destination, taskModel.el, routeHint);
+  const progress = h('<span class="sl-progress" role="status" aria-atomic="true"></span>');
+  tools.append(destination, taskModel.el, routeHint, progress);
+  const showSendStatus = (label, run) => {
+    progress.replaceChildren();
+    if (run) {
+      const link = h(`<button type="button" class="sl-sent"></button>`);
+      setText(link, label);
+      link.title = "Open thread";
+      link.setAttribute("aria-label", `${label}. Open thread`);
+      link.onclick = () => openThread(run);
+      progress.append(link);
+    } else {
+      setText(progress, label);
+    }
+  };
   const paintComposerDestination = () => {
+    if (routeMode.disabled) return;
     const p = findProject(ws);
     const name = p?.name || p?.repo || "channel";
     destination.hidden = !p;
@@ -758,12 +773,15 @@ export function SlackChannelScreen({
       const requestId = starts.id(JSON.stringify([mode, text, ...files.map((f) => [f.name, f.file?.size])]));
       let result;
       let trackSend;
+      let submitted = false;
+      receipt.hidden = true;
       routeMode.disabled = true;
+      composer.el.setAttribute("aria-busy", "true");
       try {
         const paths = [];
         for (const [i, f] of files.entries()) {
           if (!f.path) {
-            toast(files.length > 1 ? `Uploading ${i + 1} of ${files.length}` : "Uploading");
+            showSendStatus(files.length > 1 ? `Uploading ${i + 1} of ${files.length}…` : "Uploading…");
             f.path = await uploadAttachment(ws, f.file);
           }
           paths.push(f.path);
@@ -772,7 +790,8 @@ export function SlackChannelScreen({
         const sizeError = chatMessageSizeError(message);
         if (sizeError) { toast(sizeError, { error: true }); return false; }
         if (mode !== "new") trackSend = prepareThreadSend(ws);
-        if (mode === "auto") showDestination("Finding the right conversation…");
+        showSendStatus(mode === "general" ? "Sending to General…" : mode === "new" ? "Starting thread…" : "Sending…");
+        submitted = true;
         result = await api("/api/app/thread-decisions", {
           method: "POST", body: { workspace: ws, text: message, requestId, files: files.length, mode },
         });
@@ -796,10 +815,17 @@ export function SlackChannelScreen({
         starts.settle();
       } catch (err) {
         starts.settle(err);
-        if (err.status !== 401) showDestination(err.message);
+        if (err.status !== 401) {
+          const uncertain = [0, 502, 504].includes(err.status) || err.message.includes("effect unknown");
+          showDestination(uncertain && !submitted
+            ? "Upload interrupted. Your message hasn’t been sent."
+            : uncertain ? "Delivery unconfirmed. Check the channel before retrying." : err.message);
+        }
         return false;
       } finally {
         routeMode.disabled = false;
+        composer.el.removeAttribute("aria-busy");
+        progress.replaceChildren();
       }
 
       explicitDestination = false;
@@ -811,9 +837,10 @@ export function SlackChannelScreen({
       }
       const run = continued ? result.decision.run : result.run;
       const target = result.decision.title || (result.decision.reason === "command" ? "the dashboard" : "a new thread");
-      showDestination(`${queued ? "Queued for" : "Sent to"} ${target}`, run);
-      if (el.isConnected) setFilter("recent");
-      await refreshState();
+      showSendStatus(`${queued ? "Queued for" : "Sent to"} ${target}`, run);
+      // The receipt settles the composer. A refresh can lag and must never
+      // move someone out of the filter they are reading.
+      void refreshState();
       return true;
     },
   });
@@ -827,8 +854,12 @@ export function SlackChannelScreen({
     paintComposerDestination();
     composer.el.querySelector("form").requestSubmit();
   };
-  composer.textarea.addEventListener("input", () => { separate.hidden = true; });
+  composer.textarea.addEventListener("input", () => {
+    separate.hidden = true;
+    if (!routeMode.disabled && composer.textarea.value) progress.replaceChildren();
+  });
   routeMode.addEventListener("change", () => {
+    progress.replaceChildren();
     separate.hidden = true;
     explicitDestination = true;
     paintComposerDestination();

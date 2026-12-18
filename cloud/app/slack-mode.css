@@ -309,6 +309,22 @@ body.slack-mode .card.project .p-name::before { content: "# "; color: var(--fain
 .slack-screen .composer .c-hint { visibility: hidden; }
 .slack-screen .composer:focus-within .c-hint { visibility: visible; }
 .sl-route-hint { align-self: center; color: var(--muted); font-size: 12px; line-height: 1.3; white-space: normal; }
+.sl-progress { flex: 1; min-width: 0; align-self: center; font-size: 12.5px; color: var(--muted); }
+.sl-progress:empty, .sl-route-hint:has(+ .sl-progress:not(:empty)) { display: none; }
+.sl-sent {
+  display: block; max-width: 100%; padding: 3px 0; border: none; background: none;
+  font: inherit; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+}
+.sl-sent:hover, .sl-sent:focus-visible { text-decoration: underline; }
+.slack-screen .composer[aria-busy] .send svg { display: none; }
+.slack-screen .composer[aria-busy] .send::after {
+  content: ""; width: 14px; height: 14px; border: 2px solid var(--line-strong);
+  border-top-color: var(--accent); border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .slack-screen .composer[aria-busy] .send::after { animation: sl-send 720ms linear infinite; }
+  @keyframes sl-send { to { transform: rotate(360deg); } }
+}
 .sl-route.tool-chip { position: relative; padding: 0; }
 .sl-route > select {
   appearance: none;

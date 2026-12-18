@@ -2349,19 +2349,13 @@ async function deliver(project, { kind, taskId, instruction, requestId: asked })
     if (idle) {
       runWatch.sent(path.join(project.dir, ".rudder", "runs", taskId, "run.json"));
     }
-    // The answer waits for the row to turn Working (about 200 ms after the
-    // receipt), so the state the app reads on it already shows the turn.
-    // Published with the receipt alone, Working showed 3.3 s after a send on
-    // Gemini 4 Neon follow-ups, or never on a short turn.
-    if (idle) {
-      await waitRunWorking(project.dir, taskId, TURN_START_WAIT_MS);
+    // The channel already tracks this receipt and the transcript. Let its
+    // composer finish now. The next publish arms runWatch for an idle turn.
+    if (kind === "routed-steer") {
+      scheduleStateSoon();
+    } else {
+      await publishDeliveryState(project, taskId, idle);
     }
-    // The state goes out before the answer, on the same socket, so Cloud's
-    // copy already shows the change (a closed agent gone, a new name) when
-    // the app refreshes on the answer. Waiting for the next publish brought
-    // a closed agent's row back for seconds.
-    lastStateJson = "";
-    await publishState().catch((error) => log(`state: ${error.message}`));
     return {
       ok: true,
       status: "delivered",
@@ -2373,6 +2367,22 @@ async function deliver(project, { kind, taskId, instruction, requestId: asked })
     return { ok: false, status: "failed", error: receipt.error || "the dashboard could not deliver it", code: receipt.code };
   }
   return { ok: true, status: "queued", requestId };
+}
+
+async function publishDeliveryState(project, taskId, idle) {
+  // The answer waits for the row to turn Working (about 200 ms after the
+  // receipt), so the state the app reads on it already shows the turn.
+  // Published with the receipt alone, Working showed 3.3 s after a send on
+  // Gemini 4 Neon follow-ups, or never on a short turn.
+  if (idle) {
+    await waitRunWorking(project.dir, taskId, TURN_START_WAIT_MS);
+  }
+  // The state goes out before the answer, on the same socket, so Cloud's
+  // copy already shows the change (a closed agent gone, a new name) when
+  // the app refreshes on the answer. Waiting for the next publish brought
+  // a closed agent's row back for seconds.
+  lastStateJson = "";
+  await publishState().catch((error) => log(`state: ${error.message}`));
 }
 
 // ---------------------------------------------------------------------------
@@ -2530,42 +2540,47 @@ function readRunJson(file) {
   return record;
 }
 
+// Sorting and the 60-row cutoff only need metadata. Read the expensive
+// transcript, asks and ledger at most once per candidate, only if the
+// router actually uses them. Explicit destinations don't need scoring.
 function threadRoutingContext(record, options, repoDir) {
   if (record.parentRunId || !["execute", "main", "one-off"].includes(record.mode)) return null;
-  const agent = agentSummary(record, options, repoDir);
-  const account = credentials?.[agent.backend]?.find((entry) => entry.id === agent.account);
-  const ledger = safeReadLedger(repoDir, record.id);
-  const touchedFiles = Array.isArray(ledger?.touchedFiles) ? ledger.touchedFiles : [];
-  const active = record.status === "running" && agent.status === "working"
+  const status = statusFields(record, options);
+  const active = record.status === "running" && status.status === "working"
     && Number.isInteger(record.process?.pid) && record.process.pid > 0;
-  const completed = record.status === "completed" && (agent.status === "done" || agent.status === "review");
+  const completed = record.status === "completed" && (status.status === "done" || status.status === "review");
+  let preview, ledger, hasOpenAsk;
   return {
-    ...agent,
+    id: record.id,
+    title: agentTitle(record),
+    task: userTask(record.task).slice(0, 2000),
     active,
-    hasOpenAsk: (agent.asks || []).length > 0,
-    touchedFiles,
-    ledger,
-    routeReady: options.dashboardRunning && (active || completed)
-      && !!record.session?.nativeSessionId && !record.pendingModelSwitch
-      && !agent.attention && !agent.conflict && !agent.asks.length
-      && !record.codexPlanMenu && !record.codexGoalMenu && !record.codexRateLimitMenu
-      && !record.compactingSince && !activeUsageLimit(account),
+    createdAt: toMillis(record.createdAt),
+    updatedAt: toMillis(record.updatedAt) ?? toMillis(record.createdAt),
+    inputAt: toMillis(record.lastUserInputAt),
+    get lastMessage() { return (preview ??= agentPreview(record)).lastMessage; },
+    get lastMessageAt() { return (preview ??= agentPreview(record)).lastMessageAt; },
+    get ledger() {
+      if (ledger === undefined) ledger = safeReadLedger(repoDir, record.id);
+      return ledger;
+    },
+    get hasOpenAsk() { return hasOpenAsk ??= agentAsks(record).length > 0; },
+    get routeReady() {
+      const account = credentials?.[record.backend ?? "claude"]?.find((entry) => entry.id === (record.account ?? "main"));
+      return options.dashboardRunning && (active || completed)
+        && !!record.session?.nativeSessionId && !record.pendingModelSwitch
+        && !status.attention && !status.conflict && !this.hasOpenAsk
+        && !record.codexPlanMenu && !record.codexGoalMenu && !record.codexRateLimitMenu
+        && !record.compactingSince && !activeUsageLimit(account);
+    },
   };
 }
 
-function agentSummary(record, options, repoDir) {
-  const updatedAt = toMillis(record.updatedAt) ?? toMillis(record.createdAt);
-  const backend = record.backend ?? "claude";
-  // The dashboard persists a validated <model> <effort|auto> <account> spec.
-  // Publish the next model separately from the model running this turn.
-  let pendingModel = null;
-  if (record.pendingModelSwitch) {
-    const parsed = typeof record.pendingModelSwitch === "string" && /^(\S+)\s+(\S+)\s+(\S+)$/.exec(record.pendingModelSwitch.trim());
-    if (parsed) {
-      const [, model, effort, account] = parsed;
-      pendingModel = { model, modelName: nameModel(backend, model), effort: effort.toLowerCase() === "auto" ? null : effort.toLowerCase(), account };
-    } else log("state: invalid pending model on an agent record");
-  }
+function agentTitle(record) {
+  return (record.taskSummary || userTask(record.task) || record.id || "").toString().slice(0, 200);
+}
+
+function agentPreview(record) {
   let lastMessage = null;
   let lastMessageAt = null;
   let remoteUrl = null;
@@ -2586,6 +2601,23 @@ function agentSummary(record, options, repoDir) {
       log(`preview ${record.id}: ${message}`);
     }
   }
+  return { lastMessage, lastMessageAt, remoteUrl };
+}
+
+function agentSummary(record, options, repoDir) {
+  const updatedAt = toMillis(record.updatedAt) ?? toMillis(record.createdAt);
+  const backend = record.backend ?? "claude";
+  // The dashboard persists a validated <model> <effort|auto> <account> spec.
+  // Publish the next model separately from the model running this turn.
+  let pendingModel = null;
+  if (record.pendingModelSwitch) {
+    const parsed = typeof record.pendingModelSwitch === "string" && /^(\S+)\s+(\S+)\s+(\S+)$/.exec(record.pendingModelSwitch.trim());
+    if (parsed) {
+      const [, model, effort, account] = parsed;
+      pendingModel = { model, modelName: nameModel(backend, model), effort: effort.toLowerCase() === "auto" ? null : effort.toLowerCase(), account };
+    } else log("state: invalid pending model on an agent record");
+  }
+  let { lastMessage, lastMessageAt, remoteUrl } = agentPreview(record);
   if (record.backend === "antigravity") {
     const pid = record.process?.pid;
     const url = record.antigravityRemoteControl?.url;
@@ -2598,7 +2630,7 @@ function agentSummary(record, options, repoDir) {
   }
   return {
     id: record.id,
-    title: (record.taskSummary || userTask(record.task) || record.id || "").toString().slice(0, 200),
+    title: agentTitle(record),
     task: userTask(record.task).slice(0, 2000),
     // status, phase, attention, conflict, notInTrunk, pr (agent-status.mjs);
     // the control plane derives needsYou + reason from these and the asks.

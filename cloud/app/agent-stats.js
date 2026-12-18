@@ -44,7 +44,7 @@ function resetText(iso) {
 // mouse; a click or tap keeps it open until a click outside or Escape.
 let openPop = null;
 
-export function popover(anchor, { label, render, place = "below" }) {
+export function popover(anchor, { label, render, place = "below", hover = true }) {
   let el = null, pinned = false, leaveTimer = 0, enterTimer = 0;
   const close = () => {
     clearTimeout(leaveTimer); clearTimeout(enterTimer);
@@ -95,11 +95,12 @@ export function popover(anchor, { label, render, place = "below" }) {
   };
   anchor.setAttribute("aria-haspopup", "dialog");
   anchor.setAttribute("aria-expanded", "false");
-  anchor.addEventListener("click", () => {
+  anchor.addEventListener("click", (event) => {
     if (el && pinned) return close();
     open(); pinned = true;
+    if (!hover && event.detail === 0) { el.tabIndex = -1; el.focus({ preventScroll: true }); }
   });
-  if (!coarse) {
+  if (hover && !coarse) {
     anchor.addEventListener("pointerenter", (e) => {
       if (e.pointerType !== "mouse") return;
       clearTimeout(leaveTimer);
@@ -230,11 +231,9 @@ function renderAgentPop(stats, problem, workspaceMode) {
   return box;
 }
 
-/* Plan usage: sidebar meter + popover ------------------------------------ */
+/* Plan usage ------------------------------------------------------------ */
 
-// The sidebar has room for a short name: Antigravity's bar is its Gemini
-// pool's. The popover names the harness and shows every pool.
-const PROVIDERS = [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }, { id: "antigravity", label: "Gemini", title: "Antigravity" }];
+const PROVIDERS = [{ id: "claude", title: "Claude" }, { id: "codex", title: "Codex" }, { id: "antigravity", title: "Antigravity" }];
 const POLL_MS = 60_000;
 
 // The meter can be hidden on this device: "Hide" in its popover, and
@@ -249,18 +248,13 @@ export function setPlanUsageShown(shown) {
   for (const onToggle of usageMeters) onToggle();
 }
 
-/**
- * Plan usage for the cloud machine's signed-in Claude, Codex and Antigravity
- * accounts (a harness can hold several, src/accounts.ts): one row each in the sidebar
- * footer (the window closest to its limit), and every
- * window with its reset time in the popover. Usage belongs to the machine's
- * sign-ins, not to a project. When it cannot load, the meter says so and the
- * popover gives the reason. Mount `el` in the footer and call
- * `update(store.state)` when the state changes; it fetches its own numbers.
- */
+// Keep account names, meters and reset controls inside the usage popover.
 export function PlanUsage() {
-  const el = h(`<button type="button" class="pu" hidden><span class="pu-ic">${GAUGE}</span><span class="pu-rows"></span></button>`);
-  const rows = el.querySelector(".pu-rows");
+  const el = h(`<button type="button" class="pu" hidden>
+    <span class="pu-ic">${GAUGE}</span>Usage<span class="pu-summary"></span>
+    ${SVG('<path d="m6 15 6-6 6 6"/>')}
+  </button>`);
+  const summary = el.querySelector(".pu-summary");
   let report = null;       // the last QuotaReport from the home
   let problem = null;      // why the last fetch failed, shown in the popover
   let updater = null;      // Update now, while the machine is too old to report usage
@@ -270,7 +264,7 @@ export function PlanUsage() {
   // and why the last attempt failed, by key. Kept here so a poll's repaint keeps them.
   let resetAsk = null, resetProblem = null;
 
-  const pop = popover(el, { label: "Plan usage", place: "above", render: () => renderUsagePop({
+  const pop = popover(el, { label: "Plan usage", place: "above", hover: false, render: () => renderUsagePop({
     report, problem, updater, signedIn, refresh: () => load(true), hide: () => setPlanUsageShown(false),
     resets: { ask: resetAsk, problem: resetProblem, choose: chooseReset, use: useReset },
   }) });
@@ -336,41 +330,8 @@ export function PlanUsage() {
   function paint() {
     el.hidden = usageHidden || !signedIn.length || (!report && !problem);
     if (el.hidden) { pop.close(); return; }
-    el.classList.toggle("stale", !!(report && problem));
-    // Nothing loaded: one plain line, no bars. The popover says why.
-    if (!report) {
-      const msg = h(`<span class="pu-msg">Plan usage unavailable</span>`);
-      rows.replaceChildren(msg);
-      el.setAttribute("aria-label", `Plan usage unavailable: ${problem}`);
-      if (pop.open) pop.paint();
-      return;
-    }
-    const accounts = reportedAccounts(report, signedIn);
-    rows.replaceChildren(...accounts.map(({ label, account }) => {
-      const top = bindingWindow(account);
-      const row = h(`<span class="pu-row"><span class="pu-name"></span><span class="pu-bar"><i></i></span><span class="pu-pct mono"></span></span>`);
-      setText(row.querySelector(".pu-name"), label);
-      const bar = row.querySelector(".pu-bar");
-      if (top) {
-        bar.className = `pu-bar lv-${account.blocked ? "hot" : level(top.percent)}`;
-        bar.querySelector("i").style.width = `${top.percent}%`;
-        setText(row.querySelector(".pu-pct"), account.blocked ? "Limit" : `${top.percent}%`);
-      } else {
-        row.classList.add("pu-none");
-        setText(row.querySelector(".pu-pct"), "n/a");
-      }
-      return row;
-    }));
-    const note = resetsNote(accounts);
-    if (note) {
-      const line = h(`<span class="pu-rs-note">${RESET_ICON}<span></span></span>`);
-      setText(line.querySelector("span"), note);
-      rows.appendChild(line);
-    }
-    el.setAttribute("aria-label", `Plan usage: ${accounts.map(({ label, account }) => {
-      const top = bindingWindow(account);
-      return top ? `${label} ${top.percent}% of ${top.label}` : `${label} not available`;
-    }).join(", ")}${note ? `. ${note}` : ""}`);
+    const limited = report && reportedAccounts(report, signedIn).some(({ account }) => account.blocked);
+    setText(summary, problem ? (report ? "Outdated" : "Unavailable") : limited ? "Limit reached" : "");
     if (pop.open) pop.paint();
   }
 
@@ -409,13 +370,13 @@ function reportedAccounts(report, signedIn) {
   return PROVIDERS.flatMap((p) => {
     const mine = (report.accounts ?? []).filter((a) => a.provider === p.id && signedIn.includes(`${p.id}:${a.account}`));
     const name = (label, account) => (mine.length > 1 && account.email ? `${label} · ${account.email.split("@")[0]}` : label);
-    return mine.map((account) => ({ label: name(p.label, account), title: name(p.title ?? p.label, account), account }));
+    return mine.map((account) => ({ title: name(p.title, account), account }));
   });
 }
 
 // The window closest to its limit decides when the account is blocked.
 // Extra usage is paid overage, not a limit, so it never decides. For
-// Antigravity, the sidebar's "Gemini" bar tracks the primary Gemini pool
+// Antigravity, the limit tracks the primary Gemini pool
 // (Neon/Hydrogen/Flash), not specialized or 3P pools like Gemini 4 Argon
 // (which reports 0 remaining on Google AI Pro) or Claude and GPT; the popover
 // still shows every pool.
@@ -430,20 +391,8 @@ export function bindingWindow(account) {
   return pool.reduce((top, w) => (!top || w.percent > top.percent || (w.percent === top.percent && later(w, top)) ? w : top), null);
 }
 
-const RESET_ICON = SVG('<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 4v5h5"/>');
 const resetKey = (account, reset) => `${account.provider}:${account.account}:${reset.id}`;
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
-// The line under the meters when resets can be used now: "2 Codex resets
-// available", or "3 resets available" across providers. The popover lists
-// every reset, the ones that must wait too.
-function resetsNote(accounts) {
-  const held = accounts.map(({ label, account }) => ({ label, count: resetCount(account, true) })).filter(({ count }) => count);
-  if (!held.length) return "";
-  if (held.length === 1) return `${plural(held[0].count, `${held[0].label} reset`)} available`;
-  return `${plural(held.reduce((n, { count }) => n + count, 0), "reset")} available`;
-}
-const resetCount = (account, usableOnly = false) => (account.resets ?? []).reduce((n, reset) => n + (usableOnly && reset.unavailable ? 0 : reset.count), 0);
+const resetCount = (account) => (account.resets ?? []).reduce((n, reset) => n + reset.count, 0);
 
 // "Expires in 5h", "Expires tomorrow 2:46 PM", "Expires Dec 26".
 function expiryText(iso) {

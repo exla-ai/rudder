@@ -182,10 +182,6 @@ const usageFallback = createUsageFallback({
 // Self-healing durable queue for user sends and model switches (delivery-queue.mjs).
 const deliveryQueue = createDurableDeliveryQueue({
   deliverRaw: deliver,
-  dismissMenu: async (project, taskId) => {
-    if (!taskId) return;
-    await deliver(project, { kind: "keys", taskId, instruction: "esc" });
-  },
   triggerUsageFallback: async (project, taskId) => {
     if (!taskId) return { switched: false };
     const before = readRunJson(path.join(project.dir, ".rudder", "runs", taskId, "run.json"));

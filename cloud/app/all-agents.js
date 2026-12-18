@@ -179,6 +179,11 @@ export function MissionControlDeck({
           <span class="mc-stat-n">0</span>
           <span class="mc-stat-l">Needs you</span>
         </button>
+        <button type="button" class="mc-stat s-accent" data-lane="review" title="Show changes awaiting review or merge">
+          <span class="dot"></span>
+          <span class="mc-stat-n">0</span>
+          <span class="mc-stat-l">Review</span>
+        </button>
         <button type="button" class="mc-stat s-working" data-lane="working" title="Show work in progress">
           <span class="dot"></span>
           <span class="mc-stat-n">0</span>
@@ -193,7 +198,7 @@ export function MissionControlDeck({
       <div class="mc-strip-end">
         <button type="button" class="btn small mc-triage-btn" hidden>
           <span class="mc-triage-dot" aria-hidden="true"></span>
-          <span>Review all</span>
+          <span>Open triage</span>
         </button>
       </div>
     </div>
@@ -210,6 +215,7 @@ export function MissionControlDeck({
   const triageBtn = el.querySelector(".mc-triage-btn");
   const statBtns = {
     needs: el.querySelector('.mc-stat[data-lane="needs"]'),
+    review: el.querySelector('.mc-stat[data-lane="review"]'),
     finished: el.querySelector('.mc-stat[data-lane="finished"]'),
     working: el.querySelector('.mc-stat[data-lane="working"]'),
   };
@@ -240,7 +246,7 @@ export function MissionControlDeck({
 
   triageBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    openNeedsDeck({ store: store || app.store, navigate: navigate || app.navigate });
+    openNeedsDeck({ store: store || app.store, navigate: navigate || app.navigate, queue: filterLane === "review" ? "review" : undefined });
   });
 
   function createLane() {
@@ -253,7 +259,7 @@ export function MissionControlDeck({
       <div class="mc-lane-grid"></div>
       <button type="button" class="btn small mc-more" hidden>Show all finished</button>
     </div>`);
-    lane.querySelector(".mc-more").addEventListener("click", () => statBtns.finished.click());
+    lane.querySelector(".mc-more").addEventListener("click", () => statBtns[lane.dataset.lane].click());
     return lane;
   }
 
@@ -340,6 +346,8 @@ export function MissionControlDeck({
 
     workingIc.hidden = lane !== "working";
     diffBtn.hidden = !item.reason?.changes;
+    diffBtn.setAttribute("aria-label", `View changes for ${a.title || a.task || "agent"}`);
+    hit.title = item.ask?.kind === "permission" ? "Review request" : item.ask?.kind === "question" || a.reason === "input" ? "Answer in chat" : "Open chat";
     card.className = `mc-card lane-${lane}${item.status.cls === "s-failed" ? " is-failed" : ""}`;
     badgeEl.className = `mc-badge pill ${item.status.cls}`;
     setText(badgeEl, item.status.label);
@@ -364,6 +372,7 @@ export function MissionControlDeck({
     // Morph live numbers in place
     const counts = {
       needs: fleet.needs.length,
+      review: fleet.review.length,
       finished: fleet.finished.length,
       working: fleet.working.length,
     };
@@ -376,11 +385,11 @@ export function MissionControlDeck({
       btn.setAttribute("aria-pressed", String(filterLane === k));
     }
 
-    // Triage trigger button lights up whenever Needs You > 0
-    triageBtn.hidden = counts.needs === 0;
+    triageBtn.hidden = !counts.needs && !counts.review;
+    triageBtn.classList.toggle("for-review", filterLane === "review" || !counts.needs);
 
     el.classList.toggle("is-expanded", expanded);
-    el.classList.toggle("is-empty", fleet.totalActive === 0 && !fleet.finished.length);
+    el.classList.toggle("is-empty", fleet.totalActive === 0 && !counts.review && !counts.finished);
     foldBtn.setAttribute("aria-expanded", String(expanded));
     bodyEl.hidden = !expanded;
 
@@ -388,6 +397,7 @@ export function MissionControlDeck({
 
     const laneDefs = [
       { id: "needs", title: "Needs you", cls: "s-needs", items: fleet.needs },
+      { id: "review", title: "Review", cls: "s-accent", items: fleet.review },
       { id: "working", title: "Working", cls: "s-working", items: fleet.working },
       { id: "finished", title: "Recently finished", cls: "s-done", items: fleet.finished },
     ].filter((l) => l.items.length > 0 && (!filterLane || filterLane === l.id));
@@ -407,7 +417,7 @@ export function MissionControlDeck({
 
     idleEl.hidden = true;
     lanesEl.hidden = false;
-    lanesEl.dataset.cols = String(Math.min(3, laneDefs.length));
+    lanesEl.dataset.cols = String(laneDefs.length);
 
     reconcile(
       lanesEl,
@@ -418,9 +428,12 @@ export function MissionControlDeck({
         laneEl.className = `mc-lane ${l.cls}`;
         setText(laneEl.querySelector(".mc-lane-title"), l.title);
         setText(laneEl.querySelector(".mc-lane-count"), String(l.items.length));
-        // Keep older results from pushing the composer off the screen.
-        const preview = l.id === "finished" && !filterLane && l.items.length > 3;
-        laneEl.querySelector(".mc-more").hidden = !preview;
+        // A large backlog should never push active work below hundreds of cards.
+        laneEl.dataset.lane = l.id;
+        const preview = (l.id === "finished" || l.id === "review") && !filterLane && l.items.length > 3;
+        const more = laneEl.querySelector(".mc-more");
+        more.hidden = !preview;
+        if (preview) setText(more, l.id === "review" ? `Show all ${l.items.length} for review` : "Show all finished");
         reconcile(
           laneEl.querySelector(".mc-lane-grid"),
           preview ? l.items.slice(0, 3) : l.items,

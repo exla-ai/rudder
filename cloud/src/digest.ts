@@ -48,6 +48,7 @@ export type DigestTotals = {
   deployed: number;
   prs: number;
   needsYou: number;
+  review: number;
   working: number;
   failed: number;
   tokens: number;
@@ -127,14 +128,15 @@ export function digestWindow(now: number, previousUntil: number | null): { since
 }
 
 function emptyTotals(): DigestTotals {
-  return { agents: 0, started: 0, finished: 0, merged: 0, deployed: 0, prs: 0, needsYou: 0, working: 0, failed: 0, tokens: 0 };
+  return { agents: 0, started: 0, finished: 0, merged: 0, deployed: 0, prs: 0, needsYou: 0, review: 0, working: 0, failed: 0, tokens: 0 };
 }
 
 function addRun(totals: DigestTotals, run: DigestRun): void {
   totals.agents += 1;
   const kinds = new Set(run.events.map((event) => event.kind));
   if (kinds.has("started")) totals.started += 1;
-  if ((!run.needsYou && !settling(run) && kinds.has("finished")) || kinds.has("merged") || kinds.has("deployed")) totals.finished += 1;
+  if (run.reason === "review" || run.reason === "merge") totals.review += 1;
+  else if ((!run.needsYou && !settling(run) && kinds.has("finished")) || kinds.has("merged") || kinds.has("deployed")) totals.finished += 1;
   if (run.merged) totals.merged += 1;
   if (run.delivery) totals.deployed += 1;
   if (run.pr) totals.prs += 1;
@@ -208,6 +210,7 @@ function describe(totals: DigestTotals, projects: DigestProject[]): { headline: 
   const headline = `${plural(totals.agents, "agent")} worked ${where}${done.length ? `: ${done.join(", ")}` : ""}.`;
   const lines: string[] = [];
   if (totals.needsYou) lines.push(`${plural(totals.needsYou, "agent")} ${totals.needsYou === 1 ? "needs" : "need"} you.`);
+  if (totals.review) lines.push(`${plural(totals.review, "agent")} ready for review.`);
   if (totals.working) lines.push(`${plural(totals.working, "agent")} still working.`);
   if (totals.failed) lines.push(`${plural(totals.failed, "agent")} failed.`);
   return { headline, lines };

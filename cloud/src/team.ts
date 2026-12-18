@@ -252,9 +252,9 @@ const LIVE = new Set(["working", "starting"]);
 function rank(agent: TeamAgent): number {
   // Blocked on a person mid-turn first, then working, then finished work
   // that wants a look (review, failed, conflict), then the rest.
-  if (agent.needsYou && agent.reason !== "review" && agent.reason !== "failed") return 0;
+  if (agent.needsYou && agent.reason !== "failed") return 0;
   if (LIVE.has(agent.status)) return 1;
-  if (agent.needsYou) return 2;
+  if (agent.needsYou || agent.reason === "review" || agent.reason === "merge") return 2;
   return 3;
 }
 

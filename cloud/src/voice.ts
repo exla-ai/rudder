@@ -1032,9 +1032,10 @@ function briefing(projects: VoiceProject[], args: Record<string, unknown>, greet
       const row: StatusAgent = agent;
       const reason = typeof row.needsYou === "boolean" ? row.reason : agentNeeds(row).reason;
       const status = normalizedStatus(row);
-      if (needsUser(agent)) {
-        if (reason === "review" || reason === "merge") record(reason, 2, agent);
-        else record("attention", ["question", "permission", "plan", "input"].includes(str(reason)) ? 0 : 1, agent);
+      if (reason === "review" || reason === "merge") {
+        record(reason, 2, agent);
+      } else if (needsUser(agent)) {
+        record("attention", ["question", "permission", "plan", "input"].includes(str(reason)) ? 0 : 1, agent);
       } else if (settling(row) || status === "working" || status === "starting") {
         record("working", 4, agent);
       } else if (status === "done" && agent.phase === "idle") {

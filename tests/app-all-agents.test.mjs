@@ -9,19 +9,21 @@ function fleet(...agents) {
 }
 
 test("Mission Control separates replies, approvals and change actions from completed chats", () => {
-  const { needs, finished, totalActive } = fleet(
+  const { needs, review, finished, totalActive } = fleet(
     { id: "draft", status: "done", needsYou: false },
     { id: "new", status: "done", phase: "idle", needsYou: false },
     { id: "conflict", status: "review", needsYou: true, reason: "conflict" },
     { id: "delivery", status: "review", needsYou: true, reason: "delivery" },
-    { id: "changes", status: "review", needsYou: true, reason: "review" },
-    { id: "merge", status: "review", needsYou: true, reason: "merge" },
+    { id: "changes", status: "review", needsYou: false, reason: "review" },
+    { id: "merge", status: "review", needsYou: false, reason: "merge" },
     { id: "approve", status: "review", asks: [{ id: "permission", kind: "permission" }], needsYou: true, reason: "permission" },
     { id: "input", status: "waiting", needsYou: true, reason: "input" },
     { id: "pr", status: "review", needsYou: false, pr: { state: "open" } },
   );
-  assert.deepEqual(needs.map(({ run }) => run), ["approve", "input", "conflict", "delivery", "changes", "merge"]);
-  assert.deepEqual(needs.filter(({ reason }) => reason.changes).map(({ run }) => run), ["conflict", "changes", "merge"]);
+  assert.deepEqual(needs.map(({ run }) => run), ["approve", "input", "conflict", "delivery"]);
+  assert.deepEqual(needs.filter(({ reason }) => reason.changes).map(({ run }) => run), ["conflict"]);
+  assert.deepEqual(review.map(({ status }) => status.label), ["Review changes", "Ready to merge"]);
+  assert.ok(review.every(({ reason }) => reason.changes));
   assert.deepEqual(finished.map(({ status }) => status.label), ["Finished", "PR open"]);
   assert.equal(totalActive, needs.length);
 });

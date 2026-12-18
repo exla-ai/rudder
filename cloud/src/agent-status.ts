@@ -82,9 +82,9 @@ export function normalizedStatus(agent: StatusAgent): string {
 /**
  * Needs you = a prompt is waiting (permission / question / plan), the agent
  * stopped on input / an interrupt / an error, its merge has conflicts, its
- * merged work left main, delivery proof is missing, its turn failed, or
- * finished workspace work awaits review. A row whose PR is open (or a draft)
- * is waiting on GitHub, not on you; a row whose PR merged is merged.
+ * merged work left main, delivery proof is missing or its turn failed.
+ * Review and merge are separate, nonblocking reasons. An open or draft
+ * PR already has a review destination on GitHub.
  */
 export function agentNeeds(agent: StatusAgent): { needsYou: boolean; reason: NeedsReason | null } {
   const none = { needsYou: false, reason: null };
@@ -118,7 +118,7 @@ export function agentNeeds(agent: StatusAgent): { needsYou: boolean; reason: Nee
     if (pr === "open" || pr === "draft" || pr === "merged") {
       return none;
     }
-    return { needsYou: true, reason: phase === "ready-to-merge" ? "merge" : "review" };
+    return { needsYou: false, reason: phase === "ready-to-merge" ? "merge" : "review" };
   }
   return none;
 }
@@ -142,7 +142,7 @@ const ACTIONS: Record<NeedsReason, string> = {
 
 export function statusPhrase(agent: StatusAgent): string {
   const reason = typeof agent.needsYou === "boolean"
-    ? agent.needsYou && text(agent.reason) as NeedsReason
+    ? text(agent.reason) as NeedsReason
     : agentNeeds(agent).reason;
   if (reason && ACTIONS[reason]) return ACTIONS[reason];
   const status = normalizedStatus(agent);

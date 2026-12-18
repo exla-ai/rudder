@@ -1476,6 +1476,7 @@ serverTest("a sleeping home's last state is a memory: live rows read paused, nev
     { id: "q", title: "asking", status: "working", asks: [{ id: "1-aaaaaaaa", kind: "question" }] },
     { id: "i", title: "interrupted", status: "waiting", attention: "interrupted" },
     { id: "rv", title: "review", status: "review", phase: "review" },
+    { id: "merge", title: "ready", status: "review", phase: "ready-to-merge" },
     { id: "pr", title: "pr open", status: "review", phase: "review", pr: { state: "open", number: 7, url: "https://github.com/a/b/pull/7" } },
     { id: "cf", title: "conflict", status: "review", phase: "integration-blocked", conflict: true, pr: { state: "open" } },
     { id: "pm", title: "pr merged (old supervisor)", status: "done", phase: "completed", pr: { state: "merged" } },
@@ -1495,7 +1496,11 @@ serverTest("a sleeping home's last state is a memory: live rows read paused, nev
   assert.deepEqual([rows.w.status, rows.w.needsYou, rows.w.reason], ["working", false, null]);
   assert.deepEqual([rows.q.needsYou, rows.q.reason], [true, "question"]);
   assert.deepEqual([rows.i.needsYou, rows.i.reason], [true, "interrupted"]);
-  assert.deepEqual([rows.rv.needsYou, rows.rv.reason], [true, "review"]);
+  assert.deepEqual([rows.rv.needsYou, rows.rv.reason], [false, "review"]);
+  const { classifyFleet } = await import("../cloud/app/all-agents-state.js");
+  const fleet = classifyFleet({ projects: [project] });
+  assert.deepEqual(fleet.review.map((item) => item.status.label).sort(), ["Ready to merge", "Review changes"]);
+  assert.deepEqual(fleet.needs.map((item) => item.run).sort(), ["cf", "db", "i", "q"]);
   assert.deepEqual([rows.pr.needsYou, rows.pr.reason], [false, null], "an open PR waits on GitHub, not on you");
   assert.deepEqual([rows.cf.needsYou, rows.cf.reason], [true, "conflict"], "a conflict needs you even with a PR open");
   assert.deepEqual([rows.pm.status, rows.pm.needsYou], ["merged", false], "a merged PR is merged");

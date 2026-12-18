@@ -137,6 +137,7 @@ mod subagents;
 mod background;
 mod codex_rollout;
 mod delivery;
+mod input_recovery;
 use delivery::FailCode;
 mod chat_edit;
 mod agent_life;
@@ -171,6 +172,8 @@ struct PendingEnter {
     // A run can resume in a different process while its old submit is queued.
     // None never authorizes a later terminal that happens to reuse the run id.
     instance_id: Option<String>,
+    // Only transcript-checked steers carry their delivery id and paste sequence.
+    delivery: Option<(u64, u64)>,
     due: Instant,
 }
 
@@ -894,6 +897,7 @@ struct App {
     /// Messages whose receipt waits for the agent to take them (delivery.rs),
     /// the read of their transcripts in flight, and when the last one began.
     pending_deliveries: Vec<delivery::PendingDelivery>,
+    held_inputs: Vec<input_recovery::HeldInput>,
     /// First messages of branches that are compacting (branch.rs).
     compact_follow_ups: Vec<branch::CompactFollowUp>,
     delivery_rx: Option<mpsc::Receiver<Vec<delivery::ScanResult>>>,
@@ -2652,6 +2656,7 @@ impl App {
             pending_interrupt_escs: Vec::new(),
             pending_interrupt_sends: Vec::new(),
             pending_deliveries: Vec::new(),
+            held_inputs: Vec::new(),
             compact_follow_ups: Vec::new(),
             goal_dialog_answers: HashMap::new(),
             returned_prompt_clears: HashMap::new(),
@@ -3184,6 +3189,7 @@ impl App {
         if !self.pending_interrupt_sends.is_empty() || !self.chat_edits_waiting.is_empty() {
             pending.push(now + TICK_RATE);
         }
+        pending.extend(self.held_inputs.iter().map(|input| input.due));
         pending.extend(self.steer_inbox_due);
         if let Some(interval) = self.animation_interval(now) {
             // advance_spinner_if_due always moves this once it is due.
@@ -7898,6 +7904,7 @@ impl App {
         self.pending_enters.push(PendingEnter {
             run_id: run_id.to_string(),
             instance_id,
+            delivery: None,
             due: Instant::now() + ENTER_SUBMIT_DELAY,
         });
     }
@@ -7914,6 +7921,9 @@ impl App {
                 continue;
             }
             if let Some(index) = self.agents.iter().position(|run| run.id == pending.run_id) {
+                if pending.delivery.is_some() && self.open_prompt_code(&self.agents[index]).is_some() {
+                    continue;
+                }
                 let run = &mut self.agents[index];
                 if let Some(terminal) = run.terminal.as_mut() {
                     if pending.instance_id.as_deref() != Some(terminal.instance_id())
@@ -7921,8 +7931,26 @@ impl App {
                     {
                         continue;
                     }
+                    // Only the Enter queued with this paste may arm its retry.
+                    let delivery = if let Some((id, sequence)) = pending.delivery {
+                        let Some(sent) = self.pending_deliveries.iter_mut().find(|p| p.id == id) else {
+                            continue;
+                        };
+                        if sequence != terminal.input_sequence()
+                            || terminal_composer_blocked(run.backend, &terminal.live_screen_lines()).is_some()
+                        {
+                            continue;
+                        }
+                        Some(sent)
+                    } else {
+                        None
+                    };
                     if terminal.write_input(b"\r").is_ok() {
-                        run.last_worker_input_at = Some(Instant::now());
+                        let submitted = Instant::now();
+                        if let Some(sent) = delivery {
+                            sent.submitted = Some((terminal.input_sequence(), submitted));
+                        }
+                        run.last_worker_input_at = Some(submitted);
                         self.dirty = true;
                     }
                 }
@@ -14104,12 +14132,13 @@ impl App {
                 let _ = std::fs::remove_file(&path);
                 continue;
             }
-            if matches!(kind.as_str(), "steer" | "task" | "opencode-prompt" | "interrupt-send" | "interrupt-opencode-prompt") {
+            if matches!(kind.as_str(), "steer" | "routed-steer" | "task" | "opencode-prompt" | "interrupt-send" | "interrupt-opencode-prompt") {
                 if let Some(due) = self.agent_index_for_token(&task_id).and_then(|index| {
                     self.pending_enters
                         .iter()
                         .filter(|pending| pending.run_id == self.agents[index].id)
                         .map(|pending| pending.due)
+                        .chain(self.held_inputs.iter().filter(|input| input.run_id == self.agents[index].id).map(|input| input.due))
                         .max()
                 }) {
                     // Leave this request in the inbox until the earlier paste's
@@ -14119,7 +14148,15 @@ impl App {
                 }
                 if self
                     .agent_index_for_token(&task_id)
-                    .is_some_and(|index| self.typed_input_waits(index, &instruction))
+                    .is_some_and(|index| {
+                        if kind == "routed-steer" {
+                            // Routing may wait for a live pane, but never reopen a
+                            // stopped conversation or act on a newly blocked one.
+                            self.route_ready(index) && (self.agent_is_starting(index) || self.draft_settling(index))
+                        } else {
+                            self.typed_input_waits(index, &instruction)
+                        }
+                    })
                 {
                     // Typed into a CLI that is still starting, it would sit in
                     // the input box without its Enter. Wait for the composer.
@@ -14163,6 +14200,13 @@ impl App {
                         continue;
                     }
                 }
+            }
+            if valid_request_id && matches!(kind.as_str(), "steer" | "routed-steer" | "opencode-prompt")
+                && !request_id.starts_with("helper-reply-")
+                && self.hold_blocked_input(&task_id, &kind, &request_id, &instruction)
+            {
+                let _ = std::fs::remove_file(&path);
+                continue;
             }
             let result = match kind.as_str() {
                 "cancel" => self.deliver_cancel_request(&task_id),
@@ -14594,6 +14638,14 @@ impl App {
         };
         self.next_delivery_id += 1;
         let id = self.next_delivery_id;
+        if !launched && source == "user" {
+            // live_inject_at just queued this paste's Enter on the app loop.
+            if let Some(enter) = self.pending_enters.last_mut().filter(|e| {
+                e.run_id == run.id && e.instance_id.as_deref() == Some(terminal.instance_id())
+            }) {
+                enter.delivery = Some((id, terminal.input_sequence()));
+            }
+        }
         self.pending_deliveries.push(delivery::PendingDelivery {
             id,
             request_id: None,
@@ -14602,6 +14654,7 @@ impl App {
             cwd: run.cwd.clone(),
             message,
             sent: Instant::now(),
+            submitted: None,
             idle_since: None,
             gone_since: None,
             path: None,
@@ -14909,6 +14962,9 @@ impl App {
         let Some(at) = self.pending_deliveries.iter().position(|pending| pending.id == result.id) else {
             return;
         };
+        if !result.taken && result.offset.is_some() {
+            self.recover_missed_enter(at, result.started);
+        }
         let pending = &mut self.pending_deliveries[at];
         pending.path = result.path;
         pending.offset = result.offset;
@@ -14954,24 +15010,14 @@ impl App {
         }
     }
 
-    /// Route one steer instruction from the web board to its target agent (or the
-    /// high-level task-input path) and record it in the activity feed. A blank/
-    /// `conductor`/`orchestrator` target deliberately goes through
-    /// `submit_task_from_input`: that is the same decision path as the task pane, so
-    /// it can converse with a live conductor, refine/rebase an active plan, or start
-    /// fresh work even when no conductor PTY currently exists.
-    fn deliver_routed_steer(&mut self, run_id: &str, instruction: &str) -> SteerDelivery {
-        let Some(index) = self.agents.iter().position(|run| run.id == run_id) else {
-            return SteerDelivery::Failed(FailCode::NotFound, "The matching thread is no longer open.".to_owned());
-        };
+    fn route_ready(&mut self, index: usize) -> bool {
         let run = &mut self.agents[index];
         let ready = match run.status {
             AgentStatus::Running => run.terminal.as_mut().is_some_and(|pane| pane.is_alive()),
             AgentStatus::Done => true,
             _ => false,
         };
-        if !ready
-            || run.session_id.as_deref().is_none_or(str::is_empty)
+        ready && !(run.session_id.as_deref().is_none_or(str::is_empty)
             || run.merge_conflict
             || run.needs_permission
             || run.needs_user_input
@@ -14980,9 +15026,15 @@ impl App {
             || run.codex_rate_limit_menu.is_some()
             || run.compacting_since.is_some()
             || run.pending_model_switch.is_some()
-            || self.pending_enters.iter().any(|pending| pending.run_id == run_id)
-            || self.pending_deliveries.iter().any(|pending| pending.message.run_id == run_id)
-        {
+            || self.pending_enters.iter().any(|pending| pending.run_id == run.id)
+            || self.pending_deliveries.iter().any(|pending| pending.message.run_id == run.id))
+    }
+
+    fn deliver_routed_steer(&mut self, run_id: &str, instruction: &str) -> SteerDelivery {
+        let Some(index) = self.agents.iter().position(|run| run.id == run_id) else {
+            return SteerDelivery::Failed(FailCode::NotFound, "The matching thread is no longer open.".to_owned());
+        };
+        if !self.route_ready(index) {
             return SteerDelivery::Failed(FailCode::Refused, "The matching thread is no longer ready. Choose New thread to send it separately.".to_owned());
         }
         if let Some(block) = self.composer_blocked_at(index) {
@@ -14991,6 +15043,12 @@ impl App {
         self.deliver_steer_request(run_id, instruction, false)
     }
 
+    /// Route one steer instruction from the web board to its target agent (or the
+    /// high-level task-input path) and record it in the activity feed. A blank/
+    /// `conductor`/`orchestrator` target deliberately goes through
+    /// `submit_task_from_input`: that is the same decision path as the task pane, so
+    /// it can converse with a live conductor, refine/rebase an active plan, or start
+    /// fresh work even when no conductor PTY currently exists.
     fn deliver_steer_request(
         &mut self,
         task_id: &str,
@@ -15263,6 +15321,7 @@ impl App {
             self.pending_interrupt_escs.push(PendingEnter {
                 run_id,
                 instance_id: Some(instance_id),
+                delivery: None,
                 due: now + Duration::from_millis(80),
             });
         }
@@ -20385,6 +20444,7 @@ What to do\n\
         self.maybe_notify_workspace_idle();
         self.refresh_diff_panel();
 
+        self.drive_held_inputs();
         // Phone and web actions: read the moment the inbox watch wakes the loop.
         if self.steer_inbox_due.is_some_and(|due| due <= Instant::now()) {
             self.steer_inbox_due = None;

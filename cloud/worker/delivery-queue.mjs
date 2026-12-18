@@ -1,7 +1,7 @@
 // Self-healing durable delivery queue for steer and model-switch requests.
 // Wraps raw dashboard delivery with strict per-requestId idempotency,
-// atomic tmp+rename persistence, and targeted recovery for transient races,
-// open menus, and usage limits.
+// atomic tmp+rename persistence, and targeted recovery for transient races
+// and usage limits. The native owner handles terminal recovery before settlement.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -13,15 +13,18 @@ export const NON_RECOVERABLE_CODES = new Set([
   "chat_closed",
   "not_found",
   "bad_request",
+  // Terminal refusals are final for this request ID. Replaying a finished
+  // receipt cannot inspect the pane and a blind Esc can edit a prior turn.
+  "menu_open",
+  "composer_not_empty",
+  "not_submitted",
   "permission_prompt",
   "withdrawn",
 ]);
 
 export const TRANSIENT_CODES = new Set([
-  "not_submitted",
   "request_failed",
   "routing_refused",
-  "composer_not_empty",
   "turn_did_not_stop",
 ]);
 
@@ -106,7 +109,6 @@ function cloneRecord(record) {
 
 export function createDurableDeliveryQueue({
   deliverRaw,
-  dismissMenu = null,
   triggerUsageFallback = null,
   waitTurnSettled = null,
   storeDir = null,
@@ -294,19 +296,6 @@ export function createDurableDeliveryQueue({
         if (attempts >= maxTries) {
           exhausted = true;
           break;
-        }
-
-        if (failure.code === "menu_open") {
-          if (typeof dismissMenu === "function") {
-            try {
-              await dismissMenu(project, currentPayload.taskId);
-            } catch (error) {
-              log(`delivery-queue: dismissMenu error for ${requestId}: ${error instanceof Error ? error.message : String(error)}`);
-            }
-          }
-          await waitMs(baseDelayMs);
-          healedBy = "dismiss_menu";
-          continue;
         }
 
         if (failure.code === "usage_limit") {

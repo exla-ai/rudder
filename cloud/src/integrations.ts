@@ -244,7 +244,7 @@ function agentCategory(agent: IntegrationAgent): NotifyCategory {
   if (status === "failed" || needs.reason === "failed" || needs.reason === "delivery-blocked") {
     return "failed";
   }
-  if (needs.needsYou && needs.reason !== "review") {
+  if (needs.needsYou) {
     return "needs";
   }
   if (settling(agent)) return "working";

@@ -85,15 +85,15 @@ test("needs you: one rule, a reason for every case", () => {
     [{ status: "failed" }, true, "failed"],
     [{ status: "failed", phase: "delivery blocked" }, true, "delivery-blocked"],
     [{ status: "done", phase: "delivery blocked" }, true, "delivery-blocked"],
-    [{ status: "review", phase: "review" }, true, "review"],
+    [{ status: "review", phase: "review" }, false, "review"],
     [{ status: "review", phase: "delivery proof needed" }, true, "delivery"],
     [{ status: "review", conflict: true }, true, "conflict"],
     [{ status: "review", phase: "integration-blocked", pr: { state: "open" } }, true, "conflict"],
     [{ status: "review", notInTrunk: true }, true, "not-in-trunk"],
     [{ status: "review", pr: { state: "open" } }, false, null],
     [{ status: "review", pr: { state: "draft" } }, false, null],
-    [{ status: "review", pr: { state: "closed" } }, true, "review"],
-    [{ status: "review", pr: { state: null, number: 4 } }, true, "review"],
+    [{ status: "review", pr: { state: "closed" } }, false, "review"],
+    [{ status: "review", pr: { state: null, number: 4 } }, false, "review"],
     [{ status: "done", pr: { state: "merged" } }, false, null],
     [{ status: "working" }, false, null],
     [{ status: "starting", pending: true, asks: [{ kind: "question" }] }, false, null],
@@ -116,7 +116,7 @@ test("annotate: a disconnected home freezes live rows as paused with when they w
   const frozen = annotateAgent({ id: "a", status: "waiting", attention: "input", asks: [{ kind: "question" }] }, { live: false, lastSeen: 5 });
   assert.deepEqual([frozen.status, frozen.stale, frozen.lastSeen, frozen.asks, frozen.needsYou, frozen.reason], ["paused", true, 5, [], false, null]);
   const review = annotateAgent({ id: "r", status: "review" }, { live: false, lastSeen: 5 });
-  assert.deepEqual([review.status, review.stale, review.needsYou, review.reason], ["review", undefined, true, "review"]);
+  assert.deepEqual([review.status, review.stale, review.needsYou, review.reason], ["review", undefined, false, "review"]);
   const merged = annotateAgent({ id: "m", status: "done", pr: { state: "merged" } }, { live: true });
   assert.equal(merged.status, "merged");
 });
@@ -147,7 +147,7 @@ test("a general chat, a user request and a merge have distinct labels, queues an
   for (const [record, lifecyclePhase, label, reason, merge, finished] of cases) {
     const agent = plane.annotateAgent(statusFields({ ...record, lifecyclePhase }), { live: true });
     assert.deepEqual([agentStatus(agent).label, agent.reason, needsYou(agent), canMergeChanges(agent), isFinished(agent)],
-      [label, reason, Boolean(reason), merge, finished], JSON.stringify(agent));
+      [label, reason, Boolean(reason) && !merge, merge, finished], JSON.stringify(agent));
   }
 });
 

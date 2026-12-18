@@ -390,6 +390,7 @@ pub(crate) fn looks_like_idle_chrome(backend: Backend, line: &str) -> bool {
                 || lower.contains("/ps to view")
                 || lower.contains("/stop to close")
                 || lower.contains("/ for commands")
+                || lower == "esc again to edit previous message"
                 || lower.contains("ctrl+j newline")
                 || lower.contains("? for shortcuts")
                 || lower.contains("f2 to view")
@@ -1016,7 +1017,16 @@ pub(crate) fn terminal_composer_blocked(backend: Backend, lines: &[String]) -> O
             return Some(InputBlock::PermissionPrompt);
         }
     }
-    let menu_open = rows
+    // Help text in a previous reply (or in the prompt being pasted) is
+    // not a picker. Keep checking beneath the input for live menu hints.
+    let footer_start = match backend {
+        Backend::Codex => codex_composer_row(&rows).map(|at| at + 1),
+        Backend::Claude => claude_composer_top(&rows)
+            .and_then(|_| rows.iter().rposition(|row| is_claude_rule(row)))
+            .map(|at| at + 1),
+        _ => None,
+    };
+    let menu_open = rows[footer_start.unwrap_or(0)..]
         .iter()
         .rev()
         .take(6)
@@ -1136,6 +1146,24 @@ pub(crate) fn composer_has_draft(backend: Backend, rows: &[Vec<StyledTerminalCel
             after_prompt || rows[input + 1..bottom].iter().any(|cells| agy_typed(cells))
         }
         Backend::Opencode => false,
+    }
+}
+
+/// Only intact, fully visible input is eligible for a missed Enter. A wrapped
+/// or collapsed paste, suggestion or draft with another line stays untouched.
+pub(crate) fn exact_single_line_draft(backend: Backend, lines: &[String], text: &str) -> bool {
+    let rows: Vec<_> = lines.iter().map(|l| normalize_terminal_line(l)).collect();
+    match backend {
+        Backend::Claude => claude_composer_top(&rows).is_some_and(|top| {
+            let mut content = rows[top + 1..].iter().take_while(|row| !is_claude_rule(row));
+            content.next().and_then(|row| row.strip_prefix('❯')).is_some_and(|s| s.trim() == text)
+                && content.all(|row| row.is_empty())
+        }),
+        Backend::Codex => codex_composer_row(&rows).is_some_and(|at| {
+            rows[at].strip_prefix('›').is_some_and(|s| s.trim() == text)
+                && rows[at + 1..].iter().filter(|s| !s.is_empty()).all(|s| looks_like_idle_chrome(backend, s))
+        }),
+        _ => false,
     }
 }
 

@@ -1820,8 +1820,9 @@ on the user's own Claude Code / Codex subscription.
   and Dock, team view, voice, Slack) reads those two fields; nothing re-derives
   needs-you. Needs you = a prompt (`permission` / `question` / `plan`), a stopped
   turn (`input` / `interrupted` / `error`), `conflict`, `not-in-trunk`, missing
-  delivery proof (`delivery`), `delivery-blocked`, `failed`, or finished
-  workspace work awaiting review (`review`) or merge (`merge`). An open or draft
+  delivery proof (`delivery`), `delivery-blocked`, or `failed`. Finished changes
+  awaiting review or merge carry `reason: "review"` or `"merge"` with
+  `needsYou: false` and have their own Review queue. An open or draft
   PR by itself needs no action. A conflict still needs you with a PR open.
   The app labels by reason ("Needs approval", "Needs your reply", "Review plan",
   "Resolve conflict") and by PR ("PR open", "Draft PR", "PR merged").

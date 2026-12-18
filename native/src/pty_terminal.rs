@@ -664,6 +664,7 @@ pub struct TerminalPane {
     /// Stable for this process attempt. A resumed pane gets a fresh identity,
     /// even if the OS reuses a PID or the backend resumes the same conversation.
     instance_id: String,
+    input_sequence: u64,
     /// When the process spawned (Unix ms). Claude's background tasks die with
     /// their process, so only transcript lines written since count (background.rs).
     spawned_at_ms: u64,
@@ -1311,6 +1312,7 @@ impl TerminalPane {
 
         Ok(Self {
             instance_id,
+            input_sequence: 0,
             spawned_at_ms,
             spawned_at: Instant::now(),
             execution_profile,
@@ -1362,6 +1364,11 @@ impl TerminalPane {
         &self.instance_id
     }
 
+    /// Any intervening write (even a partial one) invalidates deferred input.
+    pub fn input_sequence(&self) -> u64 {
+        self.input_sequence
+    }
+
     pub fn spawned_at_ms(&self) -> u64 {
         self.spawned_at_ms
     }
@@ -1410,6 +1417,7 @@ impl TerminalPane {
         if self.terminated {
             return Err(anyhow!("process teardown requested; input unavailable"));
         }
+        self.input_sequence += 1;
         let write_result = match self.writer.lock() {
             Ok(mut writer) => writer.write_all(bytes).and_then(|()| writer.flush()),
             Err(_) => Err(std::io::Error::other("PTY writer lock poisoned")),

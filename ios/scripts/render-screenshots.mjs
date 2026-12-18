@@ -142,7 +142,7 @@ const projects = [
       }),
       agent({
         id: "run_a3", title: "Startup", task: "Expose dev servers over tailnet https",
-        status: "review", needsYou: true, reason: "review", backend: "claude", model: "sonnet", nodeId: "n2", planId: "plan_1",
+        status: "review", needsYou: false, reason: "review", backend: "claude", model: "sonnet", nodeId: "n2", planId: "plan_1",
         workspaceMode: { kind: "overlay-fork", snapshotKey: "de4609ec9c06", layers: 2 },
         updatedAt: T0 - 14 * MIN,
         lastMessage: "Workers now wait for the connection. All checks passed.",

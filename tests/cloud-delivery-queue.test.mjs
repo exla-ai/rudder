@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
+import { queueSteer, waitSteerReceipt } from "../cloud/worker/steer-inbox.mjs";
 import { createDurableDeliveryQueue } from "../cloud/worker/delivery-queue.mjs";
 
 const project = { name: "rudder", dir: "/tmp/mock-project" };
@@ -115,43 +116,27 @@ test("enforces strict idempotency for concurrent, repeated, and post-restart req
   assert.equal(restarted.status(payload.requestId).state, "delivered");
 });
 
-test("heals menu_open by dismissing the menu, waiting retryDelayMs, and retrying", async () => {
-  const events = [];
-  let attempt = 0;
-  const queue = createDurableDeliveryQueue({
-    retryDelayMs: 250,
-    sleep: async (ms) => { events.push(["sleep", ms]); },
-    dismissMenu: async (proj, taskId) => { events.push(["dismissMenu", proj.name, taskId]); },
-    deliverRaw: async (_proj, payload) => {
-      attempt += 1;
-      events.push(["deliver", attempt, payload.taskId]);
-      if (attempt === 1) {
-        return { ok: false, status: "failed", code: "menu_open", error: "codex menu is open" };
-      }
-      return { ok: true, status: "delivered" };
-    },
-  });
-
-  const res = await queue.send(project, {
-    requestId: "req-menu",
-    kind: "steer",
-    taskId: "run-menu",
-    instruction: "continue",
-  });
-
-  assert.deepEqual(res, {
-    ok: true,
-    status: "delivered",
-    attempts: 2,
-    healedBy: "dismiss_menu",
-  });
-  assert.deepEqual(events, [
-    ["deliver", 1, "run-menu"],
-    ["dismissMenu", "rudder", "run-menu"],
-    ["sleep", 250],
-    ["deliver", 2, "run-menu"],
-  ]);
-  assert.equal(queue.status("req-menu").healedBy, "dismiss_menu");
+test("chat and Threads respect a settled terminal refusal across retries and restarts", async (t) => {
+  for (const [kind, code] of [["steer", "menu_open"], ["routed-steer", "composer_not_empty"], ["steer", "not_submitted"]]) {
+    const dir = makeTempStore(t);
+    const storeDir = path.join(dir, "queue");
+    const payload = { requestId: "ad79d1ef-719b-4bf7-9386-8e415a98566c", kind, taskId: "agent", instruction: "hello" };
+    const calls = [];
+    const deliverRaw = async (_, message) => {
+      calls.push(message.kind);
+      const id = queueSteer(dir, message);
+      const file = path.join(dir, ".rudder", "steer-receipts", id + ".json");
+      const receipt = waitSteerReceipt(dir, id, 1000);
+      fs.writeFileSync(file, JSON.stringify({ requestId: id, status: "failed", code, error: "blocked" }));
+      return receipt;
+    };
+    const queue = createDurableDeliveryQueue({ deliverRaw, storeDir });
+    const reply = await queue.send(project, payload);
+    assert.equal(reply.code, code);
+    const restarted = createDurableDeliveryQueue({ deliverRaw, storeDir });
+    assert.deepEqual(await restarted.send(project, payload), reply);
+    assert.deepEqual(calls, [kind]);
+  }
 });
 
 test("heals usage_limit by triggering usage fallback and retrying against the switched target", async () => {
@@ -228,10 +213,8 @@ test("usage_limit supports truthy fallback return and stops cleanly when fallbac
 
 test("heals transient steer and model-switch races with waitTurnSettled and linear backoff", async () => {
   const transientCodes = [
-    "not_submitted",
     "request_failed",
     "routing_refused",
-    "composer_not_empty",
     "turn_did_not_stop",
   ];
 
@@ -301,7 +284,6 @@ test("fails immediately without retries for non-recoverable errors", async () =>
       maxAttempts: 3,
       retryDelayMs: 50,
       sleep: async () => { recoveryCalls += 1; },
-      dismissMenu: async () => { recoveryCalls += 1; },
       triggerUsageFallback: async () => { recoveryCalls += 1; return { switched: true }; },
       waitTurnSettled: async () => { recoveryCalls += 1; },
       deliverRaw: async () => {
@@ -343,8 +325,8 @@ test("returns structured exhausted failure without silently dropping when all at
       return {
         ok: false,
         status: "failed",
-        code: "composer_not_empty",
-        error: `composer busy on try ${deliverCalls}`,
+        code: "routing_refused",
+        error: `routing busy on try ${deliverCalls}`,
       };
     },
   });
@@ -362,8 +344,8 @@ test("returns structured exhausted failure without silently dropping when all at
   assert.deepEqual(out, {
     ok: false,
     status: "failed",
-    code: "composer_not_empty",
-    error: "composer busy on try 3",
+    code: "routing_refused",
+    error: "routing busy on try 3",
     attempts: 3,
     healedBy: null,
     exhausted: true,
@@ -372,7 +354,7 @@ test("returns structured exhausted failure without silently dropping when all at
   const persisted = queue.status("req-exhausted");
   assert.equal(persisted.state, "failed");
   assert.equal(persisted.attempts, 3);
-  assert.equal(persisted.lastCode, "composer_not_empty");
+  assert.equal(persisted.lastCode, "routing_refused");
   assert.deepEqual(persisted.result, out);
 });
 

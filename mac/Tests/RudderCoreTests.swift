@@ -94,7 +94,7 @@ final class RudderCoreTests: XCTestCase {
           {"workspaceId":"w1","name":"site","repo":"me/site","agents":[
             {"id":"r1","title":"Fix nav","status":"working","needsYou":true,"reason":"permission","asks":[{"id":"q","kind":"permission"}],"updatedAt":3000},
             {"id":"r2","title":"Docs","status":"waiting","needsYou":true,"reason":"input","updatedAt":"1970-01-01T00:00:05Z"},
-            {"id":"r3","status":"review","needsYou":true,"reason":"review","task":"Ship it","updatedAt":1000},
+            {"id":"r3","status":"review","needsYou":false,"reason":"review","task":"Ship it","updatedAt":1000},
             {"id":"r4","status":"failed","needsYou":true,"reason":"failed","updatedAt":500},
             {"id":"r5","status":"working","needsYou":false,"asks":[]},
             {"id":"r6","status":"done","needsYou":false}
@@ -104,13 +104,13 @@ final class RudderCoreTests: XCTestCase {
         ]}
         """
         let items = try XCTUnwrap(NeedsYou.items(fromStateJSON: Data(state.utf8)))
-        XCTAssertEqual(items.map(\.runId), ["r2", "r1", "r3", "r4", "r7"])
-        XCTAssertEqual(NeedsYou.count(fromStateJSON: Data(state.utf8)), 5)
+        XCTAssertEqual(items.map(\.runId), ["r2", "r1", "r4", "r7"])
+        XCTAssertEqual(NeedsYou.count(fromStateJSON: Data(state.utf8)), 4)
         let first = try XCTUnwrap(items.first(where: { $0.runId == "r1" }))
         XCTAssertEqual(first.reason, "Needs approval")
         XCTAssertEqual(first.project, "site")
         XCTAssertEqual(first.path, "/app/p/w1/a/r1")
-        XCTAssertEqual(items.first(where: { $0.runId == "r3" })?.title, "Ship it")
+        XCTAssertFalse(items.contains { $0.runId == "r3" })
         XCTAssertEqual(items.first(where: { $0.runId == "r4" })?.title, "Untitled agent")
         XCTAssertEqual(items.first(where: { $0.runId == "r7" })?.project, "me/api")
         XCTAssertEqual(items.first(where: { $0.runId == "r7" })?.reason, "Needs your reply")
@@ -142,7 +142,7 @@ final class RudderCoreTests: XCTestCase {
           {"id":"idle","status":"done","phase":"idle","needsYou":false},
           {"id":"scan","status":"done","phase":"checking-changes","needsYou":false},
           {"id":"auto","status":"done","phase":"auto-merging","needsYou":false},
-          {"id":"reviewed","status":"review","needsYou":true,"reason":"merge","updatedAt":2},
+          {"id":"reviewed","status":"review","needsYou":false,"reason":"merge","updatedAt":2},
           {"id":"ask","status":"done","needsYou":true,"reason":"question","updatedAt":1},
           {"id":"local","status":"merged","phase":"merged-locally","needsYou":false},
           {"id":"live","status":"done","phase":"deployed","needsYou":false}
@@ -150,10 +150,10 @@ final class RudderCoreTests: XCTestCase {
         """
         let data = Data(state.utf8)
         let items = try XCTUnwrap(NeedsYou.items(fromStateJSON: data))
-        XCTAssertEqual(items.map(\.reason), ["Ready to merge", "Needs your reply"])
+        XCTAssertEqual(items.map(\.reason), ["Needs your reply"])
         let statuses = try XCTUnwrap(NeedsYou.statuses(fromStateJSON: data))
         XCTAssertEqual(statuses.filter(\.isLive).map(\.runId), ["scan", "auto"])
-        XCTAssertEqual(statuses.filter(\.isFinished).map(\.resultLabel), ["Merged locally", "Deployed"])
+        XCTAssertEqual(statuses.filter(\.isFinished).map(\.resultLabel), ["Ready to merge", "Merged locally", "Deployed"])
     }
 
     func testNeedsYouBadBodies() {

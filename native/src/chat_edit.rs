@@ -1127,6 +1127,7 @@ impl App {
                 self.pending_interrupt_escs.push(PendingEnter {
                     run_id: edit.run_id.clone(),
                     instance_id: Some(instance_id),
+                    delivery: None,
                     due: now + Duration::from_millis(80),
                 });
             }

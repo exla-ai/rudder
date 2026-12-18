@@ -21,6 +21,7 @@ import { filesButton, followFiles } from "/app/files-panel.js";
 import { diffButton, diffOpen, followDiff, openDiffGuide, openDiffPanel, toggleDiffPanel } from "/app/diff-panel.js";
 import { canvasButton, followCanvas } from "/app/canvas-panel.js";
 import { followPreview, openPreviewPanel, previewButton, previewOpen, togglePreviewPanel } from "/app/preview-panel.js";
+import { classifyFleet } from "./all-agents-state.js";
 import { bindNeedsDeckShortcuts, openNeedsDeck, triagePill } from "/app/needs-deck.js";
 import { FilesHubScreen } from "/app/files-hub.js";
 import { ArtifactScreen, ArtifactsFolder, ArtifactsSection, onArtifactsChange } from "/app/artifacts.js";
@@ -191,10 +192,7 @@ function findProject(ws) {
 }
 function findAgent(ws, run) { return findProject(ws)?.agents?.find((a) => a.id === run) || null; }
 function needsList() {
-  const out = [];
-  for (const p of store.state?.projects || []) for (const a of p.agents || []) if (needsYou(a)) out.push({ p, a });
-  out.sort((x, y) => (y.a.updatedAt || 0) - (x.a.updatedAt || 0));
-  return out;
+  return classifyFleet(store.state).needs;
 }
 
 // The feature modules (org.js, model-picker.js, plan.js, ...)
@@ -309,7 +307,7 @@ function notifyNewNeeds(needs) {
     for (const a of p.agents || []) {
       if (a.pending) continue;
       const key = agentKey(p.workspaceId, a.id);
-      const complete = isFinished(a);
+      const complete = isFinished(a) || canMergeChanges(a);
       const now = {
         needs: needing.has(key) ? pendingAsks(a)[0]?.id || a.reason || a.status : null,
         replyAt: complete && a.lastMessageAt >= (a.inputAt || 0) ? a.lastMessageAt : null,
@@ -2099,8 +2097,8 @@ function DesktopShell() {
         const unread = isSlackMode() ? (p.agents || []).filter((a) => threadUnread(ws, a.id)).length : 0;
         link.classList.toggle("has-unread", unread > 0);
         setText(pc, String(unread || n || live || ""));
-        pc.className = `ds-pc ${n ? "s-needs" : live ? "s-working" : ""}`;
-        pc.title = unread ? `${unread} unread` : n ? `${n} need you` : live ? `${live} working` : "";
+        pc.className = `ds-pc ${unread ? "s-accent" : n ? "s-needs" : live ? "s-working" : ""}`;
+        pc.title = unread ? `${unread} unread` : n ? `${n} ${n === 1 ? "needs" : "need"} you` : live ? `${live} working` : "";
         pc.setAttribute("aria-label", pc.title);
         const onProject = route?.name === "project" && route.ws === ws;
         pEl.classList.toggle("on", onProject);
@@ -4128,6 +4126,7 @@ function createProjectCard() {
     <div class="p-repo"></div>
     <div class="p-stats">
       <span class="stat st-w s-working"><span class="dot"></span><b></b> working</span>
+      <span class="stat st-r s-accent"><span class="dot"></span><b></b> for review</span>
       <span class="stat st-n s-needs"><span class="dot"></span><b></b> need you</span>
       <span class="stat st-d s-done"><span class="dot"></span><b></b> finished</span>
       <span class="p-time"></span>
@@ -4158,10 +4157,11 @@ function updateProjectCard(el, p) {
   const w = agents.filter((a) => agentStatus(a).live).length;
   const n = agents.filter(needsYou).length;
   const d = agents.filter(isFinished).length;
+  const r = agents.filter(canMergeChanges).length;
   const unread = isSlackMode() ? agents.filter((a) => threadUnread(p.workspaceId, a.id)).length : 0;
   setText(el.querySelector(".p-name"), (p.name || p.repo || "Project") + (unread ? ` · ${unread} unread` : ""));
   setText(el.querySelector(".p-repo"), [p.repo || "Local project", p.ref].filter(Boolean).join(" @ "));
-  for (const [sel, v] of [[".st-w", w], [".st-n", n], [".st-d", d]]) {
+  for (const [sel, v] of [[".st-w", w], [".st-n", n], [".st-r", r], [".st-d", d]]) {
     const s = el.querySelector(sel);
     setText(s.querySelector("b"), String(v));
     s.classList.toggle("zero", v === 0);
@@ -4222,6 +4222,7 @@ function digestStats(t) {
   if (t.merged) out.push(["s-accent", t.merged, "merged"]);
   if (t.deployed) out.push(["s-done", t.deployed, "deployed"]);
   if (t.prs) out.push(["s-accent", t.prs, t.prs === 1 ? "PR" : "PRs"]);
+  if (t.review) out.push(["s-accent", t.review, "for review"]);
   if (t.needsYou) out.push(["s-needs", t.needsYou, t.needsYou === 1 ? "needs you" : "need you"]);
   if (t.working) out.push(["s-working", t.working, "working"]);
   if (t.failed) out.push(["s-failed", t.failed, "failed"]);
@@ -5736,13 +5737,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     }
     if (p.code === "composer_not_empty") {
       return {
-        tone: "warn", head: "Draft in Terminal",
-        why: "Message saved here. Send or clear the draft in Terminal, then retry.",
-        acts: [["terminal", "Open Terminal"], ["retry", "Retry"], ["edit", "Edit"]],
+        tone: "warn", head: "Another draft is open",
+        why: "Your message is saved here. Review the other draft before sending.",
+        acts: [["terminal", "Review draft"], ["retry", "Try again"], ["edit", "Edit"]],
       };
     }
     if (p.code === "menu_open") {
-      return { tone: "err", head: "Terminal menu open", why: "A menu in the terminal blocked this message. Close it to send now.", acts: [["close-send", "Close menu & send"], ["terminal", "Terminal"], ["edit", "Edit"]] };
+      return { tone: "warn", head: "Message saved", why: "A menu blocked this send. Try again or open the menu to finish your selection.", acts: [["retry", "Try again"], ["terminal", "View menu"], ["edit", "Edit"]] };
     }
     const prompt = p.code === "permission_prompt" || p.code === "rate_limit_prompt";
     const asking = prompt && pendingAsks(agentNow()).length > 0;
@@ -5754,7 +5755,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       return { tone: "err", head: "Ready to send", why: "That prompt is answered now, so this message can go through.", acts: [["retry", "Send now"], ["edit", "Edit"]] };
     }
     if (p.code === "permission_prompt") {
-      return { tone: "err", head: "Terminal prompt open", why: "A permission prompt is waiting in the terminal. Decline it to send this instead.", acts: [["decline-send", "Decline & send"], ["terminal", "Terminal"], ["edit", "Edit"]] };
+      return { tone: "err", head: "Approval needed", why: "Review the request before sending this message.", acts: [["terminal", "Review request"], ["retry", "Try again"], ["edit", "Edit"]] };
     }
     if (p.code === "rate_limit_prompt") {
       return { tone: "err", head: "Usage limit prompt", why: "The terminal is asking what to do after a usage limit.", acts: [["terminal", "Terminal"], ["retry", "Retry"], ["edit", "Edit"]] };
@@ -5763,7 +5764,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       return { tone: "err", head: "Turn still running", why: "The current turn did not stop, so your message did not interrupt it.", acts: [["retry", "Retry"], ["edit", "Edit"]] };
     }
     if (p.code === "not_submitted") {
-      return { tone: "err", head: "Not accepted", why: "The agent's terminal did not accept this message.", acts: [["terminal", "Terminal"], ["retry", "Retry"], ["edit", "Edit"]] };
+      return { tone: "err", head: "Delivery unconfirmed", why: "Check the conversation before sending again.", acts: [["terminal", "Terminal"], ["retry", "Retry"], ["edit", "Edit"]] };
     }
     const why = String(p.error || "The dashboard did not take it.").replace(/^not sent:\s*/i, "");
     return { tone: "err", head: "Not sent", why: `${why.charAt(0).toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}`, acts: [["retry", "Retry"], ["edit", "Edit"]] };
@@ -5815,17 +5816,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     if (action === "ask") return showAsk();
     if (action === "edit") return editPending(id);
     item.acting = true;
-    item.actingLabel = action === "close-send" ? "Closing menu…" : action === "decline-send" ? "Declining…" : action === "retry" ? "Sending…" : null;
+    item.actingLabel = action === "retry" ? "Sending…" : null;
     paint();
     try {
       // A queued message goes back first, so it cannot also arrive late.
       if ((item.state === "stuck" || (action === "drop" && item.unanswered)) && !(await withdraw(item))) return;
       if (action === "drop") return unlist(item);
-      // Close menu / decline prompt: send Esc once, then auto-step up to 2 extra
-      // levels ONLY when the dashboard explicitly confirms `menu_open` is still active.
-      const closeMenuRetries = action === "close-send" ? 2 : 0;
-      if (action === "close-send" || action === "decline-send") await pressEsc();
-      send(item.text, [], item, false, { closeMenuRetries });
+      send(item.text, [], item);
     } catch (err) {
       if (err.status !== 401) toast(err.message, { error: true });
     } finally {
@@ -5842,12 +5839,6 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     else store.pending.set(key, list.filter((x) => x !== item));
     savePending();
   }
-  // Esc in the agent's terminal, then brief time for the pane to redraw.
-  const pressEsc = async () => {
-    await api("/api/app/keys", { method: "POST", body: { workspace: ws, run, keys: "esc" } });
-    await new Promise((resolve) => setTimeout(resolve, 450));
-  };
-
   // Take back a queued message (worker/steer-inbox.mjs withdrawSteer). True
   // when it was; otherwise the dashboard got there first and its answer is
   // the message's state now.
@@ -5984,7 +5975,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   }
 
   let seq = 0;
-  function send(text, files = [], retryOf = null, interrupt = false, { closeMenuRetries = 0 } = {}) {
+  function send(text, files = [], retryOf = null, interrupt = false) {
     if (ro || store.signedOut || !pendingHome) {
       toast("Wait for the chat to connect before sending.", { error: true });
       return false;
@@ -6026,11 +6017,11 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     atBottom = true;
     paint();
     toBottom(true);
-    void deliver(item, pending, closeMenuRetries);
+    void deliver(item, pending);
     return true;
   }
 
-  async function deliver(item, pending, closeMenuRetries) {
+  async function deliver(item, pending) {
     const stopped = () => item.canceled || pending !== store.pending;
     let requestStarted = false;
     try {
@@ -6051,21 +6042,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
       const wasWorking = isRunning(agentNow()?.status || store.transcripts.get(key)?.status);
       const sendPayload = withAttachments(item.text, (item.files || []).map((f) => f.path));
       requestStarted = true;
-      let res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: sendPayload, interrupt: !!item.interrupt, requestId: item.requestId } });
-      // Multi-level terminal menus (e.g. /config sub-menus): only step Esc again
-      // when the dashboard explicitly confirms a menu is still open.
-      let left = closeMenuRetries;
-      while (!stopped() && res.status === "refused" && res.code === "menu_open" && left > 0) {
-        left -= 1;
-        requestStarted = false;
-        await pressEsc();
-        if (stopped()) break;
-        const nextReqId = crypto.randomUUID();
-        item.requestId = nextReqId;
-        if (!savePending(pending)) throw new Error("This tab could not save the outgoing message");
-        requestStarted = true;
-        res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: sendPayload, interrupt: !!item.interrupt, requestId: nextReqId } });
-      }
+      const res = await api("/api/app/send", { method: "POST", body: { workspace: ws, run, text: sendPayload, interrupt: !!item.interrupt, requestId: item.requestId } });
       if (pending !== store.pending) return;
       if (item.canceled) {
         lastSentAt = 0;
@@ -6366,7 +6343,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     const status = rawStatus;
     const freezing = interruptedAt > 0 && isRunning(status);
     const prompt = pendingAsks(a).length > 0;
-    const showAction = needsYou(a) && (prompt || !(transcriptStarted || pendingWorking));
+    const showAction = (needsYou(a) || canMergeChanges(a)) && (prompt || !(transcriptStarted || pendingWorking));
     const st = closedNow ? CLOSED_STATUS
       : freezing ? { label: "Interrupted", cls: "s-needs", live: false }
       : showAction ? agentStatus(a)

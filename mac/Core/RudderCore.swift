@@ -206,6 +206,7 @@ struct AgentStatusItem: Equatable {
     var phase: String?
     var prState: String?
     var needsYou: Bool
+    var reason: String?
     var summary: String
 
     var key: String { "\(workspaceId)|\(runId)" }
@@ -217,6 +218,8 @@ struct AgentStatusItem: Equatable {
         !needsYou && !isLive && phase != "idle" && ["done", "merged", "review"].contains(status)
     }
     var resultLabel: String {
+        if reason == "review" { return "Review changes" }
+        if reason == "merge" { return "Ready to merge" }
         if status == "merged" && prState == "merged" { return "PR merged" }
         if status == "review" || status == "done" {
             if prState == "open" { return "PR open" }
@@ -249,8 +252,6 @@ enum NeedsYou {
         "not-in-trunk": "Changes missing from main",
         "delivery": "Verify delivery",
         "delivery-blocked": "Delivery blocked",
-        "review": "Review changes",
-        "merge": "Ready to merge",
         "failed": "Failed",
     ]
 
@@ -300,6 +301,7 @@ enum NeedsYou {
                     phase: agent["phase"] as? String,
                     prState: (agent["pr"] as? [String: Any])?["state"] as? String,
                     needsYou: agent["needsYou"] as? Bool == true,
+                    reason: agent["reason"] as? String,
                     summary: summary
                 ))
             }

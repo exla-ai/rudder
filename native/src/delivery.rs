@@ -132,6 +132,8 @@ pub(crate) struct PendingDelivery {
     pub(crate) cwd: PathBuf,
     pub(crate) message: SentMessage,
     pub(crate) sent: Instant,
+    /// Input sequence and time immediately after the deferred CR succeeded.
+    pub(crate) submitted: Option<(u64, Instant)>,
     /// Since when the agent has been at rest (not Running).
     pub(crate) idle_since: Option<Instant>,
     /// Since when the process it went to has been gone.
@@ -204,7 +206,7 @@ pub(crate) fn scan(requests: Vec<ScanRequest>) -> Vec<ScanResult> {
                 id: request.id,
                 started,
                 taken,
-                offset: read.map(|(_, end)| end).or(offset),
+                offset: read.map(|(_, end)| end),
                 path,
             }
         })
@@ -499,6 +501,7 @@ mod tests {
                 resting: None,
             },
             sent: now,
+            submitted: None,
             idle_since: None,
             gone_since: None,
             path: None,

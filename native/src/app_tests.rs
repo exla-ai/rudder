@@ -22158,6 +22158,7 @@ fn an_idle_dashboard_sleeps_until_its_next_deadline() {
     app.pending_enters.push(PendingEnter {
         run_id: "run".to_string(),
         instance_id: None,
+        delivery: None,
         due: now + ENTER_SUBMIT_DELAY,
     });
     assert_eq!(app.loop_wait(now), ENTER_SUBMIT_DELAY);
@@ -32525,6 +32526,84 @@ fn remote_keys_and_interrupts_handle_claude_sdk_opencode_and_headless_wake() {
     app.finish_interrupt_sends();
     assert!(app.pending_interrupt_sends.is_empty());
 
+    app.agents.clear();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn input_recovery_rechecks_a_live_picker_and_retries_only_an_unchanged_paste() {
+    let mut env = env_guard();
+    let dir = unique_test_repo("recover-paste");
+    env.set_home(&dir, &dir.join("home"));
+    std::env::set_var("RUDDER_HOME", dir.join("home/.rudder"));
+    let script = r#"stty raw -echo
+printf 'Select model\r\nenter to select · esc to close\r\n'
+dd bs=1 count=1 of=key 2>/dev/null
+printf '\033[2J\033[HYour menu says enter to select · esc to close\r\n› \033[2mAsk Codex to do anything\033[0m\r\n\r\nesc again to edit previous message\r\n'
+dd bs=1 count=18 of=paste 2>/dev/null
+printf '\033[2J\033[HYour menu says enter to select · esc to close\r\n› hello\r\n\r\nesc again to edit previous message\r\n'
+dd bs=1 count=1 of=retry 2>/dev/null
+exec cat > remaining"#;
+    let mut app = App::new();
+    app.cwd = dir.clone();
+    let mut run = test_agent_run("smol", "check");
+    run.backend = Backend::Codex;
+    run.cwd = dir.clone();
+    run.session_id = Some("thread".into());
+    run.terminal = Some(TerminalPane::spawn_shell_or_command(
+        Some(TerminalCommand::with_args("/bin/sh", ["-c", script])),
+        TerminalPaneOptions { cwd: Some(dir.clone()), ..Default::default() },
+    ).unwrap());
+    app.agents.push(run);
+    let until = Instant::now() + Duration::from_secs(8);
+    while app.composer_blocked_at(0) != Some(InputBlock::MenuOpen) {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let inbox = dir.join(".rudder/steer");
+    fs::create_dir_all(&inbox).unwrap();
+    let request = serde_json::json!({"kind":"routed-steer", "requestId":"input-recovery-1","taskId":"smol","instruction":"hello"});
+    fs::write(inbox.join("send.json"), request.to_string()).unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(app.held_inputs.len(), 1);
+    while app.composer_blocked_at(0) != Some(InputBlock::ComposerNotEmpty) {
+        assert!(Instant::now() < until, "picker did not close or message was not pasted");
+        app.drive_held_inputs();
+        app.flush_pending_enters();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(dir.join("key")).unwrap(), b"\x1b");
+    assert_eq!(fs::read(dir.join("paste")).unwrap(), b"\x1b[200~hello\x1b[201~\r");
+    let id = app.pending_deliveries[0].id;
+    for _ in 0..2 {
+        app.apply_delivery_scan(delivery::ScanResult {
+            id, started: Instant::now() + delivery::SETTLE_WAIT, taken: false, path: None, offset: Some(0),
+        });
+    }
+    while fs::read(dir.join("retry")).unwrap_or_default().is_empty() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(dir.join("retry")).unwrap(), b"\r");
+    assert_eq!(app.agents[0].terminal.as_ref().unwrap().input_sequence(), 4);
+    assert_eq!(app.agents[0].turns.len(), 1);
+    agent_takes_all(&mut app);
+    assert_eq!(app.agents[0].turns.len(), 2);
+    let receipt = fs::read(dir.join(".rudder/steer-receipts/input-recovery-1.json")).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&receipt).unwrap()["evidence"], "transcript_observed");
+    // A new request arriving over a draft must never submit or erase it.
+    app.agents[0].last_worker_input_at = None;
+    let second = serde_json::json!({"kind":"steer", "requestId":"input-recovery-2","taskId":"smol","instruction":"another"});
+    fs::write(inbox.join("send.json"), second.to_string()).unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(app.held_inputs.len(), 1);
+    app.agents[0].terminal.as_mut().unwrap().write_input(b"x").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    app.drive_held_inputs();
+    assert!(app.held_inputs.is_empty());
+    assert_eq!(app.agents[0].terminal.as_ref().unwrap().input_sequence(), 5);
+    assert!(app.pending_deliveries.is_empty());
     app.agents.clear();
     let _ = fs::remove_dir_all(&dir);
 }

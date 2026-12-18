@@ -4,7 +4,7 @@
 // mode every agent, branched or not, is a regular separate agent.
 import { h, icon, setText, escapeHtml, reconcile, markdownReady, onMarkdownReady, renderMarkdownExcerpt, renderThreadReply } from "/app/render.js";
 import { ls, api, toast, showError, toMs, app } from "/app/core.js";
-import { agentGroup, agentStatus, isFinished } from "./agent-status.js";
+import { agentGroup, agentStatus, canMergeChanges, isFinished } from "./agent-status.js";
 import { feel } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, dragColumn, placeSide } from "/app/side-panel.js";
@@ -148,13 +148,14 @@ function paintUnread(el, label, unread, pinned = false) {
 function statusClass(a) {
   if (!a) return "idle";
   if (needsYouOf(a)) return "needs";
+  if (canMergeChanges(a)) return "review";
   if (agentStatus(a).live) return "working";
   if (a.status === "failed" || a.status === "error") return "failed";
   if (isFinished(a)) return "done";
   return "idle";
 }
 // Only a state that asks for a look is said in words; the rest is the dot.
-const LOUD = new Set(["needs", "working", "failed"]);
+const LOUD = new Set(["needs", "review", "working", "failed"]);
 
 /** Paint a status dot: its color class, and the pulse while working. */
 function paintDot(dot, st) {
@@ -165,6 +166,8 @@ function paintDot(dot, st) {
 /* Thread panel (side-panel.js)                                       */
 /* ------------------------------------------------------------------ */
 
+const motionAllowed = () => !matchMedia("(prefers-reduced-motion: reduce)").matches;
+const threadEase = "cubic-bezier(.2,.8,.2,1)";
 let currentThread = null; // { ws, run, panel, screen, updateHeader }
 
 function activeSlackThread() {
@@ -345,7 +348,21 @@ export async function openSlackThread(opts) {
     },
   };
 
-  const handleClose = () => dismissThread({ ws, run });
+  let closing = false;
+  const handleClose = () => {
+    if (closing) return;
+    closing = true;
+    const finish = () => {
+      if (currentThread?.panel !== panel || !isSelected()) return;
+      const origin = document.querySelector(".slack-screen .sl-msg.active-thread");
+      dismissThread({ ws, run });
+      origin?.focus({ preventScroll: true });
+    };
+    if (!motionAllowed()) return finish();
+    const exit = el.animate([{}, { opacity: 0, transform: "translateX(32px)" }],
+      { duration: 135, easing: "ease-in", fill: "forwards" });
+    exit.onfinish = finish;
+  };
 
   const agentScreen = buildAgentScreen(ws, run, { onClose: handleClose, placeholder: "Reply in thread" });
   hostEl.appendChild(agentScreen.el);
@@ -388,16 +405,23 @@ export async function openSlackThread(opts) {
     currentThread.screen?.destroy?.();
     currentThread = null;
   }
+  const rows = document.querySelector(".slack-screen .sl-feed");
+  const selected = rows?.querySelector(".active-thread");
+  const next = rows?.querySelector(`.sl-msg[data-key="${CSS.escape(run)}"]`);
+  if (selected && next && (selected.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_PRECEDING)) {
+    el.style.setProperty("--thread-offset", "-14px");
+  }
   const opened = await openSide(panel);
   if (!opened || !isSelected()) {
     agentScreen.destroy?.();
     if (opened) closeSide(panel);
     return false;
   }
-  currentThread = { ws, run, panel, screen: agentScreen, updateHeader };
+  currentThread = { ws, run, panel, screen: agentScreen, updateHeader, handleClose };
   agentScreen.update?.();
   updateHeader();
   updateScreen?.();
+  if (el.classList.contains("side-sheet")) el.querySelector(".sl-th-back").focus({ preventScroll: true });
   return true;
 }
 
@@ -479,7 +503,8 @@ export function SlackChannelScreen({
       <div class="sl-feed"></div>
     </div>
     <div class="sl-route-result" role="status" hidden>
-      <span></span><button class="sl-open" type="button">Open thread</button>
+      <span></span><button class="sl-open sl-separate" type="button" hidden>Send in new thread</button>
+      <button class="sl-open sl-existing" type="button">Open thread</button>
       <button type="button" class="icon-btn" aria-label="Dismiss destination">${icon("x")}</button>
     </div>
   </section>`);
@@ -529,6 +554,9 @@ export function SlackChannelScreen({
   const activityView = () => filter === "recent" || filter === "unread" || filter === "inactive";
   const filterBtns = [...el.querySelectorAll(".sl-filter")];
   const setFilter = (next) => {
+    const previous = filterBtns.find((b) => b.dataset.f === filter);
+    const selected = filterBtns.find((b) => b.dataset.f === next);
+    const before = previous.getBoundingClientRect();
     filter = next;
     scrolledOnce = false;
     for (const b of filterBtns) {
@@ -537,7 +565,17 @@ export function SlackChannelScreen({
       b.setAttribute("aria-pressed", String(on));
     }
     update();
+    const animate = motionAllowed();
+    if (animate && previous !== selected) {
+      const after = selected.getBoundingClientRect();
+      selected.querySelector(".sl-underline").animate([
+        { transform: `translateX(${before.left - after.left}px) scaleX(${before.width / after.width})` },
+        { transform: "none" },
+      ], { duration: 220, easing: threadEase });
+    }
+    selected.scrollIntoView({ inline: "nearest", block: "nearest", behavior: animate ? "smooth" : "instant" });
   };
+  for (const btn of filterBtns) btn.append(h('<span class="sl-underline" aria-hidden="true"></span>'));
   for (const btn of filterBtns) btn.addEventListener("click", () => { feel("tap"); setFilter(btn.dataset.f); });
 
   const refreshBtn = refreshButton(refreshState);
@@ -568,10 +606,12 @@ export function SlackChannelScreen({
   const threadOpts = { ws, findProject, findAgent, branchAgent };
   const openThread = (runId) => selectThread(ws, runId);
   const receipt = el.querySelector(".sl-route-result");
-  const showDestination = (label, run) => {
+  const separate = receipt.querySelector(".sl-separate");
+  const showDestination = (label, run, offerNew = false) => {
+    separate.hidden = !offerNew;
     receipt.hidden = false;
     setText(receipt.querySelector("span"), label);
-    const open = receipt.querySelector(".sl-open");
+    const open = receipt.querySelector(".sl-existing");
     open.hidden = !run;
     open.onclick = () => openThread(run);
   };
@@ -602,13 +642,22 @@ export function SlackChannelScreen({
     if (!act && e.target.closest(".sl-snippet") && !window.getSelection()?.isCollapsed) return;
     if (!act) { feel("tap"); openThread(a.id); return; }
     if (act.dataset.act === "expand") {
+      const preview = row.querySelector(".sl-snippet");
+      const from = preview.offsetHeight;
+      for (const animation of preview.getAnimations()) animation.cancel();
       const expanded = row.classList.toggle("expanded");
       act.setAttribute("aria-expanded", String(expanded));
       setText(act, expanded ? "Show less" : "Show more");
       if (expanded) following = false;
       measureReplies();
-    } else if (act.dataset.act === "open") openThread(a.id);
-    else if (act.dataset.act === "side") sideThread(a);
+      const to = preview.offsetHeight;
+      if (motionAllowed() && from !== to) {
+        preview.animate([{ height: from + "px" }, { height: to + "px" }], { duration: 200, easing: threadEase });
+      }
+    } else if (act.dataset.act === "open") {
+      if (currentThread?.ws === ws && currentThread.run === a.id) currentThread.handleClose();
+      else openThread(a.id);
+    } else if (act.dataset.act === "side") sideThread(a);
     else if (act.dataset.act === "full") navigate(agentPath(ws, a.id));
     else showAgentMenu({ anchor: act, label: a.title || "Thread actions", returnFocus: act, items: threadMenu(a) });
   });
@@ -720,7 +769,14 @@ export function SlackChannelScreen({
         });
         if (result?.status === "refused") {
           starts.settle();
-          showDestination(result.error || "The thread declined this message. Your draft is still here.", result.decision?.run);
+          const target = result.decision?.title || "the matching thread";
+          const blocked = result.code === "menu_open" || result.code === "composer_not_empty";
+          const reason = result.code === "menu_open" ? "A menu is open" : "Another draft is open";
+          const unchanged = composer.textarea.value.trim() === text;
+          showDestination(blocked ? `${reason} in ${target}. Your message is saved here.`
+            : result.code === "not_submitted" ? "Delivery unconfirmed. Check the thread before sending again."
+            : result.error || "The thread declined this message. Your draft is still here.",
+            result.decision?.run, blocked && unchanged && mode !== "new" && !!result.decision?.run);
           return false;
         }
         if (!result?.ok || !["delivered", "queued"].includes(result.status)
@@ -752,7 +808,19 @@ export function SlackChannelScreen({
       return true;
     },
   });
+  // Only an explicit choice changes the destination. Keep the draft and
+  // uploaded files in the same composer and use the normal send path.
+  separate.onclick = () => {
+    if (separate.hidden || routeMode.disabled) return;
+    separate.hidden = true;
+    routeMode.value = "new";
+    explicitDestination = true;
+    paintComposerDestination();
+    composer.el.querySelector("form").requestSubmit();
+  };
+  composer.textarea.addEventListener("input", () => { separate.hidden = true; });
   routeMode.addEventListener("change", () => {
+    separate.hidden = true;
     explicitDestination = true;
     paintComposerDestination();
   });
@@ -807,7 +875,10 @@ export function SlackChannelScreen({
     const { a, kids, open, at, reply, replyAt } = item;
     row.dataset.replyAt = String(replyAt);
     const st = statusClass(a);
-    row.classList.toggle("active-thread", open === a.id || kids.some((k) => k.id === open));
+    const selected = open === a.id || kids.some((k) => k.id === open);
+    row.classList.toggle("active-thread", selected);
+    if (selected) row.setAttribute("aria-current", "true");
+    else row.removeAttribute("aria-current");
     row.classList.toggle("quiet", !LOUD.has(st));
     const avatar = row.querySelector(".sl-avatar");
     const backend = a.backend || "claude";
@@ -820,6 +891,11 @@ export function SlackChannelScreen({
     paintUnread(row, title, unread, a.pinned);
     const actions = row.querySelector(".sl-reply-tools");
     actions.hidden = !activityView();
+    const openButton = actions.querySelector('[data-act="open"]');
+    if (openButton.getAttribute("aria-expanded") !== String(open === a.id)) {
+      openButton.setAttribute("aria-expanded", String(open === a.id));
+      openButton.innerHTML = open === a.id ? `Close thread ${icon("x")}` : `Open thread ${icon("chevron")}`;
+    }
     const badge = actions.querySelector(".sl-new");
     badge.hidden = !unread;
     setText(badge, needsYouOf(a) ? "Needs you" : "New reply");

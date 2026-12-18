@@ -14,11 +14,6 @@ import { classifyFleet } from "./all-agents-state.js";
 import { harnessLogo } from "/app/harness-logos.js";
 
 const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
-const STACK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="6" width="16" height="13" rx="2.5"/><path d="M7 3.5h10"/><path d="M9.5 12.5l2 2 3.5-3.5"/></svg>`;
-
-function collectNeedsItems(state) {
-  return classifyFleet(state).needs;
-}
 
 function resolveCtx(ctx) {
   return {
@@ -73,18 +68,20 @@ export function syncTriagePills(explicitState) {
 
 /**
  * Compact live pill for the desktop sidebar or mobile header.
- * Stays `hidden` when 0 agents need you, and lights up as `Needs you · 3`
- * with an amber pulse dot + `⌥N` hint when >= 1 agent needs you.
+ * Requests take priority. When only reviews remain, show a quiet shortcut.
  * Returns the `<button>` directly (with `.el`, `.update`, `.paint`, `.destroy` attached).
  */
 export function triagePill({ store, navigate, variant = "" } = {}) {
   const kbdText = MAC ? "⌥N" : "Alt+N";
   const btn = h(`<button type="button" class="nd-pill${variant ? ` ${variant}` : ""}" hidden aria-haspopup="dialog">
     <span class="nd-pill-dot s-needs" aria-hidden="true"><span class="dot live"></span></span>
-    <span class="nd-pill-label">Needs you <span class="nd-pill-sep">·</span> <b class="nd-pill-count">0</b></span>
+    <span class="nd-pill-label"><span class="nd-pill-name"></span> <b class="nd-pill-count">0</b></span>
+    <span class="nd-pill-review" hidden></span>
     <kbd class="nd-pill-kbd" aria-hidden="true"></kbd>
   </button>`);
   const countEl = btn.querySelector(".nd-pill-count");
+  const reviewEl = btn.querySelector(".nd-pill-review");
+  const nameEl = btn.querySelector(".nd-pill-name");
   const kbdEl = btn.querySelector(".nd-pill-kbd");
   setText(kbdEl, kbdText);
   if (coarse) kbdEl.hidden = true;
@@ -92,20 +89,26 @@ export function triagePill({ store, navigate, variant = "" } = {}) {
   let prevCount = -1;
   const paint = (explicitState) => {
     const st = explicitState !== undefined ? explicitState : (store || app.store)?.state;
-    const count = collectNeedsItems(st).length;
+    const { needs, review } = classifyFleet(st);
+    const count = needs.length || review.length;
     btn.hidden = count === 0;
     if (count > 0) {
-      if (prevCount !== -1 && prevCount !== count) {
+      btn.classList.toggle("for-review", !needs.length);
+      btn.querySelector(".dot").classList.toggle("live", !!needs.length);
+      setText(nameEl, needs.length ? "Needs you" : "Review");
+      reviewEl.hidden = !needs.length || !review.length;
+      setText(reviewEl, `Review ${review.length}`);
+      if (needs.length && prevCount !== -1 && prevCount < count) {
         countEl.classList.remove("bump");
         void countEl.offsetWidth;
         countEl.classList.add("bump");
       }
       setText(countEl, String(count));
-      const label = `${count} ${count === 1 ? "agent needs" : "agents need"} you. Review now (${kbdText})`;
+      const label = `${needs.length} ${needs.length === 1 ? "agent needs" : "agents need"} you, ${review.length} for review. Open triage across all projects (${kbdText})`;
       btn.setAttribute("aria-label", label);
-      btn.title = `Review what needs you (${kbdText})`;
+      btn.title = label;
     }
-    prevCount = count;
+    prevCount = needs.length;
   };
 
   btn.addEventListener("click", (e) => {
@@ -240,19 +243,22 @@ function formatPermissionPreview(ask) {
   return { caption: "", code: json.length > 1800 ? `${json.slice(0, 1800)}\n...` : json, diff: null };
 }
 
-export function openNeedsDeck({ store, navigate } = {}) {
+export function openNeedsDeck({ store, navigate, queue } = {}) {
   if (needsDeckOpen()) return;
   loadMarkdown();
   const ctx = resolveCtx({ store, navigate });
   ensureWatcher();
 
-  const dlg = h(`<dialog class="nd-dlg" aria-label="Needs you">
+  const dlg = h(`<dialog class="nd-dlg" aria-label="Triage across all projects">
     <div class="nd-shell">
       <div class="nd-stack-bg s2" aria-hidden="true"></div>
       <div class="nd-stack-bg s1" aria-hidden="true"></div>
       <div class="nd-card">
         <header class="nd-head">
-          <span class="nd-brand">${STACK_ICON}<span>Needs you</span></span>
+          <div class="nd-queues" role="group" aria-label="All projects">
+            <button type="button" data-queue="needs">Needs you <b></b></button>
+            <button type="button" data-queue="review">Review <b></b></button>
+          </div>
           <span class="nd-counter" aria-live="polite"></span>
           <div class="nd-step-group">
             <button type="button" class="icon-btn nd-prev" aria-label="Previous request" title="Previous ([)">${icon("back")}</button>
@@ -275,7 +281,11 @@ export function openNeedsDeck({ store, navigate } = {}) {
   const stageEl = dlg.querySelector(".nd-stage");
   const footEl = dlg.querySelector(".nd-foot");
 
-  let items = collectNeedsItems(ctx.getState());
+  const queueButtons = dlg.querySelectorAll("[data-queue]");
+  const drafts = new Map();
+  let fleet = classifyFleet(ctx.getState());
+  let lane = queue || (fleet.needs.length || !fleet.review.length ? "needs" : "review");
+  let items = fleet[lane];
   let index = 0;
   let activeKey = items[0]?.key || "";
   let activeAskSig = "";
@@ -289,6 +299,29 @@ export function openNeedsDeck({ store, navigate } = {}) {
   deckState.celebrating = false;
 
   const currentItem = () => items[index] || null;
+
+  function paintQueues() {
+    for (const button of queueButtons) {
+      const name = button.dataset.queue;
+      button.setAttribute("aria-pressed", String(name === lane));
+      setText(button.querySelector("b"), String(fleet[name].length));
+    }
+  }
+
+  function switchQueue(name) {
+    if (deckState.busy || deckState.celebrating || lane === name) return;
+    lane = name;
+    items = fleet[lane];
+    index = 0;
+    activeKey = items[0]?.key || "";
+    selectedOpt = -1;
+    reviseOpen = false;
+    errorMsg = "";
+    renderCard();
+  }
+  for (const button of queueButtons) {
+    button.addEventListener("click", () => switchQueue(button.dataset.queue));
+  }
 
   const setBusy = (on) => {
     deckState.busy = on;
@@ -329,6 +362,15 @@ export function openNeedsDeck({ store, navigate } = {}) {
   };
 
   const celebrateDone = () => {
+    paintQueues();
+    if (fleet.needs.length || fleet.review.length) {
+      activeKey = "";
+      activeAskSig = "";
+      index = 0;
+      setBusy(false);
+      renderCard();
+      return;
+    }
     deckState.celebrating = true;
     shellEl.dataset.depth = "0";
     counterEl.hidden = true;
@@ -360,7 +402,10 @@ export function openNeedsDeck({ store, navigate } = {}) {
       void ctx.refresh();
       if (toastLabel) toast(toastLabel);
 
-      items = collectNeedsItems(ctx.getState());
+      if (deckState.dlg !== dlg) return;
+      drafts.delete(ask.id);
+      fleet = classifyFleet(ctx.getState());
+      items = fleet[lane];
       if (!items.length) {
         celebrateDone();
         return;
@@ -373,6 +418,7 @@ export function openNeedsDeck({ store, navigate } = {}) {
       dlg.classList.remove("is-busy");
       renderCard("advance");
     } catch (err) {
+      if (deckState.dlg !== dlg) return;
       setBusy(false);
       if (err?.status !== 401) {
         errorMsg = err?.message || "Could not submit answer";
@@ -432,6 +478,7 @@ export function openNeedsDeck({ store, navigate } = {}) {
   }
 
   function renderCard(motion = "") {
+    paintQueues();
     if (!items.length) {
       shellEl.dataset.depth = "0";
       counterEl.hidden = true;
@@ -439,11 +486,14 @@ export function openNeedsDeck({ store, navigate } = {}) {
       footEl.hidden = true;
       stageEl.replaceChildren(h(`<div class="nd-zero">
         <div class="nd-zero-ring">${icon("check")}</div>
-        <h3>All caught up</h3>
-        <p>No agents are waiting on you right now.</p>
-        <button type="button" class="btn nd-zero-btn">Done</button>
+        <h3>${lane === "needs" ? "No agents need you right now" : "No changes waiting for review"}</h3>
+        <button type="button" class="btn nd-zero-btn"></button>
       </div>`));
-      stageEl.querySelector(".nd-zero-btn").addEventListener("click", closeNeedsDeck);
+      const other = lane === "needs" ? "review" : "needs";
+      const next = stageEl.querySelector(".nd-zero-btn");
+      const count = fleet[other].length;
+      setText(next, !count ? "Done" : other === "review" ? `View review queue (${count})` : `View requests (${count})`);
+      next.addEventListener("click", count ? () => switchQueue(other) : closeNeedsDeck);
       return;
     }
 
@@ -605,6 +655,8 @@ export function openNeedsDeck({ store, navigate } = {}) {
           <button type="submit" class="btn small accent">Send</button>
         </form>`);
         const inp = form.querySelector("input");
+        inp.value = drafts.get(ask.id) || "";
+        inp.addEventListener("input", () => drafts.set(ask.id, inp.value));
         form.addEventListener("submit", (ev) => {
           ev.preventDefault();
           const val = inp.value.trim();
@@ -636,6 +688,8 @@ export function openNeedsDeck({ store, navigate } = {}) {
         </div>
       </div>`);
       const revTa = revBox.querySelector("textarea");
+      revTa.value = drafts.get(ask.id) || "";
+      revTa.addEventListener("input", () => drafts.set(ask.id, revTa.value));
       const openRevise = () => {
         reviseOpen = true;
         revBox.hidden = false;
@@ -694,7 +748,8 @@ export function openNeedsDeck({ store, navigate } = {}) {
         actionsEl.appendChild(makeKeyBtn("D", "View changes", reason.review ? "accent" : "", () => jumpToChanges(item)));
         actionsEl.appendChild(makeKeyBtn("O", "Open chat", reason.review ? "" : "accent", () => jumpToChat(item)));
       } else {
-        actionsEl.appendChild(makeKeyBtn("Enter", "Open chat", "accent", () => jumpToChat(item)));
+        const action = reason.kind === "input" ? "Reply in chat" : reason.cls === "s-failed" ? "Inspect failure" : "Open chat";
+        actionsEl.appendChild(makeKeyBtn("Enter", action, "accent", () => jumpToChat(item)));
       }
     }
 
@@ -704,14 +759,19 @@ export function openNeedsDeck({ store, navigate } = {}) {
   }
 
   deckState.syncFromState = () => {
-    const next = collectNeedsItems(ctx.getState());
+    fleet = classifyFleet(ctx.getState());
+    paintQueues();
+    const next = fleet[lane];
     if (!next.length && items.length > 0) {
       items = [];
       celebrateDone();
       return;
     }
     items = next;
-    if (!items.length) return;
+    if (!items.length) {
+      renderCard();
+      return;
+    }
     const keptIdx = items.findIndex((x) => x.key === activeKey);
     index = keptIdx >= 0 ? keptIdx : Math.min(index, items.length - 1);
     activeKey = items[index].key;
@@ -721,7 +781,8 @@ export function openNeedsDeck({ store, navigate } = {}) {
     setText(counterEl, `${index + 1} of ${items.length}`);
     stepGroup.hidden = items.length <= 1;
     shellEl.dataset.depth = items.length >= 3 ? "2" : items.length === 2 ? "1" : "0";
-    if (nextSig !== activeAskSig && !reviseOpen) {
+    if (nextSig !== activeAskSig) {
+      reviseOpen = false;
       selectedOpt = -1;
       errorMsg = "";
       renderCard();
@@ -756,11 +817,8 @@ export function openNeedsDeck({ store, navigate } = {}) {
       step(1);
       return;
     }
-    if (e.key === "Tab" && items.length > 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      step(e.shiftKey ? -1 : 1);
-      return;
-    }
+    // Tab moves between controls, including the two queues. Brackets step cards.
+    if (e.key === "Enter" && e.target?.closest?.("button")) return;
 
     const item = currentItem();
     if (!item || e.metaKey || e.ctrlKey || e.altKey) return;

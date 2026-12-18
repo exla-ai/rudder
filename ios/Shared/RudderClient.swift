@@ -153,8 +153,7 @@ struct AppAgent: Decodable, Sendable, Identifiable {
         title = try container.decodeIfPresent(String.self, forKey: .title)
         task = try container.decodeIfPresent(String.self, forKey: .task)
         status = try container.decodeIfPresent(String.self, forKey: .status)
-        // The control plane knows which prompts are still open and which changes
-        // need review. A review row with an open PR can have needsYou == false.
+        // Routine review and merge actions carry a reason without blocking work.
         needsYou = try container.decode(Bool.self, forKey: .needsYou)
         phase = try container.decodeIfPresent(String.self, forKey: .phase)
         reason = try container.decodeIfPresent(String.self, forKey: .reason)
@@ -189,7 +188,7 @@ struct AppAgent: Decodable, Sendable, Identifiable {
     }
 
     var label: String {
-        if needsYou {
+        if needsYou || reason == "review" || reason == "merge" {
             switch reason {
             case "permission": return "Needs approval"
             case "question", "input": return "Needs your reply"

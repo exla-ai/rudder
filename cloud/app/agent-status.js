@@ -6,7 +6,7 @@ const STATUS = {
   starting: { label: "Starting", cls: "s-working", live: true },
   working: { label: "Working", cls: "s-working", live: true },
   waiting: { label: "Needs your reply", cls: "s-needs" },
-  review: { label: "Review changes", cls: "s-needs" },
+  review: { label: "Review changes", cls: "s-accent" },
   failed: { label: "Failed", cls: "s-failed" },
   deployed: { label: "Deployed", cls: "s-done" },
   done: { label: "Finished", cls: "s-done" },
@@ -33,8 +33,8 @@ const REASON = {
   "not-in-trunk": { label: "Changes missing from main", cls: "s-needs" },
   delivery: { label: "Verify delivery", cls: "s-needs" },
   "delivery-blocked": { label: "Delivery blocked", cls: "s-failed" },
-  review: { label: "Review changes", cls: "s-needs" },
-  merge: { label: "Ready to merge", cls: "s-needs" },
+  review: { label: "Review changes", cls: "s-accent" },
+  merge: { label: "Ready to merge", cls: "s-accent" },
   failed: { label: "Failed", cls: "s-failed" },
 };
 const ASK_REASONS = new Set(["permission", "question", "plan"]);
@@ -80,7 +80,7 @@ export const agentStatus = (a) => {
     return { label: ago && ago !== "now" ? `Paused · last seen ${/^\d/.test(ago) ? `${ago} ago` : ago}` : "Paused", cls: "s-idle" };
   }
   if (!asks.length && a?.needsYou && ASK_REASONS.has(a.reason) && a.asks?.length) return STATUS.working;
-  if (needsYou(a) && REASON[a.reason]) return a.reason === "error" ? failedTurn(a) : REASON[a.reason];
+  if ((needsYou(a) || canMergeChanges(a)) && REASON[a.reason]) return a.reason === "error" ? failedTurn(a) : REASON[a.reason];
   // A transcript poll may settle before the next stamped project state.
   if (a?.status === "waiting" && a.attention && REASON[a.attention]) return a.attention === "error" ? failedTurn(a) : REASON[a.attention];
   if (a?.status === "review" && a.phase === "ready-to-merge") return REASON.merge;
@@ -108,13 +108,13 @@ export const agentStatus = (a) => {
 };
 
 export function canMergeChanges(a) {
-  return a?.status === "review" && a.needsYou === true && (a.reason === "review" || a.reason === "merge")
+  return a?.status === "review" && a.needsYou === false && (a.reason === "review" || a.reason === "merge")
     && !pendingAsks(a).length && !a.pending && !a.stale;
 }
 
 export function isFinished(a) {
   return ["done", "review", "merged"].includes(a?.status) && a.phase !== "idle"
-    && !needsYou(a) && !agentStatus(a).live;
+    && !needsYou(a) && !canMergeChanges(a) && !agentStatus(a).live;
 }
 
 export function isRecentFinish(a) {
@@ -126,6 +126,7 @@ export function agentGroup(a, unread) {
   if (a.pinned) return "pinned";
   if (needsYou(a)) return "needs";
   if (a.pending || agentStatus(a).live) return "working";
+  if (canMergeChanges(a)) return "review";
   if (unread) return "unread";
   if (["done", "merged", "paused", "stopped"].includes(a.status)) return "inactive";
   return "review";

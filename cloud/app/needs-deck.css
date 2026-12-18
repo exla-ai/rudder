@@ -20,7 +20,9 @@
 .nd-pill-dot { display: inline-flex; align-items: center; flex: none; }
 .nd-pill-dot .dot { width: 7px; height: 7px; }
 .nd-pill-label { display: inline-flex; align-items: baseline; gap: 4px; color: var(--ink); }
-.nd-pill-sep { color: var(--muted); font-weight: 500; }
+.nd-pill.for-review { --needs: var(--accent); --needs-soft: var(--accent-soft); }
+.nd-pill-review { color: var(--ink-2); border-left: 1px solid var(--line-strong); padding-left: 7px; font-size: 12px; }
+.topbar .nd-pill-review, .nd-pill:has(.nd-pill-review:not([hidden])) .nd-pill-kbd { display: none; }
 .nd-pill-count {
   color: var(--needs); font-weight: 700; font-variant-numeric: tabular-nums;
   display: inline-block;
@@ -94,11 +96,16 @@ dialog.nd-dlg::backdrop {
   border-bottom: 1px solid var(--line);
   background: var(--bg-elev);
 }
-.nd-brand {
-  display: inline-flex; align-items: center; gap: 8px;
-  font-size: 14.5px; font-weight: 650; color: var(--ink);
+.nd-queues {
+  display: flex; gap: 3px; padding: 3px; border-radius: 10px; background: var(--surface-2);
 }
-.nd-brand svg { width: 18px; height: 18px; color: var(--needs); flex: none; }
+.nd-queues button {
+  border: none; background: transparent; border-radius: 8px; min-height: 32px;
+  font-size: 13px; padding: 0 10px; font-weight: 600; color: var(--muted); white-space: nowrap;
+}
+.nd-queues button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-1); }
+.nd-queues b { margin-left: 4px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.nd-queues [data-queue="needs"] b { color: var(--needs); }
 .nd-counter {
   padding: 2px 8px; border-radius: 999px;
   background: var(--surface-2); color: var(--ink-2);
@@ -106,10 +113,19 @@ dialog.nd-dlg::backdrop {
 }
 .nd-step-group { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
 .nd-head .nd-close { margin-left: auto; }
-.nd-step-group + .nd-close { margin-left: 0; }
+.nd-step-group:not([hidden]) + .nd-close { margin-left: 0; }
 .nd-head .icon-btn { width: 34px; height: 34px; border-radius: 9px; }
 .nd-head .icon-btn svg { width: 18px; height: 18px; }
 
+@media (max-width: 490px) {
+  .nd-head { flex-wrap: wrap; padding: 8px; gap: 6px; }
+  .nd-head .nd-close { order: 1; margin-left: auto !important; }
+  .nd-queues { flex: 1; }
+  .nd-queues button { flex: 1; padding: 0 5px; }
+  .nd-counter { order: 2; margin-left: 4px; }
+  .nd-step-group { order: 3; }
+  .nd-head:has(.nd-counter:not([hidden])) .nd-queues { flex-basis: calc(100% - 42px); }
+}
 .nd-stage {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
 }

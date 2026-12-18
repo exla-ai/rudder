@@ -251,8 +251,8 @@ unitTest("while a conversation is open, a finished, failed or blocked agent beco
   const next = voice.voiceUpdates(list, first.seen);
   assert.deepEqual(next.updates, [
     '"Billing page polish" in libra needs your approval.',
-    '"Fix login redirect" in libra has changes to review.',
     '"Checkout plan" in shop failed.',
+    '"Fix login redirect" in libra has changes to review.',
     '"Write the changelog" in libra started.',
   ]);
   assert.deepEqual(voice.voiceUpdates(list, next.seen).updates, [], "said once");

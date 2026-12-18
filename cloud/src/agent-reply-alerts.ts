@@ -28,10 +28,9 @@ export function agentReplyAlerts(accountId: string, projects: Project[], now = D
 
       const inputAt = millis(agent.inputAt);
       const replyAt = millis(agent.lastMessageAt);
-      const reason = agentNeeds(agent).reason;
+      const { needsYou: needsAttention, reason } = agentNeeds(agent);
       const hasReply = !settling(agent) && agent.phase !== "idle" && COMPLETE.has(normalizedStatus(agent)) && replyAt > 0 &&
         (inputAt > 0 ? replyAt >= inputAt : replyAt > now - MAX_EVENT_AGE_MS);
-      const needsAttention = reason !== null;
       if (!needsAttention && !hasReply) continue;
 
       const ask = Array.isArray(agent.asks) ? agent.asks[0] : undefined;
@@ -41,7 +40,7 @@ export function agentReplyAlerts(accountId: string, projects: Project[], now = D
       const chat = typeof agent.title === "string" && agent.title.trim() ? agent.title.trim() : "Agent";
       events.push({
         id,
-        title: needsAttention ? `${chat} ${statusPhrase(agent)}` : `${chat} replied`,
+        title: reason ? `${chat} ${statusPhrase(agent)}` : `${chat} replied`,
         subtitle: project.name,
         level: needsAttention ? "warning" : "success",
         source: needsAttention ? "agent-attention" : "agent-reply",

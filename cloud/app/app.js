@@ -180,6 +180,7 @@ configureThreads({
   needsYou,
   isUnread: (ws, run) => threadUnread(ws, run),
   select: selectSlackThread,
+  expand: expandSlackThread,
   dismiss: dismissSlackThread,
   prepareSend: prepareThreadSend,
 });
@@ -822,6 +823,28 @@ function selectSlackThread(ws, run) {
   navigate(threadPath(path, run));
 }
 
+// Give the panel and the full conversation the same transition name only
+// for this navigation. The browser captures both bounds before animating.
+function expandSlackThread(ws, run, source, reader) {
+  const origin = location.pathname;
+  const position = reader?.readingPosition();
+  const open = () => {
+    if (origin !== location.pathname || !source.isConnected) return;
+    navigate(agentPath(ws, run), { dir: "none" });
+    if (position) screen.restoreReadingPosition(position);
+    return screen.el;
+  };
+  if (REDUCED_MOTION_MQ.matches || !document.startViewTransition) return open();
+  source.classList.add("thread-expanding");
+  let target;
+  const transition = document.startViewTransition(() => {
+    source.classList.remove("thread-expanding");
+    target = open();
+    target?.classList.add("thread-expanding");
+  });
+  transition.finished.then(() => target?.classList.remove("thread-expanding"));
+}
+
 function dismissSlackThread({ replace = false, ws, run } = {}) {
   const route = parseRoute(location.pathname);
   if (route.thread && (!run || (route.ws === ws && route.thread === run))) navigate(route.path, { replace, dir: "back" });
@@ -1040,7 +1063,6 @@ function buildScreen(route, paneOpts = {}) {
         previewButton,
         feedbackButton,
         flowPath,
-        agentPath,
         navigate,
         goBack,
         showAgentMenu,
@@ -1369,6 +1391,18 @@ function DesktopShell() {
   // A tab left keeps its screens: parking takes them off the panes.
   const tabs = Tabs({
     main, navigate, parseRoute, projectPath, findAgent, findProject, agentStatus, chosenColor, setColor: setProjectColor,
+    cycleChannel(dir) {
+      if (!isSlackMode()) return false;
+      const channels = projRows();
+      if (!channels.length) return true;
+      const at = channels.findIndex((row) => row.dataset.key === route?.ws);
+      const next = at < 0 ? channels.at(dir > 0 ? 0 : -1) : channels[(at + dir + channels.length) % channels.length];
+      if (next !== channels[at]) {
+        navigate(projectPath(next.dataset.key));
+        next.querySelector(".ds-pn").scrollIntoView({ block: "nearest" });
+      }
+      return true;
+    },
     canSplit: () => SPLIT_MQ.matches,
     park: () => panes.map((p) => {
       const kept = p.screen ? { route: p.route, screen: p.screen } : null;
@@ -6487,7 +6521,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     typing.hidden = status !== "working" || !!t.compacting || !!agent?.background || pendingList.some((p) => p.interrupt);
 
     const count = (t.messages || []).length;
-    if (follow) { toBottom(false); requestAnimationFrame(() => toBottom(false)); }
+    if (follow) { toBottom(false); requestAnimationFrame(() => { if (atBottom) toBottom(false); }); }
     else {
       // Only when it moved: in WebKit a write to scrollTop can stop a scroll
       // the trackpad is still making.
@@ -6931,6 +6965,18 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     update: () => { noteState(); paint(); missionDeck?.update?.(); agentPreviewBtn?.update?.(); threadsBtn?.sync?.(); },
     wake: () => wakeChat(true),
     openModelPicker: chatModel?.open,
+    readingPosition() {
+      if (isAtBottom()) return { bottom: true };
+      const first = onScreen()[0];
+      return first && { key: first.node.dataset.key, offset: first.top - scroller.getBoundingClientRect().top };
+    },
+    restoreReadingPosition(position) {
+      if (position.bottom) return newestMessage();
+      const node = [...msgsEl.children].find((item) => item.dataset.key === position.key);
+      if (!node) return;
+      scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - position.offset;
+      atBottom = isAtBottom();
+    },
     // The Cmd+K palette's "Show agent's terminal" (paletteCommands). A teammate's agent has none.
     terminal: ro ? null : { isOpen: () => terminalOpen(ws, run), set: setTerm },
     diff: ro || allAgents ? null : {

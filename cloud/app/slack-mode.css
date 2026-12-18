@@ -619,3 +619,20 @@ body.slack-mode .ds-pn.has-unread .ds-pc { color: var(--accent-ink); background:
 @keyframes thread-mark { from { transform: scaleY(.12); opacity: .3; } }
 @keyframes thread-enter { from { transform: translateX(44px); opacity: .2; } }
 @keyframes thread-switch { from { transform: translateY(var(--thread-offset, 14px)); opacity: .3; } }
+
+/* Grow from the actual panel or row, keeping type at its natural size. */
+::view-transition-group(thread-expand) {
+  animation-duration: 320ms;
+  animation-timing-function: cubic-bezier(.22,.85,.24,1);
+  overflow: clip;
+  background: var(--bg-elev);
+}
+::view-transition-old(thread-expand), ::view-transition-new(thread-expand) {
+  width: 100%;
+  height: 100%;
+  object-fit: none;
+  object-position: right top;
+  animation-duration: 200ms;
+}
+.thread-expanding { view-transition-name: thread-expand; }
+.dsk-pane > .screen.thread-expanding { animation: none; }

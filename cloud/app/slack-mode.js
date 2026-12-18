@@ -128,13 +128,15 @@ let statusLabelOf;
 let needsYouOf;
 let isUnreadOf;
 let selectThread;
+let expandThread;
 let dismissThread;
 let prepareThreadSend;
-export function configureThreads({ statusLabel, needsYou, isUnread, select, dismiss, prepareSend }) {
+export function configureThreads({ statusLabel, needsYou, isUnread, select, expand, dismiss, prepareSend }) {
   statusLabelOf = statusLabel;
   needsYouOf = needsYou;
   isUnreadOf = isUnread;
   selectThread = select;
+  expandThread = expand;
   dismissThread = dismiss;
   prepareThreadSend = prepareSend;
 }
@@ -300,7 +302,7 @@ export function threadsButton(opts) {
 }
 
 export async function openSlackThread(opts) {
-  const { ws, run, buildAgentScreen, findProject, findAgent, navigate, agentPath, updateScreen, isSelected } = opts;
+  const { ws, run, buildAgentScreen, findProject, findAgent, updateScreen, isSelected } = opts;
   if (!ws || !run) return false;
   if (currentThread && currentThread.ws === ws && currentThread.run === run) {
     placeSide();
@@ -395,7 +397,7 @@ export async function openSlackThread(opts) {
 
   el.querySelector(".sl-th-close").addEventListener("click", handleClose);
   el.querySelector(".sl-th-back").addEventListener("click", handleClose);
-  el.querySelector(".sl-th-full").addEventListener("click", () => navigate(agentPath(ws, run)));
+  el.querySelector(".sl-th-full").addEventListener("click", () => expandThread(ws, run, el, agentScreen));
   el.querySelector(".sl-th-new").addEventListener("click", () => { feel("thread"); newSideThread(opts, { run }); });
   // The agent screen's own actions (stop, rename, terminal, changes, notes):
   // its topbar is hidden in here, and its menu opens over the thread.
@@ -469,7 +471,6 @@ export function SlackChannelScreen({
   previewButton,
   feedbackButton,
   flowPath,
-  agentPath,
   navigate,
   goBack,
   showAgentMenu,
@@ -617,9 +618,17 @@ export function SlackChannelScreen({
   };
   receipt.querySelector(".icon-btn").onclick = () => { receipt.hidden = true; };
   const sideThread = (a) => { feel("thread"); newSideThread(threadOpts, { run: a.id }); };
+  const expandRow = (a) => {
+    if (currentThread?.ws === ws && currentThread.run === a.id) {
+      expandThread(ws, a.id, currentThread.panel.el, currentThread.screen);
+    } else {
+      const row = feedEl.querySelector(`.sl-msg[data-key="${CSS.escape(a.id)}"]`);
+      if (row) expandThread(ws, a.id, row);
+    }
+  };
   const threadMenu = (a) => [
     { icon: "branch", label: "New side thread", run: () => sideThread(a) },
-    { icon: "expand", label: "Open full screen", run: () => navigate(agentPath(ws, a.id)) },
+    { icon: "expand", label: "Open full screen", run: () => expandRow(a) },
     { icon: "pin", label: a.pinned ? "Unpin" : "Pin", run: () => pinAgent({ ws, run: a.id, find: () => findAgent(ws, a.id), pinned: !a.pinned, repaint: updateScreen }) },
     { icon: "trash", label: "Close thread", danger: true, run: () => deleteAgent(ws, a) },
   ];
@@ -658,7 +667,7 @@ export function SlackChannelScreen({
       if (currentThread?.ws === ws && currentThread.run === a.id) currentThread.handleClose();
       else openThread(a.id);
     } else if (act.dataset.act === "side") sideThread(a);
-    else if (act.dataset.act === "full") navigate(agentPath(ws, a.id));
+    else if (act.dataset.act === "full") expandRow(a);
     else showAgentMenu({ anchor: act, label: a.title || "Thread actions", returnFocus: act, items: threadMenu(a) });
   });
   // Right click, the menu key, or a held press on a phone.

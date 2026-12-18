@@ -55,7 +55,7 @@ const TAB_MOVE = { id: "tab-reorder", duration: 190, easing: "cubic-bezier(.2,.7
  * `chosenColor(ws)` (the color the account chose for a project, or null)
  * and `setColor(ws, color)`.
  */
-export function Tabs({ main, park, loadSplit, canSplit, navigate, parseRoute, projectPath, findAgent, findProject, agentStatus, chosenColor, setColor }) {
+export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, parseRoute, projectPath, findAgent, findProject, agentStatus, chosenColor, setColor }) {
   // A tab's group: the project of its page (of a split's left agent), or null
   // for a page of no project of yours.
   const groupOf = (t) => {
@@ -514,11 +514,13 @@ export function Tabs({ main, park, loadSplit, canSplit, navigate, parseRoute, pr
     btns[(next + btns.length) % btns.length].focus();
   });
 
+  // Both the Mac key monitor and browser events use sidebar order in Threads.
+  const controlTab = (dir) => { if (!cycleChannel(dir)) step(dir); };
   document.addEventListener("keydown", (e) => {
     if (!e.ctrlKey || e.metaKey || e.altKey || e.key !== "Tab" || document.querySelector("dialog[open]")) return;
     e.preventDefault();
     e.stopPropagation();
-    step(e.shiftKey ? -1 : 1);
+    controlTab(e.shiftKey ? -1 : 1);
   }, { capture: true, signal: life.signal });
 
   // Cmd+, focuses an open Settings tab or opens Settings in a new tab to the
@@ -535,7 +537,7 @@ export function Tabs({ main, park, loadSplit, canSplit, navigate, parseRoute, pr
     // The Mac window catches Control+Tab even if focus is in an iframe.
     document.addEventListener("rudder:cycle-tab", (e) => {
       if (document.querySelector("dialog[open]")) return;
-      if (e.detail === 1 || e.detail === -1) step(e.detail);
+      if (e.detail === 1 || e.detail === -1) controlTab(e.detail);
     }, { signal: life.signal });
     document.addEventListener("keydown", (e) => {
       if (!e.metaKey || e.ctrlKey || document.querySelector("dialog[open]")) return;

@@ -56,6 +56,7 @@ import { BUCK2_CACHE_HOST, removeBuck2CacheConfig, startBuck2Cache } from "./buc
 import { agentWorkspaceMode, createMachineStatsCollector, projectWarmBadge } from "./cache-stats.mjs";
 import { ensureCodexTrust } from "./codex-trust.mjs";
 import { createMcpHub } from "./mcp-hub.mjs";
+import { BROWSER_SERVER, createBrowser } from "./browser.mjs";
 import { createWrapped, planMonthlyUsd } from "./wrapped.mjs";
 import { artifactsRpc } from "./artifacts.mjs";
 import { askBtw } from "./btw.mjs";
@@ -476,6 +477,21 @@ const tailscale = createTailscale({
 const baseChildEnv = buildChildEnv(vault?.env ?? {});
 const accountAvailabilityFile = path.join(PERSIST_HOME, ".rudder", "account-availability.json");
 baseChildEnv.RUDDER_ACCOUNT_AVAILABILITY = accountAvailabilityFile;
+// The Rudder browser (browser.mjs): one Chrome every harness's agents drive
+// through the rudder_browser MCP server, shown to the user as the Agent
+// browser preview. The image installs its Chrome in /opt/rudder-browsers.
+const agentBrowser = createBrowser({
+  dir: path.join(PERSIST_HOME, ".rudder", "browser"),
+  browsersDir: "/opt/rudder-browsers",
+  workerDir: path.dirname(fileURLToPath(import.meta.url)),
+  home: HOME,
+  log,
+  onChange: () => {
+    lastStateJson = "";
+    scheduleStateSoon();
+  },
+});
+agentBrowser.start().catch((error) => log(`browser: ${error.message}`));
 // MCP servers set up once for every harness (mcp-hub.mjs): the local hub that
 // signs remote servers in, and the registry written into each harness's config.
 const mcpHub = createMcpHub({
@@ -489,6 +505,7 @@ const mcpHub = createMcpHub({
       args: [fileURLToPath(new URL("./memory-mcp.mjs", import.meta.url)), "--socket", MEMORY_SOCKET],
       env: {},
     },
+    [BROWSER_SERVER]: agentBrowser.mcpServer,
   },
   log,
 });
@@ -733,6 +750,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     vibeprint.stopAll();
     monitors.stop();
     memoryService.stop();
+    void agentBrowser.stop().catch((error) => log(`browser: ${error.message}`));
     void (buck2Cache?.close() ?? Promise.resolve()).finally(() => cacheProxy?.close());
     for (const project of projects.values()) {
       project.stop();
@@ -2433,8 +2451,8 @@ async function publishState() {
       // The engine-proven role, PID token and attempt travel with every URL.
       // Control-plane authorization binds these to this authenticated Home.
       previews: privatePreviews?.snapshot(project.workspaceId) ?? [],
-      ports: (privatePreviews?.snapshot(project.workspaceId) ?? [])
-        .map(({ port, url, id }) => ({
+      ports: [
+        ...(privatePreviews?.snapshot(project.workspaceId) ?? []).map(({ port, url, id }) => ({
           port,
           label: privatePreviews?.labelFor(project.workspaceId, port) || "Project preview",
           url,
@@ -2442,6 +2460,9 @@ async function publishState() {
           access: "tailnet",
           previewId: id,
         })),
+        // Every project's agents share the one browser: watch it from any of them.
+        ...(project.coordinator ? [] : [agentBrowser.previewEntry()].filter(Boolean)),
+      ],
     });
   }
   runWatch.watch(watched);
@@ -2762,6 +2783,7 @@ async function scanPorts() {
     tailnetReadAt = Date.now();
     await tailscale.refresh();
   }
+  await agentBrowser.publish(tailscale.snapshot(), { socket: TS_SOCKET }).catch((error) => log(`browser: ${error.message}`));
   const service = await privatePreviewService();
   // Concurrent discovery callers await the same fresh reconciliation, including
   // exact-current native custody checks around each asynchronous readiness probe.

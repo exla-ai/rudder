@@ -271,6 +271,10 @@ WORKDIR /opt/rudder-worker
 COPY cloud/worker/package.json ./package.json
 RUN npm install --omit=dev --no-audit --no-fund \
   && npm cache clean --force
+# The Rudder browser's Chrome (browser.mjs): the build its Playwright MCP
+# expects, in one fixed place agents' own Playwright installs never touch.
+RUN PLAYWRIGHT_BROWSERS_PATH=/opt/rudder-browsers node node_modules/playwright-core/cli.js install --no-shell chromium \
+  && /opt/rudder-browsers/chromium-*/chrome-linux64/chrome --version
 # Every worker module, so a new one cannot be left out of the image (5.1.23
 # shipped home.mjs importing a monitors.mjs it lacked and never started).
 COPY cloud/worker/*.mjs ./

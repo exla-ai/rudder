@@ -39,8 +39,9 @@ export const HARNESSES = [
 ];
 const HARNESS_IDS = new Set(HARNESSES.map((h) => h.id));
 // Servers Rudder itself gives its agents (native agent_mcp.rs,
-// coordinator.mjs, memory.mjs): never listed, imported or overwritten here.
-const RESERVED = new Set(["rudder_agents", "all_agents", "rudder_memory"]);
+// coordinator.mjs, memory.mjs, browser.mjs): never listed, imported or
+// overwritten here.
+const RESERVED = new Set(["rudder_agents", "all_agents", "rudder_memory", "rudder_browser"]);
 export const NAME = /^[A-Za-z0-9_-]{1,48}$/;
 const PROTOCOL = "2025-06-18";
 const SIGNIN_TTL_MS = 15 * 60_000;
@@ -251,6 +252,29 @@ function adapters({ home, accountsOf, hubUrl }) {
       },
     },
   };
+}
+
+/**
+ * An `initialize` answer with Rudder's own instructions for a built-in server
+ * put first, as JSON or as the SSE body of a streamable HTTP reply.
+ */
+export function withInstructions(body, contentType, instructions) {
+  const add = (message) => {
+    if (!message?.result?.protocolVersion) return message;
+    const theirs = typeof message.result.instructions === "string" && message.result.instructions.trim();
+    return { ...message, result: { ...message.result, instructions: theirs ? `${instructions}\n\n${theirs}` : instructions } };
+  };
+  if (!(contentType || "").includes("text/event-stream")) return JSON.stringify(add(JSON.parse(body)));
+  return body.split("\n").map((line) => {
+    if (!line.startsWith("data:")) return line;
+    let message;
+    try {
+      message = JSON.parse(line.slice(5));
+    } catch {
+      return line;
+    }
+    return `data: ${JSON.stringify(add(message))}`;
+  }).join("\n");
 }
 
 /** The first JSON-RPC reply with this id in an SSE body. */
@@ -705,7 +729,9 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
   async function proxy(req, res) {
     const match = /^\/mcp\/([^/?]+)(\?.*)?$/.exec(req.url || "");
     const name = match && decodeURIComponent(match[1]);
-    const entry = name && NAME.test(name) ? registry().servers[name] : null;
+    // A built-in remote server (browser.mjs) runs on this machine: no sign-in.
+    const builtin = name && builtins[name]?.url ? builtins[name] : null;
+    const entry = builtin ?? (name && NAME.test(name) ? registry().servers[name] : null);
     if (!entry?.url) {
       // Also what a harness's own OAuth discovery and registration get here.
       refuse(res, 404, `Rudder signs in MCP servers itself: type /mcp in a Rudder chat, or open Settings, MCP servers, and press Sign in`);
@@ -727,6 +753,28 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
     if (body.length) headers["content-length"] = String(body.length);
     const target = `${entry.url}${match[2] ?? ""}`;
     const send = async (bearer) => upstream(target, req.method, bearer ? { ...headers, authorization: `Bearer ${bearer}` } : headers, body);
+    if (builtin) {
+      const reply = await send(null);
+      const replyHeaders = Object.fromEntries(Object.entries(reply.headers).filter(([key]) => !HOP.has(key.toLowerCase())));
+      let initialize = false;
+      try {
+        initialize = builtin.instructions && JSON.parse(String(body)).method === "initialize";
+      } catch {
+        // Not a JSON-RPC request (an SSE GET, a session DELETE): pass it on.
+      }
+      if (!initialize || reply.statusCode !== 200) {
+        res.writeHead(reply.statusCode, Object.fromEntries(Object.entries(reply.headers).filter(([key]) => !HOP.has(key.toLowerCase()) || key.toLowerCase() === "content-length")));
+        reply.pipe(res);
+        res.on("close", () => reply.destroy());
+        return;
+      }
+      const chunks = [];
+      for await (const chunk of reply) chunks.push(chunk);
+      const out = Buffer.from(withInstructions(Buffer.concat(chunks).toString("utf8"), reply.headers["content-type"], builtin.instructions));
+      res.writeHead(reply.statusCode, { ...replyHeaders, "content-length": String(out.length) });
+      res.end(out);
+      return;
+    }
     let bearer = await token(name);
     let reply = await send(bearer);
     if (reply.statusCode === 401 && bearer) {

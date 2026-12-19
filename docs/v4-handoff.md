@@ -270,6 +270,19 @@ is OAuth with dynamic client registration and PKCE, redirected to Cloud's
 Open: servers that only sign in apps they registered themselves (GitHub,
 Asana) need a token header; a running chat sees a new server after it restarts.
 
+Rudder browser (2026-12-19, `cloud/worker/browser.mjs`): one headless Chrome
+per home (profile in `~/.rudder/browser/profile` on the volume, Chrome from
+the image's `/opt/rudder-browsers`) that every harness drives as the built-in
+`rudder_browser` server: one Playwright MCP on `127.0.0.1:47394`, reached
+through the hub, which puts Rudder's instructions first in its `initialize`
+answer. Each agent session gets its own isolated window seeded with the
+profile's cookies (`storage-state.json`, synced every 30 s), so agents can
+test the same machine's localhost servers side by side. Chrome starts on
+first use through the loopback DevTools proxy on 47392 and stops after 10
+minutes with no session or viewer. The live view (47393, `tailscale serve`
+on the tailnet, Tailscale-User-Login of this tailnet only) shows every tab
+and takes clicks and keys; it is every project's "Agent browser" preview.
+
 Artifacts: every harness (Claude, Codex, Antigravity and now OpenCode, whose
 run config gets the `rudder_agents` server) has `artifact_publish` and
 `artifact_list` (native `artifacts.rs`). An agent publishes an HTML page,

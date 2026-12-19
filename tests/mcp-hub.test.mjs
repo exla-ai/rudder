@@ -19,7 +19,7 @@ async function freePort() {
   return port;
 }
 
-async function machine(t) {
+async function machine(t, builtins = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "rudder-mcp-hub-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   // Antigravity and OpenCode only: their configs are files this module
@@ -38,6 +38,7 @@ async function machine(t) {
     accountsOf: async (_backend, env) => [env],
     log: () => {},
     port,
+    builtins,
   });
   await hub.start();
   t.after(() => hub.stop());
@@ -121,6 +122,36 @@ test("the hub signs requests in, refreshes an expired token and hides the server
   await writeFile(authFile, JSON.stringify({ ...JSON.parse(await readFile(authFile, "utf8")), accessToken: "revoked", expiresAt: Date.now() + 3_600_000 }));
   assert.equal((await call()).status, 200);
   assert.equal(refreshes, 2);
+});
+
+test("a built-in remote server reaches every harness through the hub with Rudder's instructions first", async (t) => {
+  const seen = [];
+  const { server: upstream, port: upstreamPort } = await listen((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const message = JSON.parse(body);
+      seen.push(message.method);
+      res.writeHead(200, { "content-type": "text/event-stream", "mcp-session-id": "s1" });
+      const result = message.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {}, instructions: "Theirs." } : { tools: [] };
+      res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n\n`);
+    });
+  });
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  const { root, hub, port } = await machine(t, { rudder_browser: { url: `http://127.0.0.1:${upstreamPort}/mcp`, headers: {}, instructions: "Ours." } });
+  await hub.apply();
+  const opencode = JSON.parse(await readFile(path.join(root, ".config", "opencode", "opencode.json"), "utf8"));
+  assert.deepEqual(opencode.mcp.rudder_browser, { type: "remote", url: `http://127.0.0.1:${port}/mcp/rudder_browser`, enabled: true });
+  const rpc = (body) => fetch(`http://127.0.0.1:${port}/mcp/rudder_browser`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify(body) });
+  const init = await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+  assert.equal(init.status, 200);
+  assert.equal(init.headers.get("mcp-session-id"), "s1");
+  const data = JSON.parse((await init.text()).split("\n").find((line) => line.startsWith("data:")).slice(5));
+  assert.equal(data.result.instructions, "Ours.\n\nTheirs.");
+  const listed = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+  assert.match(await listed.text(), /"tools":\[\]/);
+  assert.deepEqual(seen, ["initialize", "tools/list"]);
+  assert.deepEqual((await hub.handle({ op: "list" })).found, [], "Rudder's own server is never offered");
 });
 
 test("home.mjs dispatches machine-wide mcp RPCs before requiring a workspaceId", async () => {

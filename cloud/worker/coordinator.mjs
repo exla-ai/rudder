@@ -4,7 +4,7 @@
 // control plane opens on first use, `descriptor.coordinator`), so its chat,
 // transcript, model switch, prompts and edits work like any other. What makes
 // it a coordinator is the files written here into that project: instructions
-// (CLAUDE.md / AGENTS.md) and the `all_agents` MCP server for Claude
+// (AGENTS.md, which Claude Code reads too) and the `all_agents` MCP server for Claude
 // (.mcp.json) and Codex (.codex/config.toml). The server is
 // coordinator-mcp.mjs, a stdio proxy to the socket this module serves inside
 // the supervisor. Its dashboard runs with RUDDER_ALL_AGENTS=1 (home.mjs), so a
@@ -147,7 +147,7 @@ How to work:
 - Keep replies short: what changed, what needs the user, what you did.
 `;
 
-const COORDINATOR_FILES = ["CLAUDE.md", "AGENTS.md", ".mcp.json", ".claude/", ".codex/"];
+const COORDINATOR_FILES = ["AGENTS.md", ".mcp.json", ".claude/", ".codex/"];
 
 /**
  * The coordinator's instructions and tool registration, rewritten at every
@@ -160,8 +160,9 @@ export function writeCoordinatorFiles(dir, { node, mcpScript, socketPath }) {
     fs.writeFileSync(file, text);
   };
   const args = [mcpScript, "--socket", socketPath];
-  write("CLAUDE.md", COORDINATOR_PROMPT);
   write("AGENTS.md", COORDINATOR_PROMPT);
+  // Claude Code reads AGENTS.md only where no CLAUDE.md is; earlier releases wrote one.
+  fs.rmSync(path.join(dir, "CLAUDE.md"), { force: true });
   write(".mcp.json", `${JSON.stringify({ mcpServers: { [COORDINATOR_SERVER]: { type: "stdio", command: node, args } } }, null, 2)}\n`);
   write(".claude/settings.json", `${JSON.stringify({
     enableAllProjectMcpServers: true,

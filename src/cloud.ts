@@ -138,11 +138,11 @@ const DEFAULT_HOME_PATHS = [
   // Hook scripts settings.json points at; the home machine rewrites their
   // /Users/<name> paths to its own home (cloud/worker/hook-paths.mjs).
   "~/.claude/hooks",
-  "~/.claude/CLAUDE.md",
   "~/.claude.json",
   "~/.codex/auth.json",
   "~/.codex/config.toml",
-  "~/.codex/AGENTS.md",
+  // The one instructions file every agent reads (src/agent-instructions.ts).
+  "~/.agents/AGENTS.md",
   "~/.codex/hooks.json",
   "~/.codex/rules",
   // Git + GitHub
@@ -3962,9 +3962,8 @@ async function warnLocalOnlyWork(repoRoot: string): Promise<void> {
 // asked about once, everything else that is already shared just follows.
 const LAPTOP_CONFIG_FILES = [
   "~/.claude/settings.json",
-  "~/.claude/CLAUDE.md",
   "~/.codex/config.toml",
-  "~/.codex/AGENTS.md",
+  "~/.agents/AGENTS.md",
   "~/.codex/hooks.json",
   // Service logins agents use from scripts (Kalshi signs requests with this key).
   "~/.kalshi/config.json",

@@ -1261,13 +1261,12 @@ function treeFiles(res, tree, q, body) {
 }
 
 // ---------- Agent setup (files-hub.js) ----------
-// Separate instruction files at first, so the page offers "Use one file for both".
+// Antigravity reads a file of its own at first, so the page offers "Link every agent to it".
 const skillText = (name, description, body) => `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n\n${body}\n`;
 const freshSetup = () => ({
   linked: false,
   roots: {
-    "instructions:claude": { "CLAUDE.md": "# Rules for every agent\n\n- No fallbacks unless asked.\n- Links to things running here go over Tailscale.\n- Run one targeted check per change.\n" },
-    "instructions:codex": { "AGENTS.md": "# Codex notes\n\n- Prefer small commits on main.\n" },
+    instructions: { "AGENTS.md": "# Rules for every agent\n\n- No fallbacks unless asked.\n- Links to things running here go over Tailscale.\n- Run one targeted check per change.\n" },
     "skill:claude:rudder-burst": { "SKILL.md": skillText("rudder-burst", "Run heavy builds on the burst build pool instead of the shared home", "Use `rudder-burst <command>`.") },
     "skill:codex:rudder-burst": { "SKILL.md": skillText("rudder-burst", "Run heavy builds on the burst build pool instead of the shared home", "Use `rudder-burst <command>` (older copy).") },
     "skill:claude:yc": { "SKILL.md": skillText("yc", "Search Bookface and YC knowledge from the terminal", "Run `yc search`."), "reference/commands.md": "# Commands\n" },
@@ -1278,9 +1277,8 @@ const freshSetup = () => ({
   sharedWith: {}, // name -> true when linked into the other agent
 });
 let setup = freshSetup();
-const setupTree = (id) => (id === "instructions:codex" && setup.linked ? setup.roots["instructions:claude"] : setup.roots[id]);
+const setupTree = (id) => setup.roots[id];
 function setupOverview() {
-  const claudeFile = setup.roots["instructions:claude"]["CLAUDE.md"] !== undefined;
   const skills = [];
   const row = (name, agents, root, location, note = "") => {
     const meta = /description: (.*)/.exec(setupTree(root)?.["SKILL.md"] ?? "");
@@ -1295,19 +1293,22 @@ function setupOverview() {
   return {
     agents: { claude: { dir: "~/.claude", present: true }, codex: { dir: "~/.codex", present: true } },
     instructions: {
-      claude: { agent: "claude", path: "~/.claude/CLAUDE.md", state: claudeFile ? "file" : "missing", linksTo: null, root: "instructions:claude" },
-      codex: { agent: "codex", path: "~/.codex/AGENTS.md", state: setup.linked ? "link" : "file", linksTo: setup.linked ? "~/.claude/CLAUDE.md" : null, root: "instructions:codex" },
-      shared: setup.linked,
+      path: "~/.agents/AGENTS.md",
+      state: "file",
+      root: "instructions",
+      agents: [
+        { agent: "codex", path: "~/.codex/AGENTS.md", state: "shared" },
+        { agent: "claude", path: "~/.claude/CLAUDE.md", state: "shared" },
+        { agent: "antigravity", path: "~/.gemini/AGENTS.md", state: setup.linked ? "shared" : "separate" },
+      ],
     },
     skills,
     folders: [{ id: "folder:claude-agents", label: "Claude subagents", root: "folder:claude-agents" }],
   };
 }
 function setupAction(res, body) {
-  if (body.operation === "link-instructions") {
-    const replaced = setup.roots["instructions:codex"]["AGENTS.md"];
-    if (!setup.linked && body.keep === "claude" && revisionOf(replaced) !== body.replacedRevision) return json(res, 409, { error: "~/.codex/AGENTS.md changed since you looked at it. Nothing was linked." });
-    if (body.keep === "codex") setup.roots["instructions:claude"] = { "CLAUDE.md": replaced };
+  if (body.operation === "consolidate-instructions") {
+    if (!setup.linked) setup.roots.instructions["AGENTS.md"] += "\n# Antigravity notes\n\n- Keep replies short.\n";
     setup.linked = true;
   } else if (body.operation === "share-skill") {
     setup.sharedWith[body.name] = true;

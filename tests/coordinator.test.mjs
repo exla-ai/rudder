@@ -32,9 +32,11 @@ function said(home, dir, id, text, ts = 0) {
 
 test("the generated coordinator instructions require evidence for product action reports", () => {
   const root = tmpdir();
+  fs.writeFileSync(path.join(root, "CLAUDE.md"), "From an earlier release\n");
   writeCoordinatorFiles(root, { node: process.execPath, mcpScript: "/tools/coordinator-mcp.mjs", socketPath: "/tools/coordinator.sock" });
-  const instructions = fs.readFileSync(path.join(root, "CLAUDE.md"), "utf8");
-  assert.equal(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8"), instructions);
+  // One AGENTS.md for every agent: Claude Code reads it where no CLAUDE.md is.
+  const instructions = fs.readFileSync(path.join(root, "AGENTS.md"), "utf8");
+  assert.equal(fs.existsSync(path.join(root, "CLAUDE.md")), false);
   assert.match(instructions, /Confirm delivery from the matching user turn or an explicit delivery receipt/);
   assert.match(instructions, /Confirm an interrupt from an explicit stop result or a status change/);
   assert.match(instructions, /Separate a queued switch from a model confirmed on the next turn/);

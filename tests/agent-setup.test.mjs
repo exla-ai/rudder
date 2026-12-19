@@ -11,6 +11,7 @@ async function load(entry) {
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 }
 const { AgentSetup, setupPaths, skillFrontmatter } = await load("../src/project-files/agent-setup.ts");
+const { consolidateAgentInstructions } = await load("../src/agent-instructions.ts");
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 const scope = (id) => ({ projectId: "agent-setup", workspaceId: id, attemptId: id, ownerEpoch: 0 });
 
@@ -37,31 +38,25 @@ test("one instructions file and shared skills for both agents; sign-in files are
   await symlink(codex, path.join(claude, "skills", "sneaky"));
   const setup = new AgentSetup({ home, paths: setupPaths({}, home), projectDirs: () => [project] });
 
-  // Separate files: both shown, not shared. Linking needs the revision the user saw.
+  // Each agent's own file at first; the action makes them links to the one AGENTS.md.
   let view = await setup.overview();
-  assert.equal(view.instructions.shared, false);
-  assert.deepEqual([view.instructions.claude.state, view.instructions.codex.state], ["file", "file"]);
-  await assert.rejects(setup.handle({ version: 1, operation: "link-instructions", keep: "claude" }), { code: "changed" });
-  view = await setup.handle({ version: 1, operation: "link-instructions", keep: "claude", replacedRevision: sha("# Codex rules\n") });
-  assert.equal(view.instructions.shared, true);
-  assert.equal(view.instructions.codex.state, "link");
-  assert.equal(await readlink(path.join(codex, "AGENTS.md")), path.join(claude, "CLAUDE.md"));
-  const kept = (await readdir(codex)).find((name) => name.startsWith("AGENTS.md.replaced-"));
-  assert.equal(await readFile(path.join(codex, kept), "utf8"), "# Codex rules\n");
-  // Codex's override wins while it has text, and then the files differ again.
+  assert.equal(view.instructions.state, "missing");
+  assert.deepEqual(view.instructions.agents.map((a) => [a.agent, a.path, a.state]), [["codex", "~/.codex/AGENTS.md", "separate"], ["claude", "~/.claude/CLAUDE.md", "separate"]]);
+  view = await setup.handle({ version: 1, operation: "consolidate-instructions" });
+  assert.deepEqual([view.instructions.path, view.instructions.root], ["~/.agents/AGENTS.md", "instructions"]);
+  assert.deepEqual(view.instructions.agents.map((a) => a.state), ["shared", "shared"]);
+  // Codex's override wins while it has text.
   await writeFile(path.join(codex, "AGENTS.override.md"), "  \n");
-  assert.equal((await setup.overview()).instructions.shared, true);
+  assert.equal((await setup.overview()).instructions.agents[0].state, "shared");
   await writeFile(path.join(codex, "AGENTS.override.md"), "Override\n");
-  view = await setup.overview();
-  assert.equal(view.instructions.shared, false);
-  assert.equal(view.instructions.codex.path, "~/.codex/AGENTS.override.md");
+  assert.deepEqual((await setup.overview()).instructions.agents[0], { agent: "codex", path: "~/.codex/AGENTS.override.md", state: "separate" });
   await rm(path.join(codex, "AGENTS.override.md"));
 
   // The instructions root shows that one file and saves it with baseRevision.
-  const list = await setup.handle({ version: 1, operation: "list", scope: scope("instructions:codex"), path: "" });
-  assert.deepEqual(list.entries.map((e) => e.name), ["CLAUDE.md"]);
-  await assert.rejects(setup.handle({ version: 1, operation: "read", scope: scope("instructions:claude"), path: "settings.json" }), { code: "denied" });
-  const saved = await setup.handle({ version: 1, operation: "write", scope: scope("instructions:codex"), path: "CLAUDE.md", baseRevision: sha("# Claude rules\n"), text: "# Both\n" });
+  const list = await setup.handle({ version: 1, operation: "list", scope: scope("instructions"), path: "" });
+  assert.deepEqual(list.entries.map((e) => e.name), ["AGENTS.md"]);
+  await assert.rejects(setup.handle({ version: 1, operation: "read", scope: scope("instructions:claude"), path: "CLAUDE.md" }), { code: "denied" });
+  const saved = await setup.handle({ version: 1, operation: "write", scope: scope("instructions"), path: "AGENTS.md", baseRevision: sha("# Codex rules\n\n# Claude rules\n"), text: "# Both\n" });
   assert.equal(saved.outcome, "saved");
   assert.equal(await readFile(path.join(claude, "CLAUDE.md"), "utf8"), "# Both\n");
 
@@ -87,10 +82,13 @@ test("one instructions file and shared skills for both agents; sign-in files are
   await assert.rejects(setup.handle({ version: 1, operation: "read", scope: scope("skill:claude:sneaky"), path: "AGENTS.md" }), { code: "denied" });
   await assert.rejects(setup.handle({ version: 1, operation: "list", scope: scope("folder:../.claude"), path: "" }), { code: "denied" });
 
-  // A project's CLAUDE.md that links to or imports AGENTS.md: both agents read it.
+  // Claude Code reads a project's AGENTS.md where there is no CLAUDE.md, and a
+  // CLAUDE.md that links to or imports AGENTS.md leads there too.
   await writeFile(path.join(project, "AGENTS.md"), "# Project\n");
-  await symlink("AGENTS.md", path.join(project, "CLAUDE.md"));
   let guide = await setup.projectGuide(project);
+  assert.deepEqual([guide.shared, guide.files[0].readBy], [true, ["claude", "codex"]]);
+  await symlink("AGENTS.md", path.join(project, "CLAUDE.md"));
+  guide = await setup.projectGuide(project);
   assert.equal(guide.shared, true);
   assert.deepEqual(guide.files.find((f) => f.path === "AGENTS.md").readBy, ["claude", "codex"]);
   assert.equal(guide.files.find((f) => f.path === "CLAUDE.md").linksTo, "AGENTS.md");
@@ -100,6 +98,32 @@ test("one instructions file and shared skills for both agents; sign-in files are
   assert.equal(guide.shared, true);
   await writeFile(path.join(project, "CLAUDE.md"), "Claude only\n");
   assert.equal((await setup.projectGuide(project)).shared, false);
+});
+
+test("every agent on the machine reads one AGENTS.md, and text only one agent had joins it", async (t) => {
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "rudder-instructions-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const shared = path.join(home, ".agents", "AGENTS.md");
+  const codex = path.join(home, ".codex", "AGENTS.md"), claude = path.join(home, ".claude", "CLAUDE.md"), agy = path.join(home, ".gemini", "AGENTS.md");
+  for (const dir of [".codex", ".claude", ".gemini"]) await mkdir(path.join(home, dir));
+  await writeFile(codex, "# Codex rules\n");
+  await writeFile(claude, "# Claude rules\n");
+  assert.deepEqual(consolidateAgentInstructions(home), [shared, codex, claude, agy]);
+  assert.equal(await readFile(shared, "utf8"), "# Codex rules\n\n# Claude rules\n");
+  for (const at of [codex, claude, agy]) assert.equal(await readlink(at), shared);
+  // OpenCode is not set up here, so nothing is made for it; a second pass changes nothing.
+  await assert.rejects(readdir(path.join(home, ".config")), { code: "ENOENT" });
+  assert.deepEqual(consolidateAgentInstructions(home), []);
+  // A tool that put an edited copy in place of its link: the edit wins, nothing doubles.
+  await rm(claude);
+  await writeFile(claude, "# Codex rules\n\n# Claude rules\n- One more\n");
+  assert.deepEqual(consolidateAgentInstructions(home), [claude]);
+  assert.equal(await readFile(shared, "utf8"), "# Codex rules\n\n# Claude rules\n- One more\n");
+  // An older copy (a laptop's, from the vault) that AGENTS.md already holds only becomes a link again.
+  await rm(codex);
+  await writeFile(codex, "# Codex rules\n");
+  assert.deepEqual(consolidateAgentInstructions(home), [codex]);
+  assert.equal(await readFile(shared, "utf8"), "# Codex rules\n\n# Claude rules\n- One more\n");
 });
 
 test("a skill description written as YAML block text reads as its text, not the marker", () => {

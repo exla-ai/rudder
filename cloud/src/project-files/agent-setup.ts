@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { CloudProjectFiles, CloudProjectFileError, jsonBody, SAVE_BODY_BYTES, SAVE_TOO_LARGE, type CloudFileScope } from "./relay.js";
 
 /** The Files page's agent setup: what every agent on the owner's home reads
- * (instructions, skills, Claude's subagents and commands) and each project's
+ * (the one AGENTS.md, skills, Claude's subagents and commands) and each project's
  * instruction files. Only the home's own account reaches it; teammates and
  * organization members never do, even for projects shared with them.
  * Mirrors src/project-files/agent-setup.ts on the home. */
@@ -16,9 +16,10 @@ export type AgentSetupDependencies = {
 const SETUP_PROJECT = "agent-setup";
 const AGENTS = ["claude", "codex"] as const;
 type Agent = typeof AGENTS[number];
+/** Every agent whose instructions are the one AGENTS.md (src/agent-instructions.ts). */
+const INSTRUCTION_AGENTS = ["codex", "claude", "antigravity", "opencode"] as const;
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const REVISION = /^[a-f0-9]{64}$/;
-const ROOT = /^(?:instructions:(?:claude|codex)|skill:(?:claude|codex|shared):[A-Za-z0-9][A-Za-z0-9._-]{0,127}|folder:(?:claude-rules|claude-agents|claude-commands))$/;
+const ROOT = /^(?:instructions|skill:(?:claude|codex|shared):[A-Za-z0-9][A-Za-z0-9._-]{0,127}|folder:(?:claude-rules|claude-agents|claude-commands))$/;
 
 const text = (value: unknown, max: number): string => {
   if (typeof value !== "string" || value.length > max || /[\x00-\x08\x0b-\x1f\x7f]/.test(value)) throw new CloudProjectFileError(502, "Invalid agent setup reply");
@@ -40,18 +41,27 @@ export function overviewFrom(value: unknown) {
   const reply = record(value);
   const agentInfo = record(reply.agents);
   const instructions = record(reply.instructions);
-  const instruction = (agent: Agent) => {
-    const item = record(instructions[agent]);
-    if (item.agent !== agent || !["file", "link", "missing"].includes(String(item.state))) throw new CloudProjectFileError(502, "Invalid agent setup reply");
-    return { agent, path: text(item.path, 4096), state: item.state as "file" | "link" | "missing", linksTo: nullable(item.linksTo, (v) => text(v, 4096)), root: root(item.root) };
-  };
+  if (!["file", "missing"].includes(String(instructions.state)) || !Array.isArray(instructions.agents) || instructions.agents.length > INSTRUCTION_AGENTS.length) {
+    throw new CloudProjectFileError(502, "Invalid agent setup reply");
+  }
   if (!Array.isArray(reply.skills) || reply.skills.length > 500 || !Array.isArray(reply.folders) || reply.folders.length > 3) throw new CloudProjectFileError(502, "Invalid agent setup reply");
   return {
     agents: Object.fromEntries(AGENTS.map((agent) => {
       const item = record(agentInfo[agent]);
       return [agent, { dir: text(item.dir, 4096), present: item.present === true }];
     })) as Record<Agent, { dir: string; present: boolean }>,
-    instructions: { claude: instruction("claude"), codex: instruction("codex"), shared: instructions.shared === true },
+    instructions: {
+      path: text(instructions.path, 4096),
+      state: instructions.state as "file" | "missing",
+      root: root(instructions.root),
+      agents: instructions.agents.map((entry: unknown) => {
+        const item = record(entry);
+        if (!INSTRUCTION_AGENTS.includes(item.agent as typeof INSTRUCTION_AGENTS[number]) || !["shared", "separate", "missing"].includes(String(item.state))) {
+          throw new CloudProjectFileError(502, "Invalid agent setup reply");
+        }
+        return { agent: item.agent as typeof INSTRUCTION_AGENTS[number], path: text(item.path, 4096), state: item.state as "shared" | "separate" | "missing" };
+      }),
+    },
     skills: reply.skills.map((entry: unknown) => {
       const item = record(entry);
       return { name: text(item.name, 256), description: text(item.description, 1024), agents: agents(item.agents), root: root(item.root),
@@ -85,10 +95,9 @@ function actionFrom(body: unknown): Record<string, unknown> {
   if (!keys || value!.version !== 1) throw bad();
   const only = (allowed: string[]) => { if (keys.some((k) => !allowed.includes(k))) throw bad(); };
   switch (value!.operation) {
-    case "link-instructions":
-      only(["version", "operation", "keep", "replacedRevision"]);
-      if (!AGENTS.includes(value!.keep as Agent) || (value!.replacedRevision !== undefined && !(typeof value!.replacedRevision === "string" && REVISION.test(value!.replacedRevision)))) throw bad();
-      return { version: 1, operation: "link-instructions", keep: value!.keep, ...(value!.replacedRevision ? { replacedRevision: value!.replacedRevision } : {}) };
+    case "consolidate-instructions":
+      only(["version", "operation"]);
+      return { version: 1, operation: "consolidate-instructions" };
     case "share-skill":
       only(["version", "operation", "name", "from"]);
       if (typeof value!.name !== "string" || !SKILL_NAME.test(value!.name) || !AGENTS.includes(value!.from as Agent)) throw bad();

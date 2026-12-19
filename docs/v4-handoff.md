@@ -283,6 +283,17 @@ minutes with no session or viewer. The live view (47393, `tailscale serve`
 on the tailnet, Tailscale-User-Login of this tailnet only) shows every tab
 and takes clicks and keys; it is every project's "Agent browser" preview.
 
+One AGENTS.md (2026-12-19, `src/agent-instructions.ts`): every agent on a
+machine reads `~/.agents/AGENTS.md`. Rudder keeps `~/.claude/CLAUDE.md`,
+`~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md` and `~/.config/opencode/AGENTS.md`
+(for agents whose folder exists) as links to its real path, at every CLI
+start and on a home at boot and after vault files; text found at one of those
+paths that AGENTS.md lacks is added to it first. A vault file replaces a link
+at its path instead of writing through it. The laptop syncs that one file;
+homes persist `~/.agents`. The Files page shows it and each agent's path. In
+projects Claude Code reads AGENTS.md where there is no CLAUDE.md, so the
+coordinator writes AGENTS.md only.
+
 Artifacts: every harness (Claude, Codex, Antigravity and now OpenCode, whose
 run config gets the `rudder_agents` server) has `artifact_publish` and
 `artifact_list` (native `artifacts.rs`). An agent publishes an HTML page,

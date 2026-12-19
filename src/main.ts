@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { ensureAgentSkills } from "./agent-skills.js";
+import { ensureAgentInstructions } from "./agent-instructions.js";
 import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -173,6 +174,7 @@ export async function main(): Promise<void> {
     && Boolean(parsed.command || parsed.args.length > 0 || isTty());
   if (setup) {
     await ensureAgentSkills();
+    ensureAgentInstructions();
     const notice = await pendingTelemetryNotice();
     if (notice) {
       process.stderr.write(`${notice}\n`);

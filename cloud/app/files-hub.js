@@ -1,17 +1,17 @@
-// The Files page: setup every agent on your cloud machine reads (instructions,
-// skills, Claude's rules, subagents and commands), one view for Claude Code and
-// Codex, then each project's instruction files and its checkout. Desktop shows
+// The Files page: setup every agent on your cloud machine reads (the one
+// AGENTS.md, skills, Claude's rules, subagents and commands), then each
+// project's instruction files and its checkout. Desktop shows
 // the list beside the open file; phones show the list, then the file.
 //
 // Only the machine's own account reaches this (the Cloud routes check it).
 import { api, app, confirmDialog, openSheet, showError, toast } from "/app/core.js";
 import { h, icon } from "/app/render.js";
-import { FileTree, FileView, nameOf } from "/app/file-view.js";
+import { FileTree, FileView } from "/app/file-view.js";
 import { projectFileSource, projectFileScopes } from "/app/files-panel.js";
 
 const SETUP = "agent-setup";
-const NAME = { claude: "Claude Code", codex: "Codex" };
-const SHORT = { claude: "Claude", codex: "Codex" };
+const NAME = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
+const SHORT = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
 const CHECKOUT = "checkout";
 const SCOPE_RENEW_MS = 40000;
 
@@ -70,12 +70,11 @@ export function FilesHubScreen({ projects }) {
       </div>
       <div class="fh-main">
         <div class="fh-empty">${icon("folder")}<p>Choose a file to view or edit it.</p></div>
-        <div class="fh-compare" hidden></div>
       </div>
     </div>
   </section>`);
   const $ = (s) => el.querySelector(s);
-  const fh = $(".fh"), main = $(".fh-main"), emptyEl = $(".fh-empty"), compareEl = $(".fh-compare");
+  const fh = $(".fh"), main = $(".fh-main"), emptyEl = $(".fh-empty");
   const instrEl = $(".fh-instr"), setupEl = $(".fh-setup"), skillsEl = $(".fh-skills"), foldersEl = $(".fh-folders"), projectsEl = $(".fh-projects");
   const back = $(".back");
   back.addEventListener("click", (e) => { e.preventDefault(); app.goBack?.("/app"); });
@@ -91,8 +90,8 @@ export function FilesHubScreen({ projects }) {
     onBack: () => fh.classList.remove("show-file"),
     onLink: (path) => { const source = view.file?.source; if (source) void openFile(source, path); },
     onChange: () => {
-      fh.classList.toggle("show-file", !!view.file || !compareEl.hidden);
-      emptyEl.hidden = !!view.file || !compareEl.hidden;
+      fh.classList.toggle("show-file", !!view.file);
+      emptyEl.hidden = !!view.file;
       for (const item of items.values()) item.tree?.paint();
       for (const p of projectState.values()) p.tree?.paint();
     },
@@ -105,7 +104,6 @@ export function FilesHubScreen({ projects }) {
   async function openFile(source, path) {
     if (view.file?.source === source && view.file.path === path) { fh.classList.add("show-file"); return; }
     if (!(await view.discardOk())) return;
-    compareEl.hidden = true;
     await view.open(source, path);
   }
   /** The first file of a root that shows one file (instructions). */
@@ -150,92 +148,43 @@ export function FilesHubScreen({ projects }) {
     paintFolders();
   }
 
+  /** The one AGENTS.md and, for each agent on the machine, whether its own
+   * instructions path leads there (src/agent-instructions.ts). */
   function paintInstructions() {
-    const { claude, codex, shared } = overview.instructions;
+    const ins = overview.instructions;
     const card = h(`<div class="fh-card"><div class="fh-card-h">${icon("file")}<span>Instructions for all agents</span></div><div class="fh-paths"></div><p class="fh-note"></p><div class="fh-actions"></div></div>`);
     const paths = card.querySelector(".fh-paths"), noteEl = card.querySelector(".fh-note"), actions = card.querySelector(".fh-actions");
-    for (const s of [claude, codex]) {
-      const line = h(`<div class="fh-path-line">${chips([s.agent])}<code></code><span class="fh-state"></span></div>`);
-      line.querySelector("code").textContent = s.path;
-      line.querySelector(".fh-state").textContent = s.state === "missing" ? "does not exist" : s.state === "link" ? `links to ${s.linksTo}` : "";
-      paths.appendChild(line);
-    }
+    const line = (agent, at, state) => {
+      const row = h(`<div class="fh-path-line">${agent ? chips([agent]) : ""}<code></code><span class="fh-state"></span></div>`);
+      row.querySelector("code").textContent = at;
+      row.querySelector(".fh-state").textContent = state;
+      paths.appendChild(row);
+    };
+    line(null, ins.path, ins.state === "missing" ? "does not exist yet" : "");
+    const override = ins.agents.find((a) => a.agent === "codex" && a.path.endsWith("AGENTS.override.md"));
+    for (const a of ins.agents) line(a.agent, a.path, a.state === "shared" ? "leads to AGENTS.md" : a === override ? "read instead" : a.state === "separate" ? "a separate file" : "does not exist");
+    const drift = ins.agents.filter((a) => a.state !== "shared" && a !== override);
     const button = (label, run, primary = false) => { const b = h(`<button type="button" class="btn${primary ? " accent" : ""}"></button>`); b.textContent = label; b.addEventListener("click", run); actions.appendChild(b); };
-    const has = (s) => s.state !== "missing" && !!s.root;
-    if (shared) {
-      noteEl.textContent = "Both agents read this one file, so a change here reaches Claude Code and Codex alike.";
-      button("Open", () => openRoot(claude.root), true);
-    } else if (has(claude) && has(codex)) {
-      noteEl.textContent = "Claude Code and Codex read two separate files, so they can drift apart. Compare them and keep one for both.";
-      button("Compare", () => { void showCompare(); }, true);
-      button("Open Claude's", () => openRoot(claude.root));
-      button("Open Codex's", () => openRoot(codex.root));
-    } else if (has(claude) || has(codex)) {
-      const [own, missing] = has(claude) ? [claude, codex] : [codex, claude];
-      const present = overview.agents[missing.agent].present;
-      noteEl.textContent = present
-        ? `Only ${NAME[own.agent]} has instructions for all projects. ${NAME[missing.agent]} looks for ${missing.path}, which does not exist.`
-        : `Only ${NAME[own.agent]} has instructions for all projects. ${NAME[missing.agent]} is not set up on this machine.`;
-      button("Open", () => openRoot(own.root), true);
-      if (present) button(`Let ${NAME[missing.agent]} read it too`, () => { void linkInstructions(own.agent, null); });
-    } else {
-      noteEl.textContent = "Neither agent has instructions for all projects yet.";
-    }
+    if (ins.root) button("Open", () => openRoot(ins.root), true);
+    if (drift.length) button("Link every agent to it", () => { void consolidate(drift); }, !ins.root);
+    const names = (list) => list.map((a) => NAME[a.agent]).join(", ");
+    noteEl.textContent = [
+      !ins.agents.length ? "No agent is set up on this machine yet."
+        : drift.length ? `${names(drift)} ${drift.length === 1 ? "does" : "do"} not read it yet.`
+        : "Every agent reads this one file, so a change here reaches all of them.",
+      override ? "Codex reads ~/.codex/AGENTS.override.md instead while that file has text." : "",
+    ].filter(Boolean).join(" ");
     instrEl.replaceChildren(card);
   }
 
-  async function linkInstructions(keep, replacedRevision) {
-    const { claude, codex } = overview.instructions;
-    const [kept, linked] = keep === "claude" ? [claude, codex] : [codex, claude];
+  async function consolidate(drift) {
     const ok = await confirmDialog({
-      title: `Use ${NAME[keep]}'s instructions for both agents?`,
-      body: replacedRevision
-        ? `${linked.path} becomes a link to ${kept.path}. Its current text is kept beside it as ${nameOf(linked.path)}.replaced-<time>.`
-        : `${linked.path} will be a link to ${kept.path}, so ${NAME[linked.agent]} reads the same file.`,
-      confirm: "Use for both",
+      title: "Link every agent to AGENTS.md?",
+      body: `${drift.map((a) => a.path).join(", ")} ${drift.length === 1 ? "becomes a link" : "become links"} to ${overview.instructions.path}. Text there that AGENTS.md does not have yet is added to it first, so nothing is lost.`,
+      confirm: "Link",
     });
-    if (!ok) return;
-    if (await act({ operation: "link-instructions", keep, ...(replacedRevision ? { replacedRevision } : {}) }, "Both agents now read one instructions file")) {
-      compareEl.hidden = true;
-      view.close();
-    }
-  }
-
-  /** Both instruction files side by side, to choose the one to keep. */
-  async function showCompare() {
-    if (!(await view.discardOk())) return;
-    view.close();
-    compareEl.hidden = false;
-    const head = h(`<div class="fh-compare-head"><button type="button" class="icon-btn fh-compare-back" aria-label="Back" title="Back">${icon("back")}</button><span>Two separate instruction files</span></div>`);
-    head.querySelector("button").addEventListener("click", () => { compareEl.hidden = true; fh.classList.remove("show-file"); emptyEl.hidden = false; });
-    compareEl.replaceChildren(head, textEl("div", "fh-loading fh-compare-msg", "Loading"));
-    fh.classList.add("show-file");
-    emptyEl.hidden = true;
-    try {
-      const sides = await Promise.all(["claude", "codex"].map(async (agent) => {
-        const state = overview.instructions[agent];
-        const source = sourceFor(state.root);
-        const file = (await source.list("")).entries.find((e) => e.kind === "file");
-        return { agent, state, doc: await source.read(file.path) };
-      }));
-      const cols = h(`<div class="fh-compare-cols"></div>`);
-      for (const side of sides) {
-        const col = h(`<div class="fh-compare-col"><div class="fh-compare-title">${chips([side.agent])}<code></code></div><pre class="fh-pre"></pre><div class="fh-actions"></div></div>`);
-        col.querySelector("code").textContent = side.state.path;
-        col.querySelector("pre").textContent = side.doc.text ?? "This file is not text.";
-        const other = sides.find((s) => s !== side);
-        const keep = h(`<button type="button" class="btn primary"></button>`);
-        keep.textContent = `Use this one for both`;
-        keep.addEventListener("click", () => { void linkInstructions(side.agent, other.doc.revision); });
-        col.querySelector(".fh-actions").appendChild(keep);
-        cols.appendChild(col);
-      }
-      compareEl.replaceChildren(head, cols);
-    } catch (e) {
-      const box = textEl("div", "fh-compare-msg", "");
-      box.appendChild(sectionError(e, "Could not read the instruction files", () => { void showCompare(); }));
-      compareEl.replaceChildren(head, box);
-    }
+    if (!ok || !(await view.discardOk())) return;
+    if (await act({ operation: "consolidate-instructions" }, "Every agent reads AGENTS.md now")) view.close();
   }
 
   /** A row that expands to the tree of its root. */
@@ -409,10 +358,10 @@ export function FilesHubScreen({ projects }) {
       box.appendChild(b);
     }
     const claude = files.some((f) => f.readBy.includes("claude")), codex = files.some((f) => f.readBy.includes("codex"));
-    const note = shared ? "Both agents read the same instructions here: CLAUDE.md leads Claude Code to AGENTS.md, which Codex reads."
-      : claude && codex ? "Claude Code reads CLAUDE.md and Codex reads AGENTS.md. They are separate files, so keep them in step or have CLAUDE.md link to AGENTS.md."
-      : claude ? "Only Claude Code has instructions here; Codex reads AGENTS.md, which this project does not have."
-      : codex ? "Only Codex has instructions here; Claude Code reads CLAUDE.md, which this project does not have."
+    const note = shared ? "Every agent reads AGENTS.md here."
+      : claude && codex ? "Claude Code reads CLAUDE.md here instead of AGENTS.md. Delete CLAUDE.md, or make it a link to AGENTS.md, so every agent reads one file."
+      : claude ? "Only Claude Code has instructions here. Move them to AGENTS.md, which every agent reads."
+      : codex ? "Only Codex has instructions here."
       : "";
     if (note) box.appendChild(textEl("p", "fh-note", note));
     return box;

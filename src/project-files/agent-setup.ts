@@ -1,21 +1,23 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, readlink, realpath, rename, stat, symlink } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, stat, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { createHash } from "node:crypto";
 import { ProjectFileError, ProjectFileService, validateFileScope, type FileGrant } from "./service.js";
 import type { FileScope, ProjectFileRequest, ProjectFileResult } from "./types.js";
+import { agentsInstructionsFile, consolidateAgentInstructions, presentInstructionPaths, readsAgentsInstructions, type InstructionAgent } from "../agent-instructions.js";
 
-/** Setup that applies to every agent on this machine: the instructions Claude
- * Code and Codex read everywhere, their skills, and Claude's rules, subagents
- * and commands. Only the owner's own home serves it (see the Cloud routes).
+/** Setup that applies to every agent on this machine: the one AGENTS.md
+ * every agent reads everywhere (src/agent-instructions.ts), Claude's and
+ * Codex's skills, and Claude's rules, subagents and commands. Only the
+ * owner's own home serves it (see the Cloud routes).
  *
- * What each CLI reads (Claude Code 2.1.327, codex-cli 0.169.0, from their
+ * What each CLI reads (Claude Code 2.1.353, codex-cli 0.177.1, from their
  * binaries): Claude reads $CLAUDE_CONFIG_DIR (default ~/.claude) CLAUDE.md,
  * rules/, skills/<name>/SKILL.md (symlinked folders too; `synced` is its own),
- * agents/ and commands/. Codex reads $CODEX_HOME (default ~/.codex)
- * AGENTS.override.md when it has text, else AGENTS.md, and skills from
- * $CODEX_HOME/skills and ~/.agents/skills (CODEX_HOME does not move that one).
+ * agents/ and commands/, and in a project AGENTS.md where there is no
+ * CLAUDE.md. Codex reads $CODEX_HOME (default ~/.codex) AGENTS.override.md
+ * when it has text, else AGENTS.md, and skills from $CODEX_HOME/skills and
+ * ~/.agents/skills (CODEX_HOME does not move that one).
  *
  * Files are reached through ProjectFileService with narrow roots: the real
  * instructions file alone, each skill's folder, and a few named folders, never
@@ -38,7 +40,6 @@ export function setupPaths(env: NodeJS.ProcessEnv = process.env, home = homedir(
   return { claude, codex, shared, skills: { claude: [path.join(claude, "skills")], codex: [path.join(codex, "skills"), shared] } };
 }
 
-const INSTRUCTIONS: Record<Agent, string> = { claude: "CLAUDE.md", codex: "AGENTS.md" };
 const CODEX_OVERRIDE = "AGENTS.override.md";
 const AGENT_NAME: Record<Agent, string> = { claude: "Claude", codex: "Codex" };
 const other = (agent: Agent): Agent => (agent === "claude" ? "codex" : "claude");
@@ -46,16 +47,17 @@ const SETUP_PROJECT = "agent-setup";
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** Claude keeps the skills it syncs from the account in this folder itself. */
 const CLAUDE_RESERVED = "synced";
-const REVISION = /^[a-f0-9]{64}$/;
 /** Where the CLIs keep sign-ins and tokens. Refused by name in every root. */
 const SECRET = /^(?:auth\.json|\.credentials\.json|credentials\.json|\.device-keys\.json|\.claude.*\.json|\.config\.json|gateway_oauth\.json|token\.json|.*\.token|.*\.age)$/i;
 
-export type InstructionsState = {
-  agent: Agent;
-  path: string;                       // as the agent reads it, with ~ for home
-  state: "file" | "link" | "missing";
-  linksTo: string | null;             // display path of a link's target
-  root: string | null;                // file scope workspaceId when readable
+/** Where one agent reads its instructions for every project, and whether that
+ * is the one AGENTS.md: "separate" is a file of its own, or Codex's override. */
+export type AgentInstructions = { agent: InstructionAgent; path: string; state: "shared" | "separate" | "missing" };
+export type InstructionsOverview = {
+  path: string;                       // ~/.agents/AGENTS.md
+  state: "file" | "missing";
+  root: "instructions" | null;        // file scope workspaceId when readable
+  agents: AgentInstructions[];        // the agents set up on this machine
 };
 export type SkillRow = {
   name: string;
@@ -67,7 +69,7 @@ export type SkillRow = {
 };
 export type SetupOverview = {
   agents: Record<Agent, { dir: string; present: boolean }>;
-  instructions: { claude: InstructionsState; codex: InstructionsState; shared: boolean };
+  instructions: InstructionsOverview;
   skills: SkillRow[];
   folders: { id: string; label: string; root: string }[];
 };
@@ -77,12 +79,11 @@ export type ProjectGuide = { files: ProjectGuideFile[]; shared: boolean };
 export type AgentSetupRequest =
   | { version: 1; operation: "overview" }
   | ProjectFileRequest
-  | { version: 1; operation: "link-instructions"; keep: Agent; replacedRevision?: string }
+  | { version: 1; operation: "consolidate-instructions" }
   | { version: 1; operation: "share-skill"; name: string; from: Agent }
   | { version: 1; operation: "new-skill"; name: string; description: string };
 
 const isInside = (parent: string, child: string) => child === parent || child.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
-const revisionOf = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const scopeFor = (id: string): FileScope => ({ projectId: SETUP_PROJECT, workspaceId: id, attemptId: id, ownerEpoch: 0 });
 const missing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException)?.code ?? "");
 async function exists(at: string): Promise<boolean> { try { await lstat(at); return true; } catch (error) { if (missing(error)) return false; throw error; } }
@@ -145,14 +146,12 @@ export class AgentSetup {
 
   #show(at: string): string { return isInside(this.#home, at) ? `~${at.slice(this.#home.length)}` : at; }
 
-  /** The file an agent reads everywhere: Codex's override wins while it has text. */
-  async #instructionsPath(agent: Agent): Promise<string> {
-    if (agent === "codex") {
-      const override = path.join(this.paths.codex, CODEX_OVERRIDE);
-      try { if ((await head(override, 64 * 1024)).toString("utf8").trim()) return override; }
-      catch (error) { if (!missing(error) && !(error instanceof ProjectFileError)) throw error; }
-    }
-    return path.join(this.paths[agent], INSTRUCTIONS[agent]);
+  /** Codex reads its override instead of AGENTS.md while the override has text. */
+  async #codexOverride(): Promise<string | null> {
+    const override = path.join(this.#home, ".codex", CODEX_OVERRIDE);
+    try { if ((await head(override, 64 * 1024)).toString("utf8").trim()) return override; }
+    catch (error) { if (!missing(error) && !(error instanceof ProjectFileError)) throw error; }
+    return null;
   }
 
   /** The one entry point of the home RPC. */
@@ -161,7 +160,7 @@ export class AgentSetup {
     switch (request.operation) {
       case "overview": return this.overview();
       case "list": case "read": case "write": return this.#dispatch(request, signal);
-      case "link-instructions": await this.linkInstructions(request.keep, request.replacedRevision); return this.overview();
+      case "consolidate-instructions": consolidateAgentInstructions(this.#home); return this.overview();
       case "share-skill": await this.shareSkill(request.name, request.from); return this.overview();
       case "new-skill": await this.newSkill(request.name, request.description); return this.overview();
       default: throw new ProjectFileError("invalid", "Unsupported agent setup request");
@@ -196,10 +195,8 @@ export class AgentSetup {
     const id = validateFileScope(scope).workspaceId;
     if (scope.projectId !== SETUP_PROJECT || scope.attemptId !== id || scope.ownerEpoch !== 0) throw new ProjectFileError("denied", "Agent setup access is no longer current");
     const denied = () => new ProjectFileError("denied", "That agent setup file is not available");
-    const instructions = /^instructions:(claude|codex)$/.exec(id);
-    if (instructions) {
-      const agent = instructions[1] as Agent;
-      const real = await realOrNull(await this.#instructionsPath(agent));
+    if (id === "instructions") {
+      const real = await realOrNull(agentsInstructionsFile(this.#home));
       if (!real || !(await stat(real)).isFile() || SECRET.test(path.basename(real))) throw denied();
       return { scope: scopeFor(id), root: path.dirname(real), access: { kind: "host" }, only: path.basename(real) };
     }
@@ -241,24 +238,23 @@ export class AgentSetup {
       claude: { dir: this.#show(this.paths.claude), present: await exists(this.paths.claude) },
       codex: { dir: this.#show(this.paths.codex), present: await exists(this.paths.codex) },
     };
-    const claude = await this.#instructions("claude");
-    const codex = await this.#instructions("codex");
-    const realClaude = await realOrNull(await this.#instructionsPath("claude"));
-    const realCodex = await realOrNull(await this.#instructionsPath("codex"));
     const folders = [];
     for (const folder of this.#folders()) if (await realOrNull(folder.dir)) folders.push({ id: folder.id, label: folder.label, root: folder.id });
-    return { agents, instructions: { claude, codex, shared: !!realClaude && realClaude === realCodex }, skills: await this.#skills(), folders };
+    return { agents, instructions: await this.#instructions(), skills: await this.#skills(), folders };
   }
 
-  async #instructions(agent: Agent): Promise<InstructionsState> {
-    const at = await this.#instructionsPath(agent);
-    const base = { agent, path: this.#show(at), linksTo: null, root: null };
-    let info;
-    try { info = await lstat(at); } catch (error) { if (missing(error)) return { ...base, state: "missing" }; throw error; }
-    const real = await realOrNull(at);
+  async #instructions(): Promise<InstructionsOverview> {
+    const shared = agentsInstructionsFile(this.#home);
+    const real = await realOrNull(shared);
     const readable = !!real && (await stat(real)).isFile();
-    if (info.isSymbolicLink()) return { ...base, state: "link", linksTo: real ? this.#show(real) : await readlink(at), root: readable ? `instructions:${agent}` : null };
-    return { ...base, state: "file", root: readable ? `instructions:${agent}` : null };
+    const override = await this.#codexOverride();
+    const agents: AgentInstructions[] = [];
+    for (const { agent, path: at } of presentInstructionPaths(this.#home)) {
+      const reads = agent === "codex" && override ? override : at;
+      const state = readsAgentsInstructions(reads, this.#home) ? "shared" : (await exists(reads)) ? "separate" : "missing";
+      agents.push({ agent, path: this.#show(reads), state });
+    }
+    return { path: this.#show(shared), state: readable ? "file" : "missing", root: readable ? "instructions" : null, agents };
   }
 
   async #skills(): Promise<SkillRow[]> {
@@ -307,35 +303,6 @@ export class AgentSetup {
 
   // ---------- Links ----------
 
-  /** One instructions file for both agents: `keep`'s file stays, the other
-   * agent's path becomes a link to it. A separate file there is kept beside
-   * it as <name>.replaced-<time>, and only replaced while it still holds the
-   * revision the user was shown. */
-  async linkInstructions(keep: Agent, replacedRevision?: string): Promise<void> {
-    if (keep !== "claude" && keep !== "codex") throw new ProjectFileError("invalid", "Choose whose instructions to keep");
-    const target = await this.#instructionsPath(keep);
-    const real = await realOrNull(target);
-    if (!real || !(await stat(real)).isFile()) throw new ProjectFileError("missing", `${AGENT_NAME[keep]}'s ${INSTRUCTIONS[keep]} does not exist`);
-    const linked = other(keep);
-    if (!(await exists(this.paths[linked]))) throw new ProjectFileError("missing", `${AGENT_NAME[linked]} is not set up on this machine`);
-    const at = await this.#instructionsPath(linked);
-    let info;
-    try { info = await lstat(at); } catch (error) { if (!missing(error)) throw error; }
-    if (info?.isSymbolicLink()) {
-      if (await realOrNull(at) === real) return;
-      throw new ProjectFileError("invalid", `${this.#show(at)} already links to another file`);
-    }
-    if (info) {
-      if (!info.isFile()) throw new ProjectFileError("unsupported", `${this.#show(at)} is not a regular file`);
-      if (!replacedRevision || !REVISION.test(replacedRevision) || revisionOf(await head(at, 4 * 1024 * 1024 + 1)) !== replacedRevision) {
-        throw new ProjectFileError("changed", `${this.#show(at)} changed since you looked at it. Nothing was linked.`);
-      }
-      const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "");
-      await rename(at, `${at}.replaced-${stamp}`);
-    }
-    await symlink(target, at);
-  }
-
   /** `from`'s skill also reaches the other agent: a link in its skill folder. */
   async shareSkill(name: string, from: Agent): Promise<void> {
     if (!SKILL_NAME.test(name) || (from !== "claude" && from !== "codex")) throw new ProjectFileError("invalid", "Choose a skill");
@@ -380,8 +347,9 @@ export class AgentSetup {
 
   // ---------- A project's instructions ----------
 
-  /** The files agents read in a project checkout, and whether one leads to
-   * the other (a link, or Claude's `@AGENTS.md` import). */
+  /** The files agents read in a project checkout, and whether they read the
+   * same one: Claude Code reads AGENTS.md where there is no CLAUDE.md, and a
+   * CLAUDE.md can lead to it (a link, or an `@AGENTS.md` import). */
   async projectGuide(dir: string): Promise<ProjectGuide> {
     const root = await realpath(dir);
     const names = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "RUDDER.md", "README.md"];
@@ -408,8 +376,10 @@ export class AgentSetup {
       if (["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"].includes(file.path)) { claudeReads.add(target(file)); for (const p of file.imports) claudeReads.add(p); }
     }
     const override = files.find((file) => file.path === "AGENTS.override.md");
-    const agents = override ?? files.find((file) => file.path === "AGENTS.md");
+    const agentsMd = files.find((file) => file.path === "AGENTS.md");
+    const agents = override ?? agentsMd;
     if (agents) codexReads.add(target(agents));
+    if (agentsMd && !files.some((file) => file.path === "CLAUDE.md")) claudeReads.add(target(agentsMd));
     for (const file of files) {
       file.readBy = (["claude", "codex"] as Agent[]).filter((agent) => (agent === "claude" ? claudeReads : codexReads).has(target(file)));
     }

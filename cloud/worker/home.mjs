@@ -101,6 +101,7 @@ const { nativeDashboardEnv } = await import(fromDist("native-dashboard-env.js"))
 const nativeDashboard = (await import(fromDist("native-binary.js"))).resolveNativeBinaryPath();
 if (!nativeDashboard) throw new Error(`rudder-native is not in ${rudderDist}/native: the home cannot start dashboards`);
 const { ensureAgentSkills } = await import(fromDist("agent-skills.js"));
+const { consolidateAgentInstructions } = await import(fromDist("agent-instructions.js"));
 
 let projectFiles;
 async function fileService() {
@@ -460,6 +461,7 @@ if (vault) {
   writeVaultFiles(vault.files, deferredRepoFiles);
   configureGitCredentials(vault);
 }
+pointAgentsAtInstructions();
 acceptClaudeDialogs([]);
 
 // Tailscale, connected and disconnected from the app (tailscale-login.mjs).
@@ -3587,6 +3589,7 @@ function readPreviewPorts() {
 // every agent would come back with no memory and nothing to resume.
 function persistHomeDirs() {
   fs.mkdirSync(PERSIST_HOME, { recursive: true });
+  // .agents: the one instructions file every agent reads, and shared skills.
   // .cargo/.rustup: the Rust toolchain (installed on first boot, see
   // ensureRustToolchain) lives on the volume too, so it survives restarts.
   // com.vercel.cli: the cloud's own `vercel login` (its refresh token rotates,
@@ -3594,7 +3597,7 @@ function persistHomeDirs() {
   // .cache, .npm and the pnpm store: package and browser caches (Rudder's tool
   // cache, npx, Playwright) filled the 8G root disk, after which writes there
   // failed. The volume has room, and the caches stay warm across restarts.
-  for (const name of [".claude", ".codex", ".gemini", ".rudder", ".config", ".local/share/opencode", ".local/share/com.vercel.cli", ".cargo", ".rustup", "go", ".cache", ".npm", ".local/share/pnpm/store"]) {
+  for (const name of [".claude", ".codex", ".gemini", ".agents", ".rudder", ".config", ".local/share/opencode", ".local/share/com.vercel.cli", ".cargo", ".rustup", "go", ".cache", ".npm", ".local/share/pnpm/store"]) {
     const live = path.join(HOME, name);
     const stored = path.join(PERSIST_HOME, name);
     fs.mkdirSync(stored, { recursive: true });
@@ -3656,6 +3659,17 @@ async function fetchVaultSecrets() {
   return null;
 }
 
+// Every agent reads ~/.agents/AGENTS.md (src/agent-instructions.ts): at each
+// start, and after vault files, whose text at an agent's own path joins it.
+function pointAgentsAtInstructions() {
+  try {
+    const changed = consolidateAgentInstructions(HOME);
+    if (changed.length) log(`instructions: ${changed.join(", ")} now lead to ~/.agents/AGENTS.md`);
+  } catch (error) {
+    log(`instructions: ${error?.message || error}`);
+  }
+}
+
 function writeVaultFiles(files, deferred) {
   for (const file of files || []) {
     if (typeof file?.path !== "string" || typeof file?.contentBase64 !== "string" || !file.path.startsWith("~/")) {
@@ -3677,6 +3691,9 @@ function writeVaultFiles(files, deferred) {
     }
     try {
       fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+      // A vault file takes the place of a link at its path, never the file the
+      // link leads to: ~/.claude/CLAUDE.md leads to the one AGENTS.md.
+      if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(target);
       fs.writeFileSync(target, Buffer.from(file.contentBase64, "base64"), { mode: file.mode || 0o600 });
     } catch (error) {
       log(`vault file ${file.path}: ${error?.message || error}`);
@@ -3732,6 +3749,7 @@ async function refreshVaultRepoFiles() {
   appliedVaultJson = freshJson;
   deferredRepoFiles.length = 0;
   writeVaultFiles(fresh.files, deferredRepoFiles);
+  pointAgentsAtInstructions();
   // The vault's ~/.claude.json and ~/.codex/config.toml are the laptop's:
   // the MCP servers set up in Rudder go back in.
   mcpHub.apply().catch((error) => log(`mcp: ${error.message}`));

@@ -10,8 +10,9 @@
 #            stored (proof the page loaded and ran, even where nothing shows)
 #   update   the release QA_FROM_TAG installed, then Sparkle's own background
 #            update to the latest release, installed when Rudder quits
-#   control  Safari on QA_SERVER's sign-in page, to tell a blank web view in
-#            Rudder from a desktop where Apple WebKit draws nothing
+#   control  QA_SERVER's sign-in page in Safari and in a bare WKWebView
+#            (qa-webview.swift), to tell a blank web view in Rudder from a
+#            desktop where Apple WebKit draws nothing
 #   collect  ../out.tgz with qa-out/, handed over in parts
 #
 # The desktop is driven through the slot's session daemon
@@ -192,6 +193,21 @@ case "$stage" in
     sleep 12
     shot 30-safari-control
     desk key cmd+q || true
+    # The same page in a bare WKWebView of a third-party app, opaque and with
+    # no background of its own like Rudder's: where these draw and Rudder's
+    # window is blank, the fault is Rudder's.
+    xcode="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+    DEVELOPER_DIR="$xcode/Contents/Developer" xcrun swiftc -O -o "$root/../qa-webview" mac/scripts/qa-webview.swift
+    n=31
+    for mode in opaque clear; do
+      "$root/../qa-webview" "$QA_SERVER/app/login" "$mode" &
+      pid=$!
+      sleep 12
+      shot "$n-webview-$mode"
+      kill "$pid"
+      wait "$pid" 2>/dev/null || true
+      n=$((n + 1))
+    done
     ;;
 
   collect)

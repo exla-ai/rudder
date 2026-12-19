@@ -1,5 +1,5 @@
 // .offstage/mac-qa.mjs: the Mac app people download, on an Offstage desktop
-// sandbox. It sends mac/scripts/qa.sh at HEAD, then runs its stages: install
+// sandbox. It sends mac/scripts/qa.sh (and qa-webview.swift) at HEAD, then runs its stages: install
 // the latest release and check it as Gatekeeper does, sign it in with a pair
 // code minted here and screenshot each screen, then install the release
 // before it and let Sparkle update it on its own. Last, Safari on the sign-in
@@ -30,7 +30,7 @@ const macTags = JSON.parse(execFileSync("gh", ["release", "list", "--limit", "60
 if (macTags.length < 2) throw new Error(`need two published Mac releases, found ${macTags.length}`)
 const [latestTag, fromTag] = macTags
 
-const source = execFileSync("git", ["archive", "--format=tar.gz", "HEAD", "mac/scripts/qa.sh"])
+const source = execFileSync("git", ["archive", "--format=tar.gz", "HEAD", "mac/scripts/qa.sh", "mac/scripts/qa-webview.swift"])
 
 async function createSandbox() {
   for (let waited = 0; ; waited += 15) {

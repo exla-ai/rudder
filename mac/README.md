@@ -48,7 +48,8 @@ mac/
     ├── appcast.mjs          the Sparkle appcast: write (EdDSA-signed) and verify
     ├── make-dmg.sh          the DMG window (dmgbuild)
     ├── ci.sh                the same steps on an offstage Mac (release.yml, mac.yml)
-    └── qa.sh                the published app's click-through on an offstage Mac (mac-qa.yml)
+    ├── qa.sh                the published app's click-through on an offstage Mac (mac-qa.yml)
+    └── qa-webview.swift     its control: a bare WKWebView window
 ```
 
 ## The bridge (for the web app)

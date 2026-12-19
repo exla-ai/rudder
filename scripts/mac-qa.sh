@@ -2,7 +2,7 @@
 # The Mac app click-through from this machine: starts the "Mac click-through"
 # workflow (an Offstage Mac does the work, .offstage/mac-qa.mjs), waits, and
 # opens the sealed output into the directory given: screenshots of each
-# screen, the signature, notarization and Gatekeeper checks, the app's log and
+# screen, the signature, notarization and Gatekeeper checks, what the web view loaded,
 # Sparkle's update from the release before the latest.
 # Usage: scripts/mac-qa.sh <out-dir> [git ref]
 set -euo pipefail

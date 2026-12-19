@@ -300,9 +300,11 @@ workflow, which tests the published app on an Offstage desktop
 (`.offstage/mac-qa.mjs`, `mac/scripts/qa.sh`). It installs the latest
 release's DMG and checks its signature, notarization ticket and Gatekeeper,
 signs it in as the account behind the `RUDDER_QA_TOKEN` secret, screenshots
-each screen and collects the app's log. Then it installs the release before
-and lets Sparkle update it to the latest on its own. The output comes back
-encrypted to a key only the caller holds.
+each screen and records what its web view loaded. Then it installs the
+release before and lets Sparkle update it to the latest on its own, and opens
+Safari on the sign-in page as a control: on a desktop where Apple WebKit draws
+nothing, Rudder's web view is blank too. The output comes back encrypted to a
+key only the caller holds.
 
 By hand:
 

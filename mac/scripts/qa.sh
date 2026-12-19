@@ -6,9 +6,12 @@
 #   install  Rudder.dmg of the release QA_TAG (default: the latest), checked
 #            the way Gatekeeper and Sparkle see it, into ~/Applications
 #   run      the installed app signed in with QA_PAIR_CODE against QA_SERVER:
-#            a screenshot of each screen in QA_SCREENS, the app's log
+#            a screenshot of each screen in QA_SCREENS, and what its web view
+#            stored (proof the page loaded and ran, even where nothing shows)
 #   update   the release QA_FROM_TAG installed, then Sparkle's own background
 #            update to the latest release, installed when Rudder quits
+#   control  Safari on QA_SERVER's sign-in page, to tell a blank web view in
+#            Rudder from a desktop where Apple WebKit draws nothing
 #   collect  ../out.tgz with qa-out/, handed over in parts
 #
 # The desktop is driven through the slot's session daemon
@@ -16,7 +19,7 @@
 # Nothing from the signed-in account is printed: it goes to files only.
 set -euo pipefail
 
-stage="${1:?usage: mac/scripts/qa.sh install|run|update|collect}"
+stage="${1:?usage: mac/scripts/qa.sh install|run|update|control|collect}"
 root="$PWD"
 out="$root/../qa-out"
 app="$HOME/Applications/Rudder.app"
@@ -136,11 +139,14 @@ case "$stage" in
       n=$((n + 1))
     done
     quit_app
-    log show --last 15m --style compact --predicate 'process == "Rudder" || subsystem == "ai.exla.rudder.mac"' > "$out/app-log.txt" 2>&1 || true
-    grep -iE "error|fault|crash" "$out/app-log.txt" | grep -vE "^Filtering|Timestamp" | head -40 > "$out/app-log-errors.txt" || true
+    # A slot user may not read the unified log; the web view's own files
+    # show whether the page loaded (network cache) and ran (local storage).
+    find "$HOME/Library/WebKit/$domain" "$HOME/Library/Caches/$domain" -type f > "$out/webview-files.txt" 2>/dev/null || true
+    cached="$(grep -c '/NetworkCache/' "$out/webview-files.txt" || true)"
+    stored="$(grep -ciE 'LocalStorage|IndexedDB|localstorage.sqlite' "$out/webview-files.txt" || true)"
     ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -i rudder > "$out/crashes.txt" || true
     [[ -s "$out/crashes.txt" ]] && fail "Rudder crashed: $(tr '\n' ' ' < "$out/crashes.txt")"
-    echo "run: $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots, $(wc -l < "$out/app-log-errors.txt" | tr -d ' ') log lines with an error"
+    echo "run: $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots; the web view cached $cached files and stored $stored"
     ;;
 
   update)
@@ -178,6 +184,14 @@ case "$stage" in
     shot 21-after-update
     quit_app
     echo "update: Sparkle moved $from to $now on its own, and the updated app passes Gatekeeper"
+    ;;
+
+  control)
+    : "${QA_SERVER:?QA_SERVER is required}"
+    open -a Safari "$QA_SERVER/app/login"
+    sleep 12
+    shot 30-safari-control
+    desk key cmd+q || true
     ;;
 
   collect)

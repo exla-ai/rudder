@@ -2,8 +2,9 @@
 // sandbox. It sends mac/scripts/qa.sh at HEAD, then runs its stages: install
 // the latest release and check it as Gatekeeper does, sign it in with a pair
 // code minted here and screenshot each screen, then install the release
-// before it and let Sparkle update it on its own. The output goes to
-// ./offstage-out/mac-qa/.
+// before it and let Sparkle update it on its own. Last, Safari on the sign-in
+// page: a control for a desktop where Apple WebKit draws nothing. The output
+// goes to ./offstage-out/mac-qa/.
 //
 //   OFFSTAGE_API_KEY  the team key
 //   RUDDER_QA_TOKEN   an rdr_ token; only the ten-minute pair code made from
@@ -76,10 +77,11 @@ try {
   if (unpack.exitCode !== 0) throw new Error(`offstage: unpacking mac/scripts failed: ${unpack.stdout}${unpack.stderr}`)
 
   code = 0
-  for (const stage of ["install", "run", "update"]) {
+  for (const stage of ["install", "run", "update", "control"]) {
     const envs = stage === "install" ? { QA_TAG: latestTag }
       : stage === "run" ? { QA_PAIR_CODE: await pairCode(), QA_SERVER: server }
-      : { QA_FROM_TAG: fromTag }
+      : stage === "update" ? { QA_FROM_TAG: fromTag }
+      : { QA_SERVER: server }
     const run = await sandbox.commands.run(`bash mac/scripts/qa.sh ${stage}`, { cwd: "src", envs, timeoutMs: 20 * 60_000 })
     process.stdout.write(run.stdout)
     process.stderr.write(run.stderr)

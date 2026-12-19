@@ -718,6 +718,7 @@ printf '%s\\n' "$*" >> "${dockerLog}"
 case "$1" in
   inspect) [ -n "\${FAKE_INSPECT:-}" ] || exit 1; printf '%s\\n' "$FAKE_INSPECT" ;;
   container) [ "\${FAKE_EXISTS:-0}" = 1 ] ;;
+  images) [ -z "\${FAKE_IMAGES:-}" ] || printf '%s\\n' $FAKE_IMAGES ;;
   pull) [ "\${FAKE_PULL_FAIL:-0}" != 1 ] || { echo 'Error response from daemon: Head "https://registry.fly.io/v2/workers/manifests/4.2.1": unauthorized: authentication required' >&2; exit 1; }
     [ -z "\${FAKE_DURING_PULL:-}" ] || "$FAKE_DURING_PULL" ;;
 esac
@@ -779,10 +780,18 @@ nodeTest("rudder-home-apply-update pulls, swaps only the token, and sets bad req
   // What an earlier failure left goes once an update works.
   fs.writeFileSync(failed, "{}");
   fs.writeFileSync(hostUpdateReasonPath(host.data), "an earlier failure\n");
-  const applied = host.run("rudder-home-apply-update", [], { FAKE_INSPECT: "true 0", RUDDER_HOME_STABLE_SECS: "0" });
+  // Old images of the repository go before the pull (51 filled a 77 GB disk
+  // on 2026-12-19); the running one stays for a rollback.
+  const older = "registry.fly.io/workers:older";
+  const applied = host.run("rudder-home-apply-update", [], {
+    FAKE_INSPECT: "true 0", RUDDER_HOME_STABLE_SECS: "0", FAKE_IMAGES: `${older} ${OLD_IMAGE} ${NEW_IMAGE} registry.fly.io/workers:<none>`,
+  });
   assert.equal(applied.status, 0, applied.stderr);
   assert.ok(!`${applied.stdout}${applied.stderr}`.includes(token), "the token is never printed");
-  assert.equal(host.dockerLog().trim().split("\n")[0], `pull -q ${NEW_IMAGE}`);
+  const calls = host.dockerLog().trim().split("\n");
+  assert.deepEqual(calls.slice(0, 4), [
+    "images --format {{.Repository}}:{{.Tag}} registry.fly.io/workers", `rmi ${older}`, "image prune -f", `pull -q ${NEW_IMAGE}`,
+  ]);
   assert.match(host.dockerLog(), /^inspect -f \{\{\.State\.Running\}\} \{\{\.RestartCount\}\} rudder-home$/m, "the new container is checked");
   assert.equal(fs.readFileSync(envPath, "utf8"), `RUDDER_WORKSPACE_ID=home-x\nRUDDER_HOST_KIND=external\nRUDDER_WORKER_TOKEN=${token}\n`);
   assert.equal(fs.statSync(envPath).mode & 0o777, 0o600);
@@ -809,7 +818,7 @@ assert.equal(withdrawHostUpdate(${JSON.stringify(host.data)}, ${JSON.stringify(w
   const envBefore = fs.readFileSync(envPath, "utf8");
   const kept = host.run("rudder-home-apply-update", [], { FAKE_DURING_PULL: during });
   assert.equal(kept.status, 0, kept.stderr);
-  assert.equal(host.dockerLog().trim(), `pull -q ${NEW_IMAGE}`);
+  assert.equal(host.dockerLog().trim().split("\n").at(-1), `pull -q ${NEW_IMAGE}`, "the pull is the last docker call");
   assert.equal(host.started(), "", "no restart");
   assert.equal(fs.readFileSync(envPath, "utf8"), envBefore, "the env file keeps the current token");
   assert.ok(!fs.existsSync(desired) && !fs.existsSync(failed), "nothing set aside as failed");

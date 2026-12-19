@@ -96,11 +96,27 @@ case $REGISTRY in
   *) REGISTRY=docker.io ;;
 esac
 
+# Every update leaves the image it replaced, and nothing else removes them:
+# 51 of them (75 GB) filled a 77 GB disk on 2026-12-19, and the next pull had
+# no room to unpack. Before each pull, keep only the running image (the one a
+# failed update rolls back to) and the requested one.
+for old in $(docker images --format '{{.Repository}}:{{.Tag}}' "$(repository "$IMAGE")"); do
+  case $old in
+    "$CURRENT"|"$IMAGE"|*:'<none>') continue ;;
+  esac
+  docker rmi "$old" >/dev/null || echo "rudder-home-apply-update: could not remove $old" >&2
+done
+docker image prune -f >/dev/null || echo "rudder-home-apply-update: could not remove untagged images" >&2
+
 echo "rudder-home-apply-update: pulling $IMAGE"
 if ! PULL_ERROR=$(docker pull -q "$IMAGE" 2>&1 >/dev/null); then
   printf '%s\n' "$PULL_ERROR" >&2
   if printf '%s\n' "$PULL_ERROR" | grep -Eqi 'unauthorized|denied|forbidden|authentication required|no basic auth'; then
     fail "docker pull was refused by $REGISTRY; log this host in again (sudo docker login $REGISTRY)"
+  fi
+  # Docker's own line names layer digests and cuts off before the cause.
+  if printf '%s\n' "$PULL_ERROR" | grep -qi 'no space left on device'; then
+    fail "docker pull $IMAGE failed: the host's disk is full ($(df -h --output=avail /var/lib | tail -n 1 | tr -d ' ') free)"
   fi
   fail "docker pull $IMAGE failed: $(printf '%s\n' "$PULL_ERROR" | grep . | tail -n 1)"
 fi

@@ -1,5 +1,11 @@
 # Rudder v4 handoff (2026-11-04)
 
+Host disk and plan usage (2026-12-19)
+
+- `rudder-home-apply-update` removes the repository's other images before each pull, keeping the running one (the rollback target) and the requested one. Nothing removed them before: 51 images (75 GB) filled home-53c2's 77 GB root disk, and the 5.25.0 pull had no room to unpack. A full disk now fails with "the host's disk is full (N free)". Existing hosts get the script from `rudder cloud host`; home-53c2's was installed by hand.
+- home-53c2's workspace volume grew from 500 to 800 GB (it was 99% full while the home sat on 5.21.0, before the 5.23.0 cleanup).
+- Plan usage: an account's resets are one line (count, next expiry, Use). A refused or missing sign-in sets `AccountQuota.signIn` ("missing" or "expired"), and the popover shows "Sign-in expired" with Sign in again. A refused Codex sign-in still names its account and plan from the stored id_token. Codex plan `promax` reads "Pro Max".
+
 Chat and Threads keep their place (2026-12-19)
 
 - On a computer, Threads has its own place, apart from the Chat tabs (`rudder.threadsPlace`, tabs.js). Switching modes parks one side's screens and brings the other back as it was left: its chat, scroll, draft and pair. A thread on screen opens as its chat, in the tab that has it, or in a new tab, keeping its pair. Tab keys do nothing in Threads.

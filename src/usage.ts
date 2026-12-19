@@ -606,6 +606,8 @@ export type AccountQuota = {
   resetsError?: string | null;
   /** Human-readable reason the meters are missing, with the fix. */
   error: string | null;
+  /** The meters are missing because the account must sign in: none is stored, or the provider refused or expired it. */
+  signIn: "missing" | "expired" | null;
   fetchedAt: string;
 };
 
@@ -695,7 +697,7 @@ function planLabel(tier: string | null | undefined, fallback: string | null): st
  * keyed by `scope.model.display_name` — e.g. a Fable-heavy week shows a
  * higher "Weekly · Fable" percent than the blended `seven_day` figure.
  */
-export function parseClaudeQuota(usage: any, profile: any, fallbackPlan: string | null): Omit<AccountQuota, "fetchedAt" | "provider" | "account" | "default"> {
+export function parseClaudeQuota(usage: any, profile: any, fallbackPlan: string | null): Omit<AccountQuota, "fetchedAt" | "provider" | "account" | "default" | "signIn"> {
   const windows: QuotaWindow[] = [];
   const push = (label: string, w: any) => {
     if (!w || typeof w !== "object" || typeof w.utilization !== "number") return;
@@ -742,11 +744,11 @@ export function parseClaudeQuota(usage: any, profile: any, fallbackPlan: string 
 
 async function fetchClaudeQuota(account: AgentAccount, env: NodeJS.ProcessEnv, timeoutMs = 15_000): Promise<AccountQuota> {
   const fetchedAt = new Date().toISOString();
-  const base = { provider: "claude" as const, account: account.id, default: account.default, email: null, plan: null, windows: [], blocked: null, usageLimit: null, fetchedAt };
+  const base = { provider: "claude" as const, account: account.id, default: account.default, email: null, plan: null, windows: [], blocked: null, usageLimit: null, signIn: null, fetchedAt };
   const creds = await readClaudeCredentials(account, env);
-  if (!creds) return { ...base, error: "not signed in: run `claude` and log in" };
+  if (!creds) return { ...base, error: "not signed in: run `claude` and log in", signIn: "missing" };
   if (creds.expiresAt && creds.expiresAt < Date.now()) {
-    return { ...base, plan: planLabel(null, creds.subscriptionType), error: "sign-in expired: run `claude` once to refresh it" };
+    return { ...base, plan: planLabel(null, creds.subscriptionType), error: "sign-in expired: run `claude` once to refresh it", signIn: "expired" };
   }
   try {
     const headers = await claudeHeaders(creds, env);
@@ -755,7 +757,7 @@ async function fetchClaudeQuota(account: AgentAccount, env: NodeJS.ProcessEnv, t
       fetch("https://api.anthropic.com/api/oauth/profile", { headers, signal: AbortSignal.timeout(timeoutMs) }),
     ]);
     if (usageRes.status === 401 || usageRes.status === 403) {
-      return { ...base, error: "sign-in rejected: run `claude` once to refresh it" };
+      return { ...base, error: "sign-in rejected: run `claude` once to refresh it", signIn: "expired" };
     }
     if (!usageRes.ok) return { ...base, error: `usage endpoint returned ${usageRes.status}` };
     const usage = (await usageRes.json()) as any;
@@ -916,7 +918,19 @@ async function redeemClaudeReset(account: AgentAccount, env: NodeJS.ProcessEnv, 
   return { ok: false, message: `Claude has not confirmed the reset${why}. Check the meters in a minute; trying again cannot use a second one.` };
 }
 
-type CodexCredentials = { accessToken: string; accountId: string | null };
+type CodexCredentials = { accessToken: string; accountId: string | null; email: string | null; plan: string | null };
+
+/** A JWT's payload, unverified: only for naming the account a stored sign-in belongs to. */
+function jwtClaims(jwt: unknown): Record<string, any> | null {
+  const payload = typeof jwt === "string" ? jwt.split(".")[1] : undefined;
+  if (!payload) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return claims && typeof claims === "object" ? claims : null;
+  } catch {
+    return null;
+  }
+}
 
 async function readCodexCredentials(account: AgentAccount): Promise<CodexCredentials | null> {
   try {
@@ -924,7 +938,14 @@ async function readCodexCredentials(account: AgentAccount): Promise<CodexCredent
     const parsed = JSON.parse(raw);
     const token = parsed?.tokens?.access_token;
     if (typeof token !== "string" || !token) return null;
-    return { accessToken: token, accountId: typeof parsed.tokens.account_id === "string" ? parsed.tokens.account_id : null };
+    const claims = jwtClaims(parsed.tokens.id_token);
+    const auth = claims?.["https://api.openai.com/auth"];
+    return {
+      accessToken: token,
+      accountId: typeof parsed.tokens.account_id === "string" ? parsed.tokens.account_id : null,
+      email: typeof claims?.email === "string" ? claims.email : null,
+      plan: typeof auth?.chatgpt_plan_type === "string" ? auth.chatgpt_plan_type : null,
+    };
   } catch {
     return null;
   }
@@ -947,6 +968,7 @@ const CODEX_PLAN_LABELS: Record<string, string> = {
   plus: "Plus",
   pro: "Pro",
   prolite: "Pro Lite",
+  promax: "Pro Max",
   free_workspace: "Free (workspace)",
   team: "Team",
   business: "Business",
@@ -980,7 +1002,7 @@ const CODEX_BLOCK_REASONS: Record<string, string> = {
 };
 
 /** Pure: Codex's `/backend-api/wham/usage` body → meters. */
-export function parseCodexQuota(body: any): Omit<AccountQuota, "fetchedAt" | "provider" | "account" | "default"> {
+export function parseCodexQuota(body: any): Omit<AccountQuota, "fetchedAt" | "provider" | "account" | "default" | "signIn"> {
   const windows: QuotaWindow[] = [];
   const pushWindow = (prefix: string, w: any) => {
     if (!w || typeof w !== "object" || typeof w.used_percent !== "number") return;
@@ -1031,13 +1053,15 @@ export async function fetchAccountQuota(account: AgentAccount, env: NodeJS.Proce
 
 async function fetchCodexQuota(account: AgentAccount, timeoutMs = 15_000): Promise<AccountQuota> {
   const fetchedAt = new Date().toISOString();
-  const base = { provider: "codex" as const, account: account.id, default: account.default, email: null, plan: null, windows: [], blocked: null, usageLimit: null, fetchedAt };
-  const headers = await codexHeaders(account);
-  if (!headers) return { ...base, error: "not signed in: run `codex login`" };
+  const creds = await readCodexCredentials(account);
+  // The sign-in's own claims name the account and plan when the usage call is refused.
+  const base = { provider: "codex" as const, account: account.id, default: account.default, email: creds?.email ?? null, plan: codexPlanLabel(creds?.plan), windows: [], blocked: null, usageLimit: null, signIn: null, fetchedAt };
+  if (!creds) return { ...base, error: "not signed in: run `codex login`", signIn: "missing" };
+  const headers = codexRequestHeaders(creds);
   let body: any;
   try {
     const res = await fetch(`${CODEX_BACKEND}/wham/usage`, { headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (res.status === 401 || res.status === 403) return { ...base, error: "sign-in expired: run `codex login`" };
+    if (res.status === 401 || res.status === 403) return { ...base, error: "sign-in expired: run `codex login`", signIn: "expired" };
     if (!res.ok) return { ...base, error: `usage endpoint returned ${res.status}` };
     body = await res.json();
   } catch (error) {
@@ -1061,7 +1085,10 @@ const CODEX_BACKEND = "https://chatgpt.com/backend-api";
 /** The headers Codex sends for this account's sign-in, or null when it is signed out. */
 async function codexHeaders(account: AgentAccount): Promise<Record<string, string> | null> {
   const creds = await readCodexCredentials(account);
-  if (!creds) return null;
+  return creds ? codexRequestHeaders(creds) : null;
+}
+
+function codexRequestHeaders(creds: CodexCredentials): Record<string, string> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${creds.accessToken}`,
     "User-Agent": "rudder-usage",
@@ -1255,7 +1282,7 @@ const ANTIGRAVITY_WINDOWS: Record<string, string> = { "5h": "Session (5h)", week
  * "Gemini · Weekly" fits the popover. An untouched bucket's reset time only rolls with
  * the clock, so a full bucket has none, as agy's own `/usage` shows.
  */
-export function parseAntigravityQuota(summary: any, codeAssist: any): Omit<AccountQuota, "fetchedAt" | "provider" | "account" | "default" | "email"> {
+export function parseAntigravityQuota(summary: any, codeAssist: any): Omit<AccountQuota, "fetchedAt" | "provider" | "account" | "default" | "email" | "signIn"> {
   const windows: QuotaWindow[] = [];
   const unread: string[] = [];
   const spent = new Set<string>();
@@ -1345,7 +1372,7 @@ export function parseAntigravityResets(summary: any): UsageReset[] {
  */
 export async function fetchAntigravityQuota(env: NodeJS.ProcessEnv, { force = false, timeoutMs = 15_000 } = {}): Promise<AccountQuota | null> {
   const fetchedAt = new Date().toISOString();
-  const base = { provider: "antigravity" as const, account: MAIN_ACCOUNT, default: true, email: null, plan: null, windows: [], blocked: null, usageLimit: null, fetchedAt };
+  const base = { provider: "antigravity" as const, account: MAIN_ACCOUNT, default: true, email: null, plan: null, windows: [], blocked: null, usageLimit: null, signIn: null, fetchedAt };
   const reason = (error: unknown) => String((error as Error)?.message ?? error);
   let version: string | null;
   try {
@@ -1363,7 +1390,7 @@ export async function fetchAntigravityQuota(env: NodeJS.ProcessEnv, { force = fa
   if (!creds) return null;
   creds = await renewedAntigravityCredentials(env, creds);
   const signedIn = { ...base, email: creds.email };
-  if (creds.expiresAt <= Date.now()) return { ...signedIn, error: "sign-in expired: start an Antigravity agent or run `agy` once to renew it" };
+  if (creds.expiresAt <= Date.now()) return { ...signedIn, error: "sign-in expired: start an Antigravity agent or run `agy` once to renew it", signIn: "expired" };
   const post = antigravityPoster(version, creds, timeoutMs);
   const assistKey = `${creds.email || ""}|${creds.authMethod}`;
   try {
@@ -1377,7 +1404,7 @@ export async function fetchAntigravityQuota(env: NodeJS.ProcessEnv, { force = fa
       const assistRes = await post("loadCodeAssist", { metadata: { ideType: "ANTIGRAVITY" } });
       if (assistRes.status === 401) {
         agyAssistCache.delete(assistKey);
-        return { ...signedIn, error: "sign-in rejected: run `agy` once to renew it" };
+        return { ...signedIn, error: "sign-in rejected: run `agy` once to renew it", signIn: "expired" };
       }
       if (!assistRes.ok) return { ...signedIn, error: `Antigravity's account lookup returned ${assistRes.status}` };
       codeAssist = await assistRes.json();
@@ -1388,7 +1415,7 @@ export async function fetchAntigravityQuota(env: NodeJS.ProcessEnv, { force = fa
     const summaryRes = await post("retrieveUserQuotaSummary", { project });
     if (summaryRes.status === 401) {
       agyAssistCache.delete(assistKey);
-      return { ...signedIn, error: "sign-in rejected: run `agy` once to renew it" };
+      return { ...signedIn, error: "sign-in rejected: run `agy` once to renew it", signIn: "expired" };
     }
     if (!summaryRes.ok) {
       agyAssistCache.delete(assistKey);

@@ -54,6 +54,7 @@ const now = () => Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 
 let signedOut = process.env.MOCK_SIGNED_OUT === "1";
+const codexExpired = process.env.MOCK_CODEX_EXPIRED === "1";
 let homeMode = "running";
 let usageMode = "ok";
 // The Codex account's banked resets (src/usage.ts UsageReset), the soonest to expire first.
@@ -2037,10 +2038,20 @@ const server = http.createServer(async (req, res) => {
       return { fetchedAt, ttlSeconds: 300, accounts: [
         { provider: "claude", account: "main", default: accountRow("claude", "main")?.default ?? true, email: "viraat@example.com", plan: "Max 20x", blocked: null, error: null, fetchedAt,
           windows: [win("Session (5h)", 42, 134), win("Weekly", 61, 3 * 24 * 60 + 200), win("Weekly · Opus", 74, 3 * 24 * 60 + 200)],
-          resets: [{ id: "launch-2610-fable", title: "New model launch: one Fable reset", count: 1, expiresAt: "2027-03-09T07:59:00Z", unavailable: null,
-            refills: "Refills your 5-hour and weekly Claude usage now." }] },
+          // Like a real Max account after a model launch: one grant per tenure step.
+          resets: [
+            { id: "launch-2610-fable", title: "New model launch: one Fable reset for Max, Team Premium and Enterprise Premium", count: 1, expiresAt: "2027-03-09T07:59:00Z", unavailable: null,
+              refills: "Refills your Claude Fable weekly limit now." },
+            { id: "launch-2610-fable-6m", title: "New model launch: one more Fable reset at 6 months' tenure", count: 1, expiresAt: "2027-03-09T07:59:00Z", unavailable: null,
+              refills: "Refills your Claude Fable weekly limit now." },
+            { id: "launch-2610-fable-12m", title: "New model launch: one more Fable reset at 12 months' tenure", count: 1, expiresAt: "2027-03-09T07:59:00Z", unavailable: null,
+              refills: "Refills your Claude Fable weekly limit now." },
+          ] },
         ...extra.map((a) => ({ provider: "claude", account: a.id, default: a.default, email: a.account, plan: "Pro", blocked: null, error: null, fetchedAt,
           windows: [win("Session (5h)", 8, 212), win("Weekly", 12, 4 * 24 * 60)] })),
+        // MOCK_CODEX_EXPIRED=1: ChatGPT refuses the stored sign-in (a plan change ends it).
+        codexExpired ? { provider: "codex", account: "main", default: true, email: "viraat@example.com", plan: "Pro Max", fetchedAt, windows: [], blocked: null,
+          usageLimit: null, error: "sign-in expired: run `codex login`", signIn: "expired" } :
         { provider: "codex", account: "main", default: true, email: "viraat@example.com", plan: "Pro", fetchedAt, error: null,
           blocked: codexBlocked ? "weekly limit reached" : null,
           windows: codexBlocked ? [win("Session (5h)", 18, 251), win("Weekly", 100, 5 * 24 * 60 + 30)] : [win("Session (5h)", 0, 300), win("Weekly", 1, 7 * 24 * 60)],

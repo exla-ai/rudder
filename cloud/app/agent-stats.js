@@ -436,10 +436,11 @@ function expiryText(iso) {
   return `Expires ${new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
 }
 
-// An account's resets in its popover section, one row per kind: resets with
-// the same title fold together, and Use spends the one that expires first
-// (a usable one before one that must wait). Use asks once ("Use this
-// reset?") with what it refills before anything is spent.
+// An account's resets in one line: how many it holds, when the next one
+// expires, and Use. Use spends the provider's next one (src/usage.ts lists
+// them in that order), a usable one before one that must wait, and asks once
+// ("Use reset") with what it refills before anything is spent. Each reset's
+// own name ("New model launch: one Fable reset ...") is in the line's tooltip.
 function resetBlock(account, { ask, problem, choose, use }) {
   const box = h(`<div class="pu-rs"></div>`);
   if (account.resetsError) {
@@ -447,44 +448,43 @@ function resetBlock(account, { ask, problem, choose, use }) {
     setText(e, `Resets unavailable: ${account.resetsError}`);
     box.appendChild(e);
   }
-  const groups = new Map();
-  for (const reset of account.resets ?? []) groups.set(reset.title, [...(groups.get(reset.title) ?? []), reset]);
-  const expires = (reset) => Date.parse(reset.expiresAt) || Infinity;
-  for (const group of groups.values()) {
-    const reset = [...group].sort((a, b) => (!!a.unavailable - !!b.unavailable) || (expires(a) - expires(b)))[0];
-    const count = group.reduce((n, r) => n + r.count, 0);
-    const key = resetKey(account, reset);
-    const step = ask?.key === key ? ask.step : null;
-    const item = h(`<div class="pu-rs-item"><div class="pu-rs-row"><span class="pu-rs-ic">${RESET_ICON}</span><div class="pu-rs-t"><b></b><span></span></div><button type="button" class="pu-rs-use">Use</button></div></div>`);
-    setText(item.querySelector(".pu-rs-t b"), count > 1 ? `${reset.title} (${count})` : reset.title);
-    const expiry = expiryText(reset.expiresAt);
-    setText(item.querySelector(".pu-rs-t span"), count > 1 && reset.expiresAt ? `Next ${expiry.charAt(0).toLowerCase()}${expiry.slice(1)}` : expiry);
-    const useBtn = item.querySelector(".pu-rs-use");
-    useBtn.hidden = !!step || !!reset.unavailable;
-    if (reset.unavailable) {
-      const why = h(`<div class="pu-rs-why"></div>`);
-      setText(why, reset.unavailable);
-      item.appendChild(why);
-    }
-    useBtn.addEventListener("click", (e) => { e.stopPropagation(); choose(key); });
-    if (step) {
-      const confirm = h(`<div class="pu-rs-ask"><p></p><div class="pu-rs-btns"><button type="button" class="pu-rs-no">Cancel</button><button type="button" class="pu-rs-yes"></button></div></div>`);
-      setText(confirm.querySelector("p"), reset.refills);
-      const yes = confirm.querySelector(".pu-rs-yes");
-      const no = confirm.querySelector(".pu-rs-no");
-      setText(yes, step === "using" ? "Using reset…" : "Use reset");
-      yes.disabled = no.disabled = step === "using";
-      yes.addEventListener("click", (e) => { e.stopPropagation(); void use(account, reset); });
-      no.addEventListener("click", (e) => { e.stopPropagation(); choose(null); });
-      item.appendChild(confirm);
-    }
-    if (problem?.key === key) {
-      const e = h(`<div class="pu-rs-fail"></div>`);
-      setText(e, problem.message);
-      item.appendChild(e);
-    }
-    box.appendChild(item);
+  const all = account.resets ?? [];
+  if (!all.length) return box;
+  const reset = all.find((r) => !r.unavailable) ?? all[0];
+  const count = all.reduce((n, r) => n + r.count, 0);
+  const key = resetKey(account, reset);
+  const step = ask?.key === key ? ask.step : null;
+  const item = h(`<div class="pu-rs-item"><div class="pu-rs-row"><span class="pu-rs-ic">${RESET_ICON}</span><span class="pu-rs-t"></span><button type="button" class="pu-rs-use">Use</button></div></div>`);
+  const expiry = reset.expiresAt ? expiryText(reset.expiresAt) : "";
+  const when = expiry && `${count > 1 ? "next " : ""}${expiry.charAt(0).toLowerCase()}${expiry.slice(1)}`;
+  setText(item.querySelector(".pu-rs-t"), [count === 1 ? "1 reset" : `${count} resets`, when].filter(Boolean).join(" · "));
+  item.title = [...new Set(all.map((r) => r.title))].join("\n");
+  const useBtn = item.querySelector(".pu-rs-use");
+  useBtn.hidden = !!step || !!reset.unavailable;
+  useBtn.setAttribute("aria-label", `Use a reset: ${reset.title}`);
+  useBtn.addEventListener("click", (e) => { e.stopPropagation(); choose(key); });
+  if (reset.unavailable) {
+    const why = h(`<div class="pu-rs-why"></div>`);
+    setText(why, reset.unavailable);
+    item.appendChild(why);
   }
+  if (step) {
+    const confirm = h(`<div class="pu-rs-ask"><p></p><div class="pu-rs-btns"><button type="button" class="pu-rs-no">Cancel</button><button type="button" class="pu-rs-yes"></button></div></div>`);
+    setText(confirm.querySelector("p"), reset.refills);
+    const yes = confirm.querySelector(".pu-rs-yes");
+    const no = confirm.querySelector(".pu-rs-no");
+    setText(yes, step === "using" ? "Using reset…" : "Use reset");
+    yes.disabled = no.disabled = step === "using";
+    yes.addEventListener("click", (e) => { e.stopPropagation(); void use(account, reset); });
+    no.addEventListener("click", (e) => { e.stopPropagation(); choose(null); });
+    item.appendChild(confirm);
+  }
+  if (problem?.key === key) {
+    const e = h(`<div class="pu-rs-fail"></div>`);
+    setText(e, problem.message);
+    item.appendChild(e);
+  }
+  box.appendChild(item);
   return box;
 }
 
@@ -552,7 +552,15 @@ function renderUsagePop({ report, problem, updater, signedIn, refresh, hide, res
       row.setAttribute("aria-label", `${w.label}: ${w.percent}% used${reset ? `. ${reset}` : ""}`);
       wins.appendChild(row);
     }
-    if (account.error) {
+    // A sign-in to renew (src/usage.ts AccountQuota.signIn): say so plainly
+    // and open the same sign-in as Settings, not a terminal command.
+    if (account.signIn) {
+      const row = h(`<div class="pu-signin"><span></span><button type="button" class="pu-rs-use"></button></div>`);
+      setText(row.querySelector("span"), account.signIn === "missing" ? "Not signed in" : "Sign-in expired");
+      setText(row.querySelector("button"), account.signIn === "missing" ? "Sign in" : "Sign in again");
+      row.querySelector("button").addEventListener("click", (e) => { e.stopPropagation(); openPop?.close(); app.openAgentSignIn(account.provider, account.account); });
+      wins.appendChild(row);
+    } else if (account.error) {
       const e = h(`<div class="pu-err"></div>`);
       setText(e, `Usage unavailable: ${account.error}`);
       wins.appendChild(e);

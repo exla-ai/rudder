@@ -6,6 +6,8 @@
 //
 // app.js passes `commands()`, which builds the rows fresh for the page on
 // screen: { label, detail?, icon (svg html), keywords?, searchOnly?, run }.
+// `openPicker` is the same box over rows of one kind, such as the chat to
+// open side by side.
 import { h, icon, setText } from "/app/render.js";
 import { rankCommands } from "/app/command-rank.js";
 import { track } from "/app/core.js";
@@ -28,13 +30,21 @@ export function mountCommandPalette(commands) {
   }, { capture: true });
 }
 
-function openPalette(rows) {
-  const dlg = h(`<dialog class="cmdk" aria-label="Commands"><div class="cmdk-box">
-    <label class="cmdk-in">${icon("search")}<input type="text" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="Search agents, projects and commands" aria-label="Search agents, projects and commands"></label>
+export function openPicker(rows, { label, placeholder }) {
+  if (document.querySelector("dialog[open]")) return null;
+  return openPalette(rows, { label, placeholder });
+}
+
+function openPalette(rows, { label = "Commands", placeholder = "Search agents, projects and commands" } = {}) {
+  const dlg = h(`<dialog class="cmdk"><div class="cmdk-box">
+    <label class="cmdk-in">${icon("search")}<input type="text" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></label>
     <div class="cmdk-list" id="cmdk-list" role="listbox" aria-label="Results"></div>
     <div class="cmdk-foot" aria-hidden="true"><span>↑ ↓ to move</span><span>Enter to open</span><span>Esc to close</span></div>
   </div></dialog>`);
+  dlg.setAttribute("aria-label", label);
   const input = dlg.querySelector("input");
+  input.placeholder = placeholder;
+  input.setAttribute("aria-label", placeholder);
   const list = dlg.querySelector(".cmdk-list");
   let shown = [];
   let active = 0;

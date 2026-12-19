@@ -20,6 +20,12 @@
 // chat keeps following the agent. Tabs belong to this device and come back
 // after a reload. Phones have no shell, and no tabs.
 //
+// Threads mode (slack-mode.js) hides the strip and has a place of its own,
+// kept the way a tab is: its page, its two threads side by side and its
+// screens. Moving around in Threads changes that place and never a tab, so
+// Chat comes back on the tab and chat you left, and Threads on its channel
+// and thread.
+//
 // The + button opens a tab. In the Mac app the bar appears with the second
 // tab, and Cmd+T opens a tab even with the bar hidden. Cmd+, focuses an open
 // Settings tab or opens Settings in a new tab to the left of the current one.
@@ -40,6 +46,7 @@ import { teamAgent } from "/app/team.js";
 import { artifactTitle } from "/app/artifacts.js";
 
 const KEY = "rudder.tabs"; // { tabs: [{ id, path, split }], active, collapsed: [ws] }
+const PLACE_KEY = "rudder.threadsPlace"; // { path, split }
 const MAC = PLATFORM === "mac";
 export const isChatRoute = (r) => r.name === "agent" || r.name === "all-agent" || r.name === "team-agent";
 const newId = () => Math.random().toString(36).slice(2, 10);
@@ -55,7 +62,7 @@ const TAB_MOVE = { id: "tab-reorder", duration: 190, easing: "cubic-bezier(.2,.7
  * `chosenColor(ws)` (the color the account chose for a project, or null)
  * and `setColor(ws, color)`.
  */
-export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, parseRoute, projectPath, findAgent, findProject, agentStatus, chosenColor, setColor }) {
+export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, parseRoute, projectPath, findAgent, findProject, agentStatus, chosenColor, setColor, threads }) {
   // A tab's group: the project of its page (of a split's left agent), or null
   // for a page of no project of yours.
   const groupOf = (t) => {
@@ -71,19 +78,24 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
   // `kept`: the screens of a tab that is not on screen, per pane, in memory only.
   let tabs = arrange(saved ? saved.tabs.map((t) => ({ ...t, kept: null, focus: null })) : [{ id: newId(), path: location.pathname, split: null, kept: null, focus: null }], groupOf);
   let active = tabs.some((t) => t.id === saved?.active) ? saved.active : tabs[0].id;
+  // Threads mode's place, and whether it is the one on screen (`threads()` at start).
+  const savedPlace = ls.get(PLACE_KEY);
+  const place = { id: "threads", path: savedPlace?.path || null, split: savedPlace?.split || null, kept: null, focus: null };
+  let away = threads();
   // Projects whose group is collapsed to its chip.
   const collapsed = new Set(saved?.collapsed);
   // Per project, the tab last on screen in its group (Cmd+Option+[ and ]).
   const lastUsed = new Map();
   // The color of each project with a group in the strip (groupColors), as last painted.
   let colors = new Map();
-  const cur = () => tabs.find((t) => t.id === active);
+  const cur = () => (away ? place : tabs.find((t) => t.id === active));
   // In sight: the tab on screen, and every tab of an expanded group.
   const shown = (t) => t.id === active || !collapsed.has(groupOf(t));
   const save = () => {
     // A project with no tabs left starts expanded when one opens again.
     for (const key of collapsed) if (!tabs.some((t) => groupOf(t) === key)) collapsed.delete(key);
     ls.set(KEY, { tabs: tabs.map(({ id, path, split }) => ({ id, path, split })), active, collapsed: [...collapsed] });
+    ls.set(PLACE_KEY, { path: place.path, split: place.split });
   };
 
   const shortcut = (keys) => (MAC ? ` (${keys})` : "");
@@ -129,43 +141,89 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
     t.focus = null;
   };
 
-  // Leaves the tab on screen for tab `id`: its screens park, and the shell
-  // opens the other tab's page, taking back any of its screens (revive).
-  function select(id, show) {
-    if (id === active) return;
+  // The screens on the panes park with the page on screen (a tab, or
+  // Threads' place), out of sight, focus and all.
+  function leave() {
     endDrag(false, false);
     const from = cur();
-    const positions = collapsed.has(groupOf(from)) ? tabPositions() : null;
     from.kept = park();
     const focused = document.activeElement;
-    const stripFocused = list.contains(focused);
     from.focus = from.kept.some((k) => k?.screen.el.contains(focused)) ? focused : null;
     // Blur before hiding so WebKit detaches its text input client cleanly.
     from.focus?.blur?.();
     for (const k of from.kept) if (k) hide(k);
-    active = id;
+  }
+  // The shell opens the page now current (`path`, or its own), taking back
+  // its parked screens (revive) and the focus they had.
+  function arrive(path, show, dir) {
     save();
     const to = cur();
-    const previousPage = parseRoute(to.path).path;
+    const previousPage = to.path ? parseRoute(to.path).path : null;
     loadSplit(to.split);
     if (show) show();
-    else navigate(to.path, { replace: true });
+    else navigate(path || to.path, { replace: true, dir });
     // Screens the page no longer has room for (a split on a narrower window).
     const focus = to.focus;
     drop(to);
+    return focus?.isConnected && parseRoute(to.path).path === previousPage ? focus : null;
+  }
+
+  // Leaves the tab on screen for tab `id`: its screens park, and the shell
+  // opens the other tab's page, taking back any of its screens (revive).
+  function select(id, show) {
+    if (id === active || away) return;
+    const positions = collapsed.has(groupOf(cur())) ? tabPositions() : null;
+    const stripFocused = list.contains(document.activeElement);
+    leave();
+    active = id;
+    const focus = arrive(null, show);
     paint();
     if (positions) settle(positions);
     if (stripFocused) list.querySelector(".tab.on > .tab-b")?.focus({ preventScroll: true });
-    else if (focus?.isConnected && parseRoute(to.path).path === previousPage) focus.focus({ preventScroll: true });
+    else focus?.focus({ preventScroll: true });
   }
-  // The shell building pane `i` for `path`: this tab's parked screen, if it has one.
-  function revive(i, path) {
+  // The shell building pane `i` for `path` in mode `threads`: the parked
+  // screen of the page on screen, if it has one built in that mode.
+  function revive(i, path, threads) {
     const t = cur();
     const k = t.kept?.[i];
-    if (!k || k.route.path !== path) return null;
+    if (!k || k.route.path !== path || k.threads !== threads) return null;
     t.kept[i] = null;
     unhide(k);
     return k.screen;
+  }
+
+  // To Threads, on `path`: the tab on screen parks as it is.
+  function toThreads(path) {
+    if (away) { if (path !== location.pathname) navigate(path, { replace: true, dir: "fade" }); return; }
+    leave();
+    away = true;
+    arrive(path, null, "fade")?.focus({ preventScroll: true });
+    paint();
+  }
+  // Back to Chat. With `path` (the chat the thread on screen is), the tab
+  // that has it, or a new tab for it, side by side with the other thread if
+  // Threads showed two; with none, the tab left for Threads.
+  function toChat(path) {
+    if (!away) return;
+    const r = path && parseRoute(path);
+    const pair = r && canSplit() && place.split?.panes.some((p) => p.ws === r.ws && p.run === r.run)
+      ? { panes: place.split.panes.map((p) => ({ ...p })), ratio: place.split.ratio } : null;
+    leave();
+    away = false;
+    if (r) {
+      const tab = chatTab(r);
+      if (tab) active = tab.id;
+      else {
+        const t = { id: newId(), path, split: pair, kept: null, focus: null };
+        const key = groupOf(t);
+        tabs.splice(placeFor(tabs, key, groupOf), 0, t);
+        collapsed.delete(key);
+        active = t.id;
+      }
+    }
+    arrive(null, null, "fade")?.focus({ preventScroll: true });
+    paint();
   }
 
   function chatTab(route) {
@@ -177,10 +235,11 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
       const hasPane = ({ ws, run }) => t.split.panes.some((p) => p.ws === ws && p.run === run);
       return hasPane(r) && hasPane(route);
     };
-    const here = cur();
+    const here = tabs.find((t) => t.id === active);
     return matches(here) ? here : tabs.find(matches);
   }
   function focusChat(route, show) {
+    if (away) return false;
     const tab = chatTab(route);
     if (!tab || tab.id === active) return false;
     select(tab.id, show);
@@ -191,6 +250,8 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
   // box takes the typing), or the home screen. Every new tab, a link's
   // (`path`) too, goes to the end of its project's group, which opens.
   function open(path = null, { behind = false } = {}) {
+    // Threads has no tabs: the page opens in its place.
+    if (away) { if (path) navigate(path); return; }
     const existing = path && chatTab(parseRoute(path));
     if (existing) {
       if (!behind) select(existing.id);
@@ -210,6 +271,7 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
   // Focus Settings if a tab already holds it, else open Settings in a new tab
   // to the left of where it was invoked.
   function openSettingsTab() {
+    if (away) { navigate("/app/settings"); return; }
     const here = cur();
     const isSettings = (t) => parseRoute(t.path).name === "settings";
     const existing = isSettings(here) ? here : tabs.find(isSettings);
@@ -540,7 +602,8 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
       if (e.detail === 1 || e.detail === -1) controlTab(e.detail);
     }, { signal: life.signal });
     document.addEventListener("keydown", (e) => {
-      if (!e.metaKey || e.ctrlKey || document.querySelector("dialog[open]")) return;
+      // Threads shows no tabs, so the tab keys leave it alone.
+      if (away || !e.metaKey || e.ctrlKey || document.querySelector("dialog[open]")) return;
       const key = e.key.toLowerCase();
       const bracket = e.code === "BracketLeft" || e.code === "BracketRight";
       const dir = e.code === "BracketRight" ? 1 : -1;
@@ -620,7 +683,7 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
     const many = tabs.length > 1;
     el.hidden = MAC && !many;
     list.toggleAttribute("data-reorderable", many);
-    lastUsed.set(groupOf(cur()), active);
+    if (!away) lastUsed.set(groupOf(cur()), active);
     // Each project's chip, then its tabs; pages of no project have no chip.
     const groups = groupsOf(tabs, groupOf);
     const projects = groups.filter((g) => g.key !== null).map((g) => g.key);
@@ -671,14 +734,18 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
     focusChat,
     openSettingsTab,
     revive,
+    toThreads,
+    toChat,
+    // Where Threads was left, or null before it has been on screen.
+    threadsPath: () => place.path,
     split: () => cur().split,
     // A project's color: its group's while it has one in the strip.
     colorOf: (ws) => colors.get(ws) || chosenColor(ws) || ownColor(ws),
     saveSplit(split) {
       const t = cur();
-      const was = groupOf(t);
+      const was = away ? null : groupOf(t);
       t.split = split;
-      if (groupOf(t) !== was) tabs = regroup(tabs, t, groupOf);
+      if (!away && groupOf(t) !== was) tabs = regroup(tabs, t, groupOf);
       save();
     },
     // Every repaint of the shell; `route` is the page on screen, which is
@@ -687,9 +754,9 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
       const t = cur();
       let positions = null;
       if (route && t.path !== route.path) {
-        const was = groupOf(t);
+        const was = away ? null : groupOf(t);
         t.path = route.path;
-        if (groupOf(t) !== was) {
+        if (!away && groupOf(t) !== was) {
           positions = tabPositions();
           tabs = regroup(tabs, t, groupOf);
           inSight = null;
@@ -702,7 +769,7 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
     destroy() {
       endDrag(false, false);
       life.abort();
-      for (const t of tabs) drop(t);
+      for (const t of [...tabs, place]) drop(t);
     },
   };
 }

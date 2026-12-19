@@ -1,5 +1,11 @@
 # Rudder v4 handoff (2026-11-04)
 
+Chat and Threads keep their place (2026-12-19)
+
+- On a computer, Threads has its own place, apart from the Chat tabs (`rudder.threadsPlace`, tabs.js). Switching modes parks one side's screens and brings the other back as it was left: its chat, scroll, draft and pair. A thread on screen opens as its chat, in the tab that has it, or in a new tab, keeping its pair. Tab keys do nothing in Threads.
+- Each channel reopens the thread last open in it (`rudder.channelThreads`) until you close it with the close button or go Back out of it. It also keeps its filter (`rudder.channelFilters`). Both work on the phone too.
+- "Open side by side" (split icon) is in a chat's top bar, the thread header and a thread's menu. With 1100 px or more it shows two chats or threads in the main area, using the existing split. A picker lists the chats. It is hidden on phones.
+
 Codex message receipts (2026-12-18)
 
 - When Codex continues a thread in a new rollout file, Rudder checks that file for the sent message and shows the continuation in chat. Chat history respects the byte cutoff recorded for each earlier file. A send still needs a matching user turn to confirm delivery.

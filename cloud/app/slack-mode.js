@@ -16,6 +16,7 @@ import { threadBotChip, agentModelLabel } from "/app/model-picker.js";
 
 const MODE_KEY = "rudder.uiMode";
 const BRANCHES_KEY = "rudder.slackBranches"; // { [ws]: { [childRun]: parentRun } }
+const CHANNEL_FILTERS = "rudder.channelFilters"; // { [ws]: filter }
 
 let slackMode = ls.get(MODE_KEY) === "slack";
 const listeners = new Set();
@@ -133,7 +134,9 @@ let selectThread;
 let expandThread;
 let dismissThread;
 let prepareThreadSend;
-export function configureThreads({ statusLabel, needsYou, isUnread, select, expand, dismiss, prepareSend }) {
+let canBeside;
+let besideThread;
+export function configureThreads({ statusLabel, needsYou, isUnread, select, expand, dismiss, prepareSend, canOpenBeside, openBeside }) {
   statusLabelOf = statusLabel;
   needsYouOf = needsYou;
   isUnreadOf = isUnread;
@@ -141,6 +144,8 @@ export function configureThreads({ statusLabel, needsYou, isUnread, select, expa
   expandThread = expand;
   dismissThread = dismiss;
   prepareThreadSend = prepareSend;
+  canBeside = canOpenBeside;
+  besideThread = openBeside;
 }
 
 function paintUnread(el, label, unread, pinned = false) {
@@ -174,7 +179,7 @@ const motionAllowed = () => !matchMedia("(prefers-reduced-motion: reduce)").matc
 const threadEase = "cubic-bezier(.2,.8,.2,1)";
 let currentThread = null; // { ws, run, panel, screen, updateHeader }
 
-function activeSlackThread() {
+export function activeSlackThread() {
   return currentThread ? { ws: currentThread.ws, run: currentThread.run } : null;
 }
 
@@ -324,6 +329,7 @@ export async function openSlackThread(opts) {
       <button type="button" class="icon-btn sl-th-new" title="New side thread" aria-label="New side thread">${icon("branch")}</button>
       <button type="button" class="icon-btn sl-th-more" title="Thread actions" aria-label="Thread actions" aria-haspopup="menu">${icon("more")}</button>
       <button type="button" class="icon-btn sl-th-full" title="Open full screen" aria-label="Open full screen">${icon("expand")}</button>
+      <button type="button" class="icon-btn sl-th-beside" title="Open another thread side by side" aria-label="Open another thread side by side">${icon("split")}</button>
       <button type="button" class="icon-btn sl-th-close" title="Close thread" aria-label="Close thread">${icon("x")}</button>
     </header>
     <div class="sl-thread-host"></div>
@@ -400,6 +406,7 @@ export async function openSlackThread(opts) {
   el.querySelector(".sl-th-close").addEventListener("click", handleClose);
   el.querySelector(".sl-th-back").addEventListener("click", handleClose);
   el.querySelector(".sl-th-full").addEventListener("click", () => expandThread(ws, run, el, agentScreen));
+  el.querySelector(".sl-th-beside").addEventListener("click", () => besideThread(ws, run));
   el.querySelector(".sl-th-new").addEventListener("click", () => { feel("thread"); newSideThread(opts, { run }); });
   // The agent screen's own actions (stop, rename, terminal, changes, notes):
   // its topbar is hidden in here, and its menu opens over the thread.
@@ -519,7 +526,9 @@ export function SlackChannelScreen({
   feedEl.dataset.pinAgents = ws;
   el.querySelector(".back").addEventListener("click", (e) => { e.preventDefault(); goBack("/app"); });
 
-  let filter = "recent";
+  // Each channel keeps the filter it was left on, on this device.
+  const savedFilters = ls.get(CHANNEL_FILTERS) || {};
+  let filter = el.querySelector(`.sl-filter[data-f="${savedFilters[ws]}"]`) ? savedFilters[ws] : "recent";
   let scrolledOnce = false;
   let following = true;
   let lastScroll = 0;
@@ -561,6 +570,7 @@ export function SlackChannelScreen({
     const selected = filterBtns.find((b) => b.dataset.f === next);
     const before = previous.getBoundingClientRect();
     filter = next;
+    ls.set(CHANNEL_FILTERS, { ...(ls.get(CHANNEL_FILTERS) || {}), [ws]: next });
     scrolledOnce = false;
     for (const b of filterBtns) {
       const on = b.dataset.f === filter;
@@ -578,7 +588,11 @@ export function SlackChannelScreen({
     }
     selected.scrollIntoView({ inline: "nearest", block: "nearest", behavior: animate ? "smooth" : "instant" });
   };
-  for (const btn of filterBtns) btn.append(h('<span class="sl-underline" aria-hidden="true"></span>'));
+  for (const btn of filterBtns) {
+    btn.append(h('<span class="sl-underline" aria-hidden="true"></span>'));
+    btn.classList.toggle("on", btn.dataset.f === filter);
+    btn.setAttribute("aria-pressed", String(btn.dataset.f === filter));
+  }
   for (const btn of filterBtns) btn.addEventListener("click", () => { feel("tap"); setFilter(btn.dataset.f); });
 
   const refreshBtn = refreshButton(refreshState);
@@ -659,6 +673,7 @@ export function SlackChannelScreen({
   const threadMenu = (a) => [
     { icon: "branch", label: "New side thread", run: () => sideThread(a) },
     { icon: "expand", label: "Open full screen", run: () => expandRow(a) },
+    { icon: "split", label: "Open side by side", disabled: !canBeside(), run: () => besideThread(ws, a.id) },
     { icon: "pin", label: a.pinned ? "Unpin" : "Pin", run: () => pinAgent({ ws, run: a.id, find: () => findAgent(ws, a.id), pinned: !a.pinned, repaint: updateScreen }) },
     { icon: "trash", label: "Close thread", danger: true, run: () => deleteAgent(ws, a) },
   ];

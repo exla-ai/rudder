@@ -32,7 +32,7 @@ import { followTerminal, setTerminal, terminalOpen } from "/app/terminal-panel.j
 import { followShell, setShell, shellOpen } from "/app/shell-panel.js";
 import { followFileLink, mountFileRefs } from "/app/file-link.js";
 import { sideHasFocus, sideOccupant } from "/app/side-panel.js";
-import { mountCommandPalette } from "/app/command-palette.js";
+import { mountCommandPalette, openPicker } from "/app/command-palette.js";
 import { chatFind, mountChatFindKey } from "/app/chat-find.js";
 import { mountGlobalSearch, openGlobalSearch } from "/app/global-search.js";
 import { isChatRoute, Tabs } from "/app/tabs.js";
@@ -62,7 +62,7 @@ import { createBuildCheck } from "/app/build-check.js";
 import { unsavedFileEdits } from "/app/file-view.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
 import { FlowScreen } from "/app/flow-screen.js";
-import { ModeSwitcher, SlackChannelScreen, configureThreads, closeSlackThread, isSlackMode, openSlackThread, startConversationThread, threadsButton, updateSlackThread } from "/app/slack-mode.js";
+import { ModeSwitcher, SlackChannelScreen, activeSlackThread, configureThreads, closeSlackThread, isSlackMode, openSlackThread, startConversationThread, threadsButton, updateSlackThread } from "/app/slack-mode.js";
 import { feel } from "/app/feel.js";
 import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications, syncSystemNotifications } from "/app/notifications.js";
 
@@ -184,6 +184,13 @@ configureThreads({
   expand: expandSlackThread,
   dismiss: dismissSlackThread,
   prepareSend: prepareThreadSend,
+  canOpenBeside: () => !!desktop && SPLIT_MQ.matches,
+  // The thread open in the panel goes beside this one; with none, pick one.
+  openBeside: (ws, run) => {
+    const open = activeSlackThread();
+    if (open && (open.ws !== ws || open.run !== run)) desktop.openBeside(open, { ws, run });
+    else pickBeside({ ws, run });
+  },
 });
 const backendLabel = (a) => agentModelLabel(a);
 
@@ -826,6 +833,27 @@ function selectSlackThread(ws, run) {
 
 // Give the panel and the full conversation the same transition name only
 // for this navigation. The browser captures both bounds before animating.
+// Pick the chat (a thread, in Threads) to open beside `t`: the desktop
+// shell's split shows the two side by side. Its own project's come first.
+function pickBeside(t) {
+  if (!desktop) return;
+  const projects = sortProjects(store.state?.projects || []);
+  const own = projects.filter((p) => p.workspaceId === t.ws);
+  const rows = [...own, ...projects.filter((p) => p.workspaceId !== t.ws)].flatMap((p) => (p.agents || [])
+    .filter((a) => !a.pending && !(p.workspaceId === t.ws && a.id === t.run))
+    .sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))
+    .map((a) => {
+      const st = agentStatus(a);
+      return {
+        label: a.title || a.task || "Untitled agent", detail: `${p.name || p.repo} · ${st.label}`,
+        icon: `<span class="dot ${st.cls}${st.live ? " live" : ""}"></span>`, keywords: [p.name || p.repo || ""],
+        run: () => desktop?.openBeside(t, { ws: p.workspaceId, run: a.id }),
+      };
+    }));
+  const what = isSlackMode() ? "thread" : "chat";
+  openPicker(rows, { label: `Open a ${what} side by side`, placeholder: `Search for a ${what} to open side by side` });
+}
+
 function expandSlackThread(ws, run, source, reader) {
   const origin = location.pathname;
   const position = reader?.readingPosition();
@@ -846,9 +874,13 @@ function expandSlackThread(ws, run, source, reader) {
   transition.finished.then(() => target?.classList.remove("thread-expanding"));
 }
 
+// `replace`: the thread gave its column to another panel, and its channel
+// keeps it for next time. Otherwise it was closed, and the channel forgets it.
 function dismissSlackThread({ replace = false, ws, run } = {}) {
   const route = parseRoute(location.pathname);
-  if (route.thread && (!run || (route.ws === ws && route.thread === run))) navigate(route.path, { replace, dir: "back" });
+  if (!route.thread || (run && (route.ws !== ws || route.thread !== run))) return;
+  if (!replace) rememberThread(route.ws, null);
+  navigate(route.path, { replace, dir: "back" });
 }
 
 let threadRouteJob = Promise.resolve();
@@ -868,7 +900,11 @@ function syncThreadRoute() {
     const opened = await openSlackThread({
       ws, run, buildAgentScreen: AgentScreen, findProject, findAgent, branchAgent, navigate, agentPath, updateScreen, isSelected,
     });
-    if (!opened && isSelected()) dismissSlackThread({ replace: true, ws, run });
+    if (opened) rememberThread(ws, run);
+    else if (isSelected()) {
+      if (!findAgent(ws, run)) rememberThread(ws, null);
+      dismissSlackThread({ replace: true, ws, run });
+    }
   }).catch(showError);
 }
 
@@ -898,6 +934,11 @@ window.addEventListener("popstate", (e) => {
   const d = e.state?.depth ?? 0;
   const dir = d < depth ? "back" : "forward";
   depth = d;
+  // Back from a thread to the page under it closes the thread (a swipe on a
+  // phone): its channel forgets it, as with the close button.
+  const was = parseRoute(shownPath);
+  const now = parseRoute(location.pathname);
+  if (was.thread && !now.thread && was.path === now.path) rememberThread(was.ws, null);
   const nativeSwipe = dir === "back" && (Date.now() - lastEdgeSwipeAt < 1100);
   lastEdgeSwipeAt = 0;
   mountScreen(nativeSwipe ? "none" : dir, { revealSidebar: true, reuseChat: true });
@@ -1022,26 +1063,45 @@ const hasPlanColumn = () => isDesktop() && PLAN_COLUMN_MQ.matches;
 // Full-page screens (no sidebar), on desktop too.
 const FULL_PAGE = new Set(["join", "slack-link"]);
 
+// Chat and Threads each keep their place. The conversation on screen comes
+// along: a chat opens as its thread in its channel, and a thread as its chat
+// (on a computer, in the tab that has it, or a tab of its own). With none on
+// screen, a project opens as its channel with the thread last open there,
+// and on a computer each mode comes back where it was left (tabs.js).
 function handleSlackModeSwitch(on) {
-  const curRoute = parseRoute(location.pathname);
+  const r = parseRoute(location.pathname);
   if (on) {
-    if (curRoute.name === "agent") {
-      const { ws, run, thread } = curRoute;
-      navigate(threadPath(projectPath(ws), thread || run), { replace: true, dir: "fade" });
-      return;
-    }
-    if (isDesktop() && curRoute.name === "home") {
+    let path = null;
+    if (r.name === "agent") path = threadPath(projectPath(r.ws), r.thread || r.run);
+    else if (r.name === "project") path = channelPath(r.ws);
+    else if (isDesktop()) {
       const first = sortProjects(store.state?.projects || [])[0];
-      if (first) { navigate(projectPath(first.workspaceId), { replace: true, dir: "fade" }); return; }
+      path = desktop.threadsPath() || (r.name === "home" && first ? channelPath(first.workspaceId) : null);
     }
-    mountScreen("fade");
+    if (isDesktop()) desktop.toThreads(path || location.pathname);
+    else if (path) navigate(path, { replace: true, dir: "fade" });
+    else mountScreen("fade");
   } else {
-    if (curRoute.thread) {
-      navigate(agentPath(curRoute.ws, curRoute.thread), { replace: true, dir: "fade" });
-      return;
-    }
-    mountScreen("fade");
+    const run = r.thread || (r.name === "agent" ? r.run : null);
+    const path = run ? agentPath(r.ws, run) : null;
+    if (isDesktop()) desktop.toChat(path);
+    else if (path && path !== location.pathname) navigate(path, { replace: true, dir: "fade" });
+    else mountScreen("fade");
   }
+}
+
+// Threads: each channel opens on the thread last open in it, until that
+// thread is closed. This device's, per project.
+const CHANNEL_THREADS = "rudder.channelThreads"; // { [ws]: run }
+function rememberThread(ws, run) {
+  const all = { ...(ls.get(CHANNEL_THREADS) || {}) };
+  if (run) all[ws] = run;
+  else delete all[ws];
+  ls.set(CHANNEL_THREADS, all);
+}
+function channelPath(ws) {
+  const run = ls.get(CHANNEL_THREADS)?.[ws];
+  return run && findAgent(ws, run) ? threadPath(projectPath(ws), run) : projectPath(ws);
 }
 
 function buildScreen(route, paneOpts = {}) {
@@ -1158,7 +1218,10 @@ function restoreMobileScroll(route, screenEl) {
   if (scroller) scroller.scrollTop = saved;
 }
 
+// The page last mounted, thread included (popstate compares the next one).
+let shownPath = location.pathname;
 function mountScreen(dir = "none", { revealSidebar = false, reuseChat = false } = {}) {
+  shownPath = location.pathname;
   let route = null;
   if (!store.signedOut) {
     route = parseRoute(location.pathname);
@@ -1388,7 +1451,7 @@ function DesktopShell() {
   // Tabs (tabs.js), each with its own page and split, above the main area.
   // A tab left keeps its screens: parking takes them off the panes.
   const tabs = Tabs({
-    main, navigate, parseRoute, projectPath, findAgent, findProject, agentStatus, chosenColor, setColor: setProjectColor,
+    main, navigate, parseRoute, projectPath, findAgent, findProject, agentStatus, chosenColor, setColor: setProjectColor, threads: isSlackMode,
     cycleChannel(dir) {
       if (!isSlackMode()) return false;
       const channels = projRows();
@@ -1396,14 +1459,14 @@ function DesktopShell() {
       const at = channels.findIndex((row) => row.dataset.key === route?.ws);
       const next = at < 0 ? channels.at(dir > 0 ? 0 : -1) : channels[(at + dir + channels.length) % channels.length];
       if (next !== channels[at]) {
-        navigate(projectPath(next.dataset.key));
+        navigate(channelPath(next.dataset.key));
         next.querySelector(".ds-pn").scrollIntoView({ block: "nearest" });
       }
       return true;
     },
     canSplit: () => SPLIT_MQ.matches,
     park: () => panes.map((p) => {
-      const kept = p.screen ? { route: p.route, screen: p.screen } : null;
+      const kept = p.screen ? { route: p.route, screen: p.screen, threads: p.slackMode } : null;
       p.route = null; p.screen = null;
       return kept;
     }),
@@ -1450,7 +1513,7 @@ function DesktopShell() {
       p.screen?.el.remove();
       p.route = w;
       p.slackMode = mode;
-      const revived = w && (w.name !== "project" || !mode) ? tabs.revive(i, w.path) : null;
+      const revived = w ? tabs.revive(i, w.path, mode) : null;
       p.screen = w ? revived || buildScreen(w, i === 1 ? { onClose: closeSide } : {}) : null;
       if (p.screen && p.screen.el.parentElement !== p.el) p.el.appendChild(p.screen.el);
       if (revived) { revived.update?.(); revived.wake?.(); }
@@ -1464,6 +1527,7 @@ function DesktopShell() {
     const r = panes[i].route;
     const path = r.thread ? threadPath(r.path, r.thread) : r.path;
     history.replaceState({ depth }, "", path);
+    shownPath = path;
     ls.set("rudder.lastRoute", { path, at: Date.now() });
     screen = panes[i].screen;
     paintSplit();
@@ -2116,7 +2180,7 @@ function DesktopShell() {
         pin.title = pinned ? "Unpin" : "Pin to the top";
         pin.onclick = () => setPinned(ws, !pEl.classList.contains("pinned"));
         const link = pEl.querySelector(".ds-pn");
-        link.href = projectPath(ws);
+        link.href = isSlackMode() ? channelPath(ws) : projectPath(ws);
         setText(pEl.querySelector(".ds-pname"), p.name || p.repo);
         // The project's color, as on its tab group.
         pEl.querySelector(".ds-pcol").dataset.color = tabs.colorOf(ws);
@@ -2191,6 +2255,15 @@ function DesktopShell() {
     show,
     focusChat: tabs.focusChat,
     openSettingsTab: tabs.openSettingsTab,
+    toThreads: tabs.toThreads,
+    toChat: tabs.toChat,
+    threadsPath: tabs.threadsPath,
+    // Threads `first` and `second` side by side, the second focused.
+    openBeside(first, second) {
+      split = { panes: [first, second], ratio: split?.ratio ?? 0.5 };
+      saveSplit();
+      navigate(agentPath(second.ws, second.run));
+    },
     destroy() {
       life.abort();
       // A row lifted as the layout changes: its stand-in lives on the body.
@@ -4181,7 +4254,7 @@ const DASH = {
 // A local project is created, not cloned.
 const dashOf = (p) => (p.dashboard === "cloning" && !p.repo ? DASH.starting : DASH[p.dashboard]);
 function updateProjectCard(el, p) {
-  el.href = projectPath(p.workspaceId);
+  el.href = isSlackMode() ? channelPath(p.workspaceId) : projectPath(p.workspaceId);
   const agents = p.agents || [];
   const w = agents.filter((a) => agentStatus(a).live).length;
   const n = agents.filter(needsYou).length;
@@ -5183,6 +5256,12 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     // Its project is hidden and holds no work: no files or canvas.
     bar.append(h(`<a class="icon-btn" href="${ALL_PATH}/new" data-link aria-label="New chat" title="New chat">${icon("plus")}</a>`), feedbackButton({ compact: true }));
   } else bar.append(canvasButton({ ws, run, findAgent }), filesButton({ ws, run, findAgent }), notesButton({ ws, run, findAgent }), feedbackButton({ compact: true }));
+  // Another chat beside this one, on a computer with room for two (desktop.css).
+  if (desktop && !ro && !allAgents && !onClose) {
+    const besideBtn = h(`<button type="button" class="icon-btn tb-beside" aria-label="Open another chat side by side" title="Open another chat side by side">${icon("split")}</button>`);
+    besideBtn.addEventListener("click", () => pickBeside({ ws, run }));
+    bar.appendChild(besideBtn);
+  }
   // The right of two panes: history belongs to the left one, so it closes instead.
   if (onClose) {
     back.hidden = true;

@@ -401,6 +401,9 @@ body.slack-mode .card.project .p-name::before { content: "# "; color: var(--fain
 .sl-thread-panel.side-sheet .sl-th-back { display: inline-grid; }
 .sl-thread-panel.side-sheet .sl-th-close,
 .sl-thread-panel.side-sheet .sl-th-full { display: none; }
+/* Side by side needs the desktop shell and room for two (SPLIT_MQ, app.js). */
+.sl-thread-panel.side-sheet .sl-th-beside, body:not(.desktop) .sl-th-beside { display: none; }
+@media not (min-width: 1100px) { .sl-th-beside { display: none; } }
 
 .sl-msg.unread .sl-title::before,
 .sl-kid.unread .sl-kid-t::before {

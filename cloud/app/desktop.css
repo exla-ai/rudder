@@ -299,6 +299,9 @@ body.desktop.side-closed .dsk-pane.p0 .topbar { padding-left: calc(var(--sal) + 
 .dsk-pane { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .dsk-pane > .screen { width: 100%; animation: dsk-fade-in 140ms var(--ease-out, cubic-bezier(.2, .75, .2, 1)); }
 .dsk-main.split .dsk-pane.p0 { flex: 0 0 calc((100% - 1px) * var(--split)); }
+/* "Side by side" in a chat's bar: once two are shown, each pane has its own close. */
+.dsk-main.split .tb-beside { display: none; }
+@media not (min-width: 1100px) { .tb-beside { display: none; } }
 .dsk-main.split .dsk-pane.focused::before { content: ""; position: absolute; z-index: 7; top: 0; left: 0; right: 0; height: 2px; background: var(--accent); animation: dsk-fade-in 160ms ease; }
 .dsk-main.split .dsk-pane .topbar .titles { transition: opacity 150ms ease; }
 .dsk-main.split .dsk-pane:not(.focused) .topbar .titles { opacity: 0.62; }

@@ -47,7 +47,8 @@ mac/
     ├── publish.sh           stages the GitHub release, runs .github/workflows/mac-publish.yml
     ├── appcast.mjs          the Sparkle appcast: write (EdDSA-signed) and verify
     ├── make-dmg.sh          the DMG window (dmgbuild)
-    └── ci.sh                the same steps on an offstage Mac (release.yml, mac.yml)
+    ├── ci.sh                the same steps on an offstage Mac (release.yml, mac.yml)
+    └── qa.sh                the published app's click-through on an offstage Mac (mac-qa.yml)
 ```
 
 ## The bridge (for the web app)
@@ -293,6 +294,17 @@ The first Sparkle build (1.2.0) cannot reach users of 1.1.0 or older, who have
 no updater: they download it once from `/download/mac`.
 
 ## Verify on a Mac
+
+Without a Mac: `scripts/mac-qa.sh <out-dir>` runs the "Mac click-through"
+workflow, which tests the published app on an Offstage desktop
+(`.offstage/mac-qa.mjs`, `mac/scripts/qa.sh`). It installs the latest
+release's DMG and checks its signature, notarization ticket and Gatekeeper,
+signs it in as the account behind the `RUDDER_QA_TOKEN` secret, screenshots
+each screen and collects the app's log. Then it installs the release before
+and lets Sparkle update it to the latest on its own. The output comes back
+encrypted to a key only the caller holds.
+
+By hand:
 
 1. Launch; sign in with Google. The app opens on `/app`; quit and relaunch: still
    signed in, same page.

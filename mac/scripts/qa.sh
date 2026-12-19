@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# The Mac app's click-through, one stage per call, run on an Offstage desktop
+# sandbox by .offstage/mac-qa.mjs from the checkout's root (which holds mac/).
+# It tests the app people download, not a build of this checkout:
+#
+#   install  Rudder.dmg of the release QA_TAG (default: the latest), checked
+#            the way Gatekeeper and Sparkle see it, into ~/Applications
+#   run      the installed app signed in with QA_PAIR_CODE against QA_SERVER:
+#            a screenshot of each screen in QA_SCREENS, the app's log
+#   update   the release QA_FROM_TAG installed, then Sparkle's own background
+#            update to the latest release, installed when Rudder quits
+#   collect  ../out.tgz with qa-out/, handed over in parts
+#
+# The desktop is driven through the slot's session daemon
+# (OFFSTAGE_SESSION_SOCKET): screenshots and keys, no Accessibility needed.
+# Nothing from the signed-in account is printed: it goes to files only.
+set -euo pipefail
+
+stage="${1:?usage: mac/scripts/qa.sh install|run|update|collect}"
+root="$PWD"
+out="$root/../qa-out"
+app="$HOME/Applications/Rudder.app"
+domain=ai.exla.rudder.mac
+releases=https://github.com/exla-ai/rudder/releases
+mkdir -p "$out" "$HOME/Applications"
+
+fail() { echo "failed: $*"; exit 1; }
+
+# One request to the session daemon: `desk shot <name>` saves a PNG in qa-out,
+# `desk key cmd+q` presses keys in the app in front.
+desk() {
+  python3 - "$@" <<'PY'
+import base64, json, os, socket, sys
+op, arg = sys.argv[1], sys.argv[2]
+if op == "shot":
+    request = {"op": "screenshot", "maxDimension": 2400}
+elif op == "key":
+    request = {"op": "input", "actions": [{"type": "key", "key": arg}]}
+else:
+    sys.exit(f"desk: unknown op {op}")
+path = os.environ.get("OFFSTAGE_SESSION_SOCKET")
+if not path:
+    sys.exit("desk: OFFSTAGE_SESSION_SOCKET is not set (not a gui sandbox?)")
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(60)
+s.connect(path)
+s.sendall((json.dumps(request) + "\n").encode())
+data = b""
+while not data.endswith(b"\n"):
+    chunk = s.recv(1 << 20)
+    if not chunk:
+        break
+    data += chunk
+answer = json.loads(data)
+if not answer.get("ok"):
+    sys.exit(f"desk {op} {arg}: {answer}")
+if op == "shot":
+    with open(arg, "wb") as f:
+        f.write(base64.b64decode(answer["png"]))
+PY
+}
+
+shot() { desk shot "$out/$1.png"; echo "screenshot $1"; }
+
+version_of() { defaults read "$1/Contents/Info.plist" CFBundleShortVersionString; }
+
+running() { pgrep -x Rudder > /dev/null; }
+
+launch() {
+  open "$app"
+  for _ in $(seq 30); do running && break; sleep 1; done
+  running || fail "Rudder did not start"
+  sleep "${1:-10}"
+}
+
+# Cmd+Q, as a person quits it: Sparkle installs a downloaded update then.
+quit_app() {
+  desk key cmd+q
+  for _ in $(seq 30); do running || return 0; sleep 1; done
+  fail "Rudder did not quit on Cmd+Q"
+}
+
+# The release's DMG into ~/Applications, after the checks a downloaded copy
+# must pass: signature, notarization ticket, Gatekeeper.
+install_release() {
+  local tag="$1" url dmg mnt
+  if [[ -z "$tag" ]]; then url="$releases/latest/download/Rudder.dmg"; else url="$releases/download/$tag/Rudder.dmg"; fi
+  dmg="$root/../Rudder-${tag:-latest}.dmg"
+  curl -fsSL -o "$dmg" "$url" || fail "download $url"
+  xcrun stapler validate "$dmg" > "$out/stapler-dmg-${tag:-latest}.txt" 2>&1 || fail "the DMG has no valid notarization ticket"
+  mnt="$(mktemp -d)"
+  hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" > /dev/null
+  rm -rf "$app"
+  ditto "$mnt/Rudder.app" "$app"
+  hdiutil detach "$mnt" > /dev/null
+  codesign --verify --deep --strict --verbose=2 "$app" > "$out/codesign-${tag:-latest}.txt" 2>&1 || fail "codesign --verify (see codesign-${tag:-latest}.txt)"
+  spctl --assess --type execute -vv "$app" > "$out/gatekeeper-${tag:-latest}.txt" 2>&1 || fail "Gatekeeper refuses the app (see gatekeeper-${tag:-latest}.txt)"
+  grep -q "source=Notarized Developer ID" "$out/gatekeeper-${tag:-latest}.txt" || fail "Gatekeeper accepts it, but not as notarized Developer ID"
+  echo "installed Rudder $(version_of "$app") from ${tag:-the latest release}: signed, notarized, accepted by Gatekeeper"
+}
+
+case "$stage" in
+  install)
+    install_release "${QA_TAG:-}"
+    ;;
+
+  run)
+    : "${QA_PAIR_CODE:?QA_PAIR_CODE is required}" "${QA_SERVER:?QA_SERVER is required}"
+    [[ -d "$app" ]] || fail "install first"
+    defaults write "$domain" lastURL "$QA_SERVER/app"
+    launch 8
+    shot 00-sign-in
+    open "rudder://pair?code=$QA_PAIR_CODE"
+    sleep 15
+    shot 01-home
+    # The first run tour covers Home; Escape closes it, and it stays closed.
+    desk key escape
+    sleep 2
+    shot 02-home
+    desk key cmd+,
+    sleep 6
+    shot 03-settings
+    # Each other screen: the app reopens the last page on launch.
+    n=4
+    for screen in ${QA_SCREENS:-all team files machine}; do
+      quit_app
+      defaults write "$domain" lastURL "$QA_SERVER/app/$screen"
+      launch 10
+      shot "$(printf '%02d' "$n")-$screen"
+      n=$((n + 1))
+    done
+    quit_app
+    log show --last 15m --style compact --predicate 'process == "Rudder" || subsystem == "ai.exla.rudder.mac"' > "$out/app-log.txt" 2>&1 || true
+    grep -iE "error|fault|crash" "$out/app-log.txt" | grep -vE "^Filtering|Timestamp" | head -40 > "$out/app-log-errors.txt" || true
+    ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -i rudder > "$out/crashes.txt" || true
+    [[ -s "$out/crashes.txt" ]] && fail "Rudder crashed: $(tr '\n' ' ' < "$out/crashes.txt")"
+    echo "run: $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots, $(wc -l < "$out/app-log-errors.txt" | tr -d ' ') log lines with an error"
+    ;;
+
+  update)
+    : "${QA_FROM_TAG:?QA_FROM_TAG is required}"
+    latest="$(curl -fsSL "$releases/latest/download/appcast.xml" | sed -n 's:.*<sparkle\:shortVersionString>\([^<]*\)<.*:\1:p' | head -1)"
+    [[ -n "$latest" ]] || fail "the latest appcast names no version"
+    running && quit_app
+    install_release "$QA_FROM_TAG"
+    from="$(version_of "$app")"
+    [[ "$from" != "$latest" ]] || fail "$QA_FROM_TAG is already $latest"
+    # As on a Mac that has run Rudder before and last checked days ago: the
+    # next launch checks at once, downloads in the background and installs
+    # when Rudder quits (SUAutomaticallyUpdate).
+    defaults write "$domain" SUHasLaunchedBefore -bool YES
+    defaults write "$domain" SULastCheckTime -date "2020-01-01 00:00:00 +0000"
+    launch 5
+    staged=""
+    for _ in $(seq 60); do
+      if find "$HOME/Library/Caches/$domain/org.sparkle-project.Sparkle" -name "Rudder.app" -maxdepth 6 2>/dev/null | grep -q .; then staged=1; break; fi
+      sleep 3
+    done
+    shot 20-update-downloaded
+    [[ -n "$staged" ]] || { find "$HOME/Library/Caches/$domain" -maxdepth 4 > "$out/sparkle-cache.txt" 2>&1 || true; fail "Sparkle downloaded no update in 3 minutes (see sparkle-cache.txt)"; }
+    quit_app
+    now=""
+    for _ in $(seq 40); do
+      now="$(version_of "$app" 2>/dev/null || true)"
+      [[ "$now" == "$latest" ]] && break
+      sleep 3
+    done
+    log show --last 10m --style compact --predicate 'process == "Rudder" || process CONTAINS "Autoupdate" || process CONTAINS "Updater"' > "$out/update-log.txt" 2>&1 || true
+    [[ "$now" == "$latest" ]] || fail "after quitting, the app is ${now:-gone}, not $latest (see update-log.txt)"
+    spctl --assess --type execute -vv "$app" > "$out/gatekeeper-updated.txt" 2>&1 || fail "Gatekeeper refuses the updated app"
+    launch 8
+    shot 21-after-update
+    quit_app
+    echo "update: Sparkle moved $from to $now on its own, and the updated app passes Gatekeeper"
+    ;;
+
+  collect)
+    cd "$root/.."
+    rm -f out.part.*
+    COPYFILE_DISABLE=1 tar -czf out.tgz qa-out
+    split -b 8m out.tgz out.part.
+    ls out.part.*
+    ;;
+
+  *)
+    echo "unknown stage $stage"; exit 2
+    ;;
+esac

@@ -5,8 +5,10 @@
 // forgot (dev servers, watchers, test runners). Without it the machine filled
 // 16 GB with resumed sessions idle for days, thrashed, and every terminal
 // attached to it dropped while the supervisor starved. Each hourly run also
-// deletes finished agents' scratch and stale task scratch by fixed rules, no
-// model (sweepScratch).
+// collects disk by fixed rules, no model: finished agents' scratch and stale
+// task scratch (sweepScratch), workspaces no listed chat owns
+// (sweepStaleWorkspaces), warm snapshots no fork mounts (pruneWarmPools) and
+// tailnet links with nothing behind them (sweepDeadLinks).
 //
 // The model decides; this file is all it can act through (it runs with Bash
 // limited to `node cleanup.mjs ...`), and the rules that make a wrong call
@@ -401,6 +403,40 @@ export function actionsSince(paths, since) {
   return counts;
 }
 
+/**
+ * What the cleanup collected, for the app's machine panel: the last run, and
+ * the last 7 days by kind from the audit log (removed items and freed bytes;
+ * a warm entry counts its snapshots, a tool cache entry only frees bytes).
+ */
+export function cleanupSummary(paths, now = Date.now()) {
+  const since = now - 7 * 24 * HOUR_MS;
+  const week = {};
+  for (const line of readText(path.join(paths.rudderHome, "cleanup", "actions.jsonl")).split("\n")) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof entry?.kind !== "string" || !(Date.parse(entry.ts) >= since)) continue;
+    const row = (week[entry.kind] ??= { removed: 0, bytes: 0 });
+    row.removed += Number.isInteger(entry.count) ? entry.count : 1;
+    row.bytes += Number(entry.bytes) || 0;
+  }
+  const last = safe(() => JSON.parse(fs.readFileSync(path.join(paths.rudderHome, "cleanup", "last.json"), "utf8")));
+  return {
+    week,
+    lastRun: last ? {
+      trigger: last.trigger,
+      startedAt: last.startedAt,
+      finishedAt: last.finishedAt,
+      exitCode: last.exitCode,
+      gc: last.gc ?? null,
+      kept: (last.scratch?.kept ?? []).map((entry) => ({ path: entry.path, reason: entry.reason })),
+    } : null,
+  };
+}
+
 function appendAction(paths, entry) {
   try {
     const dir = path.join(paths.rudderHome, "cleanup");
@@ -423,8 +459,9 @@ function appendAction(paths, entry) {
 //     changed for 24 hours
 //   - any scratch entry with nothing in it newer than 7 days
 //   - a rudder-scratch entry with nothing in it newer than 3 days. A jj
-//     workspace inside it is forgotten first; one whose working copy holds
-//     changes keeps the whole entry.
+//     workspace inside it is forgotten first, which keeps a commit holding
+//     changes in the repo (`jj log` still shows it); one with edits jj has not
+//     snapshotted keeps the whole entry.
 //   - top-level <volume>/.tmp* directories with nothing newer than 24 hours
 // Never one a live process still uses: the run's agent is alive, or some
 // process has it as its working directory or names a path inside it in its
@@ -438,7 +475,13 @@ const DEFAULT_ZOMBIE_STALE_MS = 2 * HOUR_MS;
 // Never source: skipped when looking for a workspace or for unsaved edits.
 const NOT_SOURCE = new Set([".jj", ".git", "target", "node_modules", "dist"]);
 const FINISHED_RUN = new Set(["merged", "completed", "cancelled"]);
-const REMOVABLE_WORKSPACE_STATUSES = new Set(["completed", "merged", "failed", "cancelled"]);
+// A completed chat is waiting for its next message, and a closed one can be
+// reopened for a day: the dashboard owns both and deletes them, workspace
+// included, once nobody touched them (native/src/agent_life.rs). Removing
+// their workspace here left listed chats that answered "its workspace is gone".
+const REMOVABLE_WORKSPACE_STATUSES = new Set(["merged", "failed", "cancelled"]);
+// Files Rudder itself rewrites in every workspace, finished or not.
+const RUDDER_FILES = new Set(["RUDDER.md", "RUDDER_SHARED.md"]);
 const RUN_ID_RE = /^[A-Za-z0-9._-]+$/;
 
 /** run id -> { status, finishedAt, live } from every run.json under ~/code; null when ~/code is unreadable. */
@@ -563,6 +606,12 @@ function unlockAndMeasure(root) {
   return bytes;
 }
 
+function removeTree(dir) {
+  const bytes = unlockAndMeasure(dir);
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
+  return bytes;
+}
+
 function runJj(cwd, args) {
   return execFileSync(jjProgram(), args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
 }
@@ -609,10 +658,13 @@ function sourceFileNewerThan(root, cutoff) {
 }
 
 /**
- * "work" when the workspace's working copy holds changes, in its commit or not
- * yet snapshotted (files newer than jj's last snapshot; nothing is snapshotted
- * here, the repo may be busy); "empty" when it holds none; "forgotten" when the
- * repo no longer tracks it. Commits under an empty working copy stay in the repo.
+ * "unsaved" when files changed after jj's last snapshot of the workspace
+ * (nothing is snapshotted here, the repo may be busy); otherwise "work" when
+ * its working-copy commit holds changes and "empty" when it holds none;
+ * "forgotten" when the repo no longer tracks it. Forgetting a workspace keeps
+ * a commit holding changes in the repo, so only "unsaved" has anything to lose:
+ * seven task dirs whose work had landed on main as rewritten commits were kept
+ * for a month as "holds changes".
  */
 function workspaceState(workspace, jj) {
   let out;
@@ -622,9 +674,38 @@ function workspaceState(workspace, jj) {
     if (/doesn't have a working-copy commit/.test(`${error.stderr ?? ""}`)) return "forgotten";
     throw error;
   }
-  if (out.trim() !== "empty") return "work";
   const snapshotAt = fs.statSync(path.join(workspace, ".jj", "working_copy", "tree_state")).mtimeMs;
-  return sourceFileNewerThan(workspace, snapshotAt) ? "work" : "empty";
+  if (sourceFileNewerThan(workspace, snapshotAt)) return "unsaved";
+  return out.trim() === "empty" ? "empty" : "work";
+}
+
+/**
+ * Whether anyone changed a file in a chat's workspace after `cutoff`: a file
+ * outside build output, or an overlay fork's edit in .jj/working_copy/upper
+ * (outside its own namespace a fork's directory holds only .jj). Directories,
+ * jj's state (rewritten at every boot) and Rudder's generated files do not
+ * count: they made every workspace look used, so none was ever removed.
+ */
+function editedSince(wsDir, cutoff) {
+  const upper = path.join(wsDir, ".jj", "working_copy", "upper");
+  const stack = [wsDir, upper];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (NOT_SOURCE.has(entry.name)) continue;
+      if ((dir === wsDir || dir === upper) && RUDDER_FILES.has(entry.name)) continue;
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(file);
+      else if ((safe(() => fs.lstatSync(file).mtimeMs) ?? 0) > cutoff) return true;
+    }
+  }
+  return false;
 }
 
 function isRealDir(file) {
@@ -633,6 +714,11 @@ function isRealDir(file) {
   } catch {
     return false;
   }
+}
+
+/** Telemetry kind of a removed scratch entry: task scratch, or an agent's scratch and top-level temp dirs. */
+function scratchKind(volume, file) {
+  return file.startsWith(`${path.join(volume, "rudder-scratch")}${path.sep}`) ? "task_scratch" : "scratch";
 }
 
 /** Delete scratch by the rules above. Returns { removed: [{ path, reason, bytes }], kept: [{ path, reason }], failed, freedBytes }. */
@@ -665,12 +751,13 @@ export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = D
       if (taskInUse.has(name) || touchedSince(file, now - TASK_SCRATCH_IDLE_MS)) continue;
       try {
         const workspaces = isRealDir(file) ? jjWorkspacesIn(file).map((dir) => ({ dir, state: workspaceState(dir, jj) })) : [];
-        const work = workspaces.find((workspace) => workspace.state === "work");
-        if (work) {
-          result.kept.push({ path: file, reason: `jj workspace ${path.relative(taskRoot, work.dir)} holds changes` });
+        const unsaved = workspaces.find((workspace) => workspace.state === "unsaved");
+        if (unsaved) {
+          result.kept.push({ path: file, reason: `jj workspace ${path.relative(taskRoot, unsaved.dir)} has edits jj has not snapshotted` });
         } else {
-          const forget = workspaces.filter((workspace) => workspace.state === "empty").map((workspace) => workspace.dir);
-          candidates.push({ file, reason: "task scratch untouched for 3 days", forget });
+          const forget = workspaces.filter((workspace) => workspace.state !== "forgotten").map((workspace) => workspace.dir);
+          const work = workspaces.some((workspace) => workspace.state === "work");
+          candidates.push({ file, reason: work ? "task scratch untouched for 3 days; its jj changes stay in the repo" : "task scratch untouched for 3 days", forget });
         }
       } catch (error) {
         result.failed.push({ path: file, error: error.message });
@@ -700,7 +787,7 @@ export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = D
     }
     result.removed.push({ path: file, reason, bytes });
     result.freedBytes += bytes;
-    log(paths, { action: "scratch", path: file, reason, bytes });
+    log(paths, { action: "scratch", kind: scratchKind(volume, file), path: file, reason, bytes });
   }
   return result;
 }
@@ -710,70 +797,75 @@ export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = D
 // ---------------------------------------------------------------------------
 
 function readProjectRuns(projectDir, alive) {
-  const runsDir = path.join(projectDir, ".rudder", "runs");
   const byId = new Map();
   const byWsPath = new Map();
   const byWsName = new Map();
   const unreadableIds = new Set();
-  let ids;
-  try {
-    ids = fs.readdirSync(runsDir);
-  } catch (error) {
-    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
-      return { byId, byWsPath, byWsName, unreadableIds, runsReadable: true };
-    }
-    return { byId, byWsPath, byWsName, unreadableIds, runsReadable: false };
-  }
-  for (const runId of ids) {
-    const runFile = path.join(runsDir, runId, "run.json");
-    if (!fs.existsSync(runFile)) continue;
-    let record;
+  // Records of listed chats, then of closed ones: a closed chat's record waits
+  // in .rudder/closed/<id>/ for a day in case it is reopened (status "closed").
+  const read = (recordsDir, closed) => {
+    let ids;
     try {
-      record = JSON.parse(fs.readFileSync(runFile, "utf8"));
-    } catch {
-      unreadableIds.add(runId);
-      continue;
+      ids = fs.readdirSync(recordsDir);
+    } catch (error) {
+      return error?.code === "ENOENT" || error?.code === "ENOTDIR";
     }
-    if (!record || typeof record !== "object") {
-      unreadableIds.add(runId);
-      continue;
+    for (const runId of ids) {
+      const runFile = path.join(recordsDir, runId, "run.json");
+      if (!fs.existsSync(runFile)) continue;
+      let record;
+      try {
+        record = JSON.parse(fs.readFileSync(runFile, "utf8"));
+      } catch {
+        unreadableIds.add(runId);
+        continue;
+      }
+      if (!record || typeof record !== "object") {
+        unreadableIds.add(runId);
+        continue;
+      }
+      const id = typeof record.id === "string" && record.id ? record.id : runId;
+      const pids = [record.process?.pid, record.process?.backendPid, record.process?.controllerPid]
+        .filter((pid) => Number.isInteger(pid) && pid > 1);
+      const wsPath = typeof record.workspace?.path === "string" && record.workspace.path.trim()
+        ? record.workspace.path.trim()
+        : null;
+      const wsName = typeof record.workspace?.workspaceName === "string" && record.workspace.workspaceName.trim()
+        ? record.workspace.workspaceName.trim()
+        : null;
+      const entry = {
+        id,
+        status: closed ? "closed" : String(record.status ?? ""),
+        live: pids.some((pid) => alive(pid)),
+        workspacePath: wsPath,
+        workspaceName: wsName,
+      };
+      byId.set(id, entry);
+      if (runId !== id) byId.set(runId, entry);
+      if (wsPath) {
+        byWsPath.set(path.resolve(wsPath), entry);
+        const real = safe(() => fs.realpathSync(wsPath));
+        if (real) byWsPath.set(real, entry);
+      }
+      if (wsName) {
+        byWsName.set(wsName, entry);
+      }
     }
-    const id = typeof record.id === "string" && record.id ? record.id : runId;
-    const pids = [record.process?.pid, record.process?.backendPid, record.process?.controllerPid]
-      .filter((pid) => Number.isInteger(pid) && pid > 1);
-    const wsPath = typeof record.workspace?.path === "string" && record.workspace.path.trim()
-      ? record.workspace.path.trim()
-      : null;
-    const wsName = typeof record.workspace?.workspaceName === "string" && record.workspace.workspaceName.trim()
-      ? record.workspace.workspaceName.trim()
-      : null;
-    const entry = {
-      id,
-      status: String(record.status ?? ""),
-      live: pids.some((pid) => alive(pid)),
-      workspacePath: wsPath,
-      workspaceName: wsName,
-    };
-    byId.set(id, entry);
-    if (runId !== id) byId.set(runId, entry);
-    if (wsPath) {
-      byWsPath.set(path.resolve(wsPath), entry);
-      const real = safe(() => fs.realpathSync(wsPath));
-      if (real) byWsPath.set(real, entry);
-    }
-    if (wsName) {
-      byWsName.set(wsName, entry);
-    }
-  }
-  return { byId, byWsPath, byWsName, unreadableIds, runsReadable: true };
+    return true;
+  };
+  const runsReadable = read(path.join(projectDir, ".rudder", "runs"), false)
+    && read(path.join(projectDir, ".rudder", "closed"), true);
+  return { byId, byWsPath, byWsName, unreadableIds, runsReadable };
 }
 
 /**
  * Remove stale workspaces under `<codeDir>/<project>/.rudder-workspaces/*\/*`
- * whose run in `.rudder/runs/<id>/run.json` is missing, completed, merged,
- * failed, or cancelled. Never removes running or paused runs, live runs,
- * workspaces used by a process, or directories modified within `maxAgeMs`.
- * Runs `jj workspace forget <name>` best-effort before removing the directory.
+ * whose run in `.rudder/runs/<id>/run.json` is missing, merged, failed, or
+ * cancelled, with the fork files next to each. Never removes a workspace of a
+ * chat the dashboard lists or can reopen (running, paused, completed, closed),
+ * of a live run, used by a process, or with a file edited within `maxAgeMs`
+ * (editedSince). Runs `jj workspace forget <name>` best-effort before removing
+ * the directory.
  */
 export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
   if (!paths || typeof paths.codeDir !== "string" || !paths.codeDir.trim()) {
@@ -793,7 +885,8 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
     throw new Error(`sweepStaleWorkspaces now must be a finite number, got ${now}`);
   }
 
-  const result = { removed: [], skipped: 0, errors: [] };
+  // freed: bytes by kind, "workspace" (with its fork files) and "fork" (fork files alone).
+  const result = { removed: [], skipped: 0, errors: [], freed: { workspace: 0, fork: 0 } };
   let projects;
   try {
     projects = fs.readdirSync(paths.codeDir);
@@ -835,9 +928,28 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
       const inUse = paths.procRoot ? scratchInUse(paths.procRoot, groupDir) : new Set();
       for (const entry of entries) {
         const wsDir = path.join(groupDir, entry);
-        if (!isRealDir(wsDir)) continue;
+        // .warm is the project's warm snapshots: pruneWarmPools. Deleting it
+        // here (34 times) made the next chat in a quiet project start cold.
+        if (entry.startsWith(".") || !isRealDir(wsDir)) continue;
 
-        if (inUse.has(entry) || projectRuns.unreadableIds.has(entry)) {
+        // An overlay fork's <workspace>.fork holds its enter script and names
+        // the warm snapshot it mounts. It goes with its workspace, or once that
+        // is gone: removed alone (100 times) it broke a chat that still had
+        // its workspace, and let pruning delete the snapshot under it.
+        if (entry.endsWith(".fork")) {
+          if (isRealDir(wsDir.slice(0, -".fork".length)) || inUse.has(entry) || touchedSince(wsDir, cutoff)) continue;
+          try {
+            const bytes = removeTree(wsDir);
+            result.removed.push(wsDir);
+            result.freed.fork += bytes;
+            log(paths, { action: "workspace", kind: "fork", project, path: wsDir, reason: "fork files of a removed workspace", bytes });
+          } catch (error) {
+            result.errors.push(`${wsDir}: ${error.message}`);
+          }
+          continue;
+        }
+
+        if (inUse.has(entry) || inUse.has(`${entry}.fork`) || projectRuns.unreadableIds.has(entry)) {
           result.skipped += 1;
           continue;
         }
@@ -858,7 +970,7 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
           }
         }
 
-        if (touchedSince(wsDir, cutoff)) {
+        if (editedSince(wsDir, cutoff)) {
           result.skipped += 1;
           continue;
         }
@@ -874,11 +986,13 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
         }
 
         try {
-          const bytes = unlockAndMeasure(wsDir);
-          fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 2 });
+          const forkDir = `${wsDir}.fork`;
+          const bytes = removeTree(wsDir) + (isRealDir(forkDir) ? removeTree(forkDir) : 0);
           result.removed.push(wsDir);
+          result.freed.workspace += bytes;
           log(paths, {
             action: "workspace",
+            kind: "workspace",
             project,
             path: wsDir,
             workspaceName,
@@ -1024,6 +1138,111 @@ export function reapZombieRuns(paths = cleanupPaths(), opts = {}) {
 // The job: a small model, once an hour or when memory is short.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Warm snapshots and tailnet links.
+// ---------------------------------------------------------------------------
+
+function readyMarkers(repoRoot) {
+  let count = 0;
+  for (const group of safe(() => fs.readdirSync(path.join(repoRoot, ".rudder-workspaces"))) ?? []) {
+    const names = safe(() => fs.readdirSync(path.join(repoRoot, ".rudder-workspaces", group, ".warm"))) ?? [];
+    count += names.filter((name) => name.endsWith(".ready")).length;
+  }
+  return count;
+}
+
+/**
+ * Prune every project's warm snapshots with `warm`, Rudder's
+ * dist/warm-snapshot.js, after the workspace sweep: a removed fork no longer
+ * holds the snapshot it mounted. A warm build prunes too, but a project whose
+ * builder stopped kept every old snapshot (15 GB in one project on 2026-12-19).
+ * Returns { removed: <snapshots>, failed: [{ project, error }] }.
+ */
+export async function pruneWarmPools({ paths, warm, log = appendAction }) {
+  const result = { removed: 0, failed: [] };
+  for (const project of safe(() => fs.readdirSync(paths.codeDir)) ?? []) {
+    const repoRoot = path.join(paths.codeDir, project);
+    if (!isRealDir(path.join(repoRoot, ".rudder-workspaces"))) continue;
+    const before = readyMarkers(repoRoot);
+    try {
+      await warm.pruneWarmSnapshots(repoRoot);
+    } catch (error) {
+      result.failed.push({ project, error: error.message });
+      continue;
+    }
+    const removed = Math.max(0, before - readyMarkers(repoRoot));
+    if (removed > 0) log(paths, { action: "warm", kind: "warm_snapshot", project, count: removed, reason: "no fork mounts it" });
+    result.removed += removed;
+  }
+  return result;
+}
+
+// Agents publish a server on the tailnet with `tailnet-link PORT` (tailscale
+// serve) and seldom turn it off: 44 of 62 links on the home led nowhere on
+// 2026-12-19. A link whose local server has not listened for a day is turned
+// off, and `tailnet-link PORT` brings it back. Links Rudder's preview publisher
+// owns are its own to remove (tailscale-previews.mjs), and a link with any
+// handler that is not a proxy to this machine is never judged.
+const DEAD_LINK_MS = 24 * HOUR_MS;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** TCP ports something on this machine listens on, from <procRoot>/net/tcp and tcp6. */
+export function listeningPorts(procRoot) {
+  const ports = new Set();
+  for (const name of ["tcp", "tcp6"]) {
+    for (const line of fs.readFileSync(path.join(procRoot, "net", name), "utf8").split("\n").slice(1)) {
+      const [, local, , state] = line.trim().split(/\s+/);
+      if (state === "0A" && local) ports.add(Number.parseInt(local.slice(local.lastIndexOf(":") + 1), 16));
+    }
+  }
+  return ports;
+}
+
+function loopbackPort(proxy) {
+  const url = safe(() => new URL(proxy));
+  return url && LOOPBACK_HOSTS.has(url.hostname) && url.port ? Number(url.port) : null;
+}
+
+/**
+ * Turn off tailnet links with nothing listening behind them for a day.
+ * `tailnet(args)` runs the tailscale CLI ({ code, stdout, stderr });
+ * `ownedPorts` are the preview publisher's. When each dead link was first seen
+ * is kept in <rudderHome>/cleanup/dead-links.json.
+ * Returns { removed: [port], failed: [{ port, error }] }.
+ */
+export async function sweepDeadLinks({ paths, tailnet, ownedPorts, now = Date.now(), log = appendAction }) {
+  const status = await tailnet(["serve", "status", "--json"]);
+  if (status.code !== 0) throw new Error(`tailscale serve status: ${status.stderr.trim() || `exit ${status.code}`}`);
+  const config = status.stdout.trim() ? JSON.parse(status.stdout) : {};
+  const listening = listeningPorts(paths.procRoot);
+  const owned = new Set(ownedPorts);
+  const stateFile = path.join(paths.rudderHome, "cleanup", "dead-links.json");
+  const deadSince = JSON.parse(readText(stateFile, "{}"));
+  const stillDead = {};
+  const result = { removed: [], failed: [] };
+  for (const [site, web] of Object.entries(config.Web ?? {})) {
+    const port = Number(site.slice(site.lastIndexOf(":") + 1));
+    const kind = config.TCP?.[port]?.HTTPS ? "https" : config.TCP?.[port]?.HTTP ? "http" : null;
+    const targets = Object.values(web?.Handlers ?? {}).map((handler) => loopbackPort(handler?.Proxy));
+    if (!kind || owned.has(port) || !targets.length || targets.some((target) => target === null || listening.has(target))) continue;
+    const since = deadSince[port] ?? now;
+    if (now - since < DEAD_LINK_MS) {
+      stillDead[port] = since;
+      continue;
+    }
+    const off = await tailnet(["serve", `--${kind}=${port}`, "off"]);
+    if (off.code === 0) {
+      result.removed.push(port);
+      log(paths, { action: "link", kind: "link", port, reason: "nothing listened behind it for a day" });
+    } else {
+      result.failed.push({ port, error: off.stderr.trim() || `exit ${off.code}` });
+      stillDead[port] = since;
+    }
+  }
+  writeFileAtomic(stateFile, JSON.stringify(stillDead));
+  return result;
+}
+
 export function cleanupPrompt({ cli = CLI_PATH, trigger = "hourly" } = {}) {
   const run = `node ${cli}`;
   return `You are the cleanup job on a Rudder cloud machine: one Linux VM, no swap, that runs every project's coding agents for one person. When its memory runs out it thrashes and every terminal attached to it drops. Your job is to give memory back from things nobody is using, and nothing else.${trigger === "memory" ? " You were started early because memory is short right now." : ""}
@@ -1051,7 +1270,11 @@ Do not read files, run any other command, or work around a refusal. Start with i
  * reopen has settled), then every `intervalMs`, plus an early run when memory
  * is short (at most every `pressureCooldownMs`). `RUDDER_HOME_CLEANUP=0` turns
  * it off. One run at a time. `toolCache` is Rudder's dist/tool-cache.js: the
- * hourly run prunes the shared tool cache with it.
+ * hourly run prunes the shared tool cache with it. `warm` is
+ * dist/warm-snapshot.js (pruneWarmPools); `tailnet(args)` runs the tailscale
+ * CLI and `ownedLinks()` lists the preview publisher's ports (sweepDeadLinks).
+ * Both run alongside the model; `idle()` resolves when they are done and,
+ * once the model has finished, when the run's telemetry and last.json are.
  */
 export function createCleanupJob({
   env = process.env,
@@ -1066,13 +1289,24 @@ export function createCleanupJob({
   paths = cleanupPaths(env),
   onRun = () => {},
   toolCache,
+  warm,
+  tailnet,
+  ownedLinks,
 } = {}) {
   if (typeof toolCache?.pruneToolCache !== "function" || typeof toolCache?.toolCacheRoot !== "function") {
     throw new Error("createCleanupJob needs toolCache, Rudder's dist/tool-cache.js module");
   }
+  if (typeof warm?.pruneWarmSnapshots !== "function") {
+    throw new Error("createCleanupJob needs warm, Rudder's dist/warm-snapshot.js module");
+  }
+  if (typeof tailnet !== "function" || typeof ownedLinks !== "function") {
+    throw new Error("createCleanupJob needs tailnet (runs the tailscale CLI) and ownedLinks (the preview publisher's ports)");
+  }
   let running = false;
   let lastRunAt = 0;
+  let background = Promise.resolve();
   const timers = [];
+  const volume = paths.volume ?? path.dirname(paths.codeDir);
 
   function runNow(trigger) {
     if (running) return false;
@@ -1081,24 +1315,84 @@ export function createCleanupJob({
     const startedAt = new Date().toISOString();
     const before = safe(() => readMachine(paths.procRoot));
     log(`cleanup: starting (${trigger}; ${before?.memAvailableMb ?? "?"} of ${before?.memTotalMb ?? "?"} MB free)`);
-    // Disk, not memory: hourly only, so a memory-short run adds no IO.
-    const zombies = trigger === "hourly" ? safe(() => reapZombieRuns(paths)) : null;
+    // Disk, not memory: hourly only, so a memory-short run adds no IO. `gc`
+    // counts what each sweep removed and freed by kind, and what failed, for
+    // telemetry and last.json.
+    const hourly = trigger === "hourly";
+    const gc = { removed: {}, freed: {}, errors: {} };
+    const add = (bucket, kind, amount) => {
+      if (amount > 0) gc[bucket][kind] = (gc[bucket][kind] ?? 0) + amount;
+    };
+    const sweep = (kind, fn) => {
+      try {
+        return fn();
+      } catch (error) {
+        add("errors", kind, 1);
+        log(`cleanup: ${kind} sweep failed: ${error.message}`);
+        return null;
+      }
+    };
+    const zombies = hourly ? sweep("zombie", () => reapZombieRuns(paths)) : null;
     if (zombies?.reaped.length) {
       log(`cleanup: reaped ${zombies.reaped.length} zombie run(s)`);
     }
-    const scratch = trigger === "hourly" ? safe(() => sweepScratch({ paths })) : null;
+    const scratch = hourly ? sweep("scratch", () => sweepScratch({ paths })) : null;
+    for (const entry of scratch?.removed ?? []) {
+      add("removed", scratchKind(volume, entry.path), 1);
+      add("freed", scratchKind(volume, entry.path), entry.bytes);
+    }
+    for (const entry of scratch?.failed ?? []) add("errors", scratchKind(volume, entry.path), 1);
     if (scratch && (scratch.removed.length || scratch.failed.length)) {
       log(`cleanup: scratch freed ${scratch.freedBytes} bytes (${scratch.removed.length} removed${scratch.failed.length ? `, ${scratch.failed.length} failed` : ""})`);
     }
-    const workspaces = trigger === "hourly" ? safe(() => sweepStaleWorkspaces(paths)) : null;
+    const workspaces = hourly ? sweep("workspace", () => sweepStaleWorkspaces(paths)) : null;
+    for (const dir of workspaces?.removed ?? []) add("removed", dir.endsWith(".fork") ? "fork" : "workspace", 1);
+    for (const [kind, bytes] of Object.entries(workspaces?.freed ?? {})) add("freed", kind, bytes);
+    add("errors", "workspace", workspaces?.errors.length ?? 0);
     if (workspaces && (workspaces.removed.length || workspaces.errors.length)) {
       log(`cleanup: workspaces removed ${workspaces.removed.length}${workspaces.errors.length ? ` (${workspaces.errors.length} errors)` : ""}`);
     }
-    const toolCacheFreedBytes = trigger === "hourly"
-      ? (safe(() => toolCache.pruneToolCache(toolCache.toolCacheRoot({ ...env, HOME: paths.home }))) ?? 0)
+    const toolCacheFreedBytes = hourly
+      ? (sweep("tool_cache", () => toolCache.pruneToolCache(toolCache.toolCacheRoot({ ...env, HOME: paths.home }))) ?? 0)
       : 0;
+    add("freed", "tool_cache", toolCacheFreedBytes);
     if (toolCacheFreedBytes > 0) {
+      appendAction(paths, { action: "tool_cache", kind: "tool_cache", count: 0, bytes: toolCacheFreedBytes, reason: "over its size limit" });
       log(`cleanup: tool cache freed ${toolCacheFreedBytes} bytes`);
+    }
+    // Async, alongside the model: the warm prune runs after the workspace
+    // sweep, so the forks it removed no longer hold their snapshots.
+    let warmPools = null;
+    let links = null;
+    let pending = Promise.resolve();
+    if (hourly) {
+      pending = Promise.all([
+        pruneWarmPools({ paths, warm }).then((pruned) => {
+          warmPools = pruned;
+          add("removed", "warm_snapshot", pruned.removed);
+          add("errors", "warm_snapshot", pruned.failed.length);
+          if (pruned.removed || pruned.failed.length) {
+            const failed = pruned.failed.map((entry) => `${entry.project}: ${entry.error}`).join("; ");
+            log(`cleanup: warm snapshots removed ${pruned.removed}${failed ? ` (failed: ${failed})` : ""}`);
+          }
+        }, (error) => {
+          add("errors", "warm_snapshot", 1);
+          log(`cleanup: warm snapshots: ${error.message}`);
+        }),
+        Promise.resolve().then(() => sweepDeadLinks({ paths, tailnet, ownedPorts: ownedLinks() })).then((swept) => {
+          links = swept;
+          add("removed", "link", swept.removed.length);
+          add("errors", "link", swept.failed.length);
+          if (swept.removed.length || swept.failed.length) {
+            const failed = swept.failed.map((entry) => `${entry.port}: ${entry.error}`).join("; ");
+            log(`cleanup: tailnet links turned off ${swept.removed.length}${swept.removed.length ? ` (${swept.removed.join(", ")})` : ""}${failed ? `, failed: ${failed}` : ""}`);
+          }
+        }, (error) => {
+          add("errors", "link", 1);
+          log(`cleanup: tailnet links: ${error.message}`);
+        }),
+      ]);
+      background = pending;
     }
     const args = [
       "-p", cleanupPrompt({ trigger }),
@@ -1136,27 +1430,30 @@ export function createCleanupJob({
     const finish = (code) => {
       clearTimeout(timer);
       running = false;
-      safe(() => onRun({
-        trigger,
-        outcome: timedOut ? "timeout" : code === 0 ? "ok" : "failed",
-        actions: actionsSince(paths, startedAt),
-        scratchFreedBytes: (scratch?.freedBytes ?? 0) + toolCacheFreedBytes,
-      }));
+      const outcome = timedOut ? "timeout" : code === 0 ? "ok" : "failed";
       const after = safe(() => readMachine(paths.procRoot));
       const report = out.trim() || err.trim() || `claude exited ${code}`;
       for (const line of report.split("\n").slice(0, 40)) {
         if (line.trim()) log(`cleanup: ${line}`);
       }
       log(`cleanup: done (exit ${code}; ${after?.memAvailableMb ?? "?"} MB free)`);
-      safe(() => fs.writeFileSync(path.join(workDir, "last.json"), JSON.stringify({
-        trigger, model, startedAt, finishedAt: new Date().toISOString(), exitCode: code,
-        memAvailableMbBefore: before?.memAvailableMb ?? null, memAvailableMbAfter: after?.memAvailableMb ?? null,
-        scratch: scratch ? { freedBytes: scratch.freedBytes, removed: scratch.removed, kept: scratch.kept, failed: scratch.failed } : null,
-        zombies: zombies ? { reaped: zombies.reaped } : null,
-        workspaces: workspaces ? { removed: workspaces.removed, skipped: workspaces.skipped, errors: workspaces.errors } : null,
-        toolCacheFreedBytes,
-        report,
-      }, null, 2)));
+      const finishedAt = new Date().toISOString();
+      // Telemetry and last.json wait for the warm prune and the link sweep.
+      background = pending.then(() => {
+        safe(() => onRun({ trigger, outcome, actions: actionsSince(paths, startedAt), gc }));
+        safe(() => fs.writeFileSync(path.join(workDir, "last.json"), JSON.stringify({
+          trigger, model, startedAt, finishedAt, exitCode: code,
+          memAvailableMbBefore: before?.memAvailableMb ?? null, memAvailableMbAfter: after?.memAvailableMb ?? null,
+          gc,
+          scratch: scratch ? { freedBytes: scratch.freedBytes, removed: scratch.removed, kept: scratch.kept, failed: scratch.failed } : null,
+          zombies: zombies ? { reaped: zombies.reaped } : null,
+          workspaces: workspaces ? { removed: workspaces.removed, skipped: workspaces.skipped, errors: workspaces.errors, freed: workspaces.freed } : null,
+          toolCacheFreedBytes,
+          warmSnapshots: warmPools,
+          links,
+          report,
+        }, null, 2)));
+      });
     };
     child.on("error", (error) => { err += error.message; });
     child.on("close", finish);
@@ -1186,7 +1483,7 @@ export function createCleanupJob({
     for (const timer of timers.splice(0)) clearTimeout(timer);
   }
 
-  return { start, stop, runNow, get running() { return running; } };
+  return { start, stop, runNow, idle: () => background, get running() { return running; } };
 }
 
 // ---------------------------------------------------------------------------

@@ -56,7 +56,9 @@ start for every attribute set listed, so `increase()` sees the first event.
 | `rudder.home.control.reconnects` | counter | {reconnect} | | `rudder_home_control_reconnects_total` |
 | `rudder.home.cleanup.runs` | counter | {run} | `trigger` = hourly\|memory\|boot, `outcome` = ok\|failed\|timeout | `rudder_home_cleanup_runs_total` |
 | `rudder.home.cleanup.actions` | counter | {action} | `action` = park\|stop | `rudder_home_cleanup_actions_total` |
-| `rudder.home.cleanup.scratch_freed` | counter | By | | `rudder_home_cleanup_scratch_freed_bytes_total` (agent scratch and `.tmp*` dirs deleted) |
+| `rudder.home.cleanup.removed` | counter | {item} | `kind` = scratch\|task_scratch\|workspace\|fork\|warm_snapshot\|link | `rudder_home_cleanup_removed_total` (what the hourly sweeps deleted; a link is turned off) |
+| `rudder.home.cleanup.freed` | counter | By | `kind` = scratch\|task_scratch\|workspace\|fork\|tool_cache | `rudder_home_cleanup_freed_bytes_total` (disk the sweeps freed; warm snapshots are counted, not sized) |
+| `rudder.home.cleanup.errors` | counter | {error} | `kind` = zombie\|scratch\|task_scratch\|workspace\|tool_cache\|warm_snapshot\|link | `rudder_home_cleanup_errors_total` (a sweep or removal that failed) |
 
 Agent `state` meanings: `working` (a live turn), `waiting` (live, asking the
 user), `idle` (live process, no turn), `asleep` (parked by the cleanup),

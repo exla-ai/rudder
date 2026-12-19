@@ -1317,15 +1317,37 @@ brain lives in the cloud, and the phone is a first-class client.
   covers the task scratch agents make by hand, `/workspace/rudder-scratch/<task>`
   (100 entries held 48 GB on 2026-11-24: cargo target dirs, clones, jj
   workspaces): an entry untouched for 3 days and not in use goes. A jj workspace
-  inside it (up to two levels down) is forgotten first when its working copy is
-  empty (`jj log --ignore-working-copy`, plus no source file newer than
-  `.jj/working_copy/tree_state`; nothing is snapshotted); one that holds changes
-  keeps the whole entry and is listed under `kept` in `last.json`. Before
-  deleting, the sweep opens directories it cannot list or write (overlay work
-  dirs): those made `rmSync` fail with EACCES on the same 20 `.tmp*` dirs every
-  hour.
-  Freed bytes go to the log (`cleanup: scratch freed N bytes`), `last.json`,
-  `actions.jsonl` (`action: "scratch"`) and `rudder.home.cleanup.scratch_freed`.
+  inside it (up to two levels down) is forgotten first, which keeps a commit
+  holding changes in the repo (`jj log` still shows it). One with a source file
+  newer than `.jj/working_copy/tree_state` (edits jj has not snapshotted;
+  nothing is snapshotted here) keeps the whole entry and is listed under `kept`
+  in `last.json`. Before deleting, the sweep opens directories it cannot list or
+  write (overlay work dirs): those made `rmSync` fail with EACCES on the same 20
+  `.tmp*` dirs every hour.
+- **Chat workspaces (`sweepStaleWorkspaces`)**: a workspace under
+  `.rudder-workspaces/<group>/` goes, with its `<name>.fork`, once its run is
+  missing, merged, failed or cancelled and no file in it was edited for a day
+  (`editedSince`: files outside build output plus an overlay fork's
+  `.jj/working_copy/upper`; never directories, jj state or `RUDDER.md` /
+  `RUDDER_SHARED.md`, which Rudder rewrites in every workspace and which kept
+  all of them looking used). Running, paused, completed and closed
+  (`.rudder/closed/<id>`) chats are the dashboard's: it closes and deletes
+  untouched ones itself (`agent_life.rs`). `.warm` is never touched, and a
+  `.fork` goes only with its workspace or once that is gone.
+- **Warm snapshots (`pruneWarmPools`)**: every project's `pruneWarmSnapshots`
+  after the workspace sweep, so a project whose warm builder stopped still drops
+  snapshots no workspace mounts. `layersInUse` reads each workspace's
+  `.jj/working_copy/lower`, with or without its `.fork`.
+- **Tailnet links (`sweepDeadLinks`)**: a `tailscale serve` link whose loopback
+  target has had no listener (`/proc/net/tcp{,6}`) for a day is turned off.
+  First-seen times live in `~/.rudder/cleanup/dead-links.json`; the preview
+  publisher's own ports and links with a non-loopback handler are skipped.
+- **Telemetry**: every removal is a line in `actions.jsonl` with a `kind`
+  (scratch, task_scratch, workspace, fork, warm_snapshot, link, tool_cache),
+  its bytes and reason. `last.json` holds the run's `gc` ({removed, freed,
+  errors} by kind); the machine panel's Cleanup section shows the last run and
+  the last 7 days (`cleanupSummary`, through `machineStats`); and
+  `rudder.home.cleanup.{removed,freed,errors}{kind}` go to OpenTelemetry.
 - **Swap at boot (`provision_home_swap`, root-bootstrap.sh).** A home has no
   swap unless it makes one, and without swap the kernel can only evict program
   text, so the same incident thrashed instead of paging idle agents out. Before

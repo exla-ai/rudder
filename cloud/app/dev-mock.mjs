@@ -441,6 +441,23 @@ function mockMachinePayload(running) {
         ],
       },
     } : null,
+    cleanup: running ? {
+      week: {
+        workspace: { removed: 3, bytes: 12_180_000_000 },
+        task_scratch: { removed: 7, bytes: 2_540_000_000 },
+        warm_snapshot: { removed: 9, bytes: 0 },
+        scratch: { removed: 4, bytes: 69_400_000 },
+        link: { removed: 44, bytes: 0 },
+      },
+      lastRun: {
+        trigger: "hourly",
+        startedAt: new Date(Date.now() - 14 * 60_000).toISOString(),
+        finishedAt: new Date(Date.now() - 13 * 60_000).toISOString(),
+        exitCode: 0,
+        gc: { removed: { link: 2 }, freed: {}, errors: {} },
+        kept: [{ path: "/workspace/rudder-scratch/release", reason: "jj workspace release/ws has edits jj has not snapshotted" }],
+      },
+    } : null,
     remoteCache: running ? {
       proxyActive: true,
       proxyUrl: "http://127.0.0.1:41289",

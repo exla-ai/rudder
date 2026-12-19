@@ -820,18 +820,19 @@ function layersInUse(repoRoot: string, kept: WarmSnapshot[]): Set<string> {
   const parent = workspacesDir(repoRoot);
   let names: string[] = [];
   try {
-    names = fs.readdirSync(parent).filter((n) => n.endsWith(".fork"));
+    names = fs.readdirSync(parent).filter((n) => !n.startsWith("."));
   } catch {
     /* no workspaces */
   }
+  // A fork's `.fork/lower`, and the lower every workspace mounts, whether or
+  // not its `.fork` is still there.
   for (const name of names) {
-    for (const file of [path.join(parent, name, "lower"), path.join(parent, name.slice(0, -".fork".length), ".jj", "working_copy", "lower")]) {
-      try {
-        const dir = fs.readFileSync(file, "utf8").trim();
-        if (dir) add(dir);
-      } catch {
-        /* not written (yet) */
-      }
+    const file = name.endsWith(".fork") ? path.join(parent, name, "lower") : path.join(parent, name, ".jj", "working_copy", "lower");
+    try {
+      const dir = fs.readFileSync(file, "utf8").trim();
+      if (dir) add(dir);
+    } catch {
+      /* not a fork, or not written (yet) */
     }
   }
   return used;

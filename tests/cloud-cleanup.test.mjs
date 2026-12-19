@@ -13,6 +13,7 @@ import {
   actionsSince,
   buildInventory,
   cleanupPrompt,
+  cleanupSummary,
   createCleanupJob,
   memoryIsShort,
   parkAgent,
@@ -27,6 +28,9 @@ const MIN = 60_000;
 const NOW = Date.parse("2026-11-02T22:00:00Z");
 const UPTIME_SEC = 100_000;
 const uid = process.getuid();
+
+const noTailnet = async () => { throw new Error("no tailnet in this test"); };
+const noWarm = { pruneWarmSnapshots: async () => {} };
 
 function fakeMachine() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-cleanup-"));
@@ -235,7 +239,7 @@ test("the job runs a small model limited to the cleanup command, one run at a ti
     return child;
   };
   const lines = [];
-  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), toolCache });
+  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), toolCache, warm: noWarm, tailnet: noTailnet, ownedLinks: () => [] });
   assert.equal(job.runNow("memory"), true);
   assert.equal(job.runNow("hourly"), false, "a second run waits for the first");
 
@@ -254,12 +258,13 @@ test("the job runs a small model limited to the cleanup command, one run at a ti
   children[0].stdout.emit("data", "Put libra/run-idle to sleep (idle 3 days). 1333 -> 2253 MB free.\n");
   children[0].emit("close", 0);
   assert.equal(job.running, false);
+  await job.idle();
   const last = JSON.parse(fs.readFileSync(path.join(paths.rudderHome, "cleanup", "last.json"), "utf8"));
   assert.equal(last.trigger, "memory");
   assert.match(last.report, /run-idle/);
   assert.ok(lines.some((line) => line.includes("Put libra/run-idle to sleep")), lines.join("\n"));
 
-  const off = createCleanupJob({ env: { RUDDER_HOME_CLEANUP: "0" }, paths, spawnImpl, log: (line) => lines.push(line), toolCache });
+  const off = createCleanupJob({ env: { RUDDER_HOME_CLEANUP: "0" }, paths, spawnImpl, log: (line) => lines.push(line), toolCache, warm: noWarm, tailnet: noTailnet, ownedLinks: () => [] });
   off.start();
   assert.ok(lines.includes("cleanup: off (RUDDER_HOME_CLEANUP=0)"));
   assert.doesNotMatch(cleanupPrompt({ trigger: "hourly" }), /memory is short right now/);
@@ -368,23 +373,32 @@ test("scratch goes once its run is finished, deleted or stale; live, recent and 
   const lines = [];
   const runs = [];
   dir(".tmpOld2", 30 * HOUR);
-  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), onRun: (entry) => runs.push(entry), toolCache });
+  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), onRun: (entry) => runs.push(entry), toolCache, warm: noWarm, tailnet: noTailnet, ownedLinks: () => [] });
   assert.equal(job.runNow("memory"), true);
   await new Promise((resolve) => setImmediate(resolve));
   assert.ok(fs.existsSync(path.join(volume, ".tmpOld2")));
-  assert.equal(runs[0].scratchFreedBytes, 0);
+  assert.deepEqual(runs[0].gc, { removed: {}, freed: {}, errors: {} });
   assert.equal(job.runNow("hourly"), true);
   await new Promise((resolve) => setImmediate(resolve));
+  await job.idle();
   assert.ok(!fs.existsSync(path.join(volume, ".tmpOld2")));
   assert.ok(lines.some((line) => /^cleanup: scratch freed \d+ bytes \(\d+ removed\)$/.test(line)), lines.join("\n"));
-  assert.ok(runs[1].scratchFreedBytes > 0);
+  assert.ok(runs[1].gc.freed.scratch > 0);
+  assert.equal(runs[1].gc.errors.link, 1, "a failed link sweep is counted, not hidden");
   const last = JSON.parse(fs.readFileSync(path.join(paths.rudderHome, "cleanup", "last.json"), "utf8"));
-  assert.equal(last.scratch.freedBytes, runs[1].scratchFreedBytes);
+  assert.equal(last.scratch.freedBytes, runs[1].gc.freed.scratch);
+  // The app's machine panel: the week's removals by kind, from the audit log.
+  const summary = cleanupSummary(paths);
+  assert.equal(summary.lastRun.trigger, "hourly");
+  assert.deepEqual(summary.week.scratch, {
+    removed: result.removed.length + last.scratch.removed.length,
+    bytes: result.freedBytes + last.scratch.freedBytes,
+  });
   fs.rmSync(root, { recursive: true, force: true });
 });
 
 // Task scratch agents make by hand under /workspace/rudder-scratch/<task>.
-test("task scratch goes after 3 idle days unless a process names it or a jj workspace in it holds changes", () => {
+test("task scratch goes after 3 idle days unless a process names it or a jj workspace in it has edits jj has not snapshotted", () => {
   const { root, paths, addProcess } = fakeMachine();
   const DAY = 24 * 60 * MIN;
   const tasks = path.join(path.dirname(paths.codeDir), "rudder-scratch");
@@ -432,16 +446,21 @@ test("task scratch goes after 3 idle days unless a process names it or a jj work
   };
 
   const result = sweepScratch({ paths, alive: () => true, now: NOW, jj });
-  assert.deepEqual(result.removed.map((entry) => path.relative(tasks, entry.path)).sort(), ["old-build", "old.log", "ws-empty", "ws-forgotten"]);
-  assert.ok(result.removed.every((entry) => entry.reason === "task scratch untouched for 3 days"));
-  assert.deepEqual(result.kept.map((entry) => [path.relative(tasks, entry.path), entry.reason]).sort(), [
-    ["ws-committed", "jj workspace ws-committed/ws holds changes"],
-    ["ws-edited", "jj workspace ws-edited holds changes"],
+  assert.deepEqual(result.removed.map((entry) => [path.relative(tasks, entry.path), entry.reason]).sort(), [
+    ["old-build", "task scratch untouched for 3 days"],
+    ["old.log", "task scratch untouched for 3 days"],
+    // Forgetting the workspace keeps its commit in the repo.
+    ["ws-committed", "task scratch untouched for 3 days; its jj changes stay in the repo"],
+    ["ws-empty", "task scratch untouched for 3 days"],
+    ["ws-forgotten", "task scratch untouched for 3 days"],
+  ]);
+  assert.deepEqual(result.kept.map((entry) => [path.relative(tasks, entry.path), entry.reason]), [
+    ["ws-edited", "jj workspace ws-edited has edits jj has not snapshotted"],
   ]);
   assert.deepEqual(result.failed.map((entry) => path.relative(tasks, entry.path)), ["ws-broken"]);
-  assert.deepEqual(fs.readdirSync(tasks).sort(), ["building", "scripted", "ws-broken", "ws-committed", "ws-edited", "young"]);
-  // Only the empty workspace is forgotten, and before its directory goes.
-  assert.deepEqual(calls.filter((call) => call.includes("workspace forget")), ["ws-empty/ws: workspace forget"]);
+  assert.deepEqual(fs.readdirSync(tasks).sort(), ["building", "scripted", "ws-broken", "ws-edited", "young"]);
+  // Each tracked workspace is forgotten before its directory goes.
+  assert.deepEqual(calls.filter((call) => call.includes("workspace forget")).sort(), ["ws-committed/ws: workspace forget", "ws-empty/ws: workspace forget"]);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -462,7 +481,7 @@ test("a detached worker on a Linux home gets its own scratch and TMPDIR; anywher
   fs.rmSync(volume, { recursive: true, force: true });
 });
 
-test("sweepStaleWorkspaces removes stale finished/missing workspaces and skips live, paused, recent, and in-use ones", () => {
+test("sweepStaleWorkspaces removes stale finished/missing workspaces with their fork files and skips listed, live, edited and in-use ones", () => {
   const { root, paths, addProcess } = fakeMachine();
   const HOUR = 60 * MIN;
   const projectDir = path.join(paths.codeDir, "libra");
@@ -527,6 +546,44 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces and skips l
     const mappedRunningWs = makeWorkspace("hash-dir-deadbeef", 30 * HOUR);
     makeRun("different-run-id", "running", { wsPath: mappedRunningWs });
 
+    // Rudder rewrites RUDDER.md and jj's state in every workspace: not a use.
+    const rudderOnlyWs = makeWorkspace("run-rudder-only", 30 * HOUR);
+    makeRun("run-rudder-only", "merged", { wsPath: rudderOnlyWs });
+    fs.writeFileSync(path.join(rudderOnlyWs, "RUDDER.md"), "# owners\n");
+    fs.writeFileSync(path.join(rudderOnlyWs, "RUDDER_SHARED.md"), "# shared\n");
+    fs.mkdirSync(path.join(rudderOnlyWs, ".jj", "working_copy"), { recursive: true });
+    fs.writeFileSync(path.join(rudderOnlyWs, ".jj", "working_copy", "overlay_state.json"), "{}");
+
+    // An overlay fork's edits live in .jj/working_copy/upper.
+    const overlayWs = path.join(groupDir, "run-overlay");
+    const overlayEdit = path.join(overlayWs, ".jj", "working_copy", "upper", "src", "app.ts");
+    fs.mkdirSync(path.dirname(overlayEdit), { recursive: true });
+    fs.writeFileSync(overlayEdit, "export const edited = true;\n");
+    ageTree(overlayWs, 30 * HOUR);
+    fs.utimesSync(overlayEdit, new Date(NOW - HOUR), new Date(NOW - HOUR));
+    makeRun("run-overlay", "cancelled", { wsPath: overlayWs });
+
+    // A closed chat can be reopened for a day; the dashboard deletes it.
+    const closedWs = makeWorkspace("run-closed", 30 * HOUR);
+    const closedRecord = path.join(projectDir, ".rudder", "closed", "run-closed", "run.json");
+    fs.mkdirSync(path.dirname(closedRecord), { recursive: true });
+    fs.writeFileSync(closedRecord, JSON.stringify({ id: "run-closed", status: "completed", workspace: { enabled: true, path: closedWs } }));
+
+    // Warm snapshots and fork files are not workspaces of their own.
+    const warmDir = path.join(groupDir, ".warm");
+    fs.mkdirSync(path.join(warmDir, "0bdce307cdb2"), { recursive: true });
+    ageTree(warmDir, 30 * HOUR);
+    const fork = (name) => {
+      const dir = path.join(groupDir, `${name}.fork`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "lower"), path.join(warmDir, "0bdce307cdb2"));
+      ageTree(dir, 30 * HOUR);
+      return dir;
+    };
+    const mergedFork = fork("run-merged");
+    const pausedFork = fork("run-paused");
+    const orphanFork = fork("gone-ws");
+
     const jjCalls = [];
     const jj = (cwd, args) => {
       jjCalls.push({ cwd, args, stillExists: fs.existsSync(mergedWs) });
@@ -546,27 +603,27 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces and skips l
 
     assert.deepEqual(
       result.removed.map((dir) => path.basename(dir)).sort(),
-      ["run-cancelled", "run-completed", "run-failed", "run-merged", "run-missing"],
+      ["gone-ws.fork", "run-cancelled", "run-failed", "run-merged", "run-missing", "run-rudder-only"],
     );
-    assert.equal(result.skipped, 6);
+    assert.equal(result.skipped, 9);
     assert.deepEqual(result.errors, []);
 
     const forgetNames = jjCalls.map((call) => call.args.at(-1)).sort();
     assert.deepEqual(forgetNames, [
       "rudder-custom-merged",
       "rudder-run-cancelled",
-      "rudder-run-completed",
       "rudder-run-failed",
       "rudder-run-missing",
+      "rudder-run-rudder-only",
     ]);
     assert.ok(jjCalls.every((call) => call.cwd === projectDir));
     const mergedForget = jjCalls.find((call) => call.args.at(-1) === "rudder-custom-merged");
     assert.equal(mergedForget.stillExists, true, "jj workspace forget runs before rmSync");
 
-    for (const kept of [runningWs, pausedWs, liveCompletedWs, recentWs, inUseWs, mappedRunningWs]) {
+    for (const kept of [runningWs, pausedWs, completedWs, liveCompletedWs, recentWs, inUseWs, mappedRunningWs, overlayWs, closedWs, warmDir, pausedFork]) {
       assert.ok(fs.existsSync(kept), `${path.basename(kept)} stays`);
     }
-    for (const gone of [mergedWs, completedWs, failedWs, cancelledWs, missingWs]) {
+    for (const gone of [mergedWs, mergedFork, orphanFork, failedWs, cancelledWs, missingWs, rudderOnlyWs]) {
       assert.ok(!fs.existsSync(gone), `${path.basename(gone)} removed`);
     }
 
@@ -634,7 +691,7 @@ test("reapZombieRuns atomically marks stale dead-pid running runs orphaned and s
   }
 });
 
-test("hourly cleanup job runs zombie reaping and stale workspace GC; memory-short runs skip both", async () => {
+test("hourly cleanup job reaps zombies, sweeps workspaces, prunes warm snapshots and turns off dead tailnet links; memory-short runs do none of it", async () => {
   const { root, paths, addRun } = fakeMachine();
   const HOUR = 60 * MIN;
   const nowMs = Date.now();
@@ -669,16 +726,52 @@ test("hourly cleanup job runs zombie reaping and stale workspace GC; memory-shor
       setImmediate(() => child.emit("close", 0));
       return child;
     };
+    // Listening: 3000 on IPv4. Nothing on 8765, 9240 or 36493.
+    fs.mkdirSync(path.join(paths.procRoot, "net"), { recursive: true });
+    const header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+    fs.writeFileSync(path.join(paths.procRoot, "net", "tcp"), `${header}   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1500        0 101 1\n   1: 0100007F:2231 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1500        0 102 1\n`);
+    fs.writeFileSync(path.join(paths.procRoot, "net", "tcp6"), header);
+    const site = (port, proxy) => [`rudder-home.example.ts.net:${port}`, { Handlers: { "/": { Proxy: proxy } } }];
+    const serve = {
+      TCP: Object.fromEntries([3000, 8765, 9240, 36493, 5555].map((port) => [port, { HTTPS: true }])),
+      Web: Object.fromEntries([
+        site(3000, "http://127.0.0.1:3000"),
+        site(8765, "http://127.0.0.1:8765"),
+        site(9240, "http://localhost:9240/"),
+        site(36493, "http://[::1]:36493/"),
+        site(5555, "http://100.64.0.2:5555"),
+      ]),
+    };
+    const deadLinks = path.join(paths.rudderHome, "cleanup", "dead-links.json");
+    fs.mkdirSync(path.dirname(deadLinks), { recursive: true });
+    fs.writeFileSync(deadLinks, JSON.stringify({ 8765: nowMs - 25 * HOUR }));
+    const tailnetCalls = [];
+    const tailnet = async (args) => {
+      tailnetCalls.push(args.join(" "));
+      return { code: 0, stdout: args[1] === "status" ? JSON.stringify(serve) : "", stderr: "" };
+    };
+    const warmCalls = [];
+    const warm = { pruneWarmSnapshots: async (repoRoot) => { warmCalls.push(repoRoot); } };
+
     const lines = [];
-    const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), toolCache });
+    const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), toolCache, warm, tailnet, ownedLinks: () => [36493] });
 
     assert.equal(job.runNow("memory"), true);
     await new Promise((resolve) => setImmediate(resolve));
+    await job.idle();
     assert.equal(JSON.parse(fs.readFileSync(runFile, "utf8")).status, "running", "memory trigger does not reap");
     assert.ok(fs.existsSync(wsDir), "memory trigger does not sweep workspaces");
+    assert.deepEqual([tailnetCalls, warmCalls], [[], []], "memory trigger leaves links and warm snapshots alone");
 
     assert.equal(job.runNow("hourly"), true);
     await new Promise((resolve) => setImmediate(resolve));
+    await job.idle();
+    // Only the link dead for over a day goes; a newly dead one is noted, and
+    // live, published-by-Rudder and remote ones are left alone.
+    assert.deepEqual(tailnetCalls, ["serve status --json", "serve --https=8765 off"]);
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(deadLinks, "utf8"))), ["9240"]);
+    assert.ok(lines.includes("cleanup: tailnet links turned off 1 (8765)"), lines.join("\n"));
+    assert.deepEqual(warmCalls, [projectDir]);
     const reaped = JSON.parse(fs.readFileSync(runFile, "utf8"));
     assert.equal(reaped.status, "orphaned");
     assert.equal(reaped.orphanedReason, "stale_dead_pid");

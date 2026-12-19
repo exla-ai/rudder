@@ -176,17 +176,28 @@ test("one collection observes every catalog instrument with the right attributes
   assert.equal(calls.counters["rudder.home.cleanup.runs"].length, 9);
   assert.ok(calls.counters["rudder.home.cleanup.runs"].every(([value]) => value === 0));
   assert.deepEqual(calls.counters["rudder.home.cleanup.actions"], [[0, { action: "park" }], [0, { action: "stop" }]]);
-  assert.deepEqual(calls.counters["rudder.home.cleanup.scratch_freed"], [[0, undefined]]);
-  assert.ok(fs.readFileSync(new URL("../observability/metrics.md", import.meta.url), "utf8").includes("`rudder.home.cleanup.scratch_freed`"));
+  assert.deepEqual(calls.counters["rudder.home.cleanup.removed"].map(([value, attrs]) => [value, attrs.kind]), [
+    [0, "scratch"], [0, "task_scratch"], [0, "workspace"], [0, "fork"], [0, "warm_snapshot"], [0, "link"],
+  ]);
+  assert.equal(calls.counters["rudder.home.cleanup.freed"].length, 5);
+  assert.equal(calls.counters["rudder.home.cleanup.errors"].length, 7);
   for (const name of Object.keys(calls.counters)) calls.counters[name] = [];
 
+  const noGc = { removed: {}, freed: {}, errors: {} };
   hooks.recordReconnect();
-  hooks.recordCleanupRun({ trigger: "memory", outcome: "ok", actions: { park: 2, stop: 0 } });
+  hooks.recordCleanupRun({ trigger: "memory", outcome: "ok", actions: { park: 2, stop: 0 }, gc: noGc });
   assert.deepEqual(calls.counters["rudder.home.control.reconnects"], [[1, undefined]]);
   assert.deepEqual(calls.counters["rudder.home.cleanup.runs"], [[1, { trigger: "memory", outcome: "ok" }]]);
   assert.deepEqual(calls.counters["rudder.home.cleanup.actions"], [[2, { action: "park" }]]);
-  assert.deepEqual(calls.counters["rudder.home.cleanup.scratch_freed"], [], "nothing freed, nothing added");
-  hooks.recordCleanupRun({ trigger: "hourly", outcome: "ok", scratchFreedBytes: 4096 });
-  assert.deepEqual(calls.counters["rudder.home.cleanup.scratch_freed"], [[4096, undefined]]);
+  assert.deepEqual(calls.counters["rudder.home.cleanup.freed"], [], "nothing freed, nothing added");
+  hooks.recordCleanupRun({
+    trigger: "hourly",
+    outcome: "ok",
+    actions: {},
+    gc: { removed: { workspace: 3, link: 2 }, freed: { workspace: 4096, tool_cache: 0 }, errors: { warm_snapshot: 1 } },
+  });
+  assert.deepEqual(calls.counters["rudder.home.cleanup.removed"], [[3, { kind: "workspace" }], [2, { kind: "link" }]]);
+  assert.deepEqual(calls.counters["rudder.home.cleanup.freed"], [[4096, { kind: "workspace" }]]);
+  assert.deepEqual(calls.counters["rudder.home.cleanup.errors"], [[1, { kind: "warm_snapshot" }]]);
   await hooks.shutdown();
 });

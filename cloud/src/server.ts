@@ -8601,6 +8601,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
       vfs: (homeStats?.vfs ?? null) as Json,
       toolCache: (homeStats?.toolCache ?? null) as Json,
       remoteCache: (homeStats?.remoteCache ?? null) as Json,
+      cleanup: (homeStats?.cleanup ?? null) as Json,
       cloud: cloud as unknown as Json,
     });
     return;

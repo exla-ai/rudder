@@ -19,6 +19,10 @@ import { isAgentCli, readAgentRows, readProcesses } from "./cleanup.mjs";
 import { readText } from "./utils.mjs";
 
 const MB = 1024 * 1024;
+// The cleanup's disk kinds (cleanup.mjs): what each counter can carry.
+const CLEANUP_REMOVED_KINDS = ["scratch", "task_scratch", "workspace", "fork", "warm_snapshot", "link"];
+const CLEANUP_FREED_KINDS = ["scratch", "task_scratch", "workspace", "fork", "tool_cache"];
+const CLEANUP_ERROR_KINDS = ["zombie", "scratch", "task_scratch", "workspace", "tool_cache", "warm_snapshot", "link"];
 
 // ---------------------------------------------------------------------------
 // Reading the machine. Pure over a procRoot so tests run on a fake /proc.
@@ -178,7 +182,9 @@ export async function startHomeTelemetry({
   const reconnects = meter.createCounter("rudder.home.control.reconnects", { unit: "{reconnect}", description: "Control socket reconnects" });
   const cleanupRuns = meter.createCounter("rudder.home.cleanup.runs", { unit: "{run}", description: "Cleanup job runs" });
   const cleanupActions = meter.createCounter("rudder.home.cleanup.actions", { unit: "{action}", description: "Agents parked and processes stopped by the cleanup job" });
-  const scratchFreed = meter.createCounter("rudder.home.cleanup.scratch_freed", { unit: "By", description: "Agent scratch and temp dirs deleted by the cleanup job" });
+  const cleanupRemoved = meter.createCounter("rudder.home.cleanup.removed", { unit: "{item}", description: "What the cleanup job deleted from disk, by kind" });
+  const cleanupFreed = meter.createCounter("rudder.home.cleanup.freed", { unit: "By", description: "Disk the cleanup job freed, by kind" });
+  const cleanupErrors = meter.createCounter("rudder.home.cleanup.errors", { unit: "{error}", description: "Cleanup sweeps and removals that failed, by kind" });
   // Start every series at 0: increase() cannot see a counter whose first
   // sample is already 1, so the first cleanup run would otherwise vanish.
   reconnects.add(0);
@@ -186,7 +192,9 @@ export async function startHomeTelemetry({
     for (const outcome of ["ok", "failed", "timeout"]) cleanupRuns.add(0, { trigger, outcome });
   }
   for (const action of ["park", "stop"]) cleanupActions.add(0, { action });
-  scratchFreed.add(0);
+  for (const kind of CLEANUP_REMOVED_KINDS) cleanupRemoved.add(0, { kind });
+  for (const kind of CLEANUP_FREED_KINDS) cleanupFreed.add(0, { kind });
+  for (const kind of CLEANUP_ERROR_KINDS) cleanupErrors.add(0, { kind });
 
   // The supervisor stalling is what users feel as "reconnecting", so measure
   // its event loop directly rather than infer it from machine load.
@@ -234,13 +242,21 @@ export async function startHomeTelemetry({
     recordReconnect() {
       reconnects.add(1);
     },
-    /** One finished cleanup run; `actions` counts what it did ({park, stop}). */
-    recordCleanupRun({ trigger, outcome, actions = {}, scratchFreedBytes = 0 }) {
+    /**
+     * One finished cleanup run; `actions` counts what the model did ({park,
+     * stop}) and `gc` what the fixed sweeps did: { removed, freed, errors },
+     * each by kind.
+     */
+    recordCleanupRun({ trigger, outcome, actions, gc }) {
       cleanupRuns.add(1, { trigger, outcome });
       for (const [action, count] of Object.entries(actions)) {
         if (count > 0) cleanupActions.add(count, { action });
       }
-      if (scratchFreedBytes > 0) scratchFreed.add(scratchFreedBytes);
+      for (const [counter, bucket] of [[cleanupRemoved, gc.removed], [cleanupFreed, gc.freed], [cleanupErrors, gc.errors]]) {
+        for (const [kind, amount] of Object.entries(bucket)) {
+          if (amount > 0) counter.add(amount, { kind });
+        }
+      }
     },
     async flush() {
       await reader.forceFlush().catch(() => undefined);

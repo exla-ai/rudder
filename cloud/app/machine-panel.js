@@ -201,6 +201,18 @@ function extractFreedBytes(res) {
 
 /* Shared tiny DOM helpers --------------------------------------------- */
 
+// What the cleanup removes, in the order the panel lists it.
+const CLEANUP_KINDS = [
+  ["workspace", "Chat workspaces", "Workspaces of merged, failed, cancelled or deleted chats nobody edited for a day"],
+  ["fork", "Fork files", "Left behind by a removed workspace"],
+  ["warm_snapshot", "Warm snapshots", "Base snapshots no workspace mounts any more"],
+  ["task_scratch", "Task scratch", "Folders in /workspace/rudder-scratch untouched for 3 days; jj changes stay in the repo"],
+  ["scratch", "Agent scratch", "Scratch of finished chats, and temp folders untouched for a day"],
+  ["tool_cache", "Tool cache", "Oldest entries of caches over their size limit"],
+  ["link", "Tailnet links", "Links nothing listened behind for a day; tailnet-link brings one back"],
+];
+const CLEANUP_LABEL = { ...Object.fromEntries(CLEANUP_KINDS.map(([kind, label]) => [kind, label.toLowerCase()])), zombie: "stuck runs" };
+
 function makeSection(title) {
   const el = h(`<div class="section mp-sec">
     <div class="section-head"><h2></h2><span class="count mp-sec-meta"></span></div>
@@ -554,7 +566,17 @@ export function MachineScreen({ navigate, store, onOpenProject } = {}) {
   </div>`);
   cachesSec.body.append(cachesCard);
 
-  // 4. Machine Health
+  // 4. Cleanup: what the hourly cleanup collected from disk (cloud/worker/cleanup.mjs)
+  const cleanupSec = makeSection("Cleanup");
+  const cleanupCard = h(`<div class="card mp-card mp-cache-card">
+    <div class="mp-cleanup-last"></div>
+    <div class="mp-cache-rows mp-cleanup-rows"></div>
+    <div class="mp-cleanup-kept"></div>
+    <div class="mp-empty-note" hidden></div>
+  </div>`);
+  cleanupSec.body.append(cleanupCard);
+
+  // 5. Machine Health
   const healthSec = makeSection("Machine Health");
   const healthCard = h(`<div class="card mp-card mp-health-card">
     <div class="mp-health-empty mp-empty-note" hidden></div>
@@ -583,7 +605,7 @@ export function MachineScreen({ navigate, store, onOpenProject } = {}) {
   </div>`);
   healthSec.body.append(healthCard);
 
-  sectionsEl.append(pipeSec.el, warmSec.el, cachesSec.el, healthSec.el);
+  sectionsEl.append(pipeSec.el, warmSec.el, cachesSec.el, cleanupSec.el, healthSec.el);
 
   /* Screen state ------------------------------------------------------ */
 
@@ -1412,6 +1434,71 @@ export function MachineScreen({ navigate, store, onOpenProject } = {}) {
     );
   }
 
+  function paintCleanup() {
+    const cleanup = data.cleanup;
+    const lastEl = cleanupCard.querySelector(".mp-cleanup-last");
+    const rowsEl = cleanupCard.querySelector(".mp-cleanup-rows");
+    const keptEl = cleanupCard.querySelector(".mp-cleanup-kept");
+    const emptyEl = cleanupCard.querySelector(".mp-empty-note");
+
+    const week = cleanup?.week ?? {};
+    const rows = CLEANUP_KINDS.filter(([kind]) => (num(week[kind]?.removed) ?? 0) > 0 || (num(week[kind]?.bytes) ?? 0) > 0);
+    const freed = Object.values(week).reduce((sum, row) => sum + (num(row?.bytes) ?? 0), 0);
+    cleanupSec.setMeta(cleanup ? (freed > 0 ? `${formatBytes(freed)} freed in 7 days` : "Nothing freed in 7 days") : "");
+
+    const last = cleanup?.lastRun;
+    lastEl.hidden = !last;
+    if (last) {
+      const errors = Object.entries(last.gc?.errors ?? {}).filter(([, n]) => n > 0);
+      const when = ago(Date.parse(last.finishedAt)) || "just now";
+      setText(lastEl, `Last run ${when} (${last.trigger})${errors.length ? ` · failed: ${errors.map(([kind, n]) => `${n} ${CLEANUP_LABEL[kind] ?? kind}`).join(", ")}` : ""}`);
+      lastEl.classList.toggle("mp-v-err", errors.length > 0);
+    }
+
+    rowsEl.hidden = rows.length === 0;
+    emptyEl.hidden = rows.length > 0;
+    if (rows.length === 0) {
+      setText(
+        emptyEl,
+        !data.homeConnected
+          ? "What the cleanup frees appears when the machine wakes."
+          : cleanup ? "The cleanup removed nothing in the last 7 days." : "No cleanup data reported."
+      );
+    }
+    reconcile(
+      rowsEl,
+      rows,
+      ([kind]) => kind,
+      () => h(`<div class="mp-cache-row">
+        <div class="mp-cache-top">
+          <span class="mp-cache-title"></span>
+          <span class="mp-cache-nums"></span>
+        </div>
+        <div class="mp-cache-sub"></div>
+      </div>`),
+      (row, [kind, label, about]) => {
+        const removed = num(week[kind]?.removed) ?? 0;
+        const bytes = num(week[kind]?.bytes) ?? 0;
+        const parts = [];
+        if (removed > 0) parts.push(`${formatCount(removed)} ${kind === "link" ? "turned off" : "removed"}`);
+        if (bytes > 0) parts.push(formatBytes(bytes));
+        setText(row.querySelector(".mp-cache-title"), label);
+        setText(row.querySelector(".mp-cache-nums"), parts.join(" · "));
+        setText(row.querySelector(".mp-cache-sub"), about);
+      }
+    );
+
+    const kept = Array.isArray(last?.kept) ? last.kept : [];
+    keptEl.hidden = kept.length === 0;
+    reconcile(
+      keptEl,
+      kept,
+      (entry) => entry.path,
+      () => h(`<div class="mp-cache-sub"></div>`),
+      (el, entry) => setText(el, `Kept ${entry.path}: ${entry.reason}`)
+    );
+  }
+
   function paintHealth() {
     const host = data.host;
     const emptyEl = healthCard.querySelector(".mp-health-empty");
@@ -1594,6 +1681,7 @@ export function MachineScreen({ navigate, store, onOpenProject } = {}) {
     paintWarmProjects();
     paintHealth();
     paintToolCaches();
+    paintCleanup();
   }
 
   /* Data fetching & actions ------------------------------------------- */

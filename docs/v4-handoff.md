@@ -294,6 +294,21 @@ homes persist `~/.agents`. The Files page shows it and each agent's path. In
 projects Claude Code reads AGENTS.md where there is no CLAUDE.md, so the
 coordinator writes AGENTS.md only.
 
+Disk cleanup that works (2026-12-19, `cloud/worker/cleanup.mjs`): the hourly
+sweeps had stopped collecting. Rudder rewrites `RUDDER.md` in every workspace
+and jj state at every boot, so no workspace was ever "untouched"; seven task
+dirs whose work had landed were kept as "holds changes"; `.warm` pools of quiet
+projects were deleted whole (34 times) and `.fork` files alone (100 times,
+breaking those chats); and warm snapshots were pruned only by a warm build,
+which stopped on 12-01 in this repo. Now only real edits count, `.warm` and
+`.fork` are handled explicitly, listed, completed and closed chats are left to
+the dashboard, warm snapshots are pruned hourly, and tailnet links with nothing
+behind them for a day are turned off. Telemetry: `actions.jsonl` lines carry a
+`kind`, the machine panel has a Cleanup section (last run, 7 days by kind), and
+`rudder.home.cleanup.{removed,freed,errors}` go to OpenTelemetry once the
+observability stack is deployed (it is not yet). Open: the warm builder here has
+built nothing since 12-01 with an empty `builder.log`.
+
 Artifacts: every harness (Claude, Codex, Antigravity and now OpenCode, whose
 run config gets the `rudder_agents` server) has `artifact_publish` and
 `artifact_list` (native `artifacts.rs`). An agent publishes an HTML page,

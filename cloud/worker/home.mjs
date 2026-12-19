@@ -48,7 +48,7 @@ import { createProjectControl } from "./project-control.mjs";
 import { RUN_WATCH_MS, createRunWatch, runSignature } from "./run-watch.mjs";
 import { queueSteer, readSteerReceipt, waitRunWorking, waitSteerReceipt, withdrawSteer } from "./steer-inbox.mjs";
 import { decideThreadAsync, isGeneralChat, rememberThreadDecision } from "./thread-decisions.mjs";
-import { cleanupPaths, createCleanupJob, readProcesses } from "./cleanup.mjs";
+import { cleanupPaths, cleanupSummary, createCleanupJob, readProcesses } from "./cleanup.mjs";
 import { startHomeTelemetry } from "./telemetry.mjs";
 import { startBurstBroker } from "./burst-broker.mjs";
 import { startCacheProxy } from "./cache-proxy.mjs";
@@ -91,8 +91,9 @@ const { modelName } = await import(fromDist("models.js"));
 // Paths resolve from the agents' env: RUDDER_HOME here is a flag.
 const accounts = await import(fromDist("accounts.js"));
 const { writeJson } = await import(fromDist("util.js"));
-// The shared tool cache's pruner, for the hourly cleanup run.
+// The shared tool cache's and warm snapshots' pruners, for the hourly cleanup run.
 const toolCache = await import(fromDist("tool-cache.js"));
+const warmSnapshot = await import(fromDist("warm-snapshot.js"));
 // Each project's dashboard is rudder-native, started here with the env `rudder`
 // would give it. Not `rudder` itself: that left a ~70 MB Node process above
 // every dashboard for a board daemon nothing on a home reads (one bound its
@@ -694,6 +695,9 @@ createCleanupJob({
   log,
   onRun: (run) => telemetry.recordCleanupRun(run),
   toolCache,
+  warm: warmSnapshot,
+  tailnet: (args) => runTailnetCommand(args, { socket: TS_SOCKET, timeoutMs: 15_000 }),
+  ownedLinks: readPreviewPorts,
 }).start();
 // Build pool leases for `rudder-burst`; the control plane answers 404 until
 // the pool is enabled there.
@@ -1355,11 +1359,12 @@ async function dispatchRpc(method, params) {
         dir: project.dir,
         agents: project.agents(),
       }));
-    return await machineStats.collect({
+    const stats = await machineStats.collect({
       projects: list,
       remoteCache: cacheProxy?.snapshot() ?? null,
       refresh: params.refresh === true,
     });
+    return { ...stats, cleanup: cleanupSummary(cleanupPaths(cleanupEnv)) };
   }
   if (method === "pruneCaches") {
     const list = [...projects.values()]

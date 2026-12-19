@@ -663,6 +663,17 @@ body.desktop .dsk-main .mp-screen .scroller > .mp-body { max-width: 960px; }
 .mp-meter.lv-hot .mp-meter-fill { background: var(--failed); }
 
 /* Local Tool Caches --------------------------------------------------- */
+.mp-cleanup-last {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.mp-cleanup-last.mp-v-err { color: var(--failed); }
+.mp-cleanup-kept {
+  display: grid;
+  gap: 2px;
+  margin-top: 8px;
+}
 .mp-cache-root {
   font-family: var(--mono);
   font-size: 12px;

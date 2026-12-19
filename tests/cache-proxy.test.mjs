@@ -323,12 +323,18 @@ test("the tool cache pruner evicts LRU files over limit and hourly cleanup repor
     return child;
   };
   const runs = [];
-  const job = createCleanupJob({ env: { HOME: home }, paths, spawnImpl, onRun: (r) => runs.push(r), toolCache });
+  const job = createCleanupJob({
+    env: { HOME: home }, paths, spawnImpl, onRun: (r) => runs.push(r), toolCache,
+    warm: { pruneWarmSnapshots: async () => {} },
+    tailnet: async () => ({ code: 0, stdout: "{}", stderr: "" }),
+    ownedLinks: () => [],
+  });
   assert.equal(job.runNow("hourly"), true);
   await new Promise((resolve) => setImmediate(resolve));
+  await job.idle();
   const last = JSON.parse(fs.readFileSync(path.join(paths.rudderHome, "cleanup", "last.json"), "utf8"));
   assert.equal(last.toolCacheFreedBytes, 0);
-  assert.equal(runs[0].scratchFreedBytes, 0);
+  assert.equal(runs[0].gc.freed.tool_cache, undefined);
 });
 
 test("pruneWarmSnapshots removes stale unreferenced materialized lower dirs and broken symlinks while keeping active ones", async (t) => {

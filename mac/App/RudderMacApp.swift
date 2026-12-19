@@ -217,7 +217,7 @@ struct MenuBarLabel: View {
         let count = model.needs.count
         Group {
             if count > 0 {
-                Text("\(Image("MenuBarIcon")) \(count)")
+                Image(nsImage: MenuBarBadge.image(count: count))
             } else {
                 Image("MenuBarIcon")
             }
@@ -228,6 +228,33 @@ struct MenuBarLabel: View {
                 model.openMainWindow = { openWindow(id: RudderMacApp.mainWindowID) }
             }
         }
+    }
+}
+
+/// The mark and the count as one template image. The menu bar shows a label
+/// as a single image or a single text: a Text with the mark inside showed the
+/// count alone there, with no mark.
+enum MenuBarBadge {
+    static func image(count: Int) -> NSImage {
+        guard let mark = NSImage(named: "MenuBarIcon") else {
+            fatalError("MenuBarIcon is missing from the asset catalog")
+        }
+        let text = NSAttributedString(string: "\(count)", attributes: [
+            .font: NSFont.menuBarFont(ofSize: 0),
+            .foregroundColor: NSColor.black,
+        ])
+        let gap: CGFloat = 4
+        let textSize = text.size()
+        let height = ceil(max(mark.size.height, textSize.height))
+        let size = NSSize(width: ceil(mark.size.width + gap + textSize.width), height: height)
+        let image = NSImage(size: size, flipped: false) { _ in
+            mark.draw(in: NSRect(x: 0, y: (height - mark.size.height) / 2, width: mark.size.width, height: mark.size.height))
+            text.draw(at: NSPoint(x: mark.size.width + gap, y: (height - textSize.height) / 2))
+            return true
+        }
+        // Drawn by its alpha in the menu bar's own color, light or dark.
+        image.isTemplate = true
+        return image
     }
 }
 

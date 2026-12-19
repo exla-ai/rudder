@@ -250,13 +250,100 @@ pub(crate) fn notify_send(
     }))
 }
 
+/// Where a Cloud home keeps files across restarts. Its home folder is rebuilt
+/// at every boot (only entries linked into the volume survive) and `/tmp` is
+/// wiped, while chat scratch and chat workspaces on the volume are deleted
+/// once their chat is done. A monitor outlives all of them.
+pub(crate) struct KeptFiles {
+    pub(crate) volume: PathBuf,
+    pub(crate) home: PathBuf,
+}
+
+impl KeptFiles {
+    /// Only a Linux Cloud home loses files on restart.
+    pub(crate) fn on_this_machine() -> Option<KeptFiles> {
+        if !cfg!(target_os = "linux")
+            || std::env::var("RUDDER_CLOUD_RUNTIME").ok().as_deref() != Some("home")
+        {
+            return None;
+        }
+        let volume = std::env::var("RUDDER_HOME_VOLUME").unwrap_or_else(|_| "/workspace".to_string());
+        let home = std::env::var_os("HOME")?;
+        Some(KeptFiles { volume: PathBuf::from(volume), home: PathBuf::from(home) })
+    }
+
+    /// Why `raw` (a path a monitor names) will be gone later, if it will. A
+    /// path that does not exist yet (an output file) or is not a file or
+    /// folder (the tailscaled socket) is recreated by whatever writes it.
+    fn vanishes(&self, raw: &str) -> Option<String> {
+        let expanded = if let Some(rest) = raw
+            .strip_prefix("~/")
+            .or_else(|| raw.strip_prefix("$HOME/"))
+            .or_else(|| raw.strip_prefix("${HOME}/"))
+        {
+            self.home.join(rest)
+        } else if raw.starts_with('/') {
+            PathBuf::from(raw)
+        } else {
+            return None;
+        };
+        let meta = fs::metadata(&expanded).ok()?;
+        if !meta.is_file() && !meta.is_dir() {
+            return None;
+        }
+        let real = fs::canonicalize(&expanded).ok()?;
+        let below = |root: &Path| real.starts_with(root) && real != root;
+        let volume = fs::canonicalize(&self.volume).unwrap_or_else(|_| self.volume.clone());
+        if below(&volume.join("scratch")) || below(&volume.join("rudder-scratch")) {
+            return Some(format!("{raw} is scratch, which the cleanup deletes once its chat or task is done"));
+        }
+        if real
+            .components()
+            .any(|part| matches!(part.as_os_str().to_str(), Some(".rudder-workspaces" | ".rudder-worktrees")))
+        {
+            return Some(format!("{raw} is in a chat's workspace, which is deleted once the chat is merged or closed"));
+        }
+        if below(&volume) {
+            return None;
+        }
+        let home = fs::canonicalize(&self.home).unwrap_or_else(|_| self.home.clone());
+        let wiped = [home.as_path(), Path::new("/tmp"), Path::new("/var/tmp"), Path::new("/dev/shm")];
+        if wiped.iter().any(|root| below(root)) {
+            return Some(format!("{raw} is wiped when this machine restarts"));
+        }
+        None
+    }
+
+    /// Refuses a monitor whose working folder or named files will be gone,
+    /// so it never fails later in a restart loop.
+    fn check(&self, cwd: &str, target: &str) -> Result<()> {
+        let paths = std::iter::once(cwd).chain(
+            target
+                .split(|c: char| c.is_whitespace() || "'\"=:;&|()<>`,".contains(c))
+                .filter(|token| !token.is_empty()),
+        );
+        for path in paths {
+            if let Some(why) = self.vanishes(path) {
+                bail!(
+                    "{why}, and the monitor would fail from then on. Keep its files in a folder \
+                     that lasts, such as {}/home/<name> or the project's own checkout, and point \
+                     the monitor there.",
+                    self.volume.display()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn monitor_create(
     rudder_home: &Path,
     project: &Path,
     run_id: &str,
-    default_cwd: &Path,
+    kept: Option<&KeptFiles>,
     args: MonitorCreateArgs,
 ) -> Result<Value> {
+    let default_cwd = project;
     let name = clean_single_line("name", &args.name, MAX_NAME)?;
     let kind = match args.kind.as_str() {
         "http" | "command" | "stream" | "reminder" => args.kind,
@@ -327,6 +414,10 @@ pub(crate) fn monitor_create(
         _ => unreachable!(),
     };
 
+    if let (Some(kept), Some(cwd), Some(target)) = (kept, cwd.as_deref(), target.as_deref()) {
+        kept.check(cwd, target)?;
+    }
+
     let notify_on = match args.notify_on.as_deref() {
         None => default_notify_on.to_string(),
         Some("failure" | "change" | "always") => args.notify_on.unwrap(),
@@ -390,4 +481,71 @@ pub(crate) fn monitor_delete(rudder_home: &Path, args: MonitorDeleteArgs) -> Res
         "id": id,
         "deleted": true,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn create(dir: &Path, cwd: &str, target: &str, kept: &KeptFiles) -> Result<Value> {
+        let args: MonitorCreateArgs = serde_json::from_value(json!({
+            "name": "watch", "kind": "stream", "cwd": cwd, "target": target,
+        }))
+        .unwrap();
+        monitor_create(&dir.join("rudder"), &dir.join("volume/code/app"), "run-1", Some(kept), args)
+    }
+
+    #[test]
+    fn a_monitor_naming_files_a_restart_or_the_cleanup_removes_is_refused() {
+        let root = TempDir(std::env::temp_dir().join(format!("rudder-monitor-kept-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&root.0);
+        let (volume, home) = (root.0.join("volume"), root.0.join("home"));
+        for dir in [
+            volume.join("code/app/.rudder-workspaces/app-1/chat"),
+            volume.join("home/.rudder"),
+            volume.join("home/watch"),
+            volume.join("scratch/run-1"),
+            home.join(".local/share/watch"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(home.join(".local/share/watch/watch.js"), "").unwrap();
+        fs::write(volume.join("home/watch/watch.js"), "").unwrap();
+        fs::write(volume.join("scratch/run-1/probe.sh"), "").unwrap();
+        fs::write(volume.join("code/app/.rudder-workspaces/app-1/chat/check.sh"), "").unwrap();
+        std::os::unix::fs::symlink(volume.join("home/.rudder"), home.join(".rudder")).unwrap();
+        fs::write(home.join(".rudder/loop.mjs"), "").unwrap();
+        let kept = KeptFiles { volume: volume.clone(), home: home.clone() };
+        let v = volume.display();
+        let h = home.display();
+
+        let refused = |cwd: &str, target: &str| create(&root.0, cwd, target, &kept).unwrap_err().to_string();
+        assert!(refused(&format!("{h}/.local/share/watch"), "node watch.js").contains("wiped when this machine restarts"));
+        assert!(refused(&format!("{v}/home"), "WATCH_EVERY_MS=1 node ~/.local/share/watch/watch.js")
+            .contains("~/.local/share/watch/watch.js is wiped"));
+        assert!(refused(&format!("{v}/home"), &format!("sh -c '{v}/scratch/run-1/probe.sh'")).contains("is scratch"));
+        assert!(refused(&format!("{v}/code/app/.rudder-workspaces/app-1/chat"), "sh check.sh").contains("chat's workspace"));
+
+        for (cwd, target) in [
+            (format!("{v}/home/watch"), "node watch.js > /tmp/watch.log".to_string()),
+            (format!("{v}/home"), "node \"$HOME/.rudder/loop.mjs\" --watch".to_string()),
+            (format!("{v}/home"), "curl --proxy http://localhost:1056 https://checkip.amazonaws.com".to_string()),
+        ] {
+            create(&root.0, &cwd, &target, &kept).unwrap();
+        }
+        let args: MonitorCreateArgs = serde_json::from_value(json!({
+            "name": "default folder", "kind": "command", "target": "true",
+        }))
+        .unwrap();
+        let made = monitor_create(&root.0.join("rudder"), &volume.join("code/app"), "run-1", Some(&kept), args).unwrap();
+        assert_eq!(made["cwd"], json!(volume.join("code/app").to_string_lossy()));
+    }
 }

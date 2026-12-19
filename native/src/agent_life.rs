@@ -22,6 +22,11 @@
 //! deleted on the home machine) are deleted for good at once
 //! (`delete_agent_now`).
 //!
+//! Unmerged work (a change main lacks, or a finished agent waiting for a
+//! merge) is closed only after UNMERGED_AGENT_TTL untouched. Its changes stay
+//! in `jj log` once the workspace goes; a chat whose work can't be read is
+//! never closed.
+//!
 //! The cleanup runs here, in the dashboard, because the dashboard is the one
 //! scheduling authority of its project, on a laptop and on the home machine.
 //! Its clock starts at its first scan in a project (`.rudder/cleanup-since`),
@@ -31,6 +36,10 @@ use super::*;
 /// An agent nobody touched for this long is closed (and deleted for good
 /// CLOSED_AGENT_TTL later).
 pub(crate) const UNTOUCHED_AGENT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// An agent with unmerged work nobody touched for this long is closed too.
+/// Its changes stay in `jj log`; before this, 33 such chats on one home sat
+/// listed forever.
+pub(crate) const UNMERGED_AGENT_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How often the dashboard looks for untouched agents.
 pub(crate) const AGENT_GC_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// Longest agent name. The app's state carries 200 characters of a title.
@@ -362,6 +371,26 @@ pub(crate) struct GcProbe {
     pub(crate) change: Option<String>,
     /// Where the phone's questions for it wait (`<id>.json`).
     pub(crate) asks: Option<PathBuf>,
+    /// Finished and waiting for review or a merge, or merged but no longer in
+    /// main: unmerged, whatever its workspace holds.
+    pub(crate) awaits_merge: bool,
+}
+
+/// What the cleanup found of an agent's work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    Merged,
+    Unmerged,
+    /// It could not be read: the agent is left alone.
+    Unknown,
+}
+
+/// An agent the cleanup closes: untouched for a day with no unmerged work, or
+/// for UNMERGED_AGENT_TTL with some.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Untouched {
+    pub(crate) run_id: String,
+    pub(crate) unmerged: bool,
 }
 
 fn modified(path: &Path) -> Result<SystemTime, String> {
@@ -396,25 +425,23 @@ fn workspace_changed_at(repo_root: &Path, workspace: &str) -> Result<SystemTime,
     Ok(UNIX_EPOCH + Duration::from_secs(seconds))
 }
 
-/// The agent has work main does not: a non-empty commit in its workspace's
-/// history (snapshotted first, so files it never committed count) or, once
-/// the workspace is gone, in its change or anything built on it, that is
-/// neither in trunk nor under the main checkout. Untouched means no such
-/// work, whatever the agent's status. An error counts as unmerged work: the
-/// agent is left alone.
-fn has_unmerged_work(repo_root: &Path, probe: &GcProbe) -> bool {
+/// Whether the agent has work main does not: a non-empty commit in its
+/// workspace's history (snapshotted first, so files it never committed count)
+/// or, once the workspace is gone, in its change or anything built on it, that
+/// is neither in trunk nor under the main checkout. An error is Unknown.
+fn unmerged_work(repo_root: &Path, probe: &GcProbe) -> Work {
     let revset = match (&probe.workspace, &probe.change) {
         (Some((workspace, path)), _) => {
             if crate::gitio::snapshot_jj_workspace(path).is_err() {
-                return true;
+                return Work::Unknown;
             }
             format!("::{}", workspace_revset(workspace))
         }
         (None, Some(change)) if !change.is_empty() && change.chars().all(|c| c.is_ascii_alphanumeric()) => {
             format!("present({change})::")
         }
-        (None, Some(_)) => return true,
-        (None, None) => return false,
+        (None, Some(_)) => return Work::Unknown,
+        (None, None) => return Work::Merged,
     };
     let output = Command::new(jj_program())
         .args(["--ignore-working-copy", "log", "--no-graph", "--limit", "1", "-r"])
@@ -424,8 +451,14 @@ fn has_unmerged_work(repo_root: &Path, probe: &GcProbe) -> bool {
         .stdin(Stdio::null())
         .output();
     match output {
-        Ok(output) if output.status.success() => !output.stdout.trim_ascii().is_empty(),
-        _ => true,
+        Ok(output) if output.status.success() => {
+            if output.stdout.trim_ascii().is_empty() {
+                Work::Merged
+            } else {
+                Work::Unmerged
+            }
+        }
+        _ => Work::Unknown,
     }
 }
 
@@ -500,16 +533,16 @@ pub(crate) fn cleanup_since(repo_root: &Path, now: SystemTime) -> Result<SystemT
     Ok(UNIX_EPOCH + Duration::from_secs(seconds))
 }
 
-/// The probed agents nobody touched for `ttl` before `now`, counting from
-/// `since` at the earliest.
+/// The probed agents nobody touched before `now` for UNTOUCHED_AGENT_TTL, or
+/// UNMERGED_AGENT_TTL when they hold unmerged work, counting from `since` at
+/// the earliest.
 pub(crate) fn untouched_agents(
     repo_root: &Path,
     roots: &ConversationRoots,
     probes: &[GcProbe],
     since: SystemTime,
     now: SystemTime,
-    ttl: Duration,
-) -> Vec<String> {
+) -> Vec<Untouched> {
     let rollouts = if probes.iter().any(|probe| probe.backend == Backend::Codex) {
         index_rollouts(&roots.codex_sessions)
     } else {
@@ -518,12 +551,17 @@ pub(crate) fn untouched_agents(
     probes
         .iter()
         .filter(|probe| !probe.asks.as_deref().is_some_and(has_pending_ask))
-        .filter(|probe| !has_unmerged_work(repo_root, probe))
-        .filter(|probe| {
+        .filter_map(|probe| {
+            let unmerged = match unmerged_work(repo_root, probe) {
+                Work::Unknown => return None,
+                Work::Unmerged => true,
+                Work::Merged => probe.awaits_merge,
+            };
+            let ttl = if unmerged { UNMERGED_AGENT_TTL } else { UNTOUCHED_AGENT_TTL };
             last_touched(repo_root, roots, &rollouts, probe)
                 .is_ok_and(|at| now.duration_since(at.max(since)).is_ok_and(|age| age >= ttl))
+                .then(|| Untouched { run_id: probe.run_id.clone(), unmerged })
         })
-        .map(|probe| probe.run_id.clone())
         .collect()
 }
 
@@ -711,10 +749,6 @@ impl App {
             // start without its work.
             || (run.node_id.is_some() && run.status != AgentStatus::Merged)
             || (run.is_orchestrator() && run.plan_id.as_deref().is_some_and(|plan| self.plan_is_live(plan)))
-            // Unmerged work: finished and waiting for review or a merge, or
-            // merged but no longer in main.
-            || agent_awaits_merge(run)
-            || (run.status == AgentStatus::Merged && run.integration.in_trunk == Some(false))
     }
 
     pub(crate) fn agent_gc_probes(&self) -> Vec<GcProbe> {
@@ -733,12 +767,14 @@ impl App {
                 ),
                 change: run.jj_change_id.clone(),
                 asks: signals.as_deref().map(|dir| signals::asks_dir_in(dir, &run.id)),
+                awaits_merge: agent_awaits_merge(run)
+                    || (run.status == AgentStatus::Merged && run.integration.in_trunk == Some(false)),
             })
             .collect()
     }
 
     /// Every AGENT_GC_INTERVAL, delete the chats closed CLOSED_AGENT_TTL ago,
-    /// and find the agents nobody touched for UNTOUCHED_AGENT_TTL on a thread,
+    /// and find the agents nobody touched (`untouched_agents`) on a thread,
     /// then close them here.
     pub(crate) fn collect_untouched_agents(&mut self) {
         if let Some(rx) = self.agent_gc_rx.take() {
@@ -779,14 +815,7 @@ impl App {
         let spawned = thread::Builder::new()
             .name("rudder-agent-gc".to_string())
             .spawn(move || {
-                let _ = tx.send(untouched_agents(
-                    &repo,
-                    &roots,
-                    &probes,
-                    since,
-                    SystemTime::now(),
-                    UNTOUCHED_AGENT_TTL,
-                ));
+                let _ = tx.send(untouched_agents(&repo, &roots, &probes, since, SystemTime::now()));
             });
         match spawned {
             Ok(_) => self.agent_gc_rx = Some(rx),
@@ -795,9 +824,10 @@ impl App {
     }
 
     /// Close what the scan found, unless it was touched or became busy since.
-    pub(crate) fn delete_untouched_agents(&mut self, untouched: Vec<String>) {
+    pub(crate) fn delete_untouched_agents(&mut self, untouched: Vec<Untouched>) {
         let mut cleaned = Vec::new();
-        for id in untouched {
+        let mut unmerged_closed = 0;
+        for Untouched { run_id: id, unmerged } in untouched {
             let Some(index) = self.agents.iter().position(|run| run.id == id) else {
                 continue;
             };
@@ -817,16 +847,28 @@ impl App {
                 self.push_activity(format!("cleanup: could not close \"{label}\": {error}"));
                 continue;
             }
-            self.record_activity(format!("cleaned up \"{label}\" (untouched for a day)"));
+            if unmerged {
+                unmerged_closed += 1;
+                self.record_activity(format!(
+                    "cleaned up \"{label}\" (untouched for a week; its unmerged changes stay in jj log)"
+                ));
+            } else {
+                self.record_activity(format!("cleaned up \"{label}\" (untouched for a day)"));
+            }
             cleaned.push(label);
         }
         if cleaned.is_empty() {
             return;
         }
+        let (span, kept) = match unmerged_closed {
+            0 => ("a day", CLOSED_KEPT_COPY.to_string()),
+            n if n == cleaned.len() => ("a week", format!("unmerged changes stay in jj log; {CLOSED_KEPT_COPY}")),
+            _ => ("a day or more", format!("unmerged changes stay in jj log; {CLOSED_KEPT_COPY}")),
+        };
         self.notice = Some(if cleaned.len() == 1 {
-            format!("closed \"{}\": nobody touched it for a day · {CLOSED_KEPT_COPY}", cleaned[0])
+            format!("closed \"{}\": nobody touched it for {span} · {kept}", cleaned[0])
         } else {
-            format!("closed {} agents nobody touched for a day · {CLOSED_KEPT_COPY}", cleaned.len())
+            format!("closed {} agents nobody touched for {span} · {kept}", cleaned.len())
         });
         self.dirty = true;
         let _ = self.write_rudder_context_timed(None);

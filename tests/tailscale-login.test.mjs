@@ -141,7 +141,7 @@ test("Connect starts tailscaled, hands back the sign-in link once, and finishes 
   const started = await ts.connect();
   assert.equal(started.status, "waiting");
   assert.match(started.url, /^https:\/\/login\.tailscale\.com\/a\/[0-9a-f]+$/);
-  assert.match(env.daemonArgs(), /--tun=userspace-networking --statedir=\S+\/volume\/\.tailscale --socket=\S+ --port=41641/);
+  assert.match(env.daemonArgs(), /--tun=userspace-networking --statedir=\S+\/volume\/\.tailscale --socket=\S+ --port=41641 --socks5-server=localhost:1055 --outbound-http-proxy-listen=localhost:1056/);
   const up = env.calls().find((line) => line.startsWith("up"));
   assert.equal(up, "up --hostname=rudder-home --accept-dns=false --timeout=600s");
   // The link goes to the caller only; the state everyone polls says where it is.

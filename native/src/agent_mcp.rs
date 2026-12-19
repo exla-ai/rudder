@@ -487,7 +487,7 @@ fn helper_tool_definitions() -> Value {
             "notify_on":{"enum":["failure","change","always"],"description":"When to push notifications. Default failure for http/command (with recovery alert when healthy again), always for reminder/stream."},
             "expect_status":{"type":"integer","minimum":100,"maximum":599,"description":"Expected HTTP status code for http monitors. Default 200."},
             "contains":{"type":"string","description":"Optional substring expected in HTTP body or command stdout (or line filter for stream)."},
-            "cwd":{"type":"string","description":"Optional working directory for command or stream monitors. Defaults to your working directory."},
+            "cwd":{"type":"string","description":"Optional working directory for command or stream monitors. Defaults to the project's checkout. Monitors outlive chats and restarts: on a Cloud home, a folder or script in /tmp, scratch, a chat workspace or an unsaved part of the home folder is refused."},
             "urgent":{"type":"boolean","description":"Whether alerts buzz urgently on phone and desktop. Default true for failure, stream and reminder."}}}},
         {"name":"monitor_list","description":"List all active and completed monitors on this Rudder home machine with their current status, last check time and latest output.","inputSchema":{"type":"object","additionalProperties":false,"properties":{}}},
         {"name":"monitor_delete","description":"Delete a monitor or reminder by id.","inputSchema":{"type":"object","additionalProperties":false,"required":["id"],"properties":{
@@ -527,8 +527,8 @@ impl Helpers {
             }
             "monitor_create" => {
                 let home = self.home_dir()?;
-                let cwd = std::env::current_dir().unwrap_or_else(|_| self.project.clone());
-                monitors::monitor_create(&home, &self.project, &self.run, &cwd, serde_json::from_value(arguments)?)
+                let kept = monitors::KeptFiles::on_this_machine();
+                monitors::monitor_create(&home, &self.project, &self.run, kept.as_ref(), serde_json::from_value(arguments)?)
             }
             "monitor_list" => {
                 let home = self.home_dir()?;

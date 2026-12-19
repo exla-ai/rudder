@@ -53,7 +53,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { runCommand, rudderJjPath } from "./util.js";
+import { defaultBranch, runCommand, rudderJjPath } from "./util.js";
 import { workspacePath } from "./state.js";
 import { toolCacheEnv } from "./tool-cache.js";
 
@@ -133,7 +133,7 @@ export async function currentBaseCommit(repoRoot: string): Promise<string | null
     allowFailure: true,
   });
   const ids = result.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
-  if (result.code === 0 && ids.length === 1) return ids[0]!;
+  if (result.code === 0 && ids.length === 1) return (await branchAheadOfIdleCheckout(repoRoot)) ?? ids[0]!;
   // After automatic merges @ is itself the merge commit (several parents):
   // its content is current main, so new work starts from it.
   if (result.code !== 0 || ids.length < 2) return null;
@@ -143,6 +143,31 @@ export async function currentBaseCommit(repoRoot: string): Promise<string | null
   });
   const id = merge.stdout.trim();
   return merge.code === 0 && id ? id : null;
+}
+
+/**
+ * The default branch's commit when the checkout sits idle behind it: nothing
+ * in `@`, and `@-` is in the branch's history. Releases and isolated workers
+ * move the branch from their own workspaces and never move the checkout, so
+ * an idle checkout follows the branch. One stayed on a three-week-old commit
+ * while main moved 70 versions, and every new fork (and the warm builder)
+ * started there. Work in the checkout keeps it the base.
+ */
+async function branchAheadOfIdleCheckout(repoRoot: string): Promise<string | null> {
+  const branch = await defaultBranch(repoRoot);
+  const result = await runCommand("jj", [
+    "log", "--no-graph", "--ignore-working-copy",
+    "-r", `(@ & empty()) ~ merges()`,
+    "-T", `"idle\\n"`,
+  ], { cwd: repoRoot, allowFailure: true });
+  if (result.code !== 0 || result.stdout.trim() !== "idle") return null;
+  const ahead = await runCommand("jj", [
+    "log", "--no-graph", "--ignore-working-copy",
+    "-r", `present(bookmarks(exact:${JSON.stringify(branch)})) & @-:: ~ @-`,
+    "-T", 'commit_id ++ "\\n"',
+  ], { cwd: repoRoot, allowFailure: true });
+  const ids = ahead.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  return ahead.code === 0 && ids.length === 1 ? ids[0]! : null;
 }
 
 /** A snapshot directory's layers, top first: the list in `<dir>.lowerdir`, else the directory itself. */

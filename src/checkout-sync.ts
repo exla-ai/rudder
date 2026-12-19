@@ -16,7 +16,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { runCommand } from "./util.js";
+import { defaultBranch, runCommand } from "./util.js";
 import { colocateRefusal, ensureJj } from "./jj.js";
 
 export interface CheckoutSyncReport {
@@ -44,20 +44,6 @@ export interface WorkReport {
 
 async function run(cwd: string, command: string, args: string[]) {
   return await runCommand(command, args, { cwd, allowFailure: true });
-}
-
-async function defaultBranch(root: string): Promise<string> {
-  const head = await run(root, "git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  const name = head.code === 0 ? head.stdout.trim().replace(/^origin\//, "") : "";
-  if (name) {
-    return name;
-  }
-  for (const candidate of ["main", "master"]) {
-    if ((await run(root, "git", ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${candidate}`])).code === 0) {
-      return candidate;
-    }
-  }
-  return "main";
 }
 
 function count(text: string): number {

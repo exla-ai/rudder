@@ -27,6 +27,9 @@ const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 // `up` prints the link within a second or two; this long means it never will.
 const URL_WAIT_MS = 45_000;
 const DAEMON_WAIT_MS = 10_000;
+// The proxies tailscaled opens on loopback (see startDaemon).
+export const TAILNET_SOCKS_PORT = 1055;
+export const TAILNET_HTTP_PROXY_PORT = 1056;
 // A finished sign-in stays in the snapshot so the app can say how it ended.
 const ENDED_TTL_MS = 10 * 60 * 1000;
 
@@ -119,6 +122,10 @@ export function createTailscale({
       `--statedir=${stateDir}`,
       `--socket=${socket}`,
       "--port=41641",
+      // In userspace mode these proxies are how programs here reach tailnet
+      // machines (ssh to a Mac, a home exit node): nothing else routes there.
+      `--socks5-server=localhost:${TAILNET_SOCKS_PORT}`,
+      `--outbound-http-proxy-listen=localhost:${TAILNET_HTTP_PROXY_PORT}`,
     ], { stdio: ["ignore", "ignore", "pipe"] });
     daemon = child;
     child.stderr.on("data", (data) => { daemonLog = (daemonLog + data).slice(-8000); });

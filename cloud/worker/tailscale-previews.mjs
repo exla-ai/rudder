@@ -222,6 +222,36 @@ export function ignoredPreviewProcess(info, { selfPid = process.pid, rudderDist 
     || Boolean(rudderDist && joined.includes(rudderDist));
 }
 
+const HARNESS_COMMS = new Set(["claude", "codex", "opencode", "agy", "antigravity"]);
+const SHELL_COMMS = new Set(["bash", "sh", "dash", "zsh", "fish"]);
+
+function procParent(procRoot, pid) {
+  let stat;
+  try { stat = fs.readFileSync(path.join(procRoot, String(pid), "stat"), "utf8"); } catch { return null; }
+  const open = stat.indexOf("(");
+  const close = stat.lastIndexOf(")");
+  if (open < 0 || close < open) return null;
+  const ppid = Number(stat.slice(close + 2).trim().split(/\s+/)[1]);
+  return { comm: stat.slice(open + 1, close), ppid: Number.isInteger(ppid) ? ppid : 0 };
+}
+
+/** A process a coding agent started for itself, such as an MCP server: the
+ * process right below the agent is not a shell. A server an agent runs with
+ * its shell tool (a dev server) sits below a shell the agent started, and one
+ * left running in the background is reparented away from the agent. */
+export function startedByAgentForItself(pid, procRoot = "/proc") {
+  let below = null;
+  let current = pid;
+  for (let depth = 0; depth < 64 && current > 1; depth += 1) {
+    const info = procParent(procRoot, current);
+    if (!info) return false;
+    if (HARNESS_COMMS.has(info.comm)) return below !== null && !SHELL_COMMS.has(below.comm);
+    below = info;
+    current = info.ppid;
+  }
+  return false;
+}
+
 export function previewPortLabel(comm, cmdline = []) {
   const args = cmdline.slice(1).map((arg) => path.basename(arg));
   const interesting = args.find((arg) => /^(next|vite|astro|remix|nuxt|webpack|parcel|esbuild|serve|http-server|uvicorn|gunicorn|flask|fastapi|rails|django|manage\.py|storybook|wrangler)$/.test(arg));
@@ -318,6 +348,7 @@ export function discoverProjectPreviewProcesses(projects, {
       if (!prev || (prev.family === 6 && sock.family === 4)) perPort.set(sock.port, sock);
     }
     if (!perPort.size) continue;
+    if (startedByAgentForItself(pid, procRoot)) continue;
     const project = projectById.get(workspaceId);
     const workspacePath = workspaceRootForPreviewPath(cwd, project.dir);
     const label = previewPortLabel(comm, cmdline);

@@ -100,6 +100,31 @@ test("seedFromPrevious copies only untracked outputs from the previous snapshot"
   }
 });
 
+test("an idle checkout behind main starts new work on main; one with edits keeps its own parent", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-base-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "repo");
+  fs.mkdirSync(repo);
+  fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
+  sh(repo, "git", ["init", "-q", "-b", "main"]);
+  sh(repo, "git", ["add", "."]);
+  sh(repo, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+  sh(repo, "jj", ["git", "init", "--colocate"]);
+  const id = (rev) => sh(repo, "jj", ["log", "--no-graph", "-r", rev, "-T", "commit_id"]).trim();
+  const old = id("@-");
+  // A release moves main from its own workspace; the checkout stays where it was.
+  fs.writeFileSync(path.join(repo, "b.txt"), "b\n");
+  sh(repo, "jj", ["commit", "-m", "release"]);
+  sh(repo, "jj", ["bookmark", "set", "main", "-r", "@-"]);
+  const main = id("@-");
+  sh(repo, "jj", ["new", old]);
+  assert.equal(await currentBaseCommit(repo), main);
+
+  fs.writeFileSync(path.join(repo, "c.txt"), "work in progress\n");
+  sh(repo, "jj", ["status"]);
+  assert.equal(await currentBaseCommit(repo), old);
+});
+
 test("ten agents fork the warm snapshot in seconds without copying files", { skip: process.platform !== "linux" || !rudderJjPath() }, async (t) => {
   // OverlayFS needs a real disk for upper layers (Cloud's /tmp is not one).
   const scratch = process.env.RUDDER_TEST_DISK ?? (fs.existsSync("/workspace/rudder-scratch") ? "/workspace/rudder-scratch" : os.tmpdir());

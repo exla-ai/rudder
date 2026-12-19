@@ -619,3 +619,19 @@ export function textFromAssistantMessage(message: unknown): string {
     .filter(Boolean)
     .join("\n");
 }
+
+/** The repo's default branch: origin's HEAD, else origin's main or master, else "main". */
+export async function defaultBranch(root: string): Promise<string> {
+  const head = await runCommand("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd: root, allowFailure: true });
+  const name = head.code === 0 ? head.stdout.trim().replace(/^origin\//, "") : "";
+  if (name) {
+    return name;
+  }
+  for (const candidate of ["main", "master"]) {
+    const ref = await runCommand("git", ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${candidate}`], { cwd: root, allowFailure: true });
+    if (ref.code === 0) {
+      return candidate;
+    }
+  }
+  return "main";
+}

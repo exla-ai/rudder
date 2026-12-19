@@ -1302,7 +1302,7 @@ struct App {
     /// When the cleanup last looked for agents nobody touched for a day
     /// (agent_life.rs), and the scan it is waiting on.
     last_agent_gc: Instant,
-    agent_gc_rx: Option<mpsc::Receiver<Vec<String>>>,
+    agent_gc_rx: Option<mpsc::Receiver<Vec<crate::agent_life::Untouched>>>,
     /// (run id, turn count) whose main/one-off summary was already read.
     direct_summary_read: HashSet<(String, usize)>,
     last_user_activity: Instant,

@@ -930,14 +930,14 @@ test("dashboard-owned project discovery finds dev servers and excludes Rudder/ag
   fs.mkdirSync(path.join(appDir, "src"), { recursive: true });
   fs.mkdirSync(path.join(procRoot, "net"), { recursive: true });
   const uid = typeof process.getuid === "function" ? process.getuid() : 1500;
-  const writeProc = (pid, comm, cmdline, cwd, inodes) => {
+  const writeProc = (pid, comm, cmdline, cwd, inodes, ppid = 0) => {
     const dir = path.join(procRoot, String(pid));
     fs.mkdirSync(path.join(dir, "fd"), { recursive: true });
     fs.mkdirSync(path.join(dir, "net"), { recursive: true });
     fs.symlinkSync(cwd, path.join(dir, "cwd"));
     fs.writeFileSync(path.join(dir, "comm"), `${comm}\n`);
     fs.writeFileSync(path.join(dir, "cmdline"), `${cmdline.join("\0")}\0`);
-    fs.writeFileSync(path.join(dir, "stat"), `${pid} (${comm}) S ${Array(18).fill("0").join(" ")} ${500 + pid} 0`);
+    fs.writeFileSync(path.join(dir, "stat"), `${pid} (${comm}) S ${ppid} ${Array(17).fill("0").join(" ")} ${500 + pid} 0`);
     inodes.forEach((inode, idx) => fs.symlinkSync(`socket:[${inode}]`, path.join(dir, "fd", String(idx + 3))));
   };
   // PID 200: vite dev server on 5173 (dual-stack v4+v6).
@@ -948,6 +948,12 @@ test("dashboard-owned project discovery finds dev servers and excludes Rudder/ag
   writeProc(202, "sccache", ["/usr/local/bin/sccache"], appDir, [1004]);
   // PID 203: Buck2 cache on 127.0.0.2:9092 (must be excluded!).
   writeProc(203, "python3", ["python3", "-m", "http.server"], appDir, [1005]);
+  // A Claude Code session: its MCP server on 8765 (a direct child, must be excluded!) and a
+  // dev server on 3000 it started through its shell tool.
+  writeProc(300, "claude", ["claude", "--resume", "x"], appDir, []);
+  writeProc(204, "node", ["node", "/workspace/tools/bin/gmail-mcp"], appDir, [1006], 300);
+  writeProc(206, "bash", ["/bin/bash", "-c", "npm run dev"], appDir, [], 300);
+  writeProc(205, "node", ["node", "server.js"], appDir, [1007], 206);
 
   const tcpRows = [
     "header",
@@ -955,6 +961,8 @@ test("dashboard-owned project discovery finds dev servers and excludes Rudder/ag
     `1: 0100007F:${(38981).toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0 0 0 0 0 1003`,
     `2: 0100007F:${(4226).toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0 0 0 0 0 1004`,
     `3: 0200007F:${(9092).toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0 0 0 0 0 1005`,
+    `4: 0100007F:${(8765).toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0 0 0 0 0 1006`,
+    `5: 0100007F:${(3000).toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0 0 0 0 0 1007`,
   ].join("\n");
   const tcp6Rows = [
     "header",
@@ -971,8 +979,8 @@ test("dashboard-owned project discovery finds dev servers and excludes Rudder/ag
     [{ workspaceId: "wsp_web", name: "web-app", dir: appDir }],
     { procRoot, uid, selfPid: 1, ignoreHosts: ["127.0.0.2"] },
   );
-  assert.equal(discovered.length, 1);
-  assert.deepEqual(discovered[0], {
+  assert.deepEqual(discovered.map((entry) => [entry.pid, entry.port]), [[205, 3000], [200, 5173]]);
+  assert.deepEqual(discovered[1], {
     workspaceId: "wsp_web",
     workspacePath: fs.realpathSync(appDir),
     pid: 200,

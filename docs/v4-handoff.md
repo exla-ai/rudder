@@ -309,6 +309,13 @@ behind them for a day are turned off. Telemetry: `actions.jsonl` lines carry a
 observability stack is deployed (it is not yet). Open: the warm builder here has
 built nothing since 12-01 with an empty `builder.log`.
 
+Follow-ups (2026-12-19): that builder was fine; it followed the checkout's
+`@-`, which no release moves, so new forks and the builder sat on 5.1.19. An
+idle checkout now follows its branch. Also: tailscaled starts with its SOCKS and
+HTTP proxies, agents' MCP servers are no longer published as previews, a
+monitor naming files a restart or the cleanup removes is refused, and chats
+with unmerged work close after a week untouched (changes stay in `jj log`).
+
 Artifacts: every harness (Claude, Codex, Antigravity and now OpenCode, whose
 run config gets the `rudder_agents` server) has `artifact_publish` and
 `artifact_list` (native `artifacts.rs`). An agent publishes an HTML page,

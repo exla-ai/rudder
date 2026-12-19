@@ -20698,7 +20698,7 @@ fn enter_in_an_open_drawer_reopens_the_highlighted_agent() {
 #[cfg(not(windows))]
 #[test]
 fn untouched_agents_are_closed_then_deleted_with_their_conversation_but_not_their_jj_change() {
-    use crate::agent_life::{cleanup_since, untouched_agents, ConversationRoots, CLOSED_AGENT_TTL, UNTOUCHED_AGENT_TTL};
+    use crate::agent_life::{cleanup_since, untouched_agents, ConversationRoots, Untouched, CLOSED_AGENT_TTL, UNMERGED_AGENT_TTL};
     use crate::gitio::note_rudder_session;
     let mut env = env_guard();
     let repo = unique_test_repo("agent-gc");
@@ -20764,8 +20764,8 @@ fn untouched_agents_are_closed_then_deleted_with_their_conversation_but_not_thei
     merged.cwd = workspace.clone();
     merged.workspace_path = Some(workspace.clone());
     merged.workspace_name = Some("rudder-node-old".to_string());
-    // Never collected, however old: unmerged work. A failed worker whose
-    // workspace holds a change main does not have, recorded long ago.
+    // Unmerged work, kept a week: a failed worker whose workspace holds a
+    // change main does not have, recorded long ago.
     let failed_workspace = repo.join(".rudder-workspaces/proj/node-failed");
     jj(&repo, &["workspace", "add", "--name", "rudder-node-failed", failed_workspace.to_str().unwrap()]).unwrap();
     write(&failed_workspace.join("unmerged.txt"), "not integrated anywhere\n");
@@ -20850,16 +20850,35 @@ fn untouched_agents_are_closed_then_deleted_with_their_conversation_but_not_thei
     assert!(!start_file.exists());
     let since = cleanup_since(&repo, SystemTime::now()).unwrap();
     assert!(start_file.exists(), "the first scan writes the start time");
-    assert!(untouched_agents(&repo, &roots, &probes, since, SystemTime::now(), UNTOUCHED_AGENT_TTL).is_empty());
+    assert!(untouched_agents(&repo, &roots, &probes, since, SystemTime::now()).is_empty());
     // 25 hours after it started, the old agents go.
     let started = SystemTime::now() - Duration::from_secs(25 * 60 * 60);
     let seconds = started.duration_since(UNIX_EPOCH).unwrap().as_secs();
     fs::write(&start_file, serde_json::json!({ "since": seconds }).to_string()).unwrap();
     let since = cleanup_since(&repo, SystemTime::now()).unwrap();
     assert_eq!(since, UNIX_EPOCH + Duration::from_secs(seconds), "a later scan reads it back");
-    let mut found = untouched_agents(&repo, &roots, &probes, since, SystemTime::now(), UNTOUCHED_AGENT_TTL);
+    // A week on, the unmerged ones go too; a pinned, busy, asking or plan
+    // agent never does.
+    fn ids(found: &[Untouched]) -> Vec<(&str, bool)> {
+        found.iter().map(|u| (u.run_id.as_str(), u.unmerged)).collect()
+    }
+    let mut later = untouched_agents(&repo, &roots, &probes, since, SystemTime::now() + UNMERGED_AGENT_TTL);
+    later.sort();
+    assert_eq!(
+        ids(&later),
+        [
+            ("failed-worker", true),
+            ("fresh-chat", false),
+            ("merged-worker", false),
+            ("old-chat", false),
+            ("old-codex", false),
+            ("old-worker", true),
+            ("reverted", true),
+        ]
+    );
+    let mut found = untouched_agents(&repo, &roots, &probes, since, SystemTime::now());
     found.sort();
-    assert_eq!(found, ["merged-worker", "old-chat", "old-codex"]);
+    assert_eq!(ids(&found), [("merged-worker", false), ("old-chat", false), ("old-codex", false)]);
     app.delete_untouched_agents(found);
     let left: Vec<&str> = app.agents.iter().map(|run| run.id.as_str()).collect();
     assert_eq!(

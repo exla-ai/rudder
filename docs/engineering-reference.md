@@ -1169,9 +1169,15 @@ brain lives in the cloud, and the phone is a first-class client.
   key; the sign-in link it prints goes only to the request that asked, and the
   state reports `backendState`, the tailnet name and the sign-in's status.
   Disconnect is `tailscale logout`. A boot with `tailscaled.state` on the
-  volume starts `tailscaled` again and rejoins with no new login. Listening
+  volume starts `tailscaled` again and rejoins with no new login. It runs with
+  `--socks5-server=localhost:1055 --outbound-http-proxy-listen=localhost:1056`:
+  in userspace mode those proxies are the only route from programs here to
+  tailnet machines and the exit node. Listening
   ports (from `/proc/net/tcp*`, owner pid -> cwd -> project) that are not
-  Rudder/agent processes get `tailscale serve --https`;
+  Rudder/agent processes get `tailscale serve --https`. A process an agent
+  started for itself (an MCP server: right below the harness process, not
+  below the shell its tools run in) is never published; 16 Gmail MCP ports
+  were;
   if HTTPS certs are off on the tailnet the link falls back to plain http (userspace
   mode forwards tailnet connections to 127.0.0.1).
 - **Remote Control.** `RUDDER_REMOTE_CONTROL=1` (set by the supervisor) makes
@@ -1334,6 +1340,19 @@ brain lives in the cloud, and the phone is a first-class client.
   (`.rudder/closed/<id>`) chats are the dashboard's: it closes and deletes
   untouched ones itself (`agent_life.rs`). `.warm` is never touched, and a
   `.fork` goes only with its workspace or once that is gone.
+- **Monitors outlive chats and restarts.** On a Cloud home `monitor_create`
+  (native `monitors.rs`) refuses a command or stream monitor whose folder or
+  named script is in `/tmp`, scratch, a chat workspace or an unsaved part of
+  the home folder; two monitors with scripts in `~/.local/share` crash-looped
+  after a restart. A monitor's folder defaults to the project's checkout.
+- **Chats with unmerged work** (a change main lacks, or finished and waiting
+  for a merge) close after `UNMERGED_AGENT_TTL` (a week) untouched instead of
+  never (`agent_life.rs`); their changes stay in `jj log`. Work that can't be
+  read keeps the chat.
+- **An idle checkout follows its branch.** `currentBaseCommit` (new forks and
+  the warm builder) uses the default branch when the checkout's `@` is empty
+  and `@-` is behind it: releases and isolated workers move `main` from their
+  own workspaces, and the checkout stayed on 5.1.19 for three weeks.
 - **Warm snapshots (`pruneWarmPools`)**: every project's `pruneWarmSnapshots`
   after the workspace sweep, so a project whose warm builder stopped still drops
   snapshots no workspace mounts. `layersInUse` reads each workspace's

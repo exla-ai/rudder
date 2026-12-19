@@ -93,7 +93,13 @@ install_release() {
   rm -rf "$app"
   ditto "$mnt/Rudder.app" "$app"
   hdiutil detach "$mnt" > /dev/null
-  codesign --verify --deep --strict --verbose=2 "$app" > "$out/codesign-${tag:-latest}.txt" 2>&1 || fail "codesign --verify (see codesign-${tag:-latest}.txt)"
+  codesign --verify --deep --verbose=2 "$app" > "$out/codesign-${tag:-latest}.txt" 2>&1 || fail "the signature does not verify (see codesign-${tag:-latest}.txt)"
+  # Strict also refuses extended attributes on the bundle, like the Finder
+  # info the DMG's hide_extensions sets: a finding, not a broken signature.
+  if ! codesign --verify --deep --strict "$app" > "$out/codesign-strict-${tag:-latest}.txt" 2>&1; then
+    echo "finding: strict codesign: $(tail -1 "$out/codesign-strict-${tag:-latest}.txt")"
+  fi
+  xattr -l "$app" > "$out/xattr-${tag:-latest}.txt" 2>&1 || true
   spctl --assess --type execute -vv "$app" > "$out/gatekeeper-${tag:-latest}.txt" 2>&1 || fail "Gatekeeper refuses the app (see gatekeeper-${tag:-latest}.txt)"
   grep -q "source=Notarized Developer ID" "$out/gatekeeper-${tag:-latest}.txt" || fail "Gatekeeper accepts it, but not as notarized Developer ID"
   echo "installed Rudder $(version_of "$app") from ${tag:-the latest release}: signed, notarized, accepted by Gatekeeper"

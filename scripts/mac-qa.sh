@@ -24,7 +24,7 @@ done
 echo "run $run"
 code=0
 gh run watch "$run" --exit-status --interval 20 > /dev/null || code=$?
-gh run view "$run" --log 2>/dev/null | grep -E "offstage: |installed Rudder|screenshot|run: |update: |failed: " | sed 's/^.*Z //' || true
+gh run view "$run" --log 2>/dev/null | grep -E "offstage: |installed Rudder|finding: |screenshot|run: |update: |failed: " | sed 's/^.*Z //' || true
 mkdir -p "$out"
 gh run download "$run" --name mac-qa-sealed --dir "$key/sealed"
 openssl pkeyutl -decrypt -inkey "$key/private.pem" -in "$key/sealed/pass.enc" -out "$key/pass"

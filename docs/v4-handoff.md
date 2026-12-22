@@ -2,7 +2,7 @@
 
 Desktop editor and splits (2026-12-22)
 
-- Open Editor from Chat or Threads on desktop. CodeMirror follows the latest file and lines reported by agent tools. Choosing a file or typing pins it. Tabs stay with the agent and workspace for the app session. Mobile keeps Files.
+- Open Editor from Chat or Threads on desktop. CodeMirror follows the latest file and lines reported by agent tools. Clicking code, choosing a file or typing pins it. Drag file tabs to rearrange them. Tabs stay with the agent and workspace for the app session. Mobile keeps Files.
 - The footer shows the Git branch or jj workspace or change ID. Toggle inline changes with the addition and deletion counts. File saves use the existing revision check.
 - Drag a divider to see the split and snap to half. Double-click or press Enter to balance, use arrow keys to resize, hold Shift for smaller steps, or press Escape to cancel a drag.
 

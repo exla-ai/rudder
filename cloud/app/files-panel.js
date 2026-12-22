@@ -102,7 +102,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 // ---------- The right-hand slot (side-panel.js) ----------
 
 // Another panel taking the slot closes Files, unless it holds unsaved edits.
-const panel = { el, close: () => closePanel(), find: () => view.find() };
+const panel = { el, get widthKey() { return state.target?.editor ? "rudder.editorWidth" : null; }, close: () => closePanel(), find: () => view.find() };
 
 // ---------- Public surface ----------
 
@@ -176,6 +176,7 @@ async function retarget(target) {
   $(".fp-close").setAttribute("aria-label", $(".fp-close").title);
   state.notice = "";
   state.target = target;
+  placeSide();
   state.scope = null;
   state.scopes = [];
   state.scopesAt = 0;

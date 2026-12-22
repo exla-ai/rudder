@@ -133,7 +133,9 @@ export function wirePaneDividers(main, getSplit, saveSplit, signal) {
 
     const host = panel ? dsk : main;
     const property = panel ? "--files-w" : "--split";
+    let balance;
     function start() {
+      balance?.cancel();
       const { width, position } = size();
       const initial = host.style.getPropertyValue(property);
       const target = panel ? occupant : getSplit();
@@ -195,8 +197,17 @@ export function wirePaneDividers(main, getSplit, saveSplit, signal) {
     });
     function resize(key, step) {
       const { width, position, move, finish } = start();
+      const animate = key === "Enter" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const element = panel ? dsk : left;
+      const dimension = panel ? "gridTemplateColumns" : "flexBasis";
+      const before = animate && getComputedStyle(element)[dimension];
       move({ ArrowLeft: position - step, ArrowRight: position + step, Home: 0, End: width, Enter: width / 2 }[key]);
       finish(false);
+      if (animate) {
+        balance = element.animate({ [dimension]: [before, getComputedStyle(element)[dimension]] }, {
+          duration: 175, easing: "cubic-bezier(.2,.75,.2,1)",
+        });
+      }
     }
     grip.addEventListener("dblclick", () => resize("Enter"));
     grip.addEventListener("keydown", (e) => {

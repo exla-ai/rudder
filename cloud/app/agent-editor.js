@@ -56,6 +56,55 @@ export function AgentEditor({ panel, target, source, tree, view, own }) {
     follow.title = on ? "Pin this file and stop following" : "Follow the latest file the agent reads or changes";
   }
 
+  // Reorder the strip visually while the pointer is down. Commit on release
+  // only, without opening another file or disturbing the current selection.
+  tabs.addEventListener("pointerdown", (event) => {
+    const button = event.target.closest(".ed-open");
+    if (!button || !event.isPrimary || event.button !== 0 || session.tabs.length < 2) return;
+    const tab = button.parentElement;
+    const items = Array.from(tabs.children);
+    const from = items.indexOf(tab);
+    const original = items.map((el) => el.offsetLeft + el.offsetWidth / 2);
+    const drag = new AbortController();
+    const opts = { signal: drag.signal };
+    const start = tabs.scrollLeft;
+    let to = from, moved = false;
+    button.setPointerCapture(event.pointerId);
+    button.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== event.pointerId || (!moved && Math.abs(e.clientX - event.clientX) < 5)) return;
+      if (!moved) { moved = true; setFollow(false); tab.classList.add("moving"); }
+      const rect = tabs.getBoundingClientRect();
+      if (e.clientX < rect.left + 24) tabs.scrollLeft -= 12;
+      if (e.clientX > rect.right - 24) tabs.scrollLeft += 12;
+      const dx = e.clientX - event.clientX + tabs.scrollLeft - start;
+      const center = original[from] + dx;
+      to = from;
+      while (to > 0 && center < original[to - 1]) to--;
+      while (to < items.length - 1 && center > original[to + 1]) to++;
+      items.forEach((el, i) => {
+        const shift = i === from ? dx : i >= to && i < from ? tab.offsetWidth : i <= to && i > from ? -tab.offsetWidth : 0;
+        el.style.transform = `translateX(${shift}px)`;
+      });
+    }, opts);
+    function stop(cancel) {
+      drag.abort();
+      if (button.hasPointerCapture(event.pointerId)) button.releasePointerCapture(event.pointerId);
+      if (!moved || !tabs.contains(tab)) return;
+      if (!cancel) session.tabs.splice(to, 0, session.tabs.splice(from, 1)[0]);
+      paintTabs();
+    }
+    button.addEventListener("pointerup", () => stop(false), opts);
+    button.addEventListener("lostpointercapture", () => stop(true), opts);
+    window.addEventListener("blur", () => stop(true), opts);
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); stop(true); }
+    }, { capture: true, signal: drag.signal });
+    life.signal.addEventListener("abort", () => drag.abort(), opts);
+  });
+  view.el.addEventListener("pointerdown", (e) => {
+    if (session.follow && e.target.closest(".cm-content")) setFollow(false);
+  }, { signal: life.signal });
+
   function paintTabs() {
     tabs.hidden = !session.tabs.length;
     tabs.replaceChildren(...session.tabs.map((path) => {

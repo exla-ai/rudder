@@ -20,6 +20,11 @@ body.desktop { --files-w: min(46vw, 760px); }
   --panel-width: clamp(min(300px, var(--room) * .3), var(--files-w), var(--room) - min(560px, var(--room) * .6));
 }
 
+/* Keep enough room for a usable composer before the user sizes the editor. */
+.dsk.with-files:has(.agent-editor):not(:has(.dsk-main.split)) {
+  --files-w: min(760px, var(--room) * .56, max(var(--room) * .5, var(--room) - 410px));
+}
+
 /* The one-pixel seam has a wider hit target, centered across both panes.
    The small grip grows into the live proportions during a drag. */
 .pane-div, .side-grip {

@@ -163,6 +163,13 @@
 .ed-follow:hover, .ed-changes:hover, .ed-close:hover { color: var(--ink); background: var(--surface-2); }
 .ed-tabs { display: flex; flex: none; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; background: var(--bg); border-bottom: 1px solid var(--line); }
 .ed-tab { display: flex; align-items: center; flex: none; padding-right: 6px; border-right: 1px solid var(--line); }
+.ed-tab.moving { position: relative; z-index: 1; background: var(--surface); box-shadow: var(--shadow-1); }
+.ed-tab .ed-open { touch-action: none; user-select: none; }
+.ed-tab.moving .ed-open { cursor: grabbing; }
+@media (prefers-reduced-motion: no-preference) {
+  .ed-tab:not(.moving) { transition: transform 140ms var(--ease-out), background-color 120ms ease; }
+  .ed-tab .ed-open:active { transform: scale(.97); }
+}
 .ed-tab:has([aria-current]) { background: var(--bg-elev); box-shadow: inset 0 2px var(--accent); }
 .ed-tab .ed-open { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; padding: 0 8px 0 13px; font: 12px var(--mono); height: 35px; }
 .ed-tab .ed-open:hover, .ed-tab .ed-open[aria-current] { color: var(--ink); }

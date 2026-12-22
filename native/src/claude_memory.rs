@@ -59,9 +59,9 @@ pub(crate) fn outer_memory(cwd: &Path) -> Vec<String> {
     // they are the warm snapshot's, named in `<workspace>.fork/lower`.
     let mut state = cwd.as_os_str().to_owned();
     state.push(".fork");
-    let lower = fs::read_to_string(PathBuf::from(state).join("lower"))
-        .ok()
-        .map(|dir| PathBuf::from(dir.trim()));
+    let layers = fs::read_to_string(PathBuf::from(state).join("lower"))
+        .map(|dir| snapshot_layers(dir.trim()))
+        .unwrap_or_default();
     let mut names: Vec<PathBuf> = [
         "CLAUDE.md",
         "CLAUDE.local.md",
@@ -76,8 +76,7 @@ pub(crate) fn outer_memory(cwd: &Path) -> Vec<String> {
     let mut excludes: Vec<String> = Vec::new();
     for name in names {
         let outer = root.join(&name);
-        let copied = cwd.join(&name).is_file()
-            || lower.as_ref().is_some_and(|lower| lower.join(&name).is_file());
+        let copied = cwd.join(&name).is_file() || snapshot_has(&layers, &name);
         if !outer.is_file() || !copied {
             continue;
         }
@@ -92,6 +91,30 @@ pub(crate) fn outer_memory(cwd: &Path) -> Vec<String> {
         }
     }
     excludes
+}
+
+/// A warm snapshot's layers, top first (`layersOf` in src/warm-snapshot.ts).
+/// A refreshed snapshot's own directory holds only what changed since the one
+/// below it; `<dir>.lowerdir` lists the whole stack. A flat one has no list.
+fn snapshot_layers(dir: &str) -> Vec<PathBuf> {
+    match fs::read_to_string(format!("{dir}.lowerdir")) {
+        Ok(stack) => stack
+            .split([':', '\n'])
+            .filter(|layer| !layer.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+        Err(_) => vec![PathBuf::from(dir)],
+    }
+}
+
+/// Whether the stacked layers show a file at `name`. The top layer that has
+/// the name decides: overlayfs marks a removed file with a device node there.
+/// A link counts, since its target can sit in another layer.
+fn snapshot_has(layers: &[PathBuf], name: &Path) -> bool {
+    layers
+        .iter()
+        .find_map(|layer| fs::symlink_metadata(layer.join(name)).ok())
+        .is_some_and(|found| found.is_file() || found.is_symlink())
 }
 
 /// The directory holding the agent-workspaces dir that `cwd` is inside.
@@ -198,6 +221,14 @@ mod tests {
         write(&snapshot.join("CLAUDE.md"), "x");
         fs::create_dir_all(fork.join(".jj")).unwrap();
         write(&group.join("agent-1.fork/lower"), &path(snapshot.clone()));
+        assert_eq!(outer_memory(&fork), vec![path(root.join("CLAUDE.md"))]);
+
+        // A refreshed snapshot's own directory holds only what changed. The
+        // layers below it, in `<snapshot>.lowerdir`, hold the rest.
+        let top = group.join(".warm/a81d");
+        write(&top.join("src/main.rs"), "x");
+        write(&group.join(".warm/a81d.lowerdir"), &format!("{}:{}", path(top.clone()), path(snapshot)));
+        write(&group.join("agent-1.fork/lower"), &path(top));
         assert_eq!(outer_memory(&fork), vec![path(root.join("CLAUDE.md"))]);
     }
 

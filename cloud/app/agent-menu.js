@@ -252,18 +252,29 @@ export function branchAgent({
     const launch = chosen && !handoff
       ? { model: chosen.model, effort: chosen.effort ?? "auto", account: chosen.account }
       : undefined;
+    const origin = location.pathname;
+    // Let people keep working while the dashboard copies the conversation.
+    // Keep the form itself so even a provider refusal preserves every choice.
+    const pending = app.isDesktop() ? h('<div class="toast" role="status"></div>') : null;
+    if (pending) {
+      pending.textContent = onBranched ? "Starting side thread…" : "Branching agent…";
+      document.getElementById("toasts").append(pending);
+      close();
+    }
     try {
       const branchedRun = await requestAgentBranch({
         ws, run, text: handoff ? "" : text, compact: !handoff && compact, launch,
-        onQueued: () => { close(); toast(queuedToast); },
+        onQueued: () => {
+          if (pending) pending.textContent = queuedToast;
+          else { close(); toast(queuedToast); }
+        },
       });
       close();
       toast(doneToast);
-      onBranched?.(branchedRun, { text, handoff });
-      app.refreshState();
+      onBranched?.(branchedRun, { text, handoff, origin });
+      void app.refreshAfterLaunch();
     } catch (err) {
-      // Closed while it was sending: the sheet is gone, so say it here.
-      if (!dlg.open) {
+      if (!dlg.open && !pending) {
         if (err.status !== 401) toast(`Couldn't branch it: ${err.message}`, { error: true });
         return;
       }
@@ -272,6 +283,17 @@ export function branchAgent({
       sending = false;
       paintCompact();
       send.disabled = false;
+      if (pending && err.status !== 401) {
+        const review = () => {
+          document.body.append(dlg);
+          dlg.showModal();
+          textarea.focus();
+        };
+        if (origin === location.pathname && !document.querySelector("dialog[open]")) review();
+        else toast(error.textContent, { error: true, action: { label: "Review", run: review } });
+      }
+    } finally {
+      pending?.remove();
     }
   });
   textarea.focus();

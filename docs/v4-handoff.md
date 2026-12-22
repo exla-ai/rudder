@@ -1,5 +1,11 @@
 # Rudder v4 handoff (2026-11-04)
 
+Thread and branch startup (2026-12-22)
+
+- Desktop branch sheets close on submit and keep the draft and model selection for a refused launch. A side thread opens when ready if the user stayed in the same conversation.
+- The dashboard answers new task requests with the run ID after launch. The app opens the run directly and refreshes past any state poll that began before the receipt. Explicit new threads only scan existing agents for path collisions.
+- Workspace creation uses the nearest ready snapshot or checks out immediately while the builder runs. A cold checkout sets its description during creation.
+
 Desktop editor and splits (2026-12-22)
 
 - Open Editor from Chat or Threads on desktop. CodeMirror follows the latest file and lines reported by agent tools. Clicking code, choosing a file or typing pins it. Drag file tabs to rearrange them. Tabs stay with the agent and workspace for the app session. Mobile keeps Files.
@@ -1264,7 +1270,7 @@ resolve. At 8 layers the next refresh copies the merged view into a plain
 directory. rudder-jj's overlay snapshot reads `.gitignore` through the stack.
 macOS refreshes are APFS clones of the previous snapshot (not run on a Mac
 yet). Branch launches no longer build: they fork the nearest base snapshot
-and patch. A project's first launch waits up to 90 s for its first snapshot.
+and patch. A project's first launch can use a plain checkout while its first snapshot builds.
 Pruning keeps the newest snapshot plus every layer a kept snapshot or a fork
 (`.fork/lower` or its current lower) mounts. New forks link trees under
 `.warm/lower-links`, so forks with the old one-layer enter script never

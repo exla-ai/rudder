@@ -303,7 +303,7 @@ impl App {
         self.model = spec.model.clone();
         self.effort = spec.effort;
         let before = self.agents.len();
-        self.start_execute_task_node(&prompt, Some(&title), None, Some(parent_cwd));
+        self.start_execute_task_node(&prompt, Some(&title), None, Some(parent_cwd), None);
         (self.backend, self.model, self.effort, self.selected_agent, self.focus) = previous;
         if self.agents.len() != before + 1 {
             return Err("the helper's row was not created".to_string());

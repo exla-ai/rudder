@@ -198,7 +198,7 @@ export function updateSlackThread() {
   currentThread.updateHeader?.();
 }
 
-async function sideThreadStarted(ws, rootId, run, { handoff, text } = {}) {
+async function sideThreadStarted(ws, rootId, run, { handoff, text, origin }) {
   recordThreadBranch(ws, rootId, run);
   if (handoff) {
     try {
@@ -211,9 +211,10 @@ async function sideThreadStarted(ws, rootId, run, { handoff, text } = {}) {
       toast(`Couldn't start it on ${handoff.name}: ${err.message}`, { error: true });
     }
   }
-  feel("thread");
-  selectThread(ws, run);
-  app.refreshState();
+  if (location.pathname === origin) {
+    feel("thread");
+    selectThread(ws, run);
+  }
 }
 
 /**
@@ -262,9 +263,11 @@ export async function startConversationThread({ quote = "", directText = "", ...
   const agents = findProject(ws)?.agents || [];
   feel("thread");
   toast("Starting side thread…");
+  const origin = location.pathname;
   try {
     const branchedRun = await requestAgentBranch({ ws, run, text: trimmed, compact: false });
-    await sideThreadStarted(ws, rootOfThread(ws, run, agents), branchedRun);
+    void app.refreshAfterLaunch();
+    await sideThreadStarted(ws, rootOfThread(ws, run, agents), branchedRun, { origin });
   } catch (err) {
     showError(err);
   }
@@ -928,7 +931,8 @@ export function SlackChannelScreen({
       showSendStatus(`${queued ? "Queued for" : "Sent to"} ${target}`, run);
       // The receipt settles the composer. A refresh can lag and must never
       // move someone out of the filter they are reading.
-      void refreshState();
+      if (continued) void refreshState();
+      else void app.refreshAfterLaunch();
       return true;
     },
   });

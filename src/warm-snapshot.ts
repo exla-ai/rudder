@@ -729,8 +729,8 @@ function opHeads(repoRoot: string): string {
 
 /**
  * The builder's loop: whenever the operation log moves, read the base. A base
- * far from every snapshot (or a project's first) builds at once: a launch may
- * be waiting for it. A small move builds once the same base is seen on two
+ * far from every snapshot (or a project's first) builds at once.
+ * A small move builds once the same base is seen on two
  * polls in a row, and waits REFRESH_GAP_MS after a refresh (or as long as that
  * refresh took). Moves during a build coalesce: the next check sees only the
  * latest base. Exits after FOLLOW_IDLE_MS without a move, or when the repo is
@@ -956,9 +956,8 @@ function overlayProven(repoRoot: string): boolean {
   }
 }
 
-/** Ready snapshots further than this many files from the base wait for the base's own build. */
+/** Refresh immediately when the nearest snapshot is this far behind. */
 const NEAR_SNAPSHOT_FILES = 500;
-const WAIT_FOR_BUILD_MS = 90_000;
 
 /** The Git directory behind the jj repo (`.git` when colocated), or null. */
 async function gitDirOf(repoRoot: string): Promise<string | null> {
@@ -984,74 +983,6 @@ async function nearestSnapshot(gitDir: string | null, snaps: WarmSnapshot[], bas
   let best = 0;
   for (let i = 1; i < snaps.length; i += 1) if (files[i]! < files[best]!) best = i;
   return { snap: snaps[best]!, files: files[best]! };
-}
-
-/**
- * Waits up to `timeoutMs` for the builder to make a snapshot of `base`, or one
- * within NEAR_SNAPSHOT_FILES of it (the base may move on meanwhile). Returns
- * null when its build fails or no live builder is left to make it. Woken by
- * changes in `.warm` (a ready marker is renamed into place), so a launch starts
- * the moment the snapshot is ready.
- */
-async function waitForNearSnapshot(repoRoot: string, gitDir: string | null, base: string, timeoutMs: number): Promise<WarmSnapshot | null> {
-  const root = warmDir(repoRoot);
-  const key = base.slice(0, 12);
-  const started = Date.now();
-  // Build logs grow all through a build; only markers and the builder lock matter here.
-  const changes = watchFolder(root, (name) => /\.(ready|failed|building)$/.test(name) || name === BUILDER_LOCK);
-  let seen = "";
-  try {
-    while (Date.now() - started < timeoutMs) {
-      const snaps = readySnapshots(repoRoot);
-      const own = snaps.find((snap) => snap.commit === base);
-      if (own) return own;
-      if (fs.existsSync(path.join(root, `${key}.failed`))) return null;
-      const keys = snaps.map((snap) => snap.key).join();
-      if (snaps.length > 0 && keys !== seen) {
-        seen = keys;
-        gitDir ??= await gitDirOf(repoRoot);
-        const nearest = await nearestSnapshot(gitDir, snaps, base);
-        if (nearest.files <= NEAR_SNAPSHOT_FILES) return nearest.snap;
-      }
-      // A detached builder takes its lock right after it starts.
-      if (Date.now() - started > 5_000 && !lockAlive(path.join(root, BUILDER_LOCK)) && !lockAlive(path.join(root, `${key}.building`))) return null;
-      // The timeout only rechecks that a builder is still alive.
-      await changes.next(Math.min(1_000, timeoutMs - (Date.now() - started)));
-    }
-    return null;
-  } finally {
-    changes.close();
-  }
-}
-
-/** Wakes a waiter when an entry of `dir` that `matters` changes, or after `ms` at the latest. */
-function watchFolder(dir: string, matters: (name: string) => boolean): { next: (ms: number) => Promise<void>; close: () => void } {
-  let changed = false;
-  let wake: (() => void) | null = null;
-  const watcher = fs.watch(dir, (_event, name) => {
-    if (name && !matters(String(name))) return;
-    changed = true;
-    wake?.();
-  });
-  return {
-    next: (ms) => {
-      if (changed) {
-        changed = false;
-        return Promise.resolve();
-      }
-      return new Promise<void>((resolve) => {
-        const timer = setTimeout(done, Math.max(0, ms));
-        function done() {
-          clearTimeout(timer);
-          wake = null;
-          changed = false;
-          resolve();
-        }
-        wake = done;
-      });
-    },
-    close: () => watcher.close(),
-  };
 }
 
 /** Does a live process hold this pid lock? An empty lock counts as live for 10 s. */
@@ -1081,10 +1012,9 @@ function lockAlive(lock: string): boolean {
 /**
  * Creates `targetPath` as a fork of the warm snapshot nearest its base: an
  * overlay fork on Linux, an APFS clone on macOS. A launch never builds; it
- * makes sure the project's builder runs. When every ready snapshot is far from
- * the base (or there is none yet), a launch from the base waits a while for
- * the builder; a branch launch forks the nearest base snapshot and patches the
- * difference. Returns a reason (after cleaning up) when there is no snapshot
+ * starts the detached builder and uses only snapshots ready now. Waiting
+ * here holds the dashboard's workspace lock for every launch in the repo.
+ * Returns a reason (after cleaning up) when there is no snapshot
  * or the fork cannot be made here; the caller then makes a full jj checkout.
  */
 export async function createForkWorkspace(params: {
@@ -1108,21 +1038,11 @@ export async function createForkWorkspace(params: {
   const warmable = warmCommands(params.repoRoot).length > 0;
   const skipped = warmable ? startWarmBuild(params.repoRoot) : null;
   const snaps = readySnapshots(params.repoRoot);
-  const canWait = Boolean(base && warmable && !skipped && !params.atChangeId);
   let snapshot = snaps.find((snap) => snap.commit === base);
   let gitDir: string | null = null;
   if (base && !snapshot && snaps.length > 0) {
     gitDir = await gitDirOf(params.repoRoot);
-    const nearest = await nearestSnapshot(gitDir, snaps, base);
-    snapshot = nearest.snap;
-    // Far from every ready snapshot: the base's own build (on top of the
-    // nearest one) is usually quicker than patching thousands of files.
-    if (nearest.files > NEAR_SNAPSHOT_FILES && canWait) {
-      snapshot = (await waitForNearSnapshot(params.repoRoot, gitDir, base, WAIT_FOR_BUILD_MS)) ?? snapshot;
-    }
-  } else if (base && !snapshot && canWait) {
-    // A project's first launch: its first snapshot is often ready soon.
-    snapshot = (await waitForNearSnapshot(params.repoRoot, gitDir, base, WAIT_FOR_BUILD_MS)) ?? undefined;
+    snapshot = (await nearestSnapshot(gitDir, snaps, base)).snap;
   }
   snapshot ??= snaps[0];
   if (!snapshot) return { reason: skipped ?? (warmable ? "no warm snapshot yet (building)" : "nothing to install or build") };

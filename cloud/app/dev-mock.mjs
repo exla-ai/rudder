@@ -2265,8 +2265,8 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/app/task") {
       const proj = projects.find((x) => x.workspaceId === body.workspace);
       if (!proj) return json(res, 404, { error: "Project not found" });
-      startMockTask(proj, body.text);
-      return json(res, 200, { ok: true });
+      const run = startMockTask(proj, body.text);
+      return json(res, 200, { ok: true, status: "delivered", run });
     }
     if (p === "/api/app/action" && body.action === "approve") {
       const proj = (freshProjects ?? projects).find((x) => x.workspaceId === body.workspace);

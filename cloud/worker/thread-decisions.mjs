@@ -368,9 +368,9 @@ function findActiveCollision(mentionedPaths, mentionedDirs, threads) {
   return candidates[0];
 }
 
-export function decideThread({ text, mode, threads, now = Date.now() }) {
+export function decideThread(input) {
+  const { text, mode, now = Date.now() } = input;
   const rawText = typeof text === "string" ? text : "";
-  const list = Array.isArray(threads) ? threads : [];
 
   if (/^[$/]/.test(rawText)) {
     return { kind: "new", reason: "command" };
@@ -379,16 +379,15 @@ export function decideThread({ text, mode, threads, now = Date.now() }) {
   // Attachment upload paths carry no conversational intent.
   const message = rawText.split(/(?:^|\n\n)Attached files:\n/u, 1)[0];
   const sample = message.slice(0, 4000);
-  const queryWords = tokens(sample);
-  const query = new Set(queryWords);
-  const queryBigrams = bigrams(queryWords);
-  const nonPathWords = tokens(stripPathTokens(sample));
-  const nonPathQuery = new Set(nonPathWords);
-  const nonPathBigrams = bigrams(nonPathWords);
   const mentionedPaths = pathsIn(sample);
   const mentionedDirs = dirsIn(sample, mentionedPaths);
   const matchingDirs = new Set([...mentionedDirs, ...bareDirsIn(sample)]);
 
+  if (mode === "new" && !mentionedPaths.size && !matchingDirs.size) {
+    return { kind: "new", reason: "explicit_new" };
+  }
+  const { threads } = input;
+  const list = Array.isArray(threads) ? threads : [];
   if (mode === "new") {
     const collision = findActiveCollision(mentionedPaths, matchingDirs, list);
     const decision = collision
@@ -405,6 +404,12 @@ export function decideThread({ text, mode, threads, now = Date.now() }) {
     return decision;
   }
 
+  const queryWords = tokens(sample);
+  const query = new Set(queryWords);
+  const queryBigrams = bigrams(queryWords);
+  const nonPathWords = tokens(stripPathTokens(sample));
+  const nonPathQuery = new Set(nonPathWords);
+  const nonPathBigrams = bigrams(nonPathWords);
   const freshThreads = list.filter((thread) => isFreshThread(thread, now));
   const matches = freshThreads
     .map((thread) => ({
@@ -514,10 +519,12 @@ export function isGeneralChat(a) {
   return !a.parentRunId && /^(general|general chat)$/i.test(a.title?.trim());
 }
 
-export async function decideThreadAsync({ text, mode, threads, now = Date.now(), apiKey, fetchImpl = fetch }) {
+export async function decideThreadAsync(input) {
+  const { text, mode } = input;
   // Dashboard commands and explicitly addressed messages never go to Google.
   if (/^\s*[$/]/.test(text)) return { kind: "new", reason: "command" };
-  if (mode === "new") return decideThread({ text, mode, threads, now });
+  if (mode === "new") return decideThread(input);
+  const { threads, now = Date.now(), apiKey, fetchImpl = fetch } = input;
   const general = threads.filter(isGeneralChat);
   if (mode === "auto") {
     const candidates = threads.filter((a) => a.routeReady && !a.hasOpenAsk && !a.parentRunId && !a.pending

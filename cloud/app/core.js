@@ -354,7 +354,7 @@ export function openSheet({ title, className = "" }) {
   dlg.addEventListener("click", (e) => {
     if (e.target === dlg || e.target.closest('[data-act="close"]')) dlg.close();
   });
-  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("close", () => { if (!dlg.open) dlg.remove(); });
   document.body.appendChild(dlg);
   dlg.showModal();
   return { dlg, body: dlg.querySelector(".sheet-body"), close: () => dlg.close() };

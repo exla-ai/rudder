@@ -1656,9 +1656,8 @@ async function dispatchRpc(method, params) {
       apiKey: baseChildEnv.GEMINI_API_KEY,
       text: params.text,
       mode: params.mode,
-      threads: !/^\s*[$/]/.test(params.text)
-        ? project.agents(threadRoutingContext).filter((agent) => !agent.pending)
-        : [],
+      // Explicit new threads only need existing agents for path collisions.
+      get threads() { return project.agents(threadRoutingContext).filter((agent) => !agent.pending); },
     }));
     const runId = decision.run;
     const send = () => deliveryQueue.send(project, {

@@ -207,7 +207,7 @@ function needsList() {
 // The feature modules (org.js, model-picker.js, plan.js, ...)
 // reach the router and store through `app`.
 Object.assign(app, {
-  store, navigate: (...a) => navigate(...a), goBack: (...a) => goBack(...a), refreshState: () => refreshState(),
+  store, navigate: (...a) => navigate(...a), goBack: (...a) => goBack(...a), refreshState: () => refreshState(), refreshAfterLaunch,
   updateScreen: () => updateScreen(), onSignedOut: () => handleSignedOut(), signOut: () => signOut(), deleteAccount: () => deleteAccount(),
   openComputerSignIn: (c) => openComputerSignIn(c), openGithubConnect: () => openGithubConnect(),
   githubState: (st) => githubState(st), machineLabel: (hm) => machineLabel(hm), isDesktop: () => isDesktop(),
@@ -337,6 +337,19 @@ function notifyNewNeeds(needs) {
 }
 
 let stateInflight = null;
+let launchRefresh = null;
+
+// A poll that started before the launch receipt can only see the old
+// project. Share one fresh read across launches that finish during it.
+function refreshAfterLaunch() {
+  if (!stateInflight) return refreshState();
+  launchRefresh ??= stateInflight.then(() => {
+    launchRefresh = null;
+    return refreshState();
+  });
+  return launchRefresh;
+}
+
 // The state the server last sent and its ETag: a poll that finds it unchanged
 // is a 304, and then the timed poll (`poll`) leaves the screen as it is. A
 // refresh after something the person did repaints either way.
@@ -4659,6 +4672,7 @@ function ProjectScreen(ws) {
         return true;
       }
       if (!text) { toast("Say what the agent should do with the files"); return false; }
+      const origin = location.pathname;
       const requestId = starts.id([text, ...files.map((f) => `${f.name || f.file?.name}:${f.file?.size || 0}`)].join("\n"));
       try {
         const paths = [];
@@ -4669,11 +4683,10 @@ function ProjectScreen(ws) {
         }
         const res = await api("/api/app/task", { method: "POST", body: { workspace: ws, text: withAttachments(text, paths), requestId, files: files.length } });
         starts.settle();
-        toast(text.startsWith("/") ? "Sent to the dashboard" : "Task started");
+        toast(text.startsWith("/") ? "Sent to the dashboard" : res.status === "queued" ? "Task queued" : "Task started");
         if (/^\/model\s/i.test(text)) syncModel();
-        await refreshState();
-        const run = res?.run || res?.runId;
-        if (run) navigate(agentPath(ws, run));
+        void refreshAfterLaunch();
+        if (res.run && location.pathname === origin) navigate(agentPath(ws, res.run));
         return true;
       } catch (err) { starts.settle(err); if (err.status !== 401) toast(err.message, { error: true }); return false; }
     },

@@ -432,6 +432,18 @@ test("a refresh reinstalls only when a dependency file changed", { skip: process
   sh(repo, "git", ["add", "."]);
   sh(repo, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
   sh(repo, "jj", ["git", "init", "--colocate"]);
+  // A busy builder must not hold the workspace lock on a cold launch.
+  fs.mkdirSync(warmDir(repo), { recursive: true });
+  const lock = path.join(warmDir(repo), "builder.pid");
+  fs.writeFileSync(lock, String(process.pid));
+  try {
+    const started = performance.now();
+    const cold = await createForkWorkspace({ repoRoot: repo, targetPath: path.join(root, "cold"), workspaceName: "cold" });
+    assert.equal(cold.reason, "no warm snapshot yet (building)");
+    assert.ok(performance.now() - started < 5000, "launch waited for the background install");
+  } finally {
+    fs.unlinkSync(lock);
+  }
   const ran = () => fs.readFileSync(installs, "utf8").trim().split("\n");
 
   assert.ok(await buildWarmSnapshot(repo, await currentBaseCommit(repo)), "first snapshot built");

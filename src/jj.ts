@@ -319,31 +319,17 @@ export async function createNodeWorkspace(params: {
     }
     process.stderr.write(`[rudder] workspace ${workspaceName}: full jj checkout (${fork.reason})\n`);
   }
+  // Name the new change as part of checkout. A separate describe would
+  // snapshot the entire new workspace again while other launches wait.
   const baseArgs = ["workspace", "add", targetPath, "--name", workspaceName];
-  let added = await jjWriteWithStaleRecovery(
-    params.repoRoot,
-    params.atChangeId ? [...baseArgs, "-r", params.atChangeId] : baseArgs,
-  );
-  if (added.code !== 0 && params.atChangeId) {
-    // Older jj without `workspace add -r`: add, then edit onto the change.
-    added = await jjWriteWithStaleRecovery(params.repoRoot, baseArgs);
-    if (added.code === 0) {
-      await runCommand("jj", ["edit", params.atChangeId], { cwd: targetPath, allowFailure: true });
-    }
-  }
+  if (params.atChangeId) baseArgs.push("-r", params.atChangeId);
+  baseArgs.push("-m", workspaceDescription(params, "running"));
+  const added = await jjWriteWithStaleRecovery(params.repoRoot, baseArgs);
   if (added.code !== 0) {
     throw new Error(
       added.stderr.trim() || added.stdout.trim() || `jj ${baseArgs.join(" ")} failed.`,
     );
   }
-  // Describe the workspace's OWN working-copy change (@) so `jj log` shows what
-  // this agent is doing instead of "(no description set)". Rudder agents read
-  // each other's jj descriptions to coordinate; RUDDER.md stays the aggregate
-  // human snapshot. Best-effort — a missing description must never fail a launch.
-  await runCommand("jj", ["describe", "-m", workspaceDescription(params, "running")], {
-    cwd: targetPath,
-    allowFailure: true,
-  });
   return { workspaceName, path: targetPath, changeId: await currentJjChangeId(targetPath) };
 }
 

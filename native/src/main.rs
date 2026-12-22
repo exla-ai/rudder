@@ -1512,7 +1512,7 @@ struct PendingLaunch {
 
 enum PendingLaunchKind {
     /// `start_execute_task_node`: a typed task (`single_run`) or a plan node.
-    Task { single_run: bool },
+    Task { single_run: bool, request_id: Option<String> },
     /// `spawn_forked_conversation`: `/handoff`.
     Fork(PendingFork),
     /// `branch_agent` (branch.rs): `b` on an agent, or the app's Branch.
@@ -2116,6 +2116,12 @@ fn resting_status(status: AgentStatus) -> AgentStatus {
         AgentStatus::Done => AgentStatus::Done,
         _ => AgentStatus::Paused,
     }
+}
+
+enum TaskSubmission {
+    Handled,
+    /// Routing owns the receipt until the new row is available to the app.
+    Routed,
 }
 
 enum SteerDelivery {
@@ -7679,20 +7685,20 @@ impl App {
     }
 
     fn start_task_from_input(&mut self, input: &str) {
-        let _ = self.submit_task_from_input(input);
+        let _ = self.submit_task_from_input(input, None);
     }
 
-    fn submit_task_from_input(&mut self, input: &str) -> Result<(), String> {
+    fn submit_task_from_input(&mut self, input: &str, request_id: Option<&str>) -> Result<TaskSubmission, String> {
         // `$ ls -la` / `$`: a shell, not a task. Checked before the shared-context
         // capture so `$ export API_TOKEN=...` is not filed as shared context.
         if let Some(command_line) = input.trim_start().strip_prefix('$') {
             self.start_shell_pane(command_line);
             self.dirty = true;
-            return Ok(());
+            return Ok(TaskSubmission::Handled);
         }
         self.capture_shared_context_from_input(input);
         if self.handle_command(&input) {
-            return Ok(());
+            return Ok(TaskSubmission::Handled);
         }
         // A slash-command-shaped token that no command matched is almost always
         // a typo (/plna, /deploy). Falling through spawned a REAL agent whose
@@ -7713,7 +7719,7 @@ impl App {
                     "unknown command /{token} — /help lists commands · remove the leading / to send this as a task"
                 ));
                 self.dirty = true;
-                return Ok(());
+                return Ok(TaskSubmission::Handled);
             }
         }
         self.notice = None;
@@ -7724,10 +7730,10 @@ impl App {
         // let it update RUDDER.md; headless planners still use the old refine path.
         if self.plan().awaiting_approval {
             if self.send_to_interactive_orchestrator(input) {
-                return Ok(());
+                return Ok(TaskSubmission::Handled);
             }
             self.refine_plan(&input);
-            return Ok(());
+            return Ok(TaskSubmission::Handled);
         }
 
         // The planner ran but produced NO DAG (it asked a clarifying question, or needs
@@ -7736,7 +7742,7 @@ impl App {
         // loses all prior context.
         if self.planner_awaiting_input() {
             self.refine_plan(&input);
-            return Ok(());
+            return Ok(TaskSubmission::Handled);
         }
 
         // CLOUD MODE: the per-repo `/cloud` flag redirects the DEFAULT route.
@@ -7745,13 +7751,13 @@ impl App {
         // already running HERE; only "start new work" changes where it starts.
         if self.cloud_mode {
             self.start_cloud_task(input);
-            return Ok(());
+            return Ok(TaskSubmission::Handled);
         }
 
         // New local tasks choose a workflow automatically. Ordinary implementation
         // keeps the existing isolated worker scope; only a clear multi-part task
         // enters the existing approval-gated planner.
-        self.route_fresh_task(input)
+        self.route_fresh_task(input, request_id)
     }
 
     fn check_new_agent_account(&self) -> Result<(), String> {
@@ -7762,7 +7768,7 @@ impl App {
             .map_err(|error| error.to_string())
     }
 
-    fn route_fresh_task(&mut self, input: &str) -> Result<(), String> {
+    fn route_fresh_task(&mut self, input: &str, request_id: Option<&str>) -> Result<TaskSubmission, String> {
         if let Err(error) = self.check_new_agent_account() {
             if self.task_input.is_empty() {
                 self.replace_task_input(input.to_string());
@@ -7780,9 +7786,10 @@ impl App {
             }
             self.notice = Some(refusal.to_string());
             self.dirty = true;
-            return Ok(());
+            return Err(refusal.to_string());
         }
         let request = TaskRoutingRequest {
+            request_id: request_id.map(str::to_owned),
             task: input.to_string(),
             cwd: self.cwd.clone(),
             backend: self.backend,
@@ -7792,7 +7799,7 @@ impl App {
         let decision = deterministic_task_route(input);
         if decision.route == TaskRoute::Discuss || !optional_decisions_routing_enabled() {
             self.finish_task_routing(TaskRoutingOutcome { request, decision });
-            return Ok(());
+            return Ok(TaskSubmission::Routed);
         }
         let tx = self.task_routing_tx.clone();
         self.notice = Some("choosing task workflow".to_string());
@@ -7801,12 +7808,17 @@ impl App {
             let decision = classify_task_with_cli(&request.cwd, &request.task);
             let _ = tx.send(TaskRoutingOutcome { request, decision });
         });
-        Ok(())
+        Ok(TaskSubmission::Routed)
     }
 
     fn finish_task_routing(&mut self, outcome: TaskRoutingOutcome) {
         let TaskRoutingOutcome { request, decision } = outcome;
         if self.cwd != request.cwd {
+            if let Some(id) = &request.request_id {
+                let _ = Self::write_steer_receipt_with_evidence(
+                    &request.cwd, id, Err((FailCode::Refused, "checkout changed while routing")), None,
+                );
+            }
             self.push_activity(format!("task not started because the checkout changed: {}", request.task));
             if self.task_input.is_empty() {
                 self.replace_task_input(request.task);
@@ -7828,9 +7840,22 @@ impl App {
         };
         self.push_activity(format!("task route: {route_label} ({}) · {}", decision.source, decision.reason));
         match decision.route {
-            TaskRoute::Discuss => self.start_discussion_task(&request.task),
-            TaskRoute::Execute => self.start_single_run_task(&request.task),
-            TaskRoute::Plan => self.start_rudder_plan_task(&request.task),
+            TaskRoute::Discuss => {
+                self.start_discussion_task(&request.task);
+                if let Some(id) = request.request_id {
+                    self.answer_task_launch(&id, 0);
+                }
+            }
+            TaskRoute::Execute => {
+                self.notice = None;
+                self.start_execute_task_node(request.task.trim(), None, None, None, request.request_id);
+            }
+            TaskRoute::Plan => {
+                self.start_rudder_plan_task(&request.task);
+                if let Some(id) = request.request_id {
+                    self.settle_steer(&id, SteerDelivery::Delivered);
+                }
+            }
         }
         (self.backend, self.model, self.effort) = previous;
         self.dirty = true;
@@ -8743,6 +8768,7 @@ impl App {
         explicit_summary: Option<&str>,
         node: Option<PlannedNode>,
         files_of: Option<PathBuf>,
+        request_id: Option<String>,
     ) {
         let planner_title = explicit_summary
             .map(str::trim)
@@ -8887,7 +8913,7 @@ impl App {
             branch: None,
             files_of,
         };
-        self.begin_workspace_prep(run_id, PendingLaunchKind::Task { single_run }, job);
+        self.begin_workspace_prep(run_id, PendingLaunchKind::Task { single_run, request_id }, job);
     }
 
     /// Is `run_id` a row still waiting on its workspace?
@@ -8952,6 +8978,17 @@ impl App {
         }
     }
 
+    fn cancel_launch_receipt(&self, launch: &PendingLaunch) {
+        let request_id = match &launch.kind {
+            PendingLaunchKind::Task { request_id, .. } => request_id,
+            PendingLaunchKind::Branch(branch) => &branch.request_id,
+            PendingLaunchKind::Fork(_) => return,
+        };
+        if let Some(id) = request_id {
+            let _ = self.write_steer_receipt(id, Err((FailCode::ChatClosed, "Cancelled before the agent started.")));
+        }
+    }
+
     /// Shutdown: a row still waiting on its workspace never started anything
     /// and has no record, so it simply goes (and RUDDER.md stops listing it).
     /// A workspace that finishes after the dashboard exits belongs to no row,
@@ -8961,6 +8998,9 @@ impl App {
             return;
         }
         let pending = &self.pending_launches;
+        for launch in pending.values() {
+            self.cancel_launch_receipt(launch);
+        }
         self.agents.retain(|run| !pending.contains_key(&run.id));
         self.pending_launches.clear();
         self.agent_row_map.clear();
@@ -8988,8 +9028,11 @@ impl App {
         };
         self.dirty = true;
         match kind {
-            PendingLaunchKind::Task { single_run } => {
+            PendingLaunchKind::Task { single_run, request_id } => {
                 self.finish_task_launch(index, outcome, single_run, &typed);
+                if let Some(id) = request_id {
+                    self.answer_task_launch(&id, index);
+                }
             }
             PendingLaunchKind::Fork(fork) => self.finish_fork_launch(index, outcome, fork, &typed),
             PendingLaunchKind::Branch(branch) => {
@@ -9151,6 +9194,18 @@ impl App {
             }
         }
         let _ = self.write_rudder_context_timed(None);
+    }
+
+    // A refresh on the submission alone races workspace preparation and can
+    // miss the row until the next poll. Reply with the exact run after spawn.
+    fn answer_task_launch(&self, request_id: &str, index: usize) {
+        let run = &self.agents[index];
+        let result = if run.status == AgentStatus::Running {
+            Ok(Some(run.id.as_str()))
+        } else {
+            Err((FailCode::Refused, run.last_error.as_deref().unwrap_or("The agent could not start.")))
+        };
+        let _ = self.write_steer_receipt(request_id, result);
     }
 
     fn start_rudder_plan_task(&mut self, input: &str) {
@@ -12634,7 +12689,7 @@ impl App {
             return;
         }
         self.notice = None;
-        self.start_execute_task_node(input, None, None, None);
+        self.start_execute_task_node(input, None, None, None, None);
     }
 
     fn refresh_cloud_workspace_status(&mut self) {
@@ -14352,6 +14407,16 @@ impl App {
                         Err(reason) => SteerDelivery::Failed(FailCode::Refused, reason),
                     }
                 }
+                "task" if valid_request_id && task_id == "conductor" => {
+                    match self.submit_conductor_task(&sanitize_steer_instruction(&instruction), Some(&request_id)) {
+                        Ok(TaskSubmission::Routed) => {
+                            let _ = std::fs::remove_file(&path);
+                            continue;
+                        }
+                        Ok(TaskSubmission::Handled) => SteerDelivery::Delivered,
+                        Err(error) => SteerDelivery::Failed(FailCode::Refused, error),
+                    }
+                }
                 "routed-steer" => self.deliver_routed_steer(&task_id, &instruction),
                 "steer" | "task" | "opencode-prompt" => self.deliver_steer_request(
                     &task_id,
@@ -14395,11 +14460,11 @@ impl App {
 
     /// The answer to one request: delivered with any new run id, or a failure.
     fn write_steer_receipt(&self, request_id: &str, result: Result<Option<&str>, (FailCode, &str)>) -> io::Result<()> {
-        self.write_steer_receipt_with_evidence(request_id, result, None)
+        Self::write_steer_receipt_with_evidence(&self.cwd, request_id, result, None)
     }
 
     fn write_steer_receipt_with_evidence(
-        &self,
+        cwd: &Path,
         request_id: &str,
         result: Result<Option<&str>, (FailCode, &str)>,
         evidence: Option<&'static str>,
@@ -14412,7 +14477,7 @@ impl App {
         {
             return Ok(());
         }
-        let dir = self.cwd.join(".rudder").join("steer-receipts");
+        let dir = cwd.join(".rudder").join("steer-receipts");
         std::fs::create_dir_all(&dir)?;
         let file = dir.join(format!("{request_id}.json"));
         let temp = dir.join(format!("{request_id}.{}.tmp", std::process::id()));
@@ -15067,7 +15132,7 @@ impl App {
                     self.record_user_turn(index, &pending.message.text, pending.message.source);
                 }
                 if let Some(request_id) = &pending.request_id {
-                    let _ = self.write_steer_receipt_with_evidence(request_id, Ok(None), Some("transcript_observed"));
+                    let _ = Self::write_steer_receipt_with_evidence(&self.cwd, request_id, Ok(None), Some("transcript_observed"));
                 }
             }
             Err((code, reason)) => {
@@ -15126,6 +15191,16 @@ impl App {
         self.deliver_steer_request(run_id, instruction, false)
     }
 
+    fn submit_conductor_task(&mut self, instruction: &str, request_id: Option<&str>) -> Result<TaskSubmission, String> {
+        if instruction.is_empty() {
+            return Err("instruction became empty after sanitization".to_string());
+        }
+        let submission = self.submit_task_from_input(instruction, request_id)?;
+        // Leave command results and planner errors visible in the notice.
+        self.record_activity(format!("steered conductor: \"{}\"", steer_preview(instruction)));
+        Ok(submission)
+    }
+
     /// Route one steer instruction from the web board to its target agent (or the
     /// high-level task-input path) and record it in the activity feed. A blank/
     /// `conductor`/`orchestrator` target deliberately goes through
@@ -15155,14 +15230,10 @@ impl App {
             if opencode_prompt {
                 return SteerDelivery::Failed(FailCode::Refused, "OpenCode commands need an OpenCode agent".to_string());
             }
-            if let Err(error) = self.submit_task_from_input(&instruction) {
-                return SteerDelivery::Failed(FailCode::Refused, error);
-            }
-            // Do not replace the notice produced by the task-input path (for
-            // example a command result or a planner error); the activity stream is
-            // enough to acknowledge the web action without hiding that feedback.
-            self.record_activity(format!("steered conductor: \"{}\"", steer_preview(&instruction)));
-            return SteerDelivery::Delivered;
+            return match self.submit_conductor_task(&instruction, None) {
+                Ok(_) => SteerDelivery::Delivered,
+                Err(error) => SteerDelivery::Failed(FailCode::Refused, error),
+            };
         }
 
         let index = self.agent_index_for_token(task_id);
@@ -18016,7 +18087,7 @@ impl App {
             let title = node.title.clone();
             let depends_on = self.dependency_context(&node);
             let prompt = planned_node_worker_prompt(&planner_task, &node, &depends_on);
-            self.start_execute_task_node(&prompt, Some(&title), Some(node), None);
+            self.start_execute_task_node(&prompt, Some(&title), Some(node), None, None);
             launched += 1;
         }
 
@@ -18293,6 +18364,9 @@ impl App {
     /// Keeps the selection on a sensible neighbor.
     fn take_agent_row(&mut self, index: usize) -> AgentRun {
         let run = self.agents.remove(index);
+        if let Some(launch) = self.pending_launches.remove(&run.id) {
+            self.cancel_launch_receipt(&launch);
+        }
         // Indices shifted under the rendered rows; drop the click map so a same-tick
         // click resolves to nothing instead of a neighbor (next render rebuilds it).
         self.agent_row_map.clear();

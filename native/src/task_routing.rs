@@ -21,6 +21,7 @@ pub(crate) struct TaskRoutingDecision {
 }
 
 pub(crate) struct TaskRoutingRequest {
+    pub request_id: Option<String>,
     pub task: String,
     pub cwd: PathBuf,
     pub backend: Backend,

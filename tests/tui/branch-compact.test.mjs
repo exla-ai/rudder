@@ -86,12 +86,22 @@ async function fork(t, instruction) {
     env: { CODEX_HOME: path.join(home, ".codex"), RUDDER_CODEX_EXECUTION_PROFILE: "native" },
   });
   await session.waitForText("describe a task", { timeout: 20_000 });
-  await session.type("/main inspect the project");
-  await session.press("Enter");
-
   const runs = path.join(repo, ".rudder", "runs");
   const read = async id => JSON.parse(await fs.readFile(path.join(runs, id, "run.json"), "utf8"));
   let source;
+  if (instruction.startsWith("branch\n")) {
+    // The Mac app starts a task via the inbox. Its receipt must target a
+    // readable run immediately, without waiting for the next state poll.
+    const task = queueSteer(repo, { taskId: "conductor", kind: "task", instruction: "Implement a small feature" });
+    const started = await waitSteerReceipt(repo, task, 20_000);
+    assert.equal(started?.status, "delivered", JSON.stringify(started));
+    source = await read(started.run);
+    assert.equal(source.id, started.run);
+    assert.notEqual(source.workspace.path, repo);
+  } else {
+    await session.type("/main inspect the project");
+    await session.press("Enter");
+  }
   await waitUntil(async () => {
     try {
       const [id] = await fs.readdir(runs);

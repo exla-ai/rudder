@@ -1,8 +1,8 @@
 // The one CodeMirror 6 bundle the app's file panel loads (/app/vendor/codemirror.js,
 // built by scripts/build-app.mjs). Bundling keeps a single @codemirror/state instance;
 // separate CDN modules can load two and break every extension check.
-export { EditorView, keymap } from "@codemirror/view";
-export { EditorState, Compartment } from "@codemirror/state";
+export { Decoration, EditorView, WidgetType, keymap } from "@codemirror/view";
+export { EditorState, Compartment, StateEffect, StateField } from "@codemirror/state";
 export { basicSetup } from "codemirror";
 export { SearchQuery, getSearchQuery, openSearchPanel, setSearchQuery } from "@codemirror/search";
 export { indentWithTab } from "@codemirror/commands";

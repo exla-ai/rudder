@@ -15,7 +15,7 @@ import { h, icon, setText } from "/app/render.js";
 import { FONT_FAMILY, FONT_SIZE, newTerm, termTheme } from "/app/xterm-kit.js";
 import { watchInput } from "/app/input-block.js";
 import { CanonicalTerminalView } from "/app/terminal-client.js";
-import { openSide, closeSide, placeSide, dragColumn } from "/app/side-panel.js";
+import { openSide, closeSide, placeSide } from "/app/side-panel.js";
 
 const SLIDE_MS = 200; // .dsk's grid-template-columns transition (desktop.css)
 const SHEET_OUT_MS = 160;
@@ -38,7 +38,6 @@ const state = {
 };
 
 const el = h(`<section class="tp" aria-label="Terminal">
-  <div class="side-grip" aria-hidden="true"></div>
   <header class="tp-head">
     <span class="tp-title">${icon("terminal")}<span>Terminal</span></span>
     <span class="tp-agent"></span>
@@ -120,7 +119,6 @@ function reviewInput(target) {
 }
 
 $(".tp-close").addEventListener("click", () => closePanel());
-$(".side-grip").addEventListener("pointerdown", dragColumn);
 keysEl.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-key]");
   const target = state.target;

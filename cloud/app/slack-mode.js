@@ -3,14 +3,14 @@
 // opens in the right-hand panel on desktop or a sheet on a phone. In Chat
 // mode every agent, branched or not, is a regular separate agent.
 import { h, icon, setText, escapeHtml, reconcile, markdownReady, onMarkdownReady, renderMarkdownExcerpt, renderThreadReply } from "/app/render.js";
-import { ls, api, toast, showError, toMs, app } from "/app/core.js";
+import { ls, api, openSheet, toast, showError, toMs, app } from "/app/core.js";
 import { inputBlocked, inputNotice, watchInput } from "./input-block.js";
 import { setTerminal } from "/app/terminal-panel.js";
 import { pendingAsks, agentGroup, agentStatus, canMergeChanges, isFinished } from "./agent-status.js";
 import { feel } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
-import { openSide, closeSide, dragColumn, placeSide } from "/app/side-panel.js";
-import { requestAgentBranch, rowMenu } from "/app/agent-menu.js";
+import { openSide, closeSide, placeSide } from "/app/side-panel.js";
+import { cleanTitle, renameAgent, requestAgentBranch, rowMenu, TITLE_MAX } from "/app/agent-menu.js";
 import { chatMessageSizeError } from "/app/chat-message.js";
 import { threadBotChip, agentModelLabel } from "/app/model-picker.js";
 
@@ -308,6 +308,38 @@ export function threadsButton(opts) {
   return btn;
 }
 
+// A thread and its chat share one name. Keep the editor outside the feed so
+// a new reply can reorder the rows without moving the field under the user.
+function renameThread({ ws, findAgent, updateScreen }, run) {
+  const find = () => findAgent(ws, run);
+  const a = find();
+  if (!a || a.pending) return;
+  const { body, close } = openSheet({ title: "Rename thread", className: "sl-rename" });
+  const form = h(`<form>
+    <input class="input" type="text" maxlength="${TITLE_MAX}" aria-label="Thread name" autocomplete="off" enterkeyhint="done">
+    <div class="d-actions">
+      <button class="btn" type="button" data-act="close">Cancel</button>
+      <button class="btn accent" type="submit" disabled>Save</button>
+    </div>
+  </form>`);
+  const input = form.querySelector("input");
+  const save = form.querySelector('[type="submit"]');
+  input.value = a.title || "";
+  input.addEventListener("input", () => {
+    const name = cleanTitle(input.value);
+    save.disabled = !name || name === cleanTitle(a.title);
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    close();
+    void renameAgent({ ws, run, find, title: input.value, repaint: updateScreen });
+  });
+  body.append(form);
+  input.focus();
+  input.select();
+}
+
 export async function openSlackThread(opts) {
   const { ws, run, buildAgentScreen, findProject, findAgent, updateScreen, isSelected } = opts;
   if (!ws || !run) return false;
@@ -318,12 +350,11 @@ export async function openSlackThread(opts) {
   }
 
   const el = h(`<section class="sl-thread-panel" aria-label="Thread">
-    <div class="side-grip" aria-hidden="true"></div>
     <header class="sl-thread-head">
       <button type="button" class="icon-btn sl-th-back" aria-label="Back to channel">${icon("back")}</button>
       <span class="sl-th-logo" aria-hidden="true"></span>
       <div class="sl-th-titles">
-        <div class="sl-th-title"></div>
+        <button type="button" class="sl-th-title" title="Rename thread"></button>
         <div class="sl-th-sub"><span class="sl-th-ch"></span><span class="sl-th-state"><span class="dot sl-dot"></span><span class="sl-th-st"></span></span><button type="button" class="sl-th-model" aria-haspopup="dialog" hidden><span></span>${icon("chevron")}</button></div>
       </div>
       <button type="button" class="icon-btn sl-th-new" title="New side thread" aria-label="New side thread">${icon("branch")}</button>
@@ -335,7 +366,6 @@ export async function openSlackThread(opts) {
     <div class="sl-thread-host"></div>
   </section>`);
 
-  el.querySelector(".side-grip").addEventListener("pointerdown", dragColumn);
   const logoEl = el.querySelector(".sl-th-logo");
   const titleEl = el.querySelector(".sl-th-title");
   const chEl = el.querySelector(".sl-th-ch");
@@ -374,8 +404,18 @@ export async function openSlackThread(opts) {
     exit.onfinish = finish;
   };
 
-  const agentScreen = buildAgentScreen(ws, run, { onClose: handleClose, placeholder: "Reply in thread" });
+  const onRenameThread = () => renameThread(opts, run);
+  titleEl.addEventListener("click", onRenameThread);
+  const onOpenEditor = () => expandThread(ws, run, el, agentScreen, true);
+  const agentScreen = buildAgentScreen(ws, run, { onClose: handleClose, onRenameThread, onOpenEditor, placeholder: "Reply in thread" });
   hostEl.appendChild(agentScreen.el);
+  const editor = agentScreen.el.querySelector(".ed-toggle");
+  if (editor) {
+    const button = editor.cloneNode(true);
+    button.className = "icon-btn sl-th-editor";
+    button.addEventListener("click", onOpenEditor);
+    el.querySelector(".sl-th-more").before(button);
+  }
   modelButton.addEventListener("click", () => agentScreen.openModelPicker());
 
   let lastBackend = null;
@@ -388,6 +428,8 @@ export async function openSlackThread(opts) {
       logoEl.innerHTML = harnessLogo(backend);
     }
     setText(titleEl, a?.title || "Thread");
+    titleEl.disabled = !a || !!a.pending;
+    titleEl.setAttribute("aria-label", `${titleEl.textContent}. Rename thread`);
     setText(chEl, `#${p?.name || p?.repo || "channel"}`);
     const st = statusClass(a);
     stateEl.hidden = !LOUD.has(st);
@@ -620,7 +662,7 @@ export function SlackChannelScreen({
   topbarScrollShadow(scroller, bar);
   pullToRefresh(scroller, refreshState);
 
-  const threadOpts = { ws, findProject, findAgent, branchAgent };
+  const threadOpts = { ws, findProject, findAgent, branchAgent, updateScreen };
   const openThread = (runId) => selectThread(ws, runId);
   const receipt = el.querySelector(".sl-route-result");
   const separate = receipt.querySelector(".sl-separate");
@@ -666,11 +708,12 @@ export function SlackChannelScreen({
     if (currentThread?.ws === ws && currentThread.run === a.id) {
       expandThread(ws, a.id, currentThread.panel.el, currentThread.screen);
     } else {
-      const row = feedEl.querySelector(`.sl-msg[data-key="${CSS.escape(a.id)}"]`);
+      const row = feedEl.querySelector(`.sl-msg[data-key="${CSS.escape(a.id)}"], [data-kid="${CSS.escape(a.id)}"]`);
       if (row) expandThread(ws, a.id, row);
     }
   };
   const threadMenu = (a) => [
+    { icon: "edit", label: "Rename thread", disabled: !!a.pending, run: () => renameThread(threadOpts, a.id) },
     { icon: "branch", label: "New side thread", run: () => sideThread(a) },
     { icon: "expand", label: "Open full screen", run: () => expandRow(a) },
     { icon: "split", label: "Open side by side", disabled: !canBeside(), run: () => besideThread(ws, a.id) },
@@ -680,7 +723,7 @@ export function SlackChannelScreen({
 
   // One listener for every row: the row opens its thread, a side thread row
   // opens that one, and the hover buttons act on the row's thread.
-  const rowAgent = (node) => findAgent(ws, node.closest(".sl-msg")?.dataset.key);
+  const rowAgent = (row) => findAgent(ws, row.dataset.kid || row.dataset.key);
   feedEl.addEventListener("click", (e) => {
     if (e.target.closest(".sl-snippet a")) return;
     const showAll = e.target.closest(".sl-show-all");
@@ -716,7 +759,7 @@ export function SlackChannelScreen({
     else showAgentMenu({ anchor: act, label: a.title || "Thread actions", returnFocus: act, items: threadMenu(a) });
   });
   // Right click, the menu key, or a held press on a phone.
-  rowMenu(feedEl, ".sl-msg", (row, at) => {
+  rowMenu(feedEl, ".sl-msg, [data-kid]", (row, at) => {
     const a = rowAgent(row);
     if (a) showAgentMenu({ ...at, label: a.title || "Thread actions", returnFocus: row, items: threadMenu(a) });
   });

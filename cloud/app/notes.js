@@ -13,14 +13,13 @@ import { api, track } from "/app/core.js";
 import { h, icon } from "/app/render.js";
 import { iconButton } from "/app/file-view.js";
 import { UpdateNow } from "/app/home-update.js";
-import { openSide, closeSide, sideOccupant, placeSide, dragColumn } from "/app/side-panel.js";
+import { openSide, closeSide, sideOccupant, placeSide } from "/app/side-panel.js";
 
 const SAVE_DELAY_MS = 700;
 const CHECK_MS = 15000;
 export const NOTES_ICON =`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h9.5L19 7v12.5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1z"/><path d="M8.5 9.5h7M8.5 13h7M8.5 16.5h4.5"/></svg>`;
 
 const el = h(`<section class="nt" aria-label="Notes">
-  <div class="side-grip" aria-hidden="true"></div>
   <header class="nt-head">
     <span class="nt-title">${NOTES_ICON}<span>Notes</span></span>
     <span class="nt-agent"></span>
@@ -30,7 +29,6 @@ const el = h(`<section class="nt" aria-label="Notes">
   <div class="nt-body"></div>
 </section>`);
 const agentEl = el.querySelector(".nt-agent"), statusEl = el.querySelector(".nt-status"), bodyEl = el.querySelector(".nt-body");
-el.querySelector(".side-grip").addEventListener("pointerdown", dragColumn);
 el.querySelector(".nt-close").addEventListener("click", () => { void closePanel(); });
 
 // The panel in the slot: `close` lets another panel take it. Notes never hold

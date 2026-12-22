@@ -8,13 +8,12 @@
 // The socket is opened with a ticket from the signed-in API (src/shell-relay.ts).
 import { api, coarse, track } from "/app/core.js";
 import { h, icon, setText } from "/app/render.js";
-import { openSide, closeSide, placeSide, sideOccupant, dragColumn } from "/app/side-panel.js";
+import { openSide, closeSide, placeSide, sideOccupant } from "/app/side-panel.js";
 import { newTerm, termTheme } from "/app/xterm-kit.js";
 
 const RETRY_MS = 1500;
 
 const el = h(`<section class="tp" aria-label="Terminal">
-  <div class="side-grip" aria-hidden="true"></div>
   <header class="tp-head">
     <span class="tp-title">${icon("terminal")}<span>Terminal</span></span>
     <span class="tp-agent">Your cloud machine</span>
@@ -33,7 +32,6 @@ const panel = { el, close: async () => { disconnect(); return true; } };
 const isOpen = () => sideOccupant() === panel;
 
 el.querySelector(".tp-close").addEventListener("click", () => closeShell());
-el.querySelector(".side-grip").addEventListener("pointerdown", dragColumn);
 new ResizeObserver(() => { if (term && el.isConnected) fit.fit(); }).observe(bodyEl);
 // Settings > Appearance (theme.js) flips html[data-theme]; the terminal follows.
 new MutationObserver(() => { if (term && el.isConnected) term.options.theme = termTheme(el); })

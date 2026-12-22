@@ -131,6 +131,12 @@ test("loadWorkspaceDiff reads isolated jj workspaces, scopes, ETag 304s, and mer
   sh(repo, "git", ["commit", "-qm", "initial"]);
   sh(repo, "git", ["push", "-q", "origin", "HEAD:main"]);
   fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), "\n.rudder/\n");
+  const branch = await loadWorkspaceDiff(repo, { env });
+  assert.equal(branch.ref, "main");
+  sh(repo, "git", ["switch", "-qc", "editor"]);
+  const switched = await loadWorkspaceDiff(repo, { env, etag: branch.etag });
+  assert.equal(switched.ref, "editor");
+  sh(repo, "git", ["switch", "-q", "main"]);
   sh(repo, rudderJj, ["git", "init", "--colocate"]);
 
   const wsDir = path.join(root, "ws-agent");
@@ -152,6 +158,7 @@ test("loadWorkspaceDiff reads isolated jj workspaces, scopes, ETag 304s, and mer
 
   const allDiff = await loadWorkspaceDiff(repo, { runId: "agent1", env });
   assert.equal(allDiff.workspace, "agent1");
+  assert.equal(allDiff.ref, "rudder-agent1");
   assert.equal(allDiff.scope, "all");
   assert.equal(allDiff.fileCount, 2);
   assert.deepEqual(allDiff.files.map((f) => f.path).sort(), ["extra.ts", "hello.ts"]);

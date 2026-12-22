@@ -6,7 +6,7 @@ import { canMergeChanges } from "./agent-status.js";
 import { api, app, coarse, confirmDialog, ls, pollApi, toast, track } from "/app/core.js";
 import { copyText, escapeHtml, h, icon, loadMarkdown, renderMarkdown, setText } from "/app/render.js";
 import { dropdown } from "/app/select.js";
-import { closeSide, dragColumn, openSide, placeSide, sideOccupant } from "/app/side-panel.js";
+import { closeSide, openSide, placeSide, sideOccupant } from "/app/side-panel.js";
 import { openFileRef } from "/app/file-link.js";
 import { fileRef } from "/app/file-refs.js";
 import { paneFind } from "/app/chat-find.js";
@@ -176,7 +176,6 @@ const state = {
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const el = h(`<section class="df" aria-label="Changes">
-  <div class="side-grip" aria-hidden="true"></div>
   <header class="df-head">
     <span class="df-title">${icon("diff")}<span>Changes</span></span>
     <select class="df-ws" aria-label="Workspace or agent"></select>
@@ -300,7 +299,6 @@ const panel = {
 };
 export const diffOpen = () => sideOccupant() === panel;
 
-$(".side-grip").addEventListener("pointerdown", dragColumn);
 $(".df-close").addEventListener("click", () => { void closeDiffPanel(); });
 refreshBtn.addEventListener("click", async () => {
   state.etag = null;

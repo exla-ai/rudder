@@ -1,5 +1,15 @@
 # Rudder v4 handoff (2026-11-04)
 
+Desktop editor and splits (2026-12-22)
+
+- Open Editor from Chat or Threads on desktop. CodeMirror follows the latest file and lines reported by agent tools. Choosing a file or typing pins it. Tabs stay with the agent and workspace for the app session. Mobile keeps Files.
+- The footer shows the Git branch or jj workspace or change ID. Toggle inline changes with the addition and deletion counts. File saves use the existing revision check.
+- Drag a divider to see the split and snap to half. Double-click or press Enter to balance, use arrow keys to resize, hold Shift for smaller steps, or press Escape to cancel a drag.
+
+Thread names (2026-12-21)
+
+- Tap an open thread's title or choose Rename thread in the row or panel menu. Side threads have their own menu. Renaming uses the same saved name as Chat.
+
 Host disk and plan usage (2026-12-19)
 
 - `rudder-home-apply-update` removes the repository's other images before each pull, keeping the running one (the rollback target) and the requested one. Nothing removed them before: 51 images (75 GB) filled home-53c2's 77 GB root disk, and the 5.25.0 pull had no room to unpack. A full disk now fails with "the host's disk is full (N free)". Existing hosts get the script from `rudder cloud host`; home-53c2's was installed by hand.

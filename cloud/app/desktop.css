@@ -287,7 +287,7 @@ body.side-closed .dsk-side { visibility: hidden; transition: visibility 0s 200ms
 /* The edge to drag: on the sidebar's border, or the window's left edge while it is hidden. */
 .ds-grip { position: absolute; top: 0; bottom: 0; left: max(0px, calc(var(--side) - 4px)); width: 8px; z-index: 8; cursor: col-resize; touch-action: none; }
 .ds-grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: var(--accent); opacity: 0; transition: opacity 120ms; }
-.dsk.resizing .ds-grip::after { opacity: 0.6; }
+.dsk.resizing:not(:has(.dragging:is(.side-grip, .pane-div))) .ds-grip::after { opacity: 0.6; }
 .ds-side-btn { flex: none; width: 34px; height: 34px; border: 0; border-radius: 9px; background: none; color: var(--muted); display: grid; place-items: center; transition: background 130ms ease, color 130ms ease, transform 110ms ease; }
 .ds-side-btn:active { transform: scale(0.92); }
 .ds-side-btn svg { width: 19px; height: 19px; }
@@ -298,19 +298,35 @@ body.desktop.side-closed .dsk-pane.p0 .topbar { padding-left: calc(var(--sal) + 
 .dsk-main { position: relative; min-width: 0; min-height: 0; display: flex; background: var(--bg-elev); }
 .dsk-pane { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .dsk-pane > .screen { width: 100%; animation: dsk-fade-in 140ms var(--ease-out, cubic-bezier(.2, .75, .2, 1)); }
-.dsk-main.split .dsk-pane.p0 { flex: 0 0 calc((100% - 1px) * var(--split)); }
+/* A saved split may be shown in less space after opening an editor. */
+.dsk-main.split .dsk-pane.p0 {
+  --minimum: min(280px, (100% - 1px) * 0.4);
+  flex: 0 0 clamp(var(--minimum), (100% - 1px) * var(--split), 100% - 1px - var(--minimum));
+}
 /* "Side by side" in a chat's bar: once two are shown, each pane has its own close. */
 .dsk-main.split .tb-beside { display: none; }
 @media not (min-width: 1100px) { .tb-beside { display: none; } }
 .dsk-main.split .dsk-pane.focused::before { content: ""; position: absolute; z-index: 7; top: 0; left: 0; right: 0; height: 2px; background: var(--accent); animation: dsk-fade-in 160ms ease; }
 .dsk-main.split .dsk-pane .topbar .titles { transition: opacity 150ms ease; }
 .dsk-main.split .dsk-pane:not(.focused) .topbar .titles { opacity: 0.62; }
-.pane-div { position: relative; z-index: 8; flex: none; width: 1px; background: var(--line); cursor: col-resize; touch-action: none; transition: background 140ms ease; }
-.pane-div::before { content: ""; position: absolute; top: 0; bottom: 0; left: -0.5px; width: 2px; background: var(--accent); opacity: 0; transition: opacity 140ms ease; pointer-events: none; }
-@media (hover: hover) { .pane-div:hover::before { opacity: 0.55; transition-delay: 120ms; } }
-.dsk-main.resizing .pane-div::before { opacity: 0.75; transition-delay: 0s; }
-.pane-div::after { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; right: -4px; }
-.dsk-main.resizing, .dsk-main.resizing * { cursor: col-resize; -webkit-user-select: none; user-select: none; }
+/* The window can be wide while a single chat is very narrow. Keep the
+   input on its own line and tuck Side question into the existing menu. */
+.dsk .composer { container: draft / inline-size; }
+@container draft (max-width: 380px) {
+  .dsk .composer form { flex-wrap: wrap; justify-content: flex-end; gap: 4px 6px; padding-left: 4px; }
+  .dsk .composer form > :is(textarea, .slash-input) { order: -1; flex: 1 1 100%; margin-inline: 10px; }
+  .dsk .composer .attach { margin-right: auto; }
+}
+.dsk .steps-row .t-name { flex-shrink: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
+@container (max-width: 530px) {
+  .dsk .agent-bar .goal-chip :is(.gc-l, span[aria-hidden]) { display: none; }
+  .dsk .agent-bar .title-project { display: none; }
+}
+@container (max-width: 370px) {
+  .dsk .agent-bar > .btw-toggle { display: none; }
+  .dsk .agent-bar > .icon-btn { width: 32px; }
+  .dsk .agent-bar .subtitle { overflow: clip; }
+}
 /* While an agent is dragged from the sidebar: where it can land. */
 .split-drop { position: absolute; z-index: 9; inset: 0; display: flex; gap: 10px; padding: 12px; background: color-mix(in srgb, var(--bg) 45%, transparent); animation: dsk-fade-in 150ms ease; }
 .sd-zone { flex: 1 1 0; display: grid; place-items: center; border: 2px dashed var(--line-strong); border-radius: 16px; background: color-mix(in srgb, var(--surface) 70%, transparent); transition: border-color 140ms ease, background 140ms ease, transform 160ms var(--ease-spring, cubic-bezier(.22, 1, .36, 1)); }

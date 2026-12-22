@@ -151,7 +151,10 @@ export function FileTree({ source, onOpen, current = () => null, label = "Files"
   return {
     el, source, refresh, paint,
     /** Show `path`'s folder open, as when a Markdown link opens a file. */
-    reveal(path) { const folder = parentOf(path); if (folder) expanded.add(folder); return refresh(); },
+    reveal(path) {
+      for (let folder = parentOf(path); folder; folder = parentOf(folder)) expanded.add(folder);
+      return refresh();
+    },
     destroy() { generation++; },
   };
 }
@@ -168,7 +171,7 @@ window.addEventListener("beforeunload", (e) => { if (unsavedFileEdits()) e.preve
  * the file while it had unsaved edits.
  *   onBack: the narrow layout's back button. onLink(path): a relative link in
  *   a preview. onChange(): a file opened or closed. */
-export function FileView({ onBack = null, onFolder = null, onLink, onChange = () => {} }) {
+export function FileView({ onBack = null, onFolder = null, onLink, onEdit, onRead, onChange = () => {} }) {
   const el = h(`<div class="fp-file" hidden>
     <div class="fp-file-head">
       <button type="button" class="icon-btn fp-back" aria-label="Back to files" title="Back to files">${icon("back")}</button>
@@ -251,9 +254,9 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
   /** Open `path` from `source`, at `line` (and `col`) when given, its lines
    * to `end` selected (a change a tool card names). Markdown still opens
    * rendered; the line is where its source opens. */
-  async function open(source, path, { line = 0, col = 0, end = 0 } = {}) {
+  async function open(source, path, { line = 0, col = 0, end = 0, code = false } = {}) {
     close();
-    const mine = { source, path, doc: null, base: "", revision: "", mode: "view", line, col, end, editor: null, editable: false, readOnlyReason: "", latest: null, closed: false };
+    const mine = { source, path, doc: null, base: "", revision: "", mode: code ? "edit" : "view", line, col, end, editor: null, editable: false, readOnlyReason: "", latest: null, closed: false };
     file = mine;
     el.hidden = false;
     const parent = parentOf(path);
@@ -295,12 +298,14 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
     f.base = text ?? "";
     f.editable = text !== null && !f.source.readOnly && utf8Bytes(text) <= EDIT_BYTES;
     f.readOnlyReason = text !== null && !f.editable && !f.source.readOnly ? "Read only: files over 1 MiB cannot be edited here" : "";
+    if (text === null) f.mode = "view";
     if (f.mode === "view" && !["markdown", "html", "image", "pdf"].includes(doc.kind) && text !== null) f.mode = "edit";
     if (f.editor) {
       if (f.editor.text() !== f.base) f.editor.setText(f.base);
       f.editor.setReadOnly(!f.editable);
     }
     await paintContent(f);
+    if (file === f) onRead?.();
   }
 
   function paintControls() {
@@ -340,7 +345,10 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
       if (!f.editor) {
         f.pending ??= createEditor({
           parent: h(`<div class="fp-editor"></div>`), text: f.base, path: f.path, readOnly: !f.editable,
-          onChange: () => paintControls(),
+          onChange: () => {
+            paintControls();
+            if (dirty()) onEdit?.();
+          },
           onSave: () => { void save(); },
         });
         let editor;
@@ -543,6 +551,11 @@ export function FileView({ onBack = null, onFolder = null, onLink, onChange = ()
   const view = {
     el, open, close, dirty, discardOk,
     find: activeFind,
+    goto(line, end) {
+      if (file?.editor) file.editor.goto(line, 0, end);
+      else if (file) { file.line = line; file.end = end; }
+    },
+    setDiff(diff) { file?.editor?.setDiff(diff); },
     /** The open file: { source, path } or null. */
     get file() { return file ? { source: file.source, path: file.path } : null; },
     /** Read the open file again now, as the refresh button does. */

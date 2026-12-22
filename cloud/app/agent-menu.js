@@ -467,7 +467,8 @@ export function rowMenu(root, selector, open) {
     press = null;
     if (!e.isPrimary || e.pointerType === "mouse" || e.button !== 0) return;
     const row = rowAt(e.target);
-    if (row && !e.target.closest("button")) press = { row, x: e.clientX, y: e.clientY, at: e.timeStamp, opened: false };
+    const button = e.target.closest("button");
+    if (row && (!button || button === row)) press = { row, x: e.clientX, y: e.clientY, at: e.timeStamp, opened: false };
   });
   root.addEventListener("pointermove", (e) => {
     if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) press = null;

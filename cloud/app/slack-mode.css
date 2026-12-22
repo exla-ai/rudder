@@ -367,7 +367,14 @@ body.slack-mode .card.project .p-name::before { content: "# "; color: var(--fain
 .sl-th-logo { display: grid; place-items: center; flex: none; color: var(--ink-2); margin-right: 6px; }
 .sl-th-logo > svg { width: 18px; height: 18px; }
 .sl-th-titles { flex: 1; min-width: 0; }
-.sl-th-title { font-size: 14.5px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-th-title {
+  max-width: 100%; padding: 0; border: 0; background: none; text-align: left;
+  font: inherit; font-size: 14.5px; font-weight: 600; color: var(--ink); overflow: hidden;
+}
+.sl-th-title:not(:disabled) { cursor: pointer; }
+.sl-th-title:not(:disabled):hover { color: var(--accent); }
+.sl-th-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.sl-rename form { display: grid; gap: 16px; }
 .sl-th-sub { display: flex; align-items: center; min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; }
 .sl-th-sub > * { flex: none; }
 .sl-th-sub > * + *::before { content: "·"; margin: 0 6px; color: var(--faint); }

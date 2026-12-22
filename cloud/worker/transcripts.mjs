@@ -96,6 +96,21 @@ export function readTranscript(repoDir, runId, { limit = 300, home, before = nul
   if (before !== null && after !== null) {
     throw new Error("a chat page is read before a cursor or after one, not both");
   }
+  // Only expose a path to the editor when the tool named a file inside
+  // this checkout. Other absolute paths remain ordinary chat links.
+  const page = readAgentPage(repoDir, record, { limit, home, before, after });
+  const root = record.mode === "main" ? repoDir : record.workspace?.path;
+  if (root) for (const message of page.messages) {
+    for (const file of message.tool?.files ?? []) {
+      if (!path.isAbsolute(file.path)) continue;
+      const rel = path.relative(root, file.path);
+      if (rel && rel !== ".." && !rel.startsWith("../")) file.editorPath = rel;
+    }
+  }
+  return page;
+}
+
+function readAgentPage(repoDir, record, { limit, home, before, after }) {
   // Which steps show as still running depends on the process being up.
   processUp(record);
   if (record.backend === "opencode") {

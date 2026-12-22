@@ -5,7 +5,7 @@
 // promoted into the main chat composer in one click.
 import { api, coarse, fitTextarea, toast, track } from "/app/core.js";
 import { h, icon, loadMarkdown, renderMarkdown, setText } from "/app/render.js";
-import { closeSide, dragColumn, openSide, placeSide, sideOccupant } from "/app/side-panel.js";
+import { closeSide, openSide, placeSide, sideOccupant } from "/app/side-panel.js";
 import { mountFileRefs } from "/app/file-link.js";
 import { paneFind } from "/app/chat-find.js";
 
@@ -24,7 +24,6 @@ const state = {
 };
 
 const el = h(`<section class="btw" aria-label="Side question">
-  <div class="side-grip" aria-hidden="true"></div>
   <header class="btw-head">
     <div class="btw-title"><span class="btw-badge">/btw</span><span>Side question</span><span class="btw-agent"></span></div>
     <button type="button" class="icon-btn btw-clear" aria-label="Clear side thread" title="Clear" hidden>${icon("trash")}</button>
@@ -49,7 +48,6 @@ const sendBtn = form.querySelector(".btw-send");
 
 const find = paneFind({ wrap: bodyEl, scroller: scrollEl, root: scrollEl, placeholder: "Find in /btw", insertBefore: scrollEl });
 
-el.querySelector(".side-grip").addEventListener("pointerdown", dragColumn);
 el.querySelector(".btw-close").addEventListener("click", () => { closePanel(); });
 clearBtn.addEventListener("click", () => {
   const k = threadKey();

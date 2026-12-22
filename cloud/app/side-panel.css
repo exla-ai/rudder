@@ -7,18 +7,60 @@
 .dsk-files > .side-entering { animation: side-col-in 200ms var(--ease-out, cubic-bezier(.2, .75, .2, 1)); }
 .dsk-files > .side-swapping { animation: side-swap-in 150ms var(--ease-out, cubic-bezier(.2, .75, .2, 1)); }
 body.desktop { --files-w: min(46vw, 760px); }
-.dsk.with-files, .dsk.with-plan.with-files { grid-template-columns: var(--side) minmax(0, 1fr) var(--files-w); }
-.dsk.with-files .dsk-plan { display: none; }
-/* Two agents side by side keep room for both conversations. */
-.dsk:has(> .dsk-main.split) { --files-w: min(34vw, 560px); }
-
-/* A panel's left edge: drag to size the column. */
-.side-grip { position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; z-index: 3; cursor: col-resize; touch-action: none; }
-.side-grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: var(--accent); opacity: 0; transition: opacity 140ms ease; }
-@media (hover: hover) {
-  .side-grip:hover::after { opacity: 0.45; transition-delay: 120ms; }
+/* Account for the actual sidebar, including when it is closed. A width
+   saved on a large screen must leave room for each chat on a smaller one. */
+.dsk.with-files, .dsk.with-plan.with-files {
+  --room: calc(100vw - var(--side));
+  --panel-width: clamp(min(320px, var(--room) * .4), var(--files-w), var(--room) - min(320px, var(--room) * .4));
+  grid-template-columns: var(--side) minmax(0, 1fr) var(--panel-width);
 }
-.dsk.resizing .side-grip::after { opacity: 0.65; transition-delay: 0s; }
+.dsk.with-files .dsk-plan { display: none; }
+.dsk.with-files:has(> .dsk-main.split) {
+  --files-w: min(34vw, 560px);
+  --panel-width: clamp(min(300px, var(--room) * .3), var(--files-w), var(--room) - min(560px, var(--room) * .6));
+}
+
+/* The one-pixel seam has a wider hit target, centered across both panes.
+   The small grip grows into the live proportions during a drag. */
+.pane-div, .side-grip {
+  position: relative; z-index: 8; cursor: col-resize; touch-action: none;
+  width: 15px; margin-inline: -7px; flex: none; outline: none;
+}
+.side-grip { grid-row: 3; grid-column: 3; justify-self: start; margin-left: -8px; }
+.dsk:not(.with-files) > .side-grip, .dsk.tp-shut > .side-grip { display: none; }
+.pane-div::before, .side-grip::before {
+  content: ""; position: absolute; inset: 0 7px; background: var(--line);
+}
+.side-grip::before { background: transparent; }
+.pane-div::after, .side-grip::after {
+  content: ""; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  border-radius: 10px; width: 4px; height: 34px; background: var(--faint);
+  box-shadow: 0 0 0 2px var(--bg-elev); opacity: .68;
+}
+:is(.pane-div, .side-grip):is(:hover, :focus-visible, .dragging)::before { background: var(--accent); }
+:is(.pane-div, .side-grip):is(:hover, :focus-visible, .dragging)::after { background: var(--accent); opacity: 1; height: 48px; }
+:is(.pane-div, .side-grip).dragging::after {
+  content: attr(data-sizes); width: max-content; height: auto; padding: 5px 9px;
+  font: 600 12px/1.3 var(--font); font-variant-numeric: tabular-nums;
+  color: var(--accent-ink); box-shadow: var(--shadow-1); pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.pane-div, .side-grip):not(.dragging)::after { transition: opacity .12s, height .14s, background .12s; }
+}
+@media (pointer: coarse) {
+  .pane-div, .side-grip { width: 25px; margin-inline: -12px; }
+  .side-grip { margin-left: -13px; }
+  .pane-div::before, .side-grip::before { inset-inline: 12px; }
+}
+
+/* A narrow thread puts its actions on their own row so the title and
+   model stay readable, even with a channel open alongside. */
+.dsk-files > .sl-thread-panel { container: thread-pane / inline-size; }
+@container thread-pane (max-width: 440px) {
+  .dsk-files .sl-thread-head { flex-wrap: wrap; justify-content: flex-end; }
+  .dsk-files .sl-th-titles { flex: 1 0 calc(100% - 36px); }
+  .dsk-files .sl-thread-head > .icon-btn { width: 34px; height: 32px; }
+}
 
 /* Narrower: a sheet over the screen, the conversation kept underneath. */
 .side-sheet {
@@ -28,7 +70,6 @@ body.desktop { --files-w: min(46vw, 760px); }
   animation: side-in 210ms var(--ease-spring, cubic-bezier(.22, 1, .36, 1));
 }
 .side-sheet.side-swapping { animation: side-swap-in 160ms var(--ease-out, cubic-bezier(.2, .75, .2, 1)); }
-.side-sheet .side-grip { display: none; }
 @keyframes side-in { from { transform: translateX(22px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes side-col-in { from { transform: translateX(14px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes side-swap-in { from { opacity: 0.35; transform: translateY(3px); } to { opacity: 1; transform: none; } }

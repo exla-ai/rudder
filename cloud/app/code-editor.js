@@ -50,6 +50,15 @@ const theme = (cm) => cm.EditorView.theme({
 export async function createEditor({ parent, text, path, readOnly, onChange, onSave }) {
   const cm = await load();
   const editable = new cm.Compartment();
+  const updateDiff = cm.StateEffect.define();
+  const changes = cm.StateField.define({
+    create: () => cm.Decoration.none,
+    update(value, tr) {
+      if (tr.docChanged) return cm.Decoration.none;
+      return tr.effects.find((effect) => effect.is(updateDiff))?.value ?? value;
+    },
+    provide: (field) => cm.EditorView.decorations.from(field),
+  });
   // CodeMirror's own light or dark styling (search panel, buttons) follows Settings > Appearance.
   const dark = new cm.Compartment();
   const darkTheme = () => cm.EditorView.darkTheme.of(document.documentElement.dataset.theme === "dark");
@@ -60,6 +69,7 @@ export async function createEditor({ parent, text, path, readOnly, onChange, onS
       doc: text,
       extensions: [
         cm.basicSetup,
+        changes,
         cm.keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { onSave(); return true; } }, cm.indentWithTab]),
         cm.syntaxHighlighting(cm.classHighlighter),
         cm.EditorView.lineWrapping,
@@ -76,6 +86,10 @@ export async function createEditor({ parent, text, path, readOnly, onChange, onS
   return {
     view,
     text: () => view.state.doc.toString(),
+    setDiff(file) {
+      const marks = file ? inlineChanges(cm, view.state.doc, file) : [];
+      view.dispatch({ effects: updateDiff.of(cm.Decoration.set(marks, true)) });
+    },
     /** Replace the whole document, keeping the cursor where it still fits. */
     setText(next) {
       const head = Math.min(view.state.selection.main.head, next.length);
@@ -102,4 +116,40 @@ export async function createEditor({ parent, text, path, readOnly, onChange, onS
     },
     destroy() { appearance.disconnect(); view.destroy(); },
   };
+}
+
+// Deleted text is a widget, never part of the saved document. Only paint
+// hunks whose current lines agree with the independently refreshed file.
+function inlineChanges(cm, doc, file) {
+  class Removed extends cm.WidgetType {
+    constructor(text) { super(); this.text = text; }
+    toDOM() {
+      const el = document.createElement("div");
+      el.className = "ed-removed";
+      el.textContent = this.text;
+      return el;
+    }
+  }
+  const added = cm.Decoration.line({ class: "ed-added" });
+  const marks = [];
+  for (const hunk of file.hunks) {
+    const current = hunk.lines.filter((l) => l.newNo);
+    if (current.some((l) => l.newNo > doc.lines || doc.line(l.newNo).text !== l.text)) continue;
+    let next = hunk.newCount ? hunk.newStart : hunk.newStart + 1;
+    for (let i = 0; i < hunk.lines.length;) {
+      const line = hunk.lines[i++];
+      if (line.kind === "del") {
+        const deleted = [line.text];
+        while (hunk.lines[i]?.kind === "del") deleted.push(hunk.lines[i++].text);
+        const after = next > doc.lines;
+        const at = after ? doc.length : doc.line(Math.max(1, next)).from;
+        const widget = new Removed(deleted.join("\n"));
+        marks.push(cm.Decoration.widget({ widget, block: true, side: after ? 1 : -1 }).range(at));
+      } else if (line.newNo) {
+        if (line.kind === "add") marks.push(added.range(doc.line(line.newNo).from));
+        next = line.newNo + 1;
+      }
+    }
+  }
+  return marks;
 }

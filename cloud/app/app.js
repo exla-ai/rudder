@@ -18,7 +18,7 @@ import { AgentStats, PlanUsage } from "/app/agent-stats.js";
 import { ContextMeter } from "/app/context-meter.js";
 import { noticeParts } from "/app/notice-text.js";
 import { GoalChip } from "/app/goal-chip.js";
-import { filesButton, followFiles } from "/app/files-panel.js";
+import { filesButton, followFiles, syncEditor, openAgentEditor } from "/app/files-panel.js";
 import { diffButton, diffOpen, followDiff, openDiffGuide, openDiffPanel, toggleDiffPanel } from "/app/diff-panel.js";
 import { canvasButton, followCanvas } from "/app/canvas-panel.js";
 import { followPreview, openPreviewPanel, previewButton, previewOpen, togglePreviewPanel } from "/app/preview-panel.js";
@@ -31,7 +31,7 @@ import { btwButton, followBtw, openBtw } from "/app/btw-panel.js";
 import { followTerminal, setTerminal, terminalOpen } from "/app/terminal-panel.js";
 import { followShell, setShell, shellOpen } from "/app/shell-panel.js";
 import { followFileLink, mountFileRefs } from "/app/file-link.js";
-import { sideHasFocus, sideOccupant } from "/app/side-panel.js";
+import { sideHasFocus, sideOccupant, wirePaneDividers } from "/app/side-panel.js";
 import { mountCommandPalette, openPicker } from "/app/command-palette.js";
 import { chatFind, mountChatFindKey } from "/app/chat-find.js";
 import { mountGlobalSearch, openGlobalSearch } from "/app/global-search.js";
@@ -854,13 +854,14 @@ function pickBeside(t) {
   openPicker(rows, { label: `Open a ${what} side by side`, placeholder: `Search for a ${what} to open side by side` });
 }
 
-function expandSlackThread(ws, run, source, reader) {
+function expandSlackThread(ws, run, source, reader, editor = false) {
   const origin = location.pathname;
   const position = reader?.readingPosition();
   const open = () => {
     if (origin !== location.pathname || !source.isConnected) return;
     navigate(agentPath(ws, run), { dir: "none" });
     if (position) screen.restoreReadingPosition(position);
+    if (editor) openAgentEditor(ws, run, findAgent);
     return screen.el;
   };
   if (REDUCED_MOTION_MQ.matches || !document.startViewTransition) return open();
@@ -1566,20 +1567,7 @@ function DesktopShell() {
     saveSplit();
     navigate(agentPath(t.ws, t.run));
   }
-  divider.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    divider.setPointerCapture(e.pointerId);
-    const box = main.getBoundingClientRect();
-    const min = Math.min(320, box.width / 2);
-    const drag = new AbortController();
-    main.classList.add("resizing");
-    divider.addEventListener("pointermove", (ev) => {
-      split.ratio = Math.min(box.width - min, Math.max(min, ev.clientX - box.left)) / box.width;
-      main.style.setProperty("--split", String(split.ratio));
-    }, { signal: drag.signal });
-    divider.addEventListener("lostpointercapture", () => { drag.abort(); main.classList.remove("resizing"); saveSplit(); }, { signal: drag.signal });
-  });
+  wirePaneDividers(main, () => split, saveSplit, life.signal);
   // An agent row dragged out of the sidebar (moving agents, below): the main
   // area shows where it can open.
   const hideDrop = () => { dropEl.hidden = true; for (const z of zones) z.classList.remove("over"); };
@@ -5192,7 +5180,7 @@ function createAskCard(ask, { onAnswer }) {
 
 const OUT_LIMIT = 2400;
 
-function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false, placeholder = null } = {}) {
+function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = null, onOpenEditor = null, allAgents = false, placeholder = null } = {}) {
   loadMarkdown();
   // `member`: a teammate's agent (team.js), read only. No composer, prompts,
   // terminal or actions, and its transcript comes through the team route.
@@ -5255,7 +5243,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
   else if (allAgents) {
     // Its project is hidden and holds no work: no files or canvas.
     bar.append(h(`<a class="icon-btn" href="${ALL_PATH}/new" data-link aria-label="New chat" title="New chat">${icon("plus")}</a>`), feedbackButton({ compact: true }));
-  } else bar.append(canvasButton({ ws, run, findAgent }), filesButton({ ws, run, findAgent }), notesButton({ ws, run, findAgent }), feedbackButton({ compact: true }));
+  } else bar.append(canvasButton({ ws, run, findAgent }), filesButton({ ws, run, findAgent, onOpenEditor }), notesButton({ ws, run, findAgent }), feedbackButton({ compact: true }));
   // Another chat beside this one, on a computer with room for two (desktop.css).
   if (desktop && !ro && !allAgents && !onClose) {
     const besideBtn = h(`<button type="button" class="icon-btn tb-beside" aria-label="Open another chat side by side" title="Open another chat side by side">${icon("split")}</button>`);
@@ -6033,6 +6021,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     menuEl = h(`<div><div class="scrim"></div><div class="menu" role="menu"></div></div>`);
     const menu = menuEl.querySelector(".menu");
     const add = (html, fn) => { const b = h(html); b.addEventListener("click", () => { closeMenu(); fn(); }); menu.appendChild(b); };
+    if (onRenameThread && a && !a.pending) add(`<button type="button" role="menuitem">${icon("edit")}<span>Rename thread</span></button>`, onRenameThread);
     // The terminal (on a phone, its only way in; Cmd+K has it too), then the
     // header buttons a narrow bar hides (.agent-bar in agent-stats.css).
     add(`<button type="button" role="menuitem">${icon("terminal")}<span>${terminalOpen(ws, run) ? "Close terminal" : "Open terminal"}</span></button>`, () => setTerm(!terminalOpen(ws, run)));
@@ -6042,7 +6031,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
     const tucked = [
       [bar.querySelector(".pv-toggle"), "Live preview", icon("globe")],
       [bar.querySelector(".df-toggle"), "Changes"],
-      [bar.querySelector(".fp-toggle"), "Files"],
+      [bar.querySelector(".fp-toggle"), bar.querySelector(".ed-toggle") ? "Editor" : "Files"],
       [bar.querySelector(".cv-toggle"), "Canvas"],
       [bar.querySelector(".btw-toggle"), "Side question (/btw)"],
       [bar.querySelector(".nt-toggle"), "Notes"],
@@ -6252,6 +6241,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, allAgents = false
         }
       }
       store.transcripts.set(key, t);
+      if (!ro && !allAgents) syncEditor(ws, run);
       lastErr = null;
       waking = false;
       reconcilePending(t);

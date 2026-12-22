@@ -3,7 +3,7 @@
 // column / sheet slot with Files, Changes, Canvas, Terminal, and Notes (side-panel.js).
 import { app, ls, openExternal, toast, track } from "/app/core.js";
 import { copyText, h, icon, reconcile, setText } from "/app/render.js";
-import { closeSide, dragColumn, openSide, placeSide, sideOccupant } from "/app/side-panel.js";
+import { closeSide, openSide, placeSide, sideOccupant } from "/app/side-panel.js";
 import { openTailscaleConnect, tailscaleState } from "/app/tailscale-step.js";
 
 const VIEWPORT_KEY = "rudder.previewViewport";
@@ -86,7 +86,6 @@ const state = {
 };
 
 const el = h(`<section class="pv-panel" aria-label="Live preview">
-  <div class="side-grip" aria-hidden="true"></div>
   <header class="pv-head">
     <span class="pv-title">${icon("globe")}<span>Preview</span></span>
     <div class="pv-ports" role="tablist" aria-label="Listening ports"></div>
@@ -154,7 +153,6 @@ const panel = {
   },
 };
 
-$(".side-grip").addEventListener("pointerdown", dragColumn);
 $(".pv-close").addEventListener("click", () => closePreviewPanel());
 
 for (const b of viewportsEl.querySelectorAll(".pv-vp")) {

@@ -322,6 +322,7 @@ export async function loadWorkspaceDiff(projectDir, { runId = "", scope = "", et
     .update(JSON.stringify([
       targetId,
       resolved.scope,
+      resolved.ref,
       resolved.scopes,
       resolved.merged,
       record?.status ?? null,
@@ -344,6 +345,7 @@ export async function loadWorkspaceDiff(projectDir, { runId = "", scope = "", et
     scopes: resolved.scopes,
     targets,
     vcs: resolved.vcs,
+    ref: resolved.ref,
     merged: resolved.merged,
     status: record?.status ?? null,
     note: resolved.note || "",
@@ -509,6 +511,7 @@ async function diffIsolatedJjRun(projectDir, record, requestedScope, env) {
 
     return {
       vcs: "jj",
+      ref: wsName,
       merged: record.status === "merged" || record.merge?.status === "merged",
       scope: chosen,
       scopes,
@@ -607,6 +610,7 @@ async function diffMainJjCheckout(projectDir, requestedScope, env) {
 
   return {
     vcs: "jj",
+    ref: wc?.changeId,
     merged: false,
     scope: chosen,
     scopes,
@@ -663,6 +667,9 @@ async function diffPlainGitCheckout(projectDir, requestedScope, env) {
 
   return {
     vcs: "git",
+    ref: commits.length
+      ? (await runGit(projectDir, ["rev-parse", "--abbrev-ref", "HEAD"], env)).trim().replace(/^HEAD$/, `Detached ${commits[0].shortId}`)
+      : (await runGit(projectDir, ["symbolic-ref", "--short", "HEAD"], env)).trim(),
     merged: false,
     scope: chosen,
     scopes,

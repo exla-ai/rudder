@@ -13,7 +13,7 @@
 // (frames get no cookies).
 import { api, confirmDialog, toast, ls, track } from "/app/core.js";
 import { h, icon, copyText, escapeHtml } from "/app/render.js";
-import { openSide, closeSide, placeSide, dragColumn } from "/app/side-panel.js";
+import { openSide, closeSide, placeSide } from "/app/side-panel.js";
 
 const STARTING_POLL_MS = 1500;
 const RUNNING_POLL_MS = 30000;
@@ -30,7 +30,6 @@ const state = {
 };
 
 const el = h(`<section class="cv" aria-label="Canvas">
-  <div class="side-grip" aria-hidden="true"></div>
   <header class="cv-head">
     <span class="cv-title">${CANVAS_ICON}<span>Canvas</span></span>
     <span class="cv-agent" hidden></span>
@@ -66,7 +65,6 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 
 // Another panel taking the slot closes the canvas.
 const panel = { el, close: async () => { stopPanel(); return true; } };
-$(".side-grip").addEventListener("pointerdown", dragColumn);
 
 // ---------- Public surface ----------
 

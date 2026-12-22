@@ -96,24 +96,116 @@ function detach(panel) {
   }
 }
 
-/** A panel's left-edge grip (pointerdown): drag to size the desktop column. */
-export function dragColumn(e) {
-  const dsk = e.currentTarget.closest(".dsk");
-  if (!dsk) return;
-  e.preventDefault();
-  const grip = e.currentTarget;
-  grip.setPointerCapture(e.pointerId);
-  dsk.classList.add("resizing");
-  // Every listener of this drag goes when the pointer is released or lost.
-  const drag = new AbortController();
-  grip.addEventListener("pointermove", (ev) => {
-    const width = Math.round(Math.min(Math.max(window.innerWidth - ev.clientX, 360), window.innerWidth - 420));
-    dsk.style.setProperty("--files-w", `${width}px`);
-  }, { signal: drag.signal });
-  grip.addEventListener("lostpointercapture", () => {
-    drag.abort();
-    dsk.classList.remove("resizing");
-    const width = parseInt(getComputedStyle(dsk).getPropertyValue("--files-w"), 10);
-    if (width) ls.set(occupant?.widthKey || WIDTH_KEY, width);
-  }, { signal: drag.signal });
+/** Desktop split and side panel share one interaction. The side handle is in
+ * the grid itself so the panel's overflow can't clip its touch target. */
+export function wirePaneDividers(main, getSplit, saveSplit, signal) {
+  const dsk = main.closest(".dsk");
+  const side = dsk.querySelector(".dsk-files");
+  const left = main.querySelector(".p0");
+  const edge = document.createElement("div");
+  edge.className = "side-grip";
+  side.before(edge);
+
+  // Only commit on release. A cancelled drag restores the original preference,
+  // including a responsive width that was never explicitly set.
+  function connect(grip, label, panel) {
+    grip.removeAttribute("aria-hidden");
+    grip.tabIndex = 0;
+    grip.setAttribute("role", "separator");
+    grip.setAttribute("aria-orientation", "vertical");
+    grip.setAttribute("aria-label", label);
+    grip.title = "Drag or use arrow keys to resize. Double-click to balance.";
+    const size = () => {
+      const width = main.clientWidth + (panel ? side.offsetWidth : -1);
+      const position = panel ? main.clientWidth : left.offsetWidth;
+      return { width, position };
+    };
+    const observer = new ResizeObserver(() => {
+      const { width, position } = size();
+      if (!width) return;
+      const share = Math.round(position / width * 100);
+      grip.setAttribute("aria-valuenow", String(share));
+      grip.dataset.sizes = `${share}% / ${100 - share}%`;
+    });
+    observer.observe(panel ? side : left);
+    observer.observe(main);
+    signal.addEventListener("abort", () => observer.disconnect());
+
+    const host = panel ? dsk : main;
+    const property = panel ? "--files-w" : "--split";
+    function start() {
+      const { width, position } = size();
+      const initial = host.style.getPropertyValue(property);
+      const target = panel ? occupant : getSplit();
+      const current = () => target && target === (panel ? occupant : getSplit());
+      const move = (x) => {
+        if (!current()) return;
+        host.style.setProperty(property, panel ? `${Math.round(width - x)}px` : String(x / width));
+      };
+      function finish(cancel) {
+        if (!current()) return;
+        if (cancel) { host.style.setProperty(property, initial); return; }
+        // Save the visible sizes after CSS clamps the handles at either end.
+        if (panel) {
+          const pixels = side.offsetWidth;
+          host.style.setProperty(property, `${pixels}px`);
+          ls.set(target.widthKey || WIDTH_KEY, pixels);
+        } else {
+          target.ratio = left.getBoundingClientRect().width / width;
+          host.style.setProperty(property, String(target.ratio));
+          saveSplit();
+        }
+      }
+      return { width, position, move, finish };
+    }
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !e.isPrimary || dsk.classList.contains("resizing")) return;
+      e.preventDefault();
+      grip.setPointerCapture(e.pointerId);
+      const drag = new AbortController();
+      const opts = { signal: drag.signal };
+      const { width, position, move, finish } = start();
+      let moved = false;
+      dsk.classList.add("resizing");
+      grip.classList.add("dragging");
+      grip.addEventListener("pointermove", (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        const x = position + ev.clientX - e.clientX;
+        if (!moved && Math.abs(x - position) < 2) return;
+        moved = true;
+        move(Math.abs(x - width / 2) < 9 ? width / 2 : x);
+      }, opts);
+      function stop(cancel) {
+        drag.abort();
+        grip.classList.remove("dragging");
+        dsk.classList.remove("resizing");
+        if (grip.hasPointerCapture(e.pointerId)) grip.releasePointerCapture(e.pointerId);
+        if (moved) finish(cancel);
+      }
+      grip.addEventListener("pointerup", (ev) => { if (ev.pointerId === e.pointerId) stop(false); }, opts);
+      grip.addEventListener("lostpointercapture", (ev) => { if (ev.pointerId === e.pointerId) stop(true); }, opts);
+      window.addEventListener("blur", () => stop(true), opts);
+      window.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Escape") return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        stop(true);
+      }, { ...opts, capture: true });
+      signal.addEventListener("abort", () => stop(true), opts);
+    });
+    function resize(key, step) {
+      const { width, position, move, finish } = start();
+      move({ ArrowLeft: position - step, ArrowRight: position + step, Home: 0, End: width, Enter: width / 2 }[key]);
+      finish(false);
+    }
+    grip.addEventListener("dblclick", () => resize("Enter"));
+    grip.addEventListener("keydown", (e) => {
+      if (e.altKey || e.metaKey || e.ctrlKey || !["ArrowLeft", "ArrowRight", "Home", "End", "Enter"].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      resize(e.key, e.shiftKey ? 8 : 32);
+    });
+  }
+  connect(main.querySelector(".pane-div"), "Resize conversations", false);
+  connect(edge, "Resize side panel", true);
 }

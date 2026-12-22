@@ -10,12 +10,11 @@ import { api, saveLink } from "/app/core.js";
 import { h, icon } from "/app/render.js";
 import { FileView, errorRow, nameOf, parentOf, pathCrumbs } from "/app/file-view.js";
 import { fileRef, fileRefOfLink } from "/app/file-refs.js";
-import { openSide, closeSide, sideOccupant, placeSide, dragColumn } from "/app/side-panel.js";
+import { openSide, closeSide, sideOccupant, placeSide } from "/app/side-panel.js";
 import { paneFind } from "/app/chat-find.js";
 import { UpdateNow } from "/app/home-update.js";
 
 const el = h(`<section class="fp fl has-file show-file" aria-label="File">
-  <div class="side-grip" aria-hidden="true"></div>
   <header class="fp-head">
     <span class="fp-title"><span class="fl-title-icon">${icon("file")}</span><span class="fl-title-label">File</span></span>
     <button type="button" class="icon-btn fp-refresh fl-refresh" aria-label="Refresh" title="Refresh">${icon("refresh")}</button>
@@ -32,7 +31,6 @@ const messageEl = el.querySelector(".fl-message");
 const titleIconEl = el.querySelector(".fl-title-icon");
 const titleLabelEl = el.querySelector(".fl-title-label");
 
-el.querySelector(".side-grip").addEventListener("pointerdown", dragColumn);
 el.querySelector(".fl-close").addEventListener("click", async () => { if (await view.discardOk()) closePanel(); });
 el.querySelector(".fl-refresh").addEventListener("click", () => {
   if (state.folderPath && state.target) void openFileRef(state.target, fileRef(state.folderPath));

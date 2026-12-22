@@ -562,7 +562,7 @@ function baseTranscript(a) {
     { id: id(), role: "tool", ts: t + 90_000, text: "", tool: { name: "Bash", input: "npm run check", output: "> @exla/rudder@2.15.4 check\n> tsc --noEmit\n\nsrc/cloud.ts(418,7): error TS2322: Type 'string | undefined' is not assignable to type 'string'.\n  Type 'undefined' is not assignable to type 'string'.", isError: true } },
     { id: id(), role: "assistant", ts: t + 100_000, text: "Typecheck caught a missing fallback in `cloud.ts`. Fixing it:" },
     { id: id(), role: "tool", ts: t + 110_000, text: "", tool: { name: "Edit", input: "cloud/src/home-host.ts", output: "     RUDDER_WORKER_TOKEN: input.workerToken,\n-    RUDDER_CLOUD_URL: input.cloudUrl,\n+    RUDDER_ACCOUNT_ID: input.accountId,\n+    RUDDER_CLOUD_URL: input.cloudUrl,\n     RUDDER_HOME: \"1\",", isError: false,
-      files: [{ path: "cloud/src/home-host.ts", line: 30, end: 31 }] } },
+      files: [{ path: "cloud/src/home-host.ts", line: 7, end: 8 }] } },
     { id: id(), role: "tool", ts: t + 150_000, text: "", tool: { name: "Bash", input: "cargo test --manifest-path native/Cargo.toml", output: LONG_OUTPUT, isError: false } },
     compactMarker(id(), t + 160_000),
     { id: id(), role: "user", ts: t + 30 * MIN, text: "Looks good. Can you make the composer stay above the keyboard on iPhone?" },
@@ -1233,7 +1233,14 @@ const fileTrees = {
     "package.json": "{\n  \"name\": \"@exla/rudder\",\n  \"version\": \"4.4.2\",\n  \"type\": \"module\"\n}\n",
   },
 };
-fileTrees.run_a1 = { ...fileTrees.checkout, "README.md": readmeText("This line is the agent's own edit."), "src/files-panel.ts": "// Added by the agent in its own workspace.\nexport const panel = true;\n" };
+fileTrees.run_a1 = { ...fileTrees.checkout,
+  "cloud/src/home-host.ts": [
+    'import { createHome } from "./home.js";', '', 'export async function startHome(input: HomeInput) {',
+    '  const worker = await createHome(input.id);', '  return worker.start({',
+    '    RUDDER_WORKER_TOKEN: input.workerToken,', '    RUDDER_ACCOUNT_ID: input.accountId,',
+    '    RUDDER_CLOUD_URL: input.cloudUrl,', '    RUDDER_HOME: "1",', '  });', '}', '',
+  ].join("\n"),
+  "README.md": readmeText("This line is the agent's own edit."), "src/files-panel.ts": "// Added by the agent in its own workspace.\nexport const panel = true;\n" };
 const fileScopes = (ws) => ws !== "wsp_rudder" ? [{ projectId: "prj_mock", workspaceId: "checkout", attemptId: "checkout", ownerEpoch: 3 }]
   : ["checkout", "run_a1"].map((id) => ({ projectId: "prj_rudder", workspaceId: id, attemptId: id === "checkout" ? id : `${id}-attempt-1`, ownerEpoch: 3 }));
 const revisionOf = (value) => createHash("sha256").update(value).digest("hex");
@@ -1892,15 +1899,28 @@ const server = http.createServer(async (req, res) => {
             ],
         targets,
         vcs: "jj",
+        ref: runId === "checkout" ? "mqynpkls" : "rudder-" + runId,
         merged: false,
         status: proj?.agents?.find((a) => a.id === runId)?.status || null,
         note: "",
-        fileCount: 2,
-        totalAdditions: 5,
-        totalDeletions: 2,
+        fileCount: 3,
+        totalAdditions: 7,
+        totalDeletions: 3,
         truncated: false,
         etag: `mock-${wsId}-${runId}-${scope}`,
         files: [
+          {
+            path: "cloud/src/home-host.ts", oldPath: null, kind: "modified", binary: false, truncated: false,
+            additions: 2, deletions: 1,
+            hunks: [{
+              header: "@@ -7 +7,2 @@", oldStart: 7, oldCount: 1, newStart: 7, newCount: 2, context: "",
+              lines: [
+                { kind: "del", oldNo: 7, newNo: null, text: "    RUDDER_CLOUD_URL: input.url," },
+                { kind: "add", oldNo: null, newNo: 7, text: "    RUDDER_ACCOUNT_ID: input.accountId," },
+                { kind: "add", oldNo: null, newNo: 8, text: "    RUDDER_CLOUD_URL: input.cloudUrl," },
+              ],
+            }],
+          },
           {
             path: "src/run-manager.ts",
             oldPath: null,

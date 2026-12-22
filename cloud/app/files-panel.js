@@ -5,11 +5,12 @@
 // Every read and save goes through the home's file service with an observed
 // workspace scope: the project checkout or a live agent's own workspace (its
 // fork mount on Linux). The browser never names a host path.
+import { AgentEditor, editorEnabled } from "/app/agent-editor.js";
 import { api, track } from "/app/core.js";
 import { h, icon } from "/app/render.js";
 import { FileTree, FileView, iconButton, errorRow } from "/app/file-view.js";
 import { dropdown } from "/app/select.js";
-import { openSide, closeSide, placeSide, dragColumn } from "/app/side-panel.js";
+import { openSide, closeSide, placeSide } from "/app/side-panel.js";
 
 const CHECKOUT = "checkout";
 const TREE_POLL_MS = 6000;
@@ -48,6 +49,7 @@ export async function projectFileScopes(ws) {
 
 const state = {
   open: false,
+  editor: null,
   target: null,       // { ws, run, findAgent }
   scopes: [],
   scopesAt: 0,
@@ -58,7 +60,6 @@ const state = {
 };
 
 const el = h(`<section class="fp" aria-label="Files">
-  <div class="side-grip" aria-hidden="true"></div>
   <header class="fp-head">
     <span class="fp-title">${icon("folder")}<span>Files</span></span>
     <select class="fp-ws" aria-label="Workspace"></select>
@@ -74,7 +75,9 @@ const wsSelect = $(".fp-ws"), noticeEl = $(".fp-notice"), bodyEl = $(".fp-body")
 dropdown(wsSelect);
 
 const view = FileView({
-  onBack: () => el.classList.remove("show-file"),
+  onBack: () => { state.editor?.pin(); el.classList.remove("show-file"); },
+  onEdit: () => state.editor?.pin(),
+  onRead: () => state.editor?.decorate(),
   onLink: (path) => { void openFile(path); void state.tree?.reveal(path); },
   onChange: () => {
     el.classList.toggle("has-file", !!view.file);
@@ -85,7 +88,10 @@ const view = FileView({
 bodyEl.appendChild(view.el);
 
 $(".fp-close").addEventListener("click", () => { void closePanel(); });
-$(".fp-refresh").addEventListener("click", () => { state.scopesAt = 0; void state.tree?.refresh(); void view.refresh(); });
+$(".fp-refresh").addEventListener("click", () => {
+  if (!state.scope) { if (!view.dirty()) void retarget({ ...state.target }); return; }
+  state.scopesAt = 0; void state.tree?.refresh(); void view.refresh(); void state.editor?.refresh();
+});
 wsSelect.addEventListener("change", async () => {
   const next = state.scopes.find((s) => scopeKey(s) === wsSelect.value);
   if (!next || !(await view.discardOk())) { paintWorkspaces(); return; }
@@ -97,14 +103,24 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 
 // Another panel taking the slot closes Files, unless it holds unsaved edits.
 const panel = { el, close: () => closePanel(), find: () => view.find() };
-$(".side-grip").addEventListener("pointerdown", dragColumn);
 
 // ---------- Public surface ----------
 
 /** The topbar Files button of a project or agent screen (`run` null for the
  * project). `findAgent(ws, run)` names agents in the workspace picker. */
-export function filesButton({ ws, run = null, findAgent }) {
+export function filesButton({ ws, run = null, findAgent, onOpenEditor }) {
+  if (run && editorEnabled()) {
+    return iconButton("icon-btn fp-toggle ed-toggle", "Editor", icon("code"), onOpenEditor || (() => openAgentEditor(ws, run, findAgent)));
+  }
   return iconButton("icon-btn fp-toggle", "Files", icon("folder"), () => { void togglePanel({ ws, run, findAgent }); });
+}
+
+export function openAgentEditor(ws, run, findAgent) {
+  void togglePanel({ ws, run, findAgent });
+}
+
+export function syncEditor(ws, run) {
+  if (state.target?.ws === ws && state.target.run === run) state.editor?.sync();
 }
 
 /** The page's route changed, or the other of two panes took focus: an open
@@ -115,7 +131,7 @@ export function followFiles(route, findAgent) {
   if (view.dirty()) return;
   if (!route?.ws || !["project", "agent"].includes(route.name)) { void closePanel(); return; }
   const target = { ws: route.ws, run: route.name === "agent" ? route.run : null, findAgent };
-  if (!sameTarget(state.target, target)) void retarget(target);
+  if (!sameTarget(state.target, target) || !!state.target?.editor !== !!(target.run && editorEnabled())) void retarget(target);
 }
 
 const sameTarget = (a, b) => !!a && !!b && a.ws === b.ws && a.run === b.run;
@@ -136,17 +152,34 @@ async function togglePanel(target) {
 async function closePanel() {
   if (!(await view.discardOk())) return false;
   state.open = false;
+  state.target = null;
+  stopEditor();
   clearTimeout(state.treeTimer);
   view.close();
   closeSide(panel);
   return true;
 }
 
+function stopEditor() {
+  state.editor?.destroy();
+  state.editor = null;
+}
+
 async function retarget(target) {
+  stopEditor();
+  target.editor = !!target.run && editorEnabled();
+  el.classList.toggle("agent-editor", target.editor);
+  const title = target.editor ? "Editor" : "Files";
+  el.setAttribute("aria-label", title);
+  $(".fp-title").innerHTML = icon(target.editor ? "code" : "folder") + "<span>" + title + "</span>";
+  $(".fp-close").title = "Close " + title.toLowerCase();
+  $(".fp-close").setAttribute("aria-label", $(".fp-close").title);
+  state.notice = "";
   state.target = target;
   state.scope = null;
   state.scopes = [];
   state.scopesAt = 0;
+  paintWorkspaces();
   view.close();
   setTree(null, h(`<div class="fp-empty">Loading files</div>`));
   try { await renewScopes(); }
@@ -155,7 +188,15 @@ async function retarget(target) {
   if (state.target !== target) return;
   const want = target.run ? state.scopes.find((s) => s.workspaceId === target.run) : null;
   const checkout = state.scopes.find((s) => s.workspaceId === CHECKOUT);
-  const notice = target.run && !want ? `${agentName(target, target.run) || "This agent"} is not running. Showing the main checkout.` : "";
+  const agentScope = want || (target.run && target.findAgent(target.ws, target.run)?.mode === "main" ? checkout : null);
+  target.agentScope = agentScope?.workspaceId;
+  if (target.editor && !agentScope && state.scopes.length) {
+    state.notice = "This agent’s workspace isn’t available.";
+    paintWorkspaces();
+    setTree(null, h(`<div class="fp-empty">Select an available workspace above to browse its files.</div>`));
+    return;
+  }
+  const notice = !target.editor && target.run && !want ? `${agentName(target, target.run) || "This agent"} is not running. Showing the main checkout.` : "";
   const first = want || checkout || state.scopes[0];
   if (!first) { paintWorkspaces(); setTree(null, h(`<div class="fp-empty">No file workspaces are open. Start the project's engine on its home machine.</div>`)); return; }
   selectScope(first, notice);
@@ -164,15 +205,17 @@ async function retarget(target) {
 // ---------- Scopes ----------
 
 async function renewScopes() {
-  const ws = state.target?.ws;
+  const target = state.target;
+  const ws = target?.ws;
   if (!ws || Date.now() - state.scopesAt < SCOPE_RENEW_MS) return;
   const scopes = await projectFileScopes(ws);
-  if (state.target?.ws !== ws) return;
+  if (state.target !== target) return;
   state.scopes = scopes;
   state.scopesAt = Date.now();
   if (state.scope && !state.scopes.some((s) => scopeKey(s) === scopeKey(state.scope))) {
     state.scope = null;
     state.notice = "That workspace closed. Choose another one.";
+    stopEditor();
     view.markClosed();
   }
   paintWorkspaces();
@@ -190,8 +233,13 @@ function paintWorkspaces() {
     return o;
   }));
   if (state.scope) wsSelect.value = scopeKey(state.scope);
-  else wsSelect.selectedIndex = -1;
-  wsSelect.disabled = state.scopes.length < 2;
+  else if (state.scopes.length) {
+    const prompt = new Option("Choose workspace", "", true, true);
+    prompt.disabled = true;
+    wsSelect.prepend(prompt);
+    wsSelect.value = "";
+  } else wsSelect.selectedIndex = -1;
+  wsSelect.disabled = !state.scopes.length || (!!state.scope && state.scopes.length < 2);
   noticeEl.textContent = state.notice;
   noticeEl.hidden = !state.notice;
 }
@@ -206,6 +254,7 @@ function setTree(tree, message = null) {
 }
 
 function selectScope(scope, notice = "") {
+  stopEditor();
   state.scope = scope;
   state.notice = notice;
   view.close();
@@ -213,12 +262,16 @@ function selectScope(scope, notice = "") {
   setTree(FileTree({ source, label: "Project tree", current: () => (view.file?.source === source ? view.file.path : null), onOpen: (path) => { void openFile(path); } }));
   paintWorkspaces();
   void state.tree.refresh();
+  if (state.target.editor) {
+    state.editor = AgentEditor({ panel: el, target: state.target, source, tree: state.tree, view, own: scope.workspaceId === state.target.agentScope });
+  }
   schedule();
 }
 
 async function openFile(path) {
   const tree = state.tree;
-  if (!tree) return;
+  if (!tree || !state.scope) return;
+  if (state.editor) return state.editor.open(path);
   if (view.file?.source === tree.source && view.file.path === path) { el.classList.add("show-file"); return; }
   if (!(await view.discardOk())) return;
   await view.open(tree.source, path);
@@ -229,9 +282,11 @@ async function openFile(path) {
 function schedule() {
   clearTimeout(state.treeTimer);
   if (!state.open) return;
+  const tree = state.tree;
   const tick = async () => {
-    if (document.visibilityState === "visible") await state.tree?.refresh();
-    if (state.open) state.treeTimer = setTimeout(tick, TREE_POLL_MS);
+    if (state.tree !== tree || !state.open) return;
+    if (document.visibilityState === "visible") await Promise.all([tree?.refresh(), state.editor?.refresh()]);
+    if (state.open && state.tree === tree) schedule();
   };
   state.treeTimer = setTimeout(tick, TREE_POLL_MS);
 }

@@ -31007,6 +31007,8 @@ fn account_rotation_resumes_the_same_chat_with_the_new_prompt() {
 fn chat_harness_switch_moves_the_row_to_the_new_harness_with_the_handoff() {
     let mut env = env_guard();
     let dir = unique_test_repo("chat-harness-switch");
+    fs::create_dir_all(dir.join(".rudder")).unwrap();
+    fs::write(dir.join(".rudder/policy.json"), r#"{"tier1AutoShip":true}"#).unwrap();
     let home = dir.join("home");
     env.set_home(&dir, &home);
     std::env::set_var("RUDDER_HOME", home.join(".rudder"));
@@ -31061,6 +31063,8 @@ fn chat_harness_switch_moves_the_row_to_the_new_harness_with_the_handoff() {
     assert_eq!(args[model_at + 1], "gpt-6.1-sol");
     assert!(args.iter().any(|arg| arg == "Rudder handoff: this chat moved to you from Claude · Opus 5.5."), "{args:?}");
     assert!(args.iter().any(|arg| arg.starts_with("Rudder: you work in your own jj workspace")), "framed as a worker's task: {args:?}");
+    assert!(args.iter().any(|arg| arg.contains(TIER1_AUTOSHIP_OWNERSHIP)), "the handoff keeps the repo policy: {args:?}");
+    assert!(!args.iter().any(|arg| arg.contains(DEFAULT_OWNERSHIP)));
     assert!(!args.iter().any(|arg| arg == "resume"), "a new conversation, not a resumed one: {args:?}");
     app.agents[0].terminal = None;
 

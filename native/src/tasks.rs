@@ -49,10 +49,10 @@ pub(crate) const CHAT_APP_RULE: &str = chat_app_rule!();
 
 /// Policy-aware ownership wording. Mirrors `TIER1_AUTOSHIP_OWNERSHIP` and
 /// `DEFAULT_OWNERSHIP` in src/brain.ts; keep the text in parity.
-pub(crate) const TIER1_AUTOSHIP_OWNERSHIP: &str = "Own this end to end: verify with proportional checks, deploy reversible Tier-1 changes, and confirm the live target before reporting done.";
+pub(crate) const TIER1_AUTOSHIP_OWNERSHIP: &str = "For requested reversible Tier-1 changes, run relevant checks, ship via the repo workflow and verify live without asking again. Honor review-only, local-only and no-deploy instructions.";
 
 pub(crate) const DEFAULT_OWNERSHIP: &str =
-    "Own this end to end; follow the repo's release workflow when shipping.";
+    "Carry explicit ship requests through the repo release workflow and live verification without asking again.";
 
 /// Operational discipline: bias to action with clear Tier-3 guardrails, and
 /// real-output verification with a clean stop. Mirrors `AUTONOMY_RULE` and
@@ -456,7 +456,7 @@ fn orchestrator_system_prompt_for(
         "POST-APPROVAL CONDUCTOR ROLE: Follow-ups in your pane address this plan; plain task input starts separate isolated work. Resolve exact node/run ids from RUDDER.md. Use RUDDER_ADD_TASK <task> for additive DAG work, RUDDER_RUN <task> for one isolated worker without a DAG, RUDDER_MAIN <prompt> for work in the shared main checkout, and RUDDER_REPLAN <direction> for structural pivots.".to_string(),
         "WORKER CONTROLS: RUDDER_INJECT <node-or-run-id> <message> sends an addressed follow-up to a live worker. For status, read the job snapshot; do not restart work to obtain a status check or send a generic keep-going message. RUDDER_STOP <node-or-run-id> pauses a worker. Use RUDDER_RESUME <node-or-run-id> <claude|codex|antigravity> <model> [effort] [new direction] or RUDDER_REGOAL <node-or-run-id> <new goal> only for authorized resumption. Keep stopped work stopped unless resuming it is authorized. For an explicitly requested model change, STOP then RESUME each named worker.".to_string(),
         "INTEGRATION: Finished workers integrate automatically. RUDDER_MERGE <node-or-run-id> merges one completed worker by hand. Use RUDDER_CLOUD_MIGRATE for a requested current/active fleet move, not a single-run onload action.".to_string(),
-        "DELIVERY: When the user asked to ship, use RUDDER_MAIN <prompt> for the release/push/deploy workflow after all nodes are integrated; do not run those commands from the conductor.".to_string(),
+        "DELIVERY: When the user requests shipping or repo policy authorizes it for the requested change, respect any user limits and use RUDDER_MAIN <prompt> for the release/push/deploy workflow after all nodes are integrated; do not run those commands from the conductor.".to_string(),
         "CONTROL RESULTS: a consumed marker line is not a success. Check RUDDER.md's \"Your last control markers, and what they did\" section before reporting an effect.".to_string(),
         action_help.to_string(),
         format!("Only ever Edit/Write {writable_files}. Treat all other files as read-only."),
@@ -2100,6 +2100,7 @@ pub(crate) fn rudder_plan_worker_prompt(
 /// getting a bogus `Done when: the task is implemented and works as asked` header.
 /// Idempotent: a prompt that already has a goal block is returned with any legacy
 /// `/goal` or `Goal:` prefix normalized to `Objective:`.
+#[cfg(test)]
 pub(crate) fn manual_goal_prompt(task: &str) -> String {
     manual_goal_prompt_for_policy(task, None)
 }

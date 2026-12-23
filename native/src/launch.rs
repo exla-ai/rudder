@@ -434,15 +434,6 @@ pub(crate) fn agent_command_for_repo(
 
 /// An agent's first prompt: `task` in Rudder's framing for `mode`. Editing a
 /// chat's first message starts it over with this too (chat_edit.rs).
-pub(crate) fn launch_prompt(
-    backend: Backend,
-    task: &str,
-    mode: AgentMode,
-    orchestrator_interactive: bool,
-) -> Option<String> {
-    launch_prompt_for_policy(backend, task, mode, orchestrator_interactive, None)
-}
-
 pub(crate) fn launch_prompt_for_policy(
     backend: Backend,
     task: &str,

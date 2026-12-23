@@ -300,7 +300,9 @@ impl App {
         let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
         let from = agent_model_label(run.backend, &run.model, run.effort);
         let session = mint_session_id_for(backend);
-        let mut command = agent_command(backend, model, effort, &handoff, run.mode, session.as_deref());
+        let mut command = agent_command_for_repo(
+            &self.cwd, backend, model, effort, &handoff, run.mode, session.as_deref(),
+        );
         let wired = if run.is_main() && run.execution_profile.is_none() {
             signals::augment_worker_command(&mut command, backend, run.mode, &run.id, account.as_deref())
         } else {

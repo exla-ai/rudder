@@ -249,6 +249,9 @@ const POLITE_PREFIX_RE = /^(?:please|can you|could you|would you|will you|could 
 
 const READ_ONLY_VERB_START_RE = /^(explain|describe|summarize|summary|show|list|tell|check|inspect|read|find|search|grep|status|diff|review|audit|compare|walk me through|walk through|help me understand|look at|look into|investigate|diagnose|report|count|measure|verify|check if|check whether|see if)\b/i;
 
+// A hold overrides both an explicit release verb and the repo's auto-ship policy.
+const SHIP_HOLD_RE = /\b(?:(?:do not|don['’]?t|no|never|without|hold off(?: on)?)[ -](?:auto[ -]?)?(?:ship(?:ping)?|(?:re)?deploy(?:ing|ment)?|releas(?:e|ing)|push(?:ing)?|publish(?:ing)?)|(?:local|review|push)[ -]only)\b/gi;
+
 const EXPLICIT_SHIP_RE = /\b(ship|deploy|redeploy|release|publish|roll\s*out|rollout|promote\s+to\s+prod(?:uction)?|push\s+to\s+prod(?:uction)?|go\s+live|cut\s+(?:a\s+)?release|land\s+and\s+deploy)\b/i;
 
 const CODE_CHANGE_VERB_RE = /\b(fix|implement|add|build|create|write|edit|update|change|modify|refactor|remove|delete|rename|migrate|wire|integrate|patch|upgrade|bump|configure|set\s+up|setup|optimize|enable|disable|replace|port|convert|extract|clean\s+up|cleanup|scaffold|generate|resolve|repair|revert|rollback|commit|push|merge|rebase)\b/i;
@@ -268,7 +271,10 @@ export function classifyTaskMode(text, policy = null) {
     return "answer";
   }
 
-  const stripped = collapsed.replace(POLITE_PREFIX_RE, "");
+  const request = collapsed.replace(POLITE_PREFIX_RE, "");
+  const stripped = request.replace(SHIP_HOLD_RE, "").trim();
+  const hold = stripped !== request;
+  const editMode = !hold && policy?.tier1AutoShip === true ? "ship" : "build";
 
   // Explicit read-only directives ("explain ...", "show me ...", "check if ...",
   // "review this diff") stay in answer mode unless they also ask for a code edit or ship.
@@ -276,25 +282,25 @@ export function classifyTaskMode(text, policy = null) {
     const afterStart = stripped.replace(READ_ONLY_VERB_START_RE, "").trim();
     const asksShip = /\b(?:and|then)\s+(?:please\s+)?(?:ship|deploy|redeploy|release|publish|roll\s*out|go\s+live)\b/i.test(afterStart);
     const asksEdit = /\b(?:and|then)\s+(?:please\s+)?(?:fix|implement|add|build|create|write|edit|update|change|modify|refactor|remove|delete|patch|resolve|repair|clean\s+up)\b/i.test(afterStart);
-    if (asksShip) return "ship";
-    if (asksEdit) return policy?.tier1AutoShip === true ? "ship" : "build";
+    if (!hold && asksShip) return "ship";
+    if (asksEdit) return editMode;
     return "answer";
   }
 
-  if (EXPLICIT_SHIP_RE.test(stripped)) {
+  if (!hold && EXPLICIT_SHIP_RE.test(stripped)) {
     return "ship";
   }
 
   if (CODE_CHANGE_VERB_RE.test(stripped)) {
-    return policy?.tier1AutoShip === true ? "ship" : "build";
+    return editMode;
   }
 
   // Standalone question ending with "?" that did not match an edit or ship request.
-  if (collapsed.endsWith("?")) {
+  if (hold || collapsed.endsWith("?")) {
     return "answer";
   }
 
-  return policy?.tier1AutoShip === true ? "ship" : "build";
+  return editMode;
 }
 
 // ---------------------------------------------------------------------------

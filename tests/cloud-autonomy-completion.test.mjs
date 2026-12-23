@@ -426,6 +426,26 @@ test("completion-gate: ship mode verifies clean tree, push, checks, and live HTT
       maxAutoContinuations: 2,
     };
 
+    // An explicit hold still requires checks, but no push or live release.
+    const held = await evaluateCompletionGate({
+      repoDir: dir,
+      workspaceDir: dir,
+      runId: "run-held",
+      task: "update cloud/worker/foo.mjs but don't deploy",
+      policy,
+      commandReceipts: [{ command: "npm test", exitCode: 0, treeHash: "t_dirty" }],
+      inspectWorkspace: () => ({
+        dirtyFiles: ["cloud/worker/foo.mjs"],
+        headCommit: "abc1234567890fedcba",
+        treeHash: "t_dirty",
+        unpushedCommits: 1,
+        touchedFiles: ["cloud/worker/foo.mjs"],
+      }),
+      now: 1000,
+    });
+    assert.equal(held.mode, "build");
+    assert.equal(held.action, "allow_stop");
+
     // Dirty + unpushed + wrong live commit -> blocks
     const blocked = await evaluateCompletionGate({
       repoDir: dir,

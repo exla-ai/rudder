@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Deployment scope (2026-12-23)
+
+- Model handoffs and first-message edits use the project's deployment policy. Agents carry approved releases through live verification.
+- The worker checks local edits without requesting a push or a live release when the user holds deployment.
+
 Thread and branch startup (2026-12-22)
 
 - Desktop branch sheets close on submit and keep the draft and model selection for a refused launch. A side thread opens when ready if the user stayed in the same conversation.

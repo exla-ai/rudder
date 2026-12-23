@@ -1235,9 +1235,14 @@ impl App {
         // Started over: the agent's task is the edited text, framed as the
         // old one was (an "Objective:" block for a task from the task bar).
         // Orchestrators are refused, so the orchestrator flags are off.
+        let policy = if rewound.over {
+            load_repo_autonomy_summary(&self.cwd).map_err(|error| error.to_string())?
+        } else {
+            None
+        };
         let new_task = if rewound.over {
             let task = if starts_goal_prompt(&run.task) {
-                manual_goal_prompt(&outcome.text)
+                manual_goal_prompt_for_policy(&outcome.text, policy.as_ref())
             } else {
                 outcome.text.clone()
             };
@@ -1250,7 +1255,7 @@ impl App {
         let discussion = run.turns.first().is_some_and(|turn| turn.prompt.starts_with(DISCUSSION_PROMPT_PREFIX));
         let first_turn = new_task.as_ref().map(|task| if discussion { discussion_task_prompt(task) } else { task.clone() });
         let prompt = match &first_turn {
-            Some(task) => launch_prompt(backend, task, run.mode, false)
+            Some(task) => launch_prompt_for_policy(backend, task, run.mode, false, policy.as_ref())
                 .ok_or_else(|| "This agent has no first prompt to start over with".to_string())?,
             None => outcome.text.clone(),
         };

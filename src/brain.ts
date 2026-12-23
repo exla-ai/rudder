@@ -236,10 +236,10 @@ export const CHAT_APP_RULE =
 // Policy-aware ownership wording. Mirrors `TIER1_AUTOSHIP_OWNERSHIP` and
 // `DEFAULT_OWNERSHIP` in native/src/tasks.rs; keep the text in parity.
 export const TIER1_AUTOSHIP_OWNERSHIP =
-  "Own this end to end: verify with proportional checks, deploy reversible Tier-1 changes, and confirm the live target before reporting done.";
+  "For requested reversible Tier-1 changes, run relevant checks, ship via the repo workflow and verify live without asking again. Honor review-only, local-only and no-deploy instructions.";
 
 export const DEFAULT_OWNERSHIP =
-  "Own this end to end; follow the repo's release workflow when shipping.";
+  "Carry explicit ship requests through the repo release workflow and live verification without asking again.";
 
 // Operational discipline: bias to action with clear Tier-3 guardrails, and
 // real-output verification with a clean stop. Mirrors `autonomy_rule!` and

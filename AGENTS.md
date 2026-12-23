@@ -93,10 +93,8 @@ create, read-only ones included.
   Commit small and often to local `main`. `release-check/*` branches exist only
   during a release and are deleted after it.
 - **Verify proportionally** (see Verification). Skip checks on small obvious edits; run only the check for the subsystem that changed, even during a release.
-- **No prereleases until 4.0.0.** Do not cut alpha versions or deploy Cloud.
-  CI is disabled except the tag-triggered Release workflow. Push `main` to
-  GitHub when it makes sense (a working milestone, end of day); no version
-  bump needed.
+- **Use the Shipping workflow below for releases.** A push to `main` alone
+  does not deploy Cloud.
 - **No git archaeology.** Do not spend turns on history, rebases, bisects or
   branch bookkeeping unless the task is about history.
 - **No evidence.** No status docs, receipts, qualification or proof files.
@@ -115,11 +113,11 @@ create, read-only ones included.
 
 ## Shipping
 
-An explicit push/ship/publish/install/deploy request authorizes the documented
-workflow; preserve that authorization across turns. In repos with
-`.rudder/policy.json` setting `"tier1AutoShip": true`, reversible Tier-1 changes
-own end-to-end verification and live deployment by default; irreversible Tier-3
-actions (external messages, destructive DB/DNS/billing, App Store submit,
+Carry explicit release requests through deployment and live verification
+without asking again, including after a handoff. When `.rudder/policy.json`
+sets `"tier1AutoShip": true`, ship requested reversible Tier-1 changes by
+default. Respect narrower requests such as review only, push only or no
+deployment. Irreversible Tier-3 actions (external messages, destructive DB/DNS/billing, App Store submit,
 force-push, quota resets) still require explicit approval. Never force-push.
 
 Pushing `main` needs no release. A release ships one version to npm, Cloud

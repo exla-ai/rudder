@@ -31,7 +31,7 @@ on:
         type: string
         default: ""
       confirm:
-        description: "For submit and release: the version, for example 5.1.0"
+        description: "For prepare, submit and release: the version, for example 5.1.0"
         type: string
         default: ""
 
@@ -100,9 +100,9 @@ jobs:
         with:
           node-version: "22"
       # The uploader may have run weeks ago. Read the build identity from
-      # the signed-off release tag while running the current submit tooling.
-      - name: Read the submitted version's release files
-        if: inputs.step == 'submit'
+      # the signed-off release tag while running the current listing and review tooling.
+      - name: Read the confirmed release files
+        if: inputs.step == 'prepare' || inputs.step == 'submit'
         uses: actions/checkout@v4
         with:
           ref: refs/tags/v${{ inputs.confirm }}
@@ -115,7 +115,7 @@ jobs:
       - name: App Store Connect
         env:
           STEP: ${{ inputs.step }}
-          IOS_RELEASE_ROOT: ${{ inputs.step == 'submit' && 'release' || '.' }}
+          IOS_RELEASE_ROOT: ${{ (inputs.step == 'prepare' || inputs.step == 'submit') && 'release' || '.' }}
           CONFIRM: ${{ inputs.confirm }}
           RELEASE_AFTER_APPROVAL: ${{ inputs.release_after_approval }}
           IOS_ASC_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}
@@ -124,7 +124,7 @@ jobs:
           APPSTORE_REVIEW: ${{ secrets.APPSTORE_REVIEW }}
         run: |
           args=("$STEP")
-          if [[ "$STEP" == submit || "$STEP" == release ]]; then
+          if [[ "$STEP" == prepare || "$STEP" == submit || "$STEP" == release ]]; then
             args+=(--confirm "$CONFIRM")
           fi
           if [[ -n "$RELEASE_AFTER_APPROVAL" ]]; then

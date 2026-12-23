@@ -2,7 +2,7 @@
 
 App Review (2026-12-23)
 
-- Run the submit workflow from main with the confirmed version. It reads the app identity and build from that release tag and checks the attached build before submission. App Store errors include nested review blockers.
+- Run prepare and submit from main with the confirmed version. It reads the app identity and build from that release tag and checks the attached build before submission. Prepare requires a screenshot for the embedded Watch app. App Store errors include nested review blockers.
 
 Thread haptics (2026-12-23)
 

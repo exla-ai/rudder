@@ -14,7 +14,7 @@
 //                            exists (only the App Store Connect website creates it)
 //   testflight               waits for this build to finish processing; internal testers
 //                            get it from TestFlight then
-//   prepare                  makes the App Store version match the repo: the bundle id's
+//   prepare --confirm X.Y.Z  makes the App Store version match the repo: the bundle id's
 //                            capabilities (as identity), creates or renames the version, sets
 //                            the text, categories and App Review details, attaches this
 //                            build and uploads the screenshots. Submits nothing.
@@ -86,6 +86,7 @@ export const SCREENSHOT_SIZES = {
   APP_IPHONE_67: [[1260, 2736], [1290, 2796], [1320, 2868]],
   APP_IPHONE_61: [[1179, 2556], [1206, 2622]],
   APP_IPAD_PRO_3GEN_129: [[2064, 2752], [2048, 2732], [2752, 2064], [2732, 2048]],
+  APP_WATCH_ULTRA: [[422, 514], [410, 502]],
 }
 
 const REVIEW_KEYS = ["contactFirstName", "contactLastName", "contactPhone", "contactEmail", "demoAccountRequired", "demoAccountName", "demoAccountPassword"]
@@ -515,6 +516,9 @@ async function prepare(client, context) {
   const { version, build } = context
   const listing = loadListing()
   const sets = checkListing(listing)
+  if (context.watchBundleId && !sets.some((set) => set.type.startsWith("APP_WATCH_"))) {
+    throw new Error("The embedded Apple Watch app needs an App Store screenshot")
+  }
   const review = reviewDetails(client.dryRun)
   await ensureBundleIds(client, context)
   const app = await findApp(client, context)
@@ -677,7 +681,7 @@ export async function status(client, context) {
 }
 
 const COMMANDS = { check: null, status, identity, testflight, prepare, submit, release }
-const CONFIRMED = new Set(["submit", "release"])
+const CONFIRMED = new Set(["prepare", "submit", "release"])
 
 async function main(argv) {
   let dryRun = false

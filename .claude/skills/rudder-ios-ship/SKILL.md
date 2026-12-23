@@ -16,13 +16,14 @@ do them only when the user asked for that step.
 |---|---|
 | `upload` | runs `identity`, archives the commit's app on an Offstage Mac, uploads it, waits until TestFlight has it (internal testers) |
 | `identity` | registers the bundle id if missing, checks it is the project's team, enables the capabilities the entitlements need, checks the app record exists |
-| `prepare` | does what `identity` does to the bundle id, creates or renames the App Store version, sets text, categories and App Review details from `ios/appstore`, attaches the build, uploads screenshots. Submits nothing |
+| `prepare` | Needs `confirm` set to the version. Does what `identity` does to the bundle id, creates or renames the App Store version, sets text, categories and App Review details from `ios/appstore`, attaches the build, uploads screenshots. Submits nothing |
 | `submit` | sends the prepared version to App Review. Needs `confirm` set to the version |
 | `release` | puts an approved version live (`releaseType` is `MANUAL`). Needs `confirm` |
 | `status` | versions, builds and review submissions, or that the app record does not exist yet and how to create it |
 
 ```sh
 gh workflow run ios-appstore.yml --ref v5.1.0 -f step=upload
+gh workflow run ios-appstore.yml --ref main -f step=prepare -f confirm=5.1.0
 gh workflow run ios-appstore.yml --ref main -f step=submit -f confirm=5.1.0
 gh run watch "$(gh run list --workflow ios-appstore.yml --limit 1 --json databaseId --jq '.[0].databaseId')" --exit-status
 ```
@@ -32,7 +33,7 @@ pass `-f release_after_approval=X.Y.Z` with `step=prepare` for that version.
 It still needs a separate confirmed submit. Other versions stay manual.
 
 Every step has a local dry run that prints the requests and needs no key:
-`node ios/scripts/appstore.mjs prepare --dry-run`. `node ios/scripts/appstore.mjs check`
+`node ios/scripts/appstore.mjs prepare --confirm "$(node -p 'require("./package.json").version')" --dry-run`. `node ios/scripts/appstore.mjs check`
 checks `ios/appstore` against Apple's limits (lengths, em dashes, screenshot
 sizes, alpha).
 
@@ -112,7 +113,7 @@ The iPhone app's version is Rudder's: `npm version` writes
 `MARKETING_VERSION` and the build number (5.1.0 is 5001000) into
 `ios/project.yml`. Never set them by hand. App Store Connect takes each build
 number once, so one Rudder version gives at most one iPhone build: a second
-upload needs a new Rudder release. Run submit from `main`. It checks out the release tag named by `confirm`
+upload needs a new Rudder release. Run prepare and submit from `main`. It checks out the release tag named by `confirm`
 to read the version, build and app identity. Run other steps with `--ref`
 at the release tag (or `main` while `package.json` still names that version). The iPhone app ships when the native shell
 changed; web app changes reach it through Cloud with no new build.

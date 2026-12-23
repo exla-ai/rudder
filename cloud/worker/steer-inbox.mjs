@@ -45,6 +45,7 @@ export function queueSteer(repoDir, { kind, taskId, instruction, requestId = ran
  * an answer).
  */
 export function waitSteerReceipt(repoDir, requestId, timeoutMs) {
+  if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) throw new Error("bad request id");
   const dir = path.join(repoDir, ".rudder", "steer-receipts");
   const name = `${requestId}.json`;
   fs.mkdirSync(dir, { recursive: true });

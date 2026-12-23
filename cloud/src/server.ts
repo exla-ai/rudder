@@ -7008,6 +7008,27 @@ function attachHomeControl(homeId: string, ws: WebSocket): void {
     }
     const type = stringField(message, "type");
     if (!session || !homeRpcSessions.isCurrent(session)) return;
+    if (type === "launch") {
+      // Only amend a snapshot from this socket. A later full state replaces
+      // the list outright, including any chats closed since the receipt.
+      const state = homeStates.get(homeId);
+      if (!state || state.via !== ws) return;
+      const workspaceId = stringField(message, "workspaceId");
+      const project = state.projects.find((entry) => entry.workspaceId === workspaceId);
+      const agent = objectField(message, "agent");
+      const id = stringField(agent, "id");
+      if (!workspaceId || !project || !agent || !id) return;
+      try {
+        if (visibilityStore.pinNew(workspaceId, [id])) schedulePersistDatabase();
+      } catch (error) {
+        console.error("Could not pin chat visibility", error);
+        return;
+      }
+      project.agents = [agent, ...(project.agents ?? []).filter((row) => row.id !== id)];
+      state.updatedAt = new Date().toISOString();
+      noteHomeBusy(homeId, state.projects);
+      return;
+    }
     if (type === "state") {
       const projects = (message as JsonRecord).projects;
       noteHomeBusy(homeId, Array.isArray(projects) ? (projects as unknown as HomeProject[]) : []);
@@ -8658,6 +8679,24 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, { home: homeSummary(home) });
     return;
   }
+  if (req.method === "GET" && url.pathname === "/api/app/launch-receipt") {
+    const { home, repo } = requireHomeRepo(account.accountId, url.searchParams.get("workspace") ?? "");
+    const { requestId } = retryId({ requestId: url.searchParams.get("requestId") });
+    if (!requestId) throw badRequest("requestId is required");
+    res.setHeader("Cache-Control", "private, no-store");
+    // Request the smallest page with only this receipt. Never forward
+    // transcript contents to the launch view.
+    const state = homeStates.get(home.id);
+    const project = state?.projects.find((entry) => entry.workspaceId === repo.id);
+    const runId = stringField(project?.agents?.find((row) => !row.pending), "id");
+    const queued = { requestId, status: "queued" };
+    const result = await homeRpc(home.id, "transcript", {
+      workspaceId: repo.id, pending: [requestId], receiptOnly: true, runId: runId ?? "", limit: 1,
+    }) as JsonRecord;
+    if (!Array.isArray(result.receipts)) throw new Error("The cloud machine did not return launch receipts.");
+    sendJson(res, 200, result.receipts.find((receipt) => stringField(receipt, "requestId") === requestId) ?? queued);
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/api/app/transcript") {
     const { repo } = requireHomeRepo(account.accountId, url.searchParams.get("workspace") ?? "");
     const result = await homeRpc(home.id, "transcript", {
@@ -9025,6 +9064,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     }
     const branched = await homeRpc(home.id, "branchAgent", {
       workspaceId: repo.id,
+      ...retryId(body),
       runId: stringField(body, "run") ?? "",
       text,
       compact,

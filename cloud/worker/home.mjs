@@ -615,6 +615,8 @@ let controlEverConnected = false;
 // Replaced by startHomeTelemetry's hooks once the SDK loads (or kept: off).
 let telemetry = { recordReconnect() {}, recordCleanupRun() {}, async shutdown() {} };
 let lastStateJson = "";
+let publishedProjects = new Set();
+let stateSoonTimer;
 let ports = []; // [{ port, pid, label, workspaceId|null }]
 function selfRsiEnabled() {
   return fs.existsSync(path.join(HOME, ".rudder", "self-rsi", "state.json"));
@@ -998,10 +1000,14 @@ class Project {
     try { this.ws?.close(1000, "closed"); } catch { /* ignore */ }
   }
 
-  agents(summarize = agentSummary) {
+  get dashboardRunning() {
     // Only a running dashboard hosts agents: while it is down (restarting,
     // stopped by SIGTERM, failed) no row is working, whatever run.json says.
-    return readAgents(this.dir, { dashboardRunning: this.status === "running" && !!this.term && !this.stopped }, summarize);
+    return this.status === "running" && !!this.term && !this.stopped;
+  }
+
+  agents(summarize = agentSummary) {
+    return readAgents(this.dir, { dashboardRunning: this.dashboardRunning }, summarize);
   }
 }
 
@@ -1091,6 +1097,7 @@ function connectControl() {
     if (controlEverConnected) telemetry.recordReconnect();
     controlEverConnected = true;
     controlSocket = socket;
+    publishedProjects.clear();
     lastStateJson = "";
     hostFailureReported = null;
     log("control connected");
@@ -1098,6 +1105,7 @@ function connectControl() {
     void publishState();
   });
   socket.on("message", (data) => {
+    if (socket !== controlSocket) return;
     let message;
     try {
       message = JSON.parse(Buffer.isBuffer(data) ? data.toString("utf8") : String(data));
@@ -1131,8 +1139,8 @@ function connectControl() {
     }
     if (message?.type === "rpc" && typeof message.id === "string") {
       void projectControl.rpc(message.method, message.params ?? {})
-        .then((result) => sendControl({ type: "rpc-result", id: message.id, result: result ?? null }))
-        .catch((error) => sendControl({ type: "rpc-result", id: message.id, error: error?.message || String(error) }));
+        .then((result) => sendControl({ type: "rpc-result", id: message.id, result: result ?? null }, socket))
+        .catch((error) => sendControl({ type: "rpc-result", id: message.id, error: error?.message || String(error) }, socket));
     }
   });
   const retry = (code) => {
@@ -1231,8 +1239,8 @@ function restartFields(record, options) {
 // The app's Terminal (machine-shell.mjs): a shell with what agents here get.
 const machineShell = createMachineShell({ spawn: pty.spawn, cwd: HOME, env: baseChildEnv, send: (message) => sendControl(message) });
 
-function sendControl(message) {
-  if (controlSocket && controlSocket.readyState === WebSocket.OPEN) {
+function sendControl(message, socket = controlSocket) {
+  if (socket === controlSocket && controlSocket?.readyState === WebSocket.OPEN) {
     controlSocket.send(JSON.stringify(message));
   }
 }
@@ -1557,12 +1565,22 @@ async function dispatchRpc(method, params) {
   if (method === "transcript") {
     // The app's chat poll (transcripts.mjs transcriptPoll). `etag` is the one
     // the app has: when nothing changed the answer is just that, a 304.
-    const poll = transcriptPoll(project.dir, String(params.runId || ""), transcriptPage(params));
+    if (params.receiptOnly === true) {
+      // Subscribe to the receipt's rename, including in projects with no
+      // previous chat. Return before the control socket's 20 s RPC deadline.
+      const requestId = params.pending[0];
+      const receipt = await waitSteerReceipt(project.dir, requestId, 8_000);
+      if (!receipt) return { receipts: [] };
+      if (receipt.status === "delivered" && receipt.run) await publishLaunch(project, receipt.run);
+      const { status, error, code, run } = receipt;
+      return { receipts: [{ requestId, status, error, code, run }] };
+    }
     const receipts = [];
     for (const requestId of Array.isArray(params.pending) ? params.pending.slice(0, 40) : []) {
       const receipt = readSteerReceipt(project.dir, requestId);
       if (receipt) receipts.push({ requestId, status: receipt.status, error: receipt.error, code: receipt.code, run: receipt.run });
     }
+    const poll = transcriptPoll(project.dir, String(params.runId || ""), transcriptPage(params));
     const etag = transcriptEtag(poll.etag, receipts);
     if (params.etag === etag) return { notModified: true, etag };
     return { ...poll.body, receipts, etag };
@@ -1725,7 +1743,7 @@ async function dispatchRpc(method, params) {
       if (refusal) throw new Error(refusal);
       head = JSON.stringify({ model, effort, account, compact });
     }
-    return await steer(project, { kind: "branch", taskId: runId, instruction: text ? `${head}\n${text}` : head });
+    return await steer(project, { kind: "branch", taskId: runId, requestId: params.requestId, instruction: text ? `${head}\n${text}` : head });
   }
   if (method === "agentEdit") {
     // Edit a prompt in the chat (native chat_edit.rs): the conversation goes
@@ -2385,7 +2403,9 @@ async function deliver(project, { kind, taskId, instruction, requestId: asked, f
     }
     // The channel already tracks this receipt and the transcript. Let its
     // composer finish now. The next publish arms runWatch for an idle turn.
-    if (kind === "routed-steer") {
+    if (receipt.run && (kind === "task" || kind === "branch" || kind === "general")) {
+      await publishLaunch(project, receipt.run);
+    } else if (kind === "routed-steer") {
       scheduleStateSoon();
     } else {
       await publishDeliveryState(project, taskId, idle);
@@ -2401,6 +2421,27 @@ async function deliver(project, { kind, taskId, instruction, requestId: asked, f
     return { ok: false, status: "failed", error: receipt.error || "the dashboard could not deliver it", code: receipt.code };
   }
   return { ok: true, status: "queued", requestId };
+}
+
+// Read the row only after the dashboard's receipt, even on a retry. Never
+// replay a cached row over a later rename or delete. Snapshots and launches
+// read and send synchronously on the same socket, in the order observed.
+async function publishLaunch(project, runId) {
+  if (projects.get(project.workspaceId) !== project || controlSocket?.readyState !== WebSocket.OPEN) return;
+  // Invalidate even if the next full snapshot is byte-identical to the
+  // previous one (a chat launched then deleted between snapshots).
+  lastStateJson = "";
+  if (!publishedProjects.has(project)) {
+    await publishState();
+    return;
+  }
+  scheduleStateSoon();
+  if (typeof runId !== "string" || !/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(runId)) return;
+  const record = readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json"));
+  if (record?.id !== runId) return;
+  const agent = agentSummary(record, { dashboardRunning: project.dashboardRunning }, project.dir);
+  if (!project.coordinator) observeCompletionTransition(project, agent);
+  sendControl({ type: "launch", workspaceId: project.workspaceId, agent });
 }
 
 async function publishDeliveryState(project, taskId, idle) {
@@ -2424,7 +2465,9 @@ async function publishDeliveryState(project, taskId, idle) {
 // ---------------------------------------------------------------------------
 
 async function publishState() {
-  if (!controlSocket) {
+  clearTimeout(stateSoonTimer);
+  stateSoonTimer = undefined;
+  if (controlSocket?.readyState !== WebSocket.OPEN) {
     return;
   }
   const list = [];
@@ -2483,12 +2526,13 @@ async function publishState() {
   if (json === lastStateJson) {
     return;
   }
+  controlSocket.send(json);
   lastStateJson = json;
-  sendControl(state);
+  publishedProjects = new Set(projects.values());
 }
 
 function scheduleStateSoon() {
-  setTimeout(() => void publishState().catch((error) => log(`state: ${error.message}`)), 150).unref();
+  stateSoonTimer ??= setTimeout(() => void publishState().catch((error) => log(`state: ${error.message}`)), 150).unref();
 }
 
 function readAgents(repoDir, options = {}, summarize = agentSummary) {

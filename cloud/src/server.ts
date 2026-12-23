@@ -4356,6 +4356,9 @@ async function startFlyMachine(machineId: string, label: string): Promise<FlyMac
     }
   }
   const message = lastError instanceof Error ? lastError.message : String(lastError);
+  if (message === FLY_HOST_FULL) {
+    throw lastError;
+  }
   throw new Error(`Fly start failed for ${label}: ${message}`);
 }
 
@@ -4813,10 +4816,20 @@ async function flyRequest<T>(pathname: string, init: { method: string; body?: Js
   const text = await response.text();
   const parsed = text ? parseJson(text) : null;
   if (!response.ok) {
-    throw new Error(responseErrorMessage(parsed) ?? text.trim() ?? `Fly API ${response.status}`);
+    const message = responseErrorMessage(parsed) ?? text.trim() ?? `Fly API ${response.status}`;
+    // A machine stays on the Fly host that holds its volume, so a full host
+    // refuses it until room frees up. That is the provider's limit, not a
+    // server error: say so, and keep Fly's own words in the log.
+    if (/could not reserve resource|insufficient (?:cpus|memory|resources)/i.test(message)) {
+      console.warn(`Fly host full: ${init.method} ${pathname}: ${message}`);
+      throw httpError(503, FLY_HOST_FULL);
+    }
+    throw new Error(message);
   }
   return parsed as T;
 }
+
+const FLY_HOST_FULL = "The host for this cloud machine is full right now. Your work is saved on its disk. Try again in a few minutes.";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

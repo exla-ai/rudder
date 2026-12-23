@@ -1347,6 +1347,62 @@ serverTest("a home on an old image is updated in place once its agents are idle,
   ]);
 });
 
+serverTest("a home whose Fly host is full answers 503 in plain words, then wakes once there is room", async (t) => {
+  let full = true;
+  let state = "stopped";
+  const fly = (await import("node:http")).createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    if (req.method === "POST" && full) {
+      res.statusCode = 412;
+      res.end(JSON.stringify({ error: "aborted: could not reserve resource for machine: insufficient CPUs available to fulfill request on the current host" }));
+      return;
+    }
+    if (req.method === "POST") state = "started";
+    res.end(JSON.stringify({ id: "m-full", state, config: { image: "registry.fly.io/workers:old", mounts: [{ volume: "vol_1", path: "/workspace" }] } }));
+  });
+  await new Promise((resolve) => fly.listen(0, "127.0.0.1", resolve));
+  t.after(() => { fly.closeAllConnections(); fly.close(); });
+  const { port, base, dbPath, log } = await bootServer(t, {
+    FLY_API_TOKEN: "fly-fixture-only",
+    FLY_API_HOSTNAME: `http://127.0.0.1:${fly.address().port}`,
+    RUDDER_FLY_APP_NAME: "workers",
+    RUDDER_WORKER_IMAGE: "registry.fly.io/workers:new",
+    RUDDER_S3_BUCKET: "fixture",
+  });
+  const cliToken = "rdr_full_host_cli";
+  const workerToken = "rdrw_full_host_worker";
+  const now = new Date().toISOString();
+  const db = new Database(dbPath);
+  t.after(() => db.close());
+  db.prepare("insert into rudder_tokens (token_hash, account_id, email, created_at, last_used_at) values (?,?,?,?,?)")
+    .run(tokenHash(cliToken), "acct-full", "full@example.com", now, now);
+  db.prepare(`insert into rudder_workspaces (id, account_id, workspace_key, repo_name, status, machine_id,
+    worker_token_hash, source_kind, created_at, updated_at, last_activity_at)
+    values ('home-full', 'acct-full', 'home', 'home', 'stopped', 'm-full', ?, 'home', ?, ?, ?)`)
+    .run(tokenHash(workerToken), now, now, now);
+  const models = () => fetch(`${base}/api/app/models`, { headers: { authorization: `Bearer ${cliToken}` } });
+  const row = () => db.prepare("select status, failure_reason as reason from rudder_workspaces where id = 'home-full'").get();
+
+  const refused = await models();
+  const { error } = await refused.json();
+  assert.equal(refused.status, 503, `${error}\n${log()}`);
+  assert.match(error, /cloud machine is full right now.*Try again/);
+  assert.deepEqual(row(), { status: "failed", reason: error }, "the machine card says the same");
+  assert.match(log(), /insufficient CPUs available/, "Fly's own words stay in the log");
+
+  full = false;
+  const waking = models();
+  await waitFor(() => row().status === "running");
+  const control = new WebSocket(`ws://127.0.0.1:${port}/api/rudder/home/home-full/control`, { headers: { authorization: `Bearer ${workerToken}` } });
+  t.after(() => control.close());
+  control.on("message", (data) => {
+    const message = JSON.parse(String(data));
+    if (message.method === "models") control.send(JSON.stringify({ type: "rpc-result", id: message.id, result: { harnesses: [] } }));
+  });
+  const woke = await waking;
+  assert.equal(woke.status, 200, log());
+});
+
 async function idleRotationFixture(t, respond) {
   const calls = [];
   const fly = (await import("node:http")).createServer(async (req, res) => {

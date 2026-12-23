@@ -2,7 +2,7 @@
 
 Thread haptics (2026-12-23)
 
-- Thread, tab and pane changes and drag snap points use the Rudder haptic bridge. Settings > Notifications > Haptic feedback controls taps on this device independently of sound.
+- Thread, tab and pane changes and drag snap points automatically trigger haptics on supported devices. Sound settings are independent.
 
 Rudder 6.0.0 launches (2026-12-23)
 

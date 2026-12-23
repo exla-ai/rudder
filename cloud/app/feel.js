@@ -8,7 +8,6 @@
 import { ls, NATIVE, postNative } from "/app/core.js";
 
 const SOUND_KEY = "rudder.notify.sound";
-const HAPTIC_KEY = "rudder.haptics";
 
 let audioCtx = null;
 let iosHapticLabel = null;
@@ -17,16 +16,8 @@ export function soundsEnabled() {
   return ls.get(SOUND_KEY, true) !== false;
 }
 
-export function hapticsEnabled() {
-  return ls.get(HAPTIC_KEY, true) !== false;
-}
-
-export function setHapticsEnabled(enabled) {
-  ls.set(HAPTIC_KEY, enabled);
-}
-
 const iosSwitch = /iPhone|iPad|iPod/i.test(globalThis.navigator?.userAgent || "");
-export const supportsHaptics = !!NATIVE || typeof globalThis.navigator?.vibrate === "function" || iosSwitch;
+const supportsHaptics = !!NATIVE || typeof globalThis.navigator?.vibrate === "function" || iosSwitch;
 
 function getAudioCtx() {
   if (typeof window === "undefined") return null;
@@ -150,7 +141,7 @@ function triggerIosSwitchHaptic() {
 // ticks and limit fast drags without queuing feedback after release.
 let lastTick = -Infinity;
 export function triggerHaptic(kind = "tap") {
-  if (!supportsHaptics || !hapticsEnabled()) return;
+  if (!supportsHaptics) return;
   if (kind === "selection" || kind === "snap" || kind === "tap") {
     const now = performance.now();
     if (now - lastTick < 50) return;
@@ -175,7 +166,7 @@ export function triggerHaptic(kind = "tap") {
 }
 
 /** Play both the matching soft sound and tactile haptic for an event. */
-export function feel(kind = "tap", { sound = true, haptic = true } = {}) {
-  if (haptic) triggerHaptic(kind);
+export function feel(kind = "tap", { sound = true } = {}) {
+  triggerHaptic(kind);
   if (sound) playSoftSound(kind);
 }

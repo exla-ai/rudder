@@ -47,6 +47,7 @@ import { COMPACTING_HTML, compactHasDetail, compactHtml, paintCompacting, paintC
 import { mountSubagentTray } from "/app/subagent-tray.js";
 import { mountRunningStrip } from "/app/running-strip.js";
 import { applyAgentEdits, branchAgent, closeAgent, editInPlace, isMenuKey, isRenaming, pinAgent, renameAgent, rowMenu, showAgentMenu } from "/app/agent-menu.js";
+import { beginLaunch, dismissLaunch, launchedRun } from "/app/launch.js";
 import { chatMessageSizeError } from "/app/chat-message.js";
 import { awaitsReceipt, decodePending, encodePending, isCommand, leavesRecord, seenIdsOf, sendAttempts, sentAfter, settlePending, unanswered, withAttachments } from "/app/pending.js";
 import { SettingsScreen, JoinScreen, SlackLinkScreen, rememberPendingLink, takePendingLink } from "/app/org.js";
@@ -207,6 +208,7 @@ function needsList() {
 // The feature modules (org.js, model-picker.js, plan.js, ...)
 // reach the router and store through `app`.
 Object.assign(app, {
+  findProject, waitForAgent, finishLaunch, currentScreen: () => screen.el,
   store, navigate: (...a) => navigate(...a), goBack: (...a) => goBack(...a), refreshState: () => refreshState(), refreshAfterLaunch,
   updateScreen: () => updateScreen(), onSignedOut: () => handleSignedOut(), signOut: () => signOut(), deleteAccount: () => deleteAccount(),
   openComputerSignIn: (c) => openComputerSignIn(c), openGithubConnect: () => openGithubConnect(),
@@ -350,6 +352,64 @@ function refreshAfterLaunch() {
   return launchRefresh;
 }
 
+// A receipt may beat the server's project snapshot. Reconcile on the next
+// ordinary state update instead of starting a second poll loop per launch.
+const launchWaiters = new Set();
+function waitForAgent(ws, run) {
+  const ready = () => {
+    const row = findAgent(ws, run);
+    return !!row && !row.pending;
+  };
+  void refreshAfterLaunch();
+  if (ready()) return true;
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      launchWaiters.delete(check);
+      resolve(ready());
+    };
+    const check = () => { if (ready()) finish(); };
+    const timer = setTimeout(finish, 15_000);
+    launchWaiters.add(check);
+  });
+}
+
+async function finishLaunch({ ws, run, thread, title, reply, open, focus, selection }) {
+  const key = agentKey(ws, run);
+  const draftKey = `msg:${key}`;
+  if (reply) {
+    const draft = [store.drafts[draftKey], reply].filter(Boolean).join("\n\n");
+    store.drafts[draftKey] = draft;
+    ls.set("rudder.drafts", store.drafts);
+    // It may already be open in another pane when its receipt arrives.
+    for (const chat of mountedChats) {
+      if (chat.key !== key) continue;
+      const input = chat.el._composerDrop.textarea;
+      input.value = draft;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
+  if (title.trim()) void renameAgent({ ws, run, find: () => findAgent(ws, run), title, repaint: updateScreen });
+  if (!open) {
+    toast(findAgent(ws, run) ? "Conversation started" : "Conversation started. Waiting for the project to update.");
+    return;
+  }
+  if (thread) {
+    selectSlackThread(ws, run);
+    const opening = threadRouteJob;
+    await opening;
+    const active = activeSlackThread();
+    if (threadRouteJob !== opening || active?.ws !== ws || active.run !== run) return;
+  } else navigate(agentPath(ws, run));
+  if (!focus) return;
+  const chat = [...mountedChats].find((c) => c.key === key && c.el.isConnected);
+  const input = chat?.el._composerDrop.textarea;
+  if (!input || document.querySelector("dialog[open]")) return;
+  if (document.activeElement !== document.body && !document.activeElement?.matches(".sl-th-back")) return;
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(...selection);
+}
+
 // The state the server last sent and its ETag: a poll that finds it unchanged
 // is a 304, and then the timed poll (`poll`) leaves the screen as it is. A
 // refresh after something the person did repaints either way.
@@ -367,6 +427,7 @@ async function refreshState({ poll = false } = {}) {
         stateTag = { state: data, etag };
         // Renames and pins made here until the dashboard publishes them (agent-menu.js).
         applyAgentEdits(store.state);
+        for (const check of launchWaiters) check();
       }
       restorePending(store.state?.home?.id ?? null);
       store.stateError = null;
@@ -1235,6 +1296,7 @@ function restoreMobileScroll(route, screenEl) {
 // The page last mounted, thread included (popstate compares the next one).
 let shownPath = location.pathname;
 function mountScreen(dir = "none", { revealSidebar = false, reuseChat = false } = {}) {
+  dismissLaunch();
   shownPath = location.pathname;
   let route = null;
   if (!store.signedOut) {
@@ -1537,6 +1599,7 @@ function DesktopShell() {
   }
   // The focused pane is the page: its URL, its title, the sidebar's highlight.
   function takeFocus(i) {
+    dismissLaunch();
     focused = i;
     const r = panes[i].route;
     const path = r.thread ? threadPath(r.path, r.thread) : r.path;
@@ -2645,7 +2708,7 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
     const ok = await onSubmit(text, picked, interrupt);
     busy = false;
     if (ok !== false) {
-      if (ta.value === draft) {
+      if (ta.value === draft && (el.isConnected || store.drafts[draftKey] === draft)) {
         ta.value = "";
         ta.dispatchEvent(new Event("input", { bubbles: true }));
       }
@@ -4661,6 +4724,7 @@ function ProjectScreen(ws) {
 
   // A start that got no answer may have gone in: sent again, it is the same request.
   const starts = sendAttempts();
+  let launchDraft = {};
   const composer = createComposer({
     placeholder: "Start a new task",
     draftKey: `task:${ws}`,
@@ -4672,7 +4736,10 @@ function ProjectScreen(ws) {
         return true;
       }
       if (!text) { toast("Say what the agent should do with the files"); return false; }
-      const origin = location.pathname;
+      const pending = /^[$/]/.test(text) ? null : beginLaunch({
+        ws, text, files, label: "New chat", thread: false, draft: launchDraft,
+        status: files.length ? "Uploading attachments…" : "Preparing workspace…",
+      });
       const requestId = starts.id([text, ...files.map((f) => `${f.name || f.file?.name}:${f.file?.size || 0}`)].join("\n"));
       try {
         const paths = [];
@@ -4681,14 +4748,25 @@ function ProjectScreen(ws) {
           if (files.length) toast(files.length > 1 ? `Uploading ${i + 1} of ${files.length}` : "Uploading");
           paths.push(await uploadAttachment(ws, f.file));
         }
+        pending?.progress("Preparing workspace…");
         const res = await api("/api/app/task", { method: "POST", body: { workspace: ws, text: withAttachments(text, paths), requestId, files: files.length } });
+        if (pending) {
+          const run = await launchedRun(ws, res, () => pending.progress("Waiting for the dashboard…"));
+          launchDraft = {};
+          void pending.done(run);
+        } else {
+          toast("Sent to the dashboard");
+          if (/^\/model\s/i.test(text)) syncModel();
+          void refreshAfterLaunch();
+        }
         starts.settle();
-        toast(text.startsWith("/") ? "Sent to the dashboard" : res.status === "queued" ? "Task queued" : "Task started");
-        if (/^\/model\s/i.test(text)) syncModel();
-        void refreshAfterLaunch();
-        if (res.run && location.pathname === origin) navigate(agentPath(ws, res.run));
         return true;
-      } catch (err) { starts.settle(err); if (err.status !== 401) toast(err.message, { error: true }); return false; }
+      } catch (err) {
+        starts.settle(err.refused ? undefined : err);
+        if (pending) pending.fail(err.message);
+        else if (err.status !== 401) toast(err.message, { error: true });
+        return false;
+      }
     },
   });
   el._composerDrop = composer;
@@ -5327,12 +5405,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
         const raw = composer.textarea.value.trim();
         if (!raw) return;
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         const wrapped = quoteReply?.wrap(raw) ?? raw;
-        composer.clear();
+        composer.textarea.value = "";
+        composer.textarea.dispatchEvent(new Event("input", { bubbles: true }));
         startThread("", wrapped);
       }
-    });
+    }, true);
     // Delegated click handler for hover "Reply in thread" pills on messages.
     msgsEl.addEventListener("click", (e) => {
       const btn = e.target.closest(".msg-thread-btn");

@@ -662,3 +662,38 @@ body.slack-mode .ds-pn.has-unread .ds-pc { color: var(--accent-ink); background:
 }
 .thread-expanding { view-transition-name: thread-expand; }
 .dsk-pane > .screen.thread-expanding { animation: none; }
+
+/* Starting conversations share the thread column and visual viewport.
+   The draft has no send control until there is a real destination. */
+.dsk:has(> .dsk-files > .launch-pane) { --files-w: clamp(400px, 38vw, 600px); }
+.launch-pane {
+  display: flex; flex-direction: column; min-height: 0; height: 100%;
+  background: var(--bg-elev); color: var(--ink);
+}
+.launch-pane.launch-overlay { position: absolute; inset: 0; z-index: 35; }
+.launch-pane.side-sheet { height: var(--vvh); padding: 0; }
+.launch-pane .sl-thread-head { gap: 10px; padding-left: calc(var(--sal) + 8px); }
+.launch-pane input {
+  display: block; min-width: 0; width: 100%; padding: 2px 0;
+  font: 600 16px/1.35 var(--font); color: inherit; background: transparent; border: 0;
+}
+.launch-pane input::placeholder { color: var(--ink-2); opacity: 1; }
+.launch-pane input:focus-visible { outline: none; box-shadow: inset 0 -1px var(--accent); }
+.launch-body {
+  flex: 1; min-height: 0; width: min(100%, 760px); margin: 0 auto;
+  overflow: auto; overscroll-behavior: contain;
+  padding: 20px calc(var(--sar) + 16px) 12px calc(var(--sal) + 16px);
+}
+.launch-message {
+  width: fit-content; max-width: 90%; margin: 0 0 22px auto;
+  padding: 10px 14px; border-radius: 18px 18px 5px 18px;
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.45;
+  background: var(--bubble-user); color: var(--bubble-user-ink);
+}
+.launch-status { display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 13px; }
+.launch-draft {
+  display: flex; border: 1px solid var(--line-strong); border-radius: 20px;
+  padding: 4px 14px; background: var(--surface);
+}
+.launch-draft:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.launch-draft textarea { max-height: min(154px, 32vh, calc(var(--vvh) * .32)); }

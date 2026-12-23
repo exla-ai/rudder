@@ -8,6 +8,8 @@
 // rows and cards open their menu the same ways (rowMenu, projectMenu in app.js).
 import { animateReorder, h, icon } from "/app/render.js";
 import { app, api, openSheet, toast } from "/app/core.js";
+import { beginLaunch, launchedRun } from "/app/launch.js";
+import { sendAttempts } from "/app/pending.js";
 import { hideClosed } from "/app/closing.js";
 
 /** The longest name the dashboard keeps (native AGENT_TITLE_MAX_CHARS). */
@@ -137,28 +139,12 @@ export async function closeAgent({ ws, run, title, project, repaint }) {
 
 // Wait for the branch request's own receipt when workspace setup outlasts
 // the first response. Unrelated agents may start in the same project.
-export async function requestAgentBranch({ ws, run, text, compact, launch, onQueued }) {
+export async function requestAgentBranch({ ws, run, requestId, text, compact, launch, onQueued }) {
   const branch = await api("/api/app/agent-branch", {
     method: "POST",
-    body: { workspace: ws, run, text, compact, ...launch },
+    body: { workspace: ws, run, requestId, text, compact, ...launch },
   });
-  if (branch.run) return branch.run;
-  if (branch.status !== "queued" || !branch.requestId) throw new Error("Rudder did not return the new branch's run ID.");
-  onQueued?.();
-
-  const query = new URLSearchParams({ workspace: ws, run, pending: branch.requestId, limit: "1" });
-  const deadline = Date.now() + 90_000;
-  while (Date.now() < deadline) {
-    const { receipts } = await api(`/api/app/transcript?${query}`);
-    const receipt = receipts?.find(({ requestId }) => requestId === branch.requestId);
-    if (receipt?.status === "failed") throw new Error(receipt.error);
-    if (receipt?.status === "delivered") {
-      if (!receipt.run) throw new Error("Rudder did not return the new branch's run ID.");
-      return receipt.run;
-    }
-    await new Promise((next) => setTimeout(next, 700));
-  }
-  throw new Error("The branch did not report its run ID in time.");
+  return launchedRun(ws, branch, onQueued);
 }
 
 /**
@@ -179,8 +165,7 @@ export function branchAgent({
   note = null,
   placeholder = "What should the branch try? Leave it empty to start it waiting for you.",
   submitLabel = "Branch",
-  queuedToast = "Branching. The new agent shows up in a moment",
-  doneToast = "Branched into a new agent",
+  launchDraft = {},
   makeBot = null,
 }) {
   const { dlg, body, close } = openSheet({ title: sheetTitle, className: "branch-sheet" });
@@ -230,10 +215,11 @@ export function branchAgent({
     textarea.value = initialText;
     textarea.setSelectionRange(initialText.length, initialText.length);
   }
+  const starts = launchDraft.attempts ??= sendAttempts();
   const error = form.querySelector(".err");
   const send = form.querySelector('[type="submit"]');
   textarea.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    if (e.key === "Enter" && !e.isComposing && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       form.requestSubmit();
     }
@@ -242,59 +228,53 @@ export function branchAgent({
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (sending) return;
+    const text = textarea.value.trim();
+    const chosen = bot?.choice();
+    const handoff = chosen && chosen.backend !== backend ? chosen : null;
+    if (handoff && text.length > 4000) {
+      error.textContent = "Switching providers takes up to 4,000 characters. Shorten the first message or keep the original provider.";
+      error.hidden = false;
+      textarea.focus();
+      return;
+    }
     sending = true;
     send.disabled = true;
     error.hidden = true;
-    const text = textarea.value.trim();
     paintCompact();
-    const chosen = bot?.choice();
-    const handoff = chosen && chosen.backend !== backend ? chosen : null;
     const launch = chosen && !handoff
       ? { model: chosen.model, effort: chosen.effort ?? "auto", account: chosen.account }
       : undefined;
-    const origin = location.pathname;
-    // Let people keep working while the dashboard copies the conversation.
-    // Keep the form itself so even a provider refusal preserves every choice.
-    const pending = app.isDesktop() ? h('<div class="toast" role="status"></div>') : null;
-    if (pending) {
-      pending.textContent = onBranched ? "Starting side thread…" : "Branching agent…";
-      document.getElementById("toasts").append(pending);
-      close();
-    }
+    const requestId = starts.id(JSON.stringify([text, compact, launch, handoff]));
+    // Keep the sheet and its model choices available for review on refusal.
+    close();
+    const pending = beginLaunch({
+      ws, text, thread: !!onBranched, label: sheetTitle, draft: launchDraft,
+      status: "Copying conversation and files…",
+    });
+    let branchedRun;
     try {
-      const branchedRun = await requestAgentBranch({
-        ws, run, text: handoff ? "" : text, compact: !handoff && compact, launch,
-        onQueued: () => {
-          if (pending) pending.textContent = queuedToast;
-          else { close(); toast(queuedToast); }
-        },
+      branchedRun = await requestAgentBranch({
+        ws, run, requestId, text: handoff ? "" : text, compact: !handoff && compact, launch,
+        onQueued: () => pending.progress("Waiting for the dashboard…"),
       });
-      close();
-      toast(doneToast);
-      onBranched?.(branchedRun, { text, handoff, origin });
-      void app.refreshAfterLaunch();
     } catch (err) {
-      if (!dlg.open && !pending) {
-        if (err.status !== 401) toast(`Couldn't branch it: ${err.message}`, { error: true });
-        return;
-      }
-      error.textContent = err.message || "Couldn't branch it";
+      starts.settle(err.refused ? undefined : err);
+      error.textContent = err.message || "Couldn’t branch it";
       error.hidden = false;
       sending = false;
       paintCompact();
       send.disabled = false;
-      if (pending && err.status !== 401) {
-        const review = () => {
-          document.body.append(dlg);
-          dlg.showModal();
-          textarea.focus();
-        };
-        if (origin === location.pathname && !document.querySelector("dialog[open]")) review();
-        else toast(error.textContent, { error: true, action: { label: "Review", run: review } });
-      }
-    } finally {
-      pending?.remove();
+      pending.fail(error.textContent, () => {
+        document.body.append(dlg);
+        dlg.showModal();
+        textarea.focus();
+      });
+      return;
     }
+    if (!pending.sameHome()) return;
+    if (handoff) pending.progress(`Switching to ${handoff.name}…`);
+    const unsent = await onBranched?.(branchedRun, { text, handoff });
+    void pending.done(branchedRun, unsent);
   });
   textarea.focus();
 }

@@ -1,5 +1,12 @@
 # Rudder v4 handoff (2026-11-04)
 
+Rudder 6.0.0 launches (2026-12-23)
+
+- A starting thread or branch takes a name and a draft on desktop and iPhone. A matching receipt and the project roster identify the real chat. Drafts stay unsent.
+- Branch requests carry the sender's ID through the dashboard inbox. The home publishes one launch row before replying, watches queued receipts and coalesces the full project refresh.
+- Workspace prep reads Git status outside the jj lock. The App writes context to the target before spawning and mirrors the roster once per batch. The isolated Codex helper wakes its caller on stderr EOF.
+- App Store preparation can schedule publication after approval for a confirmed version. Submission still requires its own confirmation.
+
 Deployment scope (2026-12-23)
 
 - Model handoffs and first-message edits use the project's deployment policy. Agents carry approved releases through live verification.

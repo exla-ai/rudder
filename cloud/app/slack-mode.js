@@ -3,7 +3,7 @@
 // opens in the right-hand panel on desktop or a sheet on a phone. In Chat
 // mode every agent, branched or not, is a regular separate agent.
 import { h, icon, setText, escapeHtml, reconcile, markdownReady, onMarkdownReady, renderMarkdownExcerpt, renderThreadReply } from "/app/render.js";
-import { ls, api, openSheet, toast, showError, toMs, app } from "/app/core.js";
+import { ls, api, openSheet, toast, toMs, app } from "/app/core.js";
 import { inputBlocked, inputNotice, watchInput } from "./input-block.js";
 import { setTerminal } from "/app/terminal-panel.js";
 import { pendingAsks, agentGroup, agentStatus, canMergeChanges, isFinished } from "./agent-status.js";
@@ -11,6 +11,8 @@ import { feel } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, placeSide } from "/app/side-panel.js";
 import { cleanTitle, renameAgent, requestAgentBranch, rowMenu, TITLE_MAX } from "/app/agent-menu.js";
+import { sendAttempts as branchAttempts } from "/app/pending.js";
+import { beginLaunch, launchReceipt, launchedRun } from "/app/launch.js";
 import { chatMessageSizeError } from "/app/chat-message.js";
 import { threadBotChip, agentModelLabel } from "/app/model-picker.js";
 
@@ -198,22 +200,20 @@ export function updateSlackThread() {
   currentThread.updateHeader?.();
 }
 
-async function sideThreadStarted(ws, rootId, run, { handoff, text, origin }) {
+async function sideThreadStarted(ws, rootId, run, { handoff, text }) {
   recordThreadBranch(ws, rootId, run);
   if (handoff) {
     try {
-      await api("/api/app/agent-harness", { method: "POST", body: {
+      const response = await api("/api/app/agent-harness", { method: "POST", body: {
         workspace: ws, run, backend: handoff.backend, model: handoff.model,
-        effort: handoff.effort ?? "auto", account: handoff.account, instructions: text.slice(0, 4000),
+        effort: handoff.effort ?? "auto", account: handoff.account, instructions: text,
       } });
+      await launchReceipt(ws, response);
     } catch (err) {
       if (err.status === 401) return;
-      toast(`Couldn't start it on ${handoff.name}: ${err.message}`, { error: true });
+      toast(`Couldn’t confirm the switch to ${handoff.name}. ${err.message}`, { error: true });
+      return text;
     }
-  }
-  if (location.pathname === origin) {
-    feel("thread");
-    selectThread(ws, run);
   }
 }
 
@@ -222,7 +222,7 @@ async function sideThreadStarted(ws, rootId, run, { handoff, text, origin }) {
  * the model it starts on. It starts from a copy of that agent's conversation
  * and files, and opens in the thread panel.
  */
-function newSideThread(opts, { run, initialText = "" }) {
+function newSideThread(opts, { run, initialText = "", launchDraft }) {
   const { ws, findProject, findAgent, branchAgent } = opts;
   const agents = findProject(ws)?.agents || [];
   const a = findAgent(ws, run);
@@ -237,10 +237,9 @@ function newSideThread(opts, { run, initialText = "" }) {
     note: "Starts from a copy of this conversation and its files. The original keeps going.",
     placeholder: "What should this side thread try?",
     submitLabel: "Start side thread",
-    queuedToast: "Starting the side thread. It opens in a moment",
-    doneToast: "Side thread started",
+    launchDraft,
     makeBot: a ? (onChange) => threadBotChip({ agent: () => findAgent(ws, run), onChange }) : null,
-    onBranched: (branchedRun, sent) => void sideThreadStarted(ws, rootId, branchedRun, sent),
+    onBranched: (branchedRun, sent) => sideThreadStarted(ws, rootId, branchedRun, sent),
   });
 }
 
@@ -262,14 +261,25 @@ export async function startConversationThread({ quote = "", directText = "", ...
   }
   const agents = findProject(ws)?.agents || [];
   feel("thread");
-  toast("Starting side thread…");
-  const origin = location.pathname;
+  const draft = { attempts: branchAttempts() };
+  const pending = beginLaunch({
+    ws, text: trimmed, label: "New side thread", thread: true, draft, status: "Copying conversation and files…",
+  });
   try {
-    const branchedRun = await requestAgentBranch({ ws, run, text: trimmed, compact: false });
-    void app.refreshAfterLaunch();
-    await sideThreadStarted(ws, rootOfThread(ws, run, agents), branchedRun, { origin });
+    const requestId = draft.attempts.id(JSON.stringify([trimmed, false, null, null]));
+    const branchedRun = await requestAgentBranch({
+      ws, run, requestId, text: trimmed, compact: false,
+      onQueued: () => pending.progress("Waiting for the dashboard…"),
+    });
+    if (!pending.sameHome()) return;
+    recordThreadBranch(ws, rootOfThread(ws, run, agents), branchedRun);
+    void pending.done(branchedRun);
   } catch (err) {
-    showError(err);
+    draft.attempts.settle(err.refused ? undefined : err);
+    pending.fail(err.message, () => {
+      toast(err.message, { error: true });
+      newSideThread(opts, { run, initialText: trimmed, launchDraft: draft });
+    });
   }
 }
 
@@ -782,6 +792,7 @@ export function SlackChannelScreen({
   });
 
   const starts = sendAttempts();
+  let launchDraft = {};
   const tools = h(`<div class="c-tools"></div>`);
   const destination = h(`<label class="sl-route tool-chip">
     <select aria-label="Thread destination">
@@ -862,6 +873,10 @@ export function SlackChannelScreen({
       }
       const mode = routeMode.value;
       const requestId = starts.id(JSON.stringify([mode, text, ...files.map((f) => [f.name, f.file?.size])]));
+      const pending = mode === "new" && !/^[$/]/.test(text) ? beginLaunch({
+        ws, text, files, label: "New thread", thread: true, draft: launchDraft,
+        status: files.length ? "Uploading attachments…" : "Preparing workspace…",
+      }) : null;
       let result;
       let trackSend;
       let submitted = false;
@@ -879,15 +894,21 @@ export function SlackChannelScreen({
         }
         const message = withAttachments(text, paths);
         const sizeError = chatMessageSizeError(message);
-        if (sizeError) { toast(sizeError, { error: true }); return false; }
+        if (sizeError) {
+          if (pending) pending.fail(sizeError);
+          else toast(sizeError, { error: true });
+          return false;
+        }
         if (mode !== "new") trackSend = prepareThreadSend(ws);
         showSendStatus(mode === "general" ? "Sending to General…" : mode === "new" ? "Starting thread…" : "Sending…");
+        pending?.progress("Preparing workspace…");
         submitted = true;
         result = await api("/api/app/thread-decisions", {
           method: "POST", body: { workspace: ws, text: message, requestId, files: files.length, mode },
         });
         if (result?.status === "refused") {
           starts.settle();
+          pending?.fail(result.error || "The thread declined this message. Your draft is still here.");
           const target = result.decision?.title || "the matching thread";
           const run = result.decision?.run;
           if (inputBlocked(result.code) && run) {
@@ -903,9 +924,16 @@ export function SlackChannelScreen({
             || (result.decision.kind === "continue" && !result.decision.run)) {
           throw new Error("Rudder could not confirm the send. Your draft is still here.");
         }
+        if (pending) {
+          const run = await launchedRun(ws, result, () => pending.progress("Waiting for the dashboard…"));
+          result = { ...result, status: "delivered", run };
+          launchDraft = {};
+          void pending.done(run);
+        }
         starts.settle();
       } catch (err) {
-        starts.settle(err);
+        starts.settle(err.refused ? undefined : err);
+        pending?.fail(err.message);
         if (err.status !== 401) {
           const uncertain = [0, 502, 504].includes(err.status) || err.message.includes("effect unknown");
           showDestination(uncertain && !submitted
@@ -932,7 +960,7 @@ export function SlackChannelScreen({
       // The receipt settles the composer. A refresh can lag and must never
       // move someone out of the filter they are reading.
       if (continued) void refreshState();
-      else void app.refreshAfterLaunch();
+      else if (!pending) void app.refreshAfterLaunch();
       return true;
     },
   });

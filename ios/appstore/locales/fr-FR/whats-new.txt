@@ -1,4 +1,1 @@
-- Continuité multicompte lorsque le quota du forfait est atteint, retour automatique au modèle prioritaire de 5 heures et commandes de saisie plus nettes sur iPhone.
-- Vue Utilisation et dépenses dans les Réglages pour comparer abonnements mensuels, comptes, modèles et valeur estimée en jetons API.
-- Notifications regroupées lorsqu'un agent attend une réponse ou termine un tour, avec ouverture directe de la discussion au toucher et réglages dédiés.
-- Posez des questions annexes avec /btw, utilisez la recherche flottante, modifiez les messages envoyés ou en attente sur Claude Code, Codex, OpenCode et Antigravity, et téléchargez les dossiers en .zip.
+Ouvrez un fil et rédigez votre prochain message pendant que l’agent se prépare. Touchez le titre du fil pour le renommer.

@@ -1,4 +1,1 @@
-- Kontynuacja na wielu kontach po wyczerpaniu limitu planu, automatyczny powrót do priorytetowego modelu 5-godzinnego i czytelniejsze kontrolki pisania na iPhonie.
-- Podsumowanie użycia i wydatków w Ustawieniach do porównywania planów miesięcznych, kont, modeli oraz szacowanej wartości tokenów API.
-- Zgrupowane powiadomienia, gdy agenci potrzebują odpowiedzi lub kończą turę, z otwieraniem czatu jednym stuknięciem i ustawieniami powiadomień.
-- Zadawaj pytania poboczne przez /btw, korzystaj z pływającego wyszukiwania, edytuj wysłane lub oczekujące wiadomości w Claude Code, Codex, OpenCode i Antigravity oraz pobieraj foldery jako .zip.
+Rozpocznij wątek i napisz kolejną wiadomość, gdy agent się uruchamia. Stuknij tytuł wątku, aby zmienić jego nazwę.

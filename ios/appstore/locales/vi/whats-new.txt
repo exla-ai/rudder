@@ -1,4 +1,1 @@
-- Tự động tiếp tục qua nhiều tài khoản khi hết hạn mức gói, tự khôi phục mô hình ưu tiên chu kỳ 5 giờ và thanh công cụ soạn thảo gọn gàng hơn trên iPhone.
-- Bảng phân tích Mức dùng & Chi tiêu trong Cài đặt giúp so sánh gói tháng, tài khoản, mô hình và giá trị token API ước tính.
-- Thông báo gộp gọn khi tác tử cần phản hồi hoặc hoàn tất lượt chạy, chạm để mở thẳng cuộc trò chuyện cùng tùy chỉnh thông báo trong Cài đặt.
-- Đặt câu hỏi phụ với /btw, tìm kiếm bằng thanh Tìm nổi, sửa tin nhắn đã gửi hoặc đang chờ trên Claude Code, Codex, OpenCode, Antigravity và tải thư mục dự án dạng .zip.
+Mở một chuỗi hội thoại và soạn tin nhắn tiếp theo trong lúc tác nhân khởi động. Chạm vào tiêu đề để đổi tên chuỗi hội thoại.

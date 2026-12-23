@@ -1,4 +1,1 @@
-- Pokračovanie cez viac účtov po vyčerpaní limitu programu, automatický návrat na prioritný 5-hodinový model a prehľadnejšie ovládanie písania na iPhone.
-- Prehľad využitia a výdavkov v Nastaveniach na porovnanie mesačných programov, účtov, modelov a odhadovanej hodnoty API tokenov.
-- Zlúčené hlásenia, keď agenti potrebujú odpoveď alebo dokončia ťah, s priamym otvorením chatu klepnutím a nastaveniami hlásení.
-- Pýtajte sa vedľajšie otázky cez /btw, hľadajte plávajúcim vyhľadávaním, upravujte odoslané aj čakajúce správy v Claude Code, Codexe, OpenCode a Antigravity a sťahujte priečinky ako .zip.
+Vytvorte vlákno a počas prípravy agenta si rozpíšte ďalšiu správu. Klepnutím na názov vlákno premenujete.

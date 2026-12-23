@@ -1,4 +1,1 @@
-- Continuação multi-conta quando a utilização do plano termina, reposição automática do modelo prioritário de 5 horas e controlos de escrita mais limpos no iPhone.
-- Detalhe de Utilização e despesas nas Definições para comparar planos mensais, contas, modelos e o valor estimado em tokens de API.
-- Notificações agrupadas quando os agentes precisam de resposta ou terminam um turno, com abertura direta da conversa ao tocar e controlos nas Definições.
-- Faça perguntas paralelas com /btw, pesquise com a procura flutuante, edite mensagens enviadas ou em fila no Claude Code, Codex, OpenCode e Antigravity e transfira pastas em .zip.
+Inicie uma conversa e escreva a próxima mensagem enquanto o agente se prepara. Toque no título da conversa para alterar o nome.

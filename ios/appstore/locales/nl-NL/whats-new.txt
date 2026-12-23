@@ -1,4 +1,1 @@
-- Doorwerken via meerdere accounts zodra je bundel opraakt, automatisch herstel naar je 5-uursprioriteitsmodel en strakkere invoerknoppen op iPhone.
-- Overzicht van verbruik en uitgaven in Instellingen om maandabonnementen, accounts, modellen en geschatte API-tokenwaarde te vergelijken.
-- Gebundelde meldingen wanneer agents input nodig hebben of klaar zijn met een beurt, met direct openen van de chat en meldingsopties in Instellingen.
-- Stel zijvragen met /btw, zoek met zwevend Zoeken, bewerk verzonden of wachtende berichten in Claude Code, Codex, OpenCode en Antigravity en download projectmappen als .zip.
+Start een gesprek en schrijf alvast je volgende bericht terwijl de agent opstart. Tik op de titel om het gesprek een andere naam te geven.

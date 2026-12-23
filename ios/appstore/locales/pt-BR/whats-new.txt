@@ -1,4 +1,1 @@
-- Continuação entre múltiplas contas quando o uso do plano acaba, restauração automática do modelo prioritário de 5 horas e controles de digitação mais limpos no iPhone.
-- Painel de Uso e gastos nos Ajustes comparando planos mensais, contas, modelos e o valor estimado em tokens de API.
-- Notificações agrupadas quando os agentes precisam de resposta ou concluem um turno, abrindo o chat ao tocar e com controles nos Ajustes.
-- Faça perguntas rápidas com /btw, busque com o Localizar flutuante, edite mensagens enviadas ou na fila no Claude Code, Codex, OpenCode e Antigravity, e baixe pastas como .zip.
+Inicie uma conversa e escreva a próxima mensagem enquanto o agente se prepara. Toque no título da conversa para renomeá-la.

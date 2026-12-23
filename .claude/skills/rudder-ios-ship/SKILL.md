@@ -27,6 +27,10 @@ gh workflow run ios-appstore.yml --ref v5.1.0 -f step=submit -f confirm=5.1.0
 gh run watch "$(gh run list --workflow ios-appstore.yml --limit 1 --json databaseId --jq '.[0].databaseId')" --exit-status
 ```
 
+When the user explicitly asks for automatic publication after Apple approves,
+pass `-f release_after_approval=X.Y.Z` with `step=prepare` for that version.
+It still needs a separate confirmed submit. Other versions stay manual.
+
 Every step has a local dry run that prints the requests and needs no key:
 `node ios/scripts/appstore.mjs prepare --dry-run`. `node ios/scripts/appstore.mjs check`
 checks `ios/appstore` against Apple's limits (lengths, em dashes, screenshot

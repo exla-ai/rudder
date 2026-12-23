@@ -1,4 +1,1 @@
-- Plan kullanımı dolduğunda çoklu hesapla devam etme, 5 saatlik öncelikli modele otomatik geri dönüş ve iPhone'da daha düzenli yazma denetimleri.
-- Ayarlar'da aylık planları, hesapları, modelleri ve tahmini API token değerini karşılaştıran Kullanım ve Harcama dökümü.
-- Ajanlar yanıt beklediğinde veya turu tamamladığında birleştirilmiş bildirimler, dokunarak doğrudan sohbeti açma ve Ayarlar'da bildirim denetimleri.
-- /btw ile yan sorular sorun, yüzen Bul ile arayın, Claude Code, Codex, OpenCode ve Antigravity'de gönderilen veya sıradaki mesajları düzenleyin ve proje klasörlerini .zip olarak indirin.
+Bir yazışma başlatın ve aracı hazır olana kadar bir sonraki mesajınızı yazın. Yazışmayı yeniden adlandırmak için başlığına dokunun.

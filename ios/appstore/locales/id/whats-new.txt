@@ -1,4 +1,1 @@
-- Kelanjutan multi-akun saat kuota paket habis, pemulihan otomatis model prioritas 5 jam, dan kontrol penulisan yang lebih rapi di iPhone.
-- Rincian Penggunaan & Biaya di Pengaturan untuk membandingkan paket bulanan, akun, model, dan estimasi nilai token API.
-- Notifikasi tergabung saat agen butuh masukan atau menyelesaikan giliran, lengkap dengan ketuk untuk membuka chat dan kontrol notifikasi di Pengaturan.
-- Ajukan pertanyaan sampingan /btw, cari dengan Find mengambang, edit pesan terkirim atau antrean di Claude Code, Codex, OpenCode, dan Antigravity, serta unduh folder proyek sebagai .zip.
+Mulai utas dan tulis draf pesan berikutnya sambil menunggu agen siap. Ketuk judul utas untuk mengganti namanya.

@@ -1,4 +1,1 @@
-- Continuació amb múltiples comptes quan s'esgota l'ús del pla, restauració automàtica del model prioritari de 5 hores i controls d'escriptura més clars a l'iPhone.
-- Desglossament d'ús i despesa a Configuració per comparar plans mensuals, comptes, models i el valor estimat dels tokens d'API.
-- Notificacions agrupades quan els agents necessiten resposta o acaben un torn, amb obertura directa del xat en tocar i controls de notificacions a Configuració.
-- Fes preguntes paral·leles amb /btw, cerca amb el cercador flotant, edita missatges enviats o en cua a Claude Code, Codex, OpenCode i Antigravity, i baixa carpetes de projecte en .zip.
+Obre un fil i escriu el missatge següent mentre l’agent es prepara. Toca el títol del fil per canviar-ne el nom.

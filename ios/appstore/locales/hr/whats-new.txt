@@ -1,4 +1,1 @@
-- Nastavak rada kroz više računa kad se potroši limit tarife, automatski povratak na prioritetni 5-satni model i preglednije kontrole unosa na iPhoneu.
-- Pregled potrošnje i troškova u Postavkama za usporedbu mjesečnih pretplata, računa, modela i procijenjene vrijednosti API tokena.
-- Grupirane obavijesti kad agenti trebaju odgovor ili završe korak, uz izravno otvaranje razgovora dodirom i postavke obavijesti.
-- Postavljajte usputna pitanja uz /btw, pretražujte plutajućom tražilicom, uređujte poslane ili čekajuće poruke u Claude Codeu, Codexu, OpenCodeu i Antigravityju te preuzimajte mape kao .zip arhive.
+Pokrenite nit i sastavite sljedeću poruku dok se agent priprema. Dodirnite naslov niti da biste je preimenovali.

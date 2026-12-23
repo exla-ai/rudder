@@ -1,4 +1,1 @@
-- Continuación multicuenta cuando se agota el uso del plan, restauración automática del modelo prioritario cada 5 horas y controles de escritura más limpios en iPhone.
-- Desglose de uso y gasto en Configuración para comparar planes mensuales, cuentas, modelos y el valor estimado en tokens de API.
-- Notificaciones agrupadas cuando los agentes necesitan tu respuesta o terminan un turno, con acceso directo al chat al tocar y controles de notificaciones en Configuración.
-- Haz preguntas paralelas con /btw, usa la búsqueda flotante, edita mensajes enviados o en fila en Claude Code, Codex, OpenCode y Antigravity, y descarga carpetas de proyecto en .zip.
+Inicia un hilo y redacta el siguiente mensaje mientras se prepara el agente. Toca el título del hilo para cambiarle el nombre.

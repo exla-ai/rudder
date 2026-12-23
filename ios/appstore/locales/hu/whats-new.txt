@@ -1,4 +1,1 @@
-- Tomanók közti több-fiókos folytatás a keret kimerülésekor, az 5 órás elsődleges modell automatikus visszaállítása és letisztultabb beviteli vezérlők iPhone-on.
-- Használat és költés részletezése a Beállításokban a havi csomagok, fiókok, modellek és a becsült API-tokenérték összehasonlításához.
-- Összevont értesítések, amikor az ügynökök választ várnak vagy befejeznek egy kört, közvetlen csevegésmegnyitással és értesítési beállításokkal.
-- Mellékkérdések a /btw paranccsal, lebegő kereső, elküldött vagy sorban álló üzenetek szerkesztése Claude Code, Codex, OpenCode és Antigravity alatt, valamint projektmappák letöltése .zip fájlként.
+Indítson egy beszélgetésszálat, és írja meg a következő üzenetét, amíg az ügynök elindul. A szál átnevezéséhez koppintson a címére.

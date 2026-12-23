@@ -1,4 +1,1 @@
-- Usean tilin jatkaminen käyttörajan täyttyessä, 5 tunnin ensisijaisen mallin automaattinen palautus ja selkeämmät viestikentän säätimet iPhonessa.
-- Käytön ja kulujen erittely Asetuksissa kuukausitilausten, tilien, mallien ja arvioidun API-tokenien arvon vertailuun.
-- Yhdistetyt ilmoitukset, kun agentit tarvitsevat vastausta tai saavat vuoron valmiiksi, suora keskustelun avaus napauttamalla sekä ilmoitusasetukset.
-- Esitä /btw-sivukysymyksiä, hae kelluvalla haulla, muokkaa lähetettyjä tai jonossa olevia viestejä Claude Codessa, Codexissa, OpenCodessa ja Antigravityssa ja lataa projektikansiot .zip-paketteina.
+Aloita keskusteluketju ja kirjoita seuraava viesti sillä aikaa, kun agentti käynnistyy. Vaihda ketjun nimi napauttamalla otsikkoa.

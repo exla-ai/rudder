@@ -509,7 +509,9 @@ async function prepare(client, context) {
   const plan = planVersion(versions, version)
   // What's New is refused on an app's first version.
   const released = versions.some((v) => RELEASED.has(v.attributes.appVersionState))
-  const versionAttributes = { copyright: listing.copyright, releaseType: listing.releaseType }
+  const releaseType = context.releaseAfterApproval ? "AFTER_APPROVAL" : listing.releaseType
+  const versionAttributes = { copyright: listing.copyright, releaseType }
+  console.log(`App Store release type for ${version}: ${releaseType}`)
 
   let storeVersion
   if (plan.action === "create") {
@@ -667,18 +669,26 @@ const CONFIRMED = new Set(["submit", "release"])
 async function main(argv) {
   let dryRun = false
   let confirm
+  let releaseAfterApproval
   const positional = []
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--dry-run") dryRun = true
+    else if (argv[i] === "--release-after-approval") releaseAfterApproval = argv[(i += 1)] ?? ""
     else if (argv[i] === "--confirm") confirm = argv[(i += 1)]
     else if (argv[i].startsWith("--")) throw new Error(`unknown option ${argv[i]}`)
     else positional.push(argv[i])
   }
   const [command] = positional
   if (positional.length !== 1 || !(command in COMMANDS)) {
-    throw new Error(`usage: ios/scripts/appstore.mjs ${Object.keys(COMMANDS).join("|")} [--confirm X.Y.Z] [--dry-run]`)
+    throw new Error(`usage: ios/scripts/appstore.mjs ${Object.keys(COMMANDS).join("|")} [--confirm X.Y.Z] [--release-after-approval X.Y.Z] [--dry-run]`)
   }
   const shipped = { ...shippedVersion(), ...appIdentity() }
+  if (releaseAfterApproval !== undefined) {
+    if (command !== "prepare" || releaseAfterApproval !== shipped.version) {
+      throw new Error(`automatic release requires prepare --release-after-approval ${shipped.version}`)
+    }
+    shipped.releaseAfterApproval = true
+  }
   if (CONFIRMED.has(command) && confirm !== shipped.version) {
     throw new Error(`${command} acts on ${shipped.version} for real: pass --confirm ${shipped.version}`)
   }

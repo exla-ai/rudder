@@ -1,4 +1,1 @@
-- Multi-account continuation when plan usage runs out, automatic 5-hour priority model restoration, and cleaner composer controls on iPhone.
-- Usage & Spend breakdown in Settings comparing monthly plans, accounts, models, and estimated API token value.
-- Coalesced notifications when agents need input or finish a turn, with tap-to-open chat routing and notification controls in Settings.
-- Ask /btw side questions, search with floating Find, edit sent or queued messages across Claude Code, Codex, OpenCode, and Antigravity, and download project folders as .zip archives.
+Start a thread and draft your next message while the agent gets ready. Tap a thread title to rename it.

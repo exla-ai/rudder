@@ -1,4 +1,1 @@
-- Continuare pe mai multe conturi la epuizarea limitei planului, revenire automată la modelul prioritar de 5 ore și comenzi de scriere mai curate pe iPhone.
-- Defalcare Utilizare și cheltuieli în Configurări pentru a compara abonamentele lunare, conturile, modelele și valoarea estimată a tokenurilor API.
-- Notificări grupate când agenții au nevoie de răspuns sau încheie o tură, cu deschiderea directă a conversației la atingere și opțiuni în Configurări.
-- Pune întrebări secundare cu /btw, caută cu bara flotantă, editează mesajele trimise sau în așteptare în Claude Code, Codex, OpenCode și Antigravity și descarcă dosare ca arhive .zip.
+Deschide un fir de discuție și scrie următorul mesaj cât timp se pregătește agentul. Atinge titlul firului pentru a-l redenumi.

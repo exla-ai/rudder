@@ -1,4 +1,1 @@
-- Sambungan berbilang akaun apabila penggunaan pelan habis, pemulihan automatik model keutamaan 5 jam dan kawalan penggubah yang lebih kemas pada iPhone.
-- Pecahan Penggunaan & Perbelanjaan dalam Tetapan untuk membandingkan pelan bulanan, akaun, model dan anggaran nilai token API.
-- Pemberitahuan digabungkan apabila ejen memerlukan input atau menamatkan giliran, dengan ketik untuk terus membuka sembang dan kawalan pemberitahuan dalam Tetapan.
-- Tanya soalan sampingan /btw, cari dengan Carian terapung, edit mesej dihantar atau dalam giliran merentas Claude Code, Codex, OpenCode dan Antigravity, serta muat turun folder projek sebagai .zip.
+Mulakan bebenang dan draf mesej seterusnya sementara ejen bersiap sedia. Ketik tajuk bebenang untuk menukar namanya.

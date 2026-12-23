@@ -1,4 +1,1 @@
-- Mehrkonto-Fortsetzung bei ausgeschöpftem Tariflimit, automatische Wiederherstellung des 5-Stunden-Prioritätsmodells und aufgeräumtere Eingabesteuerung auf dem iPhone.
-- Aufschlüsselung für Verbrauch und Ausgaben in den Einstellungen zum Vergleich von Monatsabos, Konten, Modellen und geschätztem API-Token-Gegenwert.
-- Gebündelte Mitteilungen, wenn Agenten Rückmeldung brauchen oder einen Zug beenden, mit direktem Öffnen des Chats per Tippen und Mitteilungsoptionen in den Einstellungen.
-- Nebenfragen per /btw stellen, mit der schwebenden Suche finden, gesendete oder eingereihte Nachrichten in Claude Code, Codex, OpenCode und Antigravity bearbeiten und Projektordner als .zip laden.
+Starte einen Thread und schreibe schon die nächste Nachricht, während der Agent startet. Tippe auf den Titel, um den Thread umzubenennen.

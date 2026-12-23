@@ -1,4 +1,1 @@
-- Fortsættelse på tværs af flere konti når planforbruget løber tør, automatisk gendannelse af 5-timers prioritetsmodel og renere skrivekontroller på iPhone.
-- Oversigt over forbrug og udgifter i Indstillinger med sammenligning af månedsplaner, konti, modeller og estimeret API-tokenværdi.
-- Samlede notifikationer når agenter har brug for input eller afslutter en tur, med direkte åbning af chatten ved tryk og notifikationsindstillinger.
-- Stil /btw-sidespørgsmål, søg med svævende Find, rediger sendte eller køede beskeder i Claude Code, Codex, OpenCode og Antigravity, og download projektmapper som .zip-arkiver.
+Start en tråd, og skriv den næste besked, mens agenten gør sig klar. Tryk på trådens titel for at ændre navnet.

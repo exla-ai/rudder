@@ -26,6 +26,10 @@ on:
         type: choice
         options: [upload, identity, prepare, submit, release, status]
         required: true
+      release_after_approval:
+        description: "For prepare only, enter the version to publish automatically after App Review. Leave blank for manual release."
+        type: string
+        default: ""
       confirm:
         description: "For submit and release: the version, for example 5.1.0"
         type: string
@@ -99,6 +103,7 @@ jobs:
         env:
           STEP: ${{ inputs.step }}
           CONFIRM: ${{ inputs.confirm }}
+          RELEASE_AFTER_APPROVAL: ${{ inputs.release_after_approval }}
           IOS_ASC_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}
           IOS_ASC_ISSUER_ID: ${{ secrets.IOS_ASC_ISSUER_ID }}
           IOS_ASC_KEY_P8: ${{ secrets.IOS_ASC_KEY_P8 }}
@@ -107,5 +112,8 @@ jobs:
           args=("$STEP")
           if [[ "$STEP" == submit || "$STEP" == release ]]; then
             args+=(--confirm "$CONFIRM")
+          fi
+          if [[ -n "$RELEASE_AFTER_APPROVAL" ]]; then
+            args+=(--release-after-approval "$RELEASE_AFTER_APPROVAL")
           fi
           node ios/scripts/appstore.mjs "${args[@]}"

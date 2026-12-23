@@ -37,6 +37,7 @@
 // group. A browser keeps those keys for its own tabs.
 // Drag a tab to reorder it within its group, or a chip to move its project's
 // group, its tabs with it, among the other projects'.
+import { triggerHaptic } from "/app/feel.js";
 import { h, icon, setText, reconcile } from "/app/render.js";
 import { ls, PLATFORM } from "/app/core.js";
 import { tabDragPosition } from "/app/tab-drag.js";
@@ -172,6 +173,7 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
   // opens the other tab's page, taking back any of its screens (revive).
   function select(id, show) {
     if (id === active || away) return;
+    triggerHaptic("selection");
     const positions = collapsed.has(groupOf(cur())) ? tabPositions() : null;
     const stripFocused = list.contains(document.activeElement);
     leave();
@@ -453,6 +455,7 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
     if (edge && proximity) list.scrollLeft += Math.sign(proximity) * Math.min(16, Math.ceil(16 * Math.abs(proximity) / edge));
     const { to, offset } = tabDragPosition(d, bounds, list);
     if (to !== d.to) {
+      triggerHaptic("snap");
       d.items.forEach(({ els }, i) => {
         if (i === d.from) return;
         const shift = i > d.from && i <= to ? -d.stride : i < d.from && i >= to ? d.stride : 0;

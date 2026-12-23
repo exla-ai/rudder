@@ -10,7 +10,8 @@
 // frame is a complete ANSI repaint of the agent's PTY, so the panel shows its
 // geometry, colors and cursor exactly, read only. Saved and legacy agents
 // keep the HTTP text screen and the key strip.
-import { api, coarse, postNative, toast, track } from "/app/core.js";
+import { triggerHaptic } from "/app/feel.js";
+import { api, coarse, toast, track } from "/app/core.js";
 import { h, icon, setText } from "/app/render.js";
 import { FONT_FAMILY, FONT_SIZE, newTerm, termTheme } from "/app/xterm-kit.js";
 import { watchInput } from "/app/input-block.js";
@@ -123,7 +124,7 @@ keysEl.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-key]");
   const target = state.target;
   if (!b || !target) return;
-  postNative({ type: "haptic" });
+  triggerHaptic();
   try {
     await api("/api/app/keys", { method: "POST", body: { workspace: target.ws, run: target.run, keys: b.dataset.key } });
     if (state.target === target && !state.canonical) { clearTimeout(state.timer); state.timer = setTimeout(pollScreen, 250); }

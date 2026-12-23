@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Thread haptics (2026-12-23)
+
+- Thread, tab and pane changes and drag snap points use the Rudder haptic bridge. Settings > Notifications > Haptic feedback controls taps on this device independently of sound.
+
 Rudder 6.0.0 launches (2026-12-23)
 
 - A starting thread or branch takes a name and a draft on desktop and iPhone. A matching receipt and the project roster identify the real chat. Drafts stay unsent.

@@ -7,7 +7,8 @@
 // Arrow keys, Enter and a swipe move through it; Escape or Skip closes it.
 // Product events carry the step number and step id, nothing typed.
 import { h, icon, setText, copyText } from "/app/render.js";
-import { ls, PLATFORM, coarse, track, postNative } from "/app/core.js";
+import { triggerHaptic } from "/app/feel.js";
+import { ls, PLATFORM, coarse, track } from "/app/core.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { INSTALL_LINE, MAC_ICON } from "/app/mac-local.js";
 
@@ -208,7 +209,7 @@ const ALT_SYM = ALT === "Option" ? "⌥" : "Alt";
 
 let tourAudioCtx = null;
 function playShortcutChime(slot = 0, complete = false) {
-  postNative({ type: "haptic", kind: complete ? "success" : "tap" });
+  triggerHaptic(complete ? "success" : "tap");
   try { navigator.vibrate?.(complete ? [14, 36, 22] : 12); } catch {}
   const Ctor = window.AudioContext || window.webkitAudioContext;
   if (!Ctor) return;

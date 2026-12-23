@@ -5,7 +5,7 @@
 // PWA (offscreen <input type="checkbox" switch> Taptic trigger), and native
 // WKWebView bridges when present.
 
-import { ls } from "/app/core.js";
+import { ls, NATIVE, postNative } from "/app/core.js";
 
 const SOUND_KEY = "rudder.notify.sound";
 const HAPTIC_KEY = "rudder.haptics";
@@ -20,6 +20,13 @@ export function soundsEnabled() {
 export function hapticsEnabled() {
   return ls.get(HAPTIC_KEY, true) !== false;
 }
+
+export function setHapticsEnabled(enabled) {
+  ls.set(HAPTIC_KEY, enabled);
+}
+
+const iosSwitch = /iPhone|iPad|iPod/i.test(globalThis.navigator?.userAgent || "");
+export const supportsHaptics = !!NATIVE || typeof globalThis.navigator?.vibrate === "function" || iosSwitch;
 
 function getAudioCtx() {
   if (typeof window === "undefined") return null;
@@ -110,6 +117,8 @@ export function playSoftSound(kind = "tap") {
 
 const VIBRATE_PATTERNS = {
   tap: 8,
+  selection: 6,
+  snap: 10,
   send: 10,
   thread: [10, 32, 14],
   done: [12, 38, 16],
@@ -137,21 +146,27 @@ function triggerIosSwitchHaptic() {
   }
 }
 
+// One gesture can both focus a pane and select its tab. Coalesce those
+// ticks and limit fast drags without queuing feedback after release.
+let lastTick = -Infinity;
 export function triggerHaptic(kind = "tap") {
-  if (!hapticsEnabled() || typeof window === "undefined") return;
+  if (!supportsHaptics || !hapticsEnabled()) return;
+  if (kind === "selection" || kind === "snap" || kind === "tap") {
+    const now = performance.now();
+    if (now - lastTick < 50) return;
+    lastTick = now;
+  }
+  if (NATIVE) {
+    postNative({ type: "haptic", kind });
+    return;
+  }
   try {
-    // Native iOS/Mac WKWebView haptic bridge if available.
-    const nativeHaptic = window.webkit?.messageHandlers?.haptic;
-    if (nativeHaptic?.postMessage) {
-      nativeHaptic.postMessage({ style: kind });
-      return;
-    }
     if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
       navigator.vibrate(VIBRATE_PATTERNS[kind] ?? 10);
       return;
     }
     // iOS Safari 17.4+ / iPhone PWA Taptic Engine micro-haptic on user gesture.
-    if (/iPhone|iPad|iPod/i.test(navigator?.userAgent || "")) {
+    if (iosSwitch) {
       triggerIosSwitchHaptic();
     }
   } catch {

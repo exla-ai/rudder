@@ -8,7 +8,7 @@
 //   every signed-in device without replaying historical alerts on reload.
 import { h, setText } from "/app/render.js";
 import { api, app, ls, NATIVE, openExternal, PLATFORM, postNative, showError, toMs, toast } from "/app/core.js";
-import { feel } from "/app/feel.js";
+import { feel, hapticsEnabled, setHapticsEnabled, supportsHaptics, triggerHaptic } from "/app/feel.js";
 
 const NEEDS_KEY = "rudder.notify.needs";
 const DONE_KEY = "rudder.notify.done";
@@ -456,6 +456,11 @@ export function NotificationsCard() {
     <span class="ss-track" aria-hidden="true"><span class="ss-knob"></span></span>
   </button>`);
 
+  const hapticRow = h(`<button type="button" class="card set-switch" role="switch" hidden>
+    <span class="ss-text"><span class="ss-name">Haptic feedback</span><span class="ss-sub">Feel a tap when you switch threads or snap panes into place</span></span>
+    <span class="ss-track" aria-hidden="true"><span class="ss-knob"></span></span>
+  </button>`);
+
   const digestRow = h(`<button type="button" class="card set-switch" role="switch" hidden>
     <span class="ss-text"><span class="ss-name">Morning digest at 9:01 AM</span><span class="ss-sub">Daily summary of what your agents shipped overnight</span></span>
     <span class="ss-track" aria-hidden="true"><span class="ss-knob"></span></span>
@@ -475,6 +480,11 @@ export function NotificationsCard() {
     const next = !notifySoundEnabled();
     setNotifySound(next);
     if (next) playNotificationChime(false);
+  });
+  hapticRow.addEventListener("click", () => {
+    setHapticsEnabled(!hapticsEnabled());
+    paint();
+    triggerHaptic("selection");
   });
   digestRow.addEventListener("click", () => {
     const next = ls.get(REMINDER_KEY) !== "on";
@@ -517,6 +527,9 @@ export function NotificationsCard() {
     needsRow.setAttribute("aria-checked", String(notifyNeedsEnabled()));
     doneRow.setAttribute("aria-checked", String(notifyDoneEnabled()));
     planeRow.setAttribute("aria-checked", String(notifyPlaneEnabled()));
+
+    hapticRow.hidden = !supportsHaptics;
+    hapticRow.setAttribute("aria-checked", String(hapticsEnabled()));
 
     soundRow.hidden = Boolean(NATIVE);
     if (!soundRow.hidden) {
@@ -570,7 +583,7 @@ export function NotificationsCard() {
   listeners.add(paint);
   refreshNotificationStatus(false);
   paint();
-  wrap.append(permBar, needsRow, doneRow, planeRow, soundRow, digestRow, browserRow, testBtn);
+  wrap.append(permBar, needsRow, doneRow, planeRow, soundRow, hapticRow, digestRow, browserRow, testBtn);
   return {
     el: wrap,
     destroy() { listeners.delete(paint); },

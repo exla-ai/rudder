@@ -7,6 +7,7 @@
 // One panel at a time. A panel is `{ el, close }`: `close()` resolves false to
 // keep the slot (Files holding unsaved edits), true once it has stopped.
 // Opening one asks the panel there to close first, and opens only if it did.
+import { triggerHaptic } from "/app/feel.js";
 import { ls } from "/app/core.js";
 
 const WIDTH_KEY = "rudder.filesWidth";
@@ -140,9 +141,14 @@ export function wirePaneDividers(main, getSplit, saveSplit, signal) {
       const initial = host.style.getPropertyValue(property);
       const target = panel ? occupant : getSplit();
       const current = () => target && target === (panel ? occupant : getSplit());
+      let centered = Math.abs(position - width / 2) < 1;
       const move = (x) => {
         if (!current()) return;
         host.style.setProperty(property, panel ? `${Math.round(width - x)}px` : String(x / width));
+        const atCenter = x === width / 2;
+        // Only tick on entry, and only if CSS allowed the pane to reach center.
+        if (atCenter && !centered && Math.abs(size().position - width / 2) < 1) triggerHaptic("snap");
+        centered = atCenter;
       };
       function finish(cancel) {
         if (!current()) return;

@@ -6,7 +6,8 @@ import {
   h, icon, toolIcon, setText, renderMarkdown, renderMarkdownExcerpt, renderQuestion,
   loadMarkdown, markdownReady,
 } from "/app/render.js";
-import { app, api, coarse, rel, toast, postNative, track } from "/app/core.js";
+import { triggerHaptic } from "/app/feel.js";
+import { app, api, coarse, rel, toast, track } from "/app/core.js";
 import { openDiffPanel } from "/app/diff-panel.js";
 import { agentModelLabel } from "/app/model-picker.js";
 import { answeredAsks } from "./agent-status.js";
@@ -397,7 +398,7 @@ export function openNeedsDeck({ store, navigate, queue } = {}) {
         body: { workspace: item.ws, run: item.run, ask: ask.id, answer: answerPayload },
       });
       answeredAsks.add(ask.id);
-      postNative({ type: "haptic" });
+      triggerHaptic();
       syncTriagePills();
       void ctx.refresh();
       if (toastLabel) toast(toastLabel);

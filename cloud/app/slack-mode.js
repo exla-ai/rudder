@@ -7,7 +7,7 @@ import { ls, api, openSheet, toast, toMs, app } from "/app/core.js";
 import { inputBlocked, inputNotice, watchInput } from "./input-block.js";
 import { setTerminal } from "/app/terminal-panel.js";
 import { pendingAsks, agentGroup, agentStatus, canMergeChanges, isFinished } from "./agent-status.js";
-import { feel } from "/app/feel.js";
+import { feel, triggerHaptic } from "/app/feel.js";
 import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, placeSide } from "/app/side-panel.js";
 import { cleanTitle, renameAgent, requestAgentBranch, rowMenu, TITLE_MAX } from "/app/agent-menu.js";
@@ -404,6 +404,7 @@ export async function openSlackThread(opts) {
   let closing = false;
   const handleClose = () => {
     if (closing) return;
+    triggerHaptic("selection");
     closing = true;
     const finish = () => {
       if (currentThread?.panel !== panel || !isSelected()) return;
@@ -648,7 +649,7 @@ export function SlackChannelScreen({
     btn.classList.toggle("on", btn.dataset.f === filter);
     btn.setAttribute("aria-pressed", String(btn.dataset.f === filter));
   }
-  for (const btn of filterBtns) btn.addEventListener("click", () => { feel("tap"); setFilter(btn.dataset.f); });
+  for (const btn of filterBtns) btn.addEventListener("click", () => { if (btn.dataset.f !== filter) feel("tap"); setFilter(btn.dataset.f); });
 
   const refreshBtn = refreshButton(refreshState);
   const canvasBtn = canvasButton({ ws, findAgent });
@@ -676,7 +677,12 @@ export function SlackChannelScreen({
   pullToRefresh(scroller, refreshState);
 
   const threadOpts = { ws, findProject, findAgent, branchAgent, updateScreen };
-  const openThread = (runId) => selectThread(ws, runId);
+  const openThread = (runId, sound = false) => {
+    if (currentThread?.ws === ws && currentThread.run === runId) return;
+    if (sound) feel("tap");
+    else triggerHaptic("selection");
+    selectThread(ws, runId);
+  };
   const receipt = el.querySelector(".sl-route-result");
   const separate = receipt.querySelector(".sl-separate");
   let stopReceiptCheck;
@@ -744,13 +750,13 @@ export function SlackChannelScreen({
     const row = e.target.closest(".sl-msg");
     if (!row) return;
     const kid = e.target.closest("[data-kid]");
-    if (kid) { feel("tap"); openThread(kid.dataset.kid); return; }
-    if (e.target.closest(".sl-kid-more")) { feel("tap"); openThread(row.dataset.key); return; }
+    if (kid) { openThread(kid.dataset.kid, true); return; }
+    if (e.target.closest(".sl-kid-more")) { openThread(row.dataset.key, true); return; }
     const a = rowAgent(row);
     if (!a) return;
     const act = e.target.closest("[data-act]");
     if (!act && e.target.closest(".sl-snippet") && !window.getSelection()?.isCollapsed) return;
-    if (!act) { feel("tap"); openThread(a.id); return; }
+    if (!act) { openThread(a.id, true); return; }
     if (act.dataset.act === "expand") {
       const preview = row.querySelector(".sl-snippet");
       const from = preview.offsetHeight;
@@ -789,6 +795,7 @@ export function SlackChannelScreen({
     e.preventDefault();
     next.focus();
     if (activeSlackThread()?.ws === ws) openThread(next.dataset.key);
+    else triggerHaptic("selection");
   });
 
   const starts = sendAttempts();

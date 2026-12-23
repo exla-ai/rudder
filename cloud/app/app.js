@@ -64,7 +64,7 @@ import { unsavedFileEdits } from "/app/file-view.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
 import { FlowScreen } from "/app/flow-screen.js";
 import { ModeSwitcher, SlackChannelScreen, activeSlackThread, configureThreads, closeSlackThread, isSlackMode, openSlackThread, startConversationThread, threadsButton, updateSlackThread } from "/app/slack-mode.js";
-import { feel } from "/app/feel.js";
+import { feel, triggerHaptic } from "/app/feel.js";
 import { agentNotificationId, clearAgentNotification, dispatchAgentEvents, refreshNotificationStatus, syncActiveNeedNotifications, syncSystemNotifications } from "/app/notifications.js";
 
 function dayLabel(ms) {
@@ -933,6 +933,7 @@ function expandSlackThread(ws, run, source, reader, editor = false) {
   const position = reader?.readingPosition();
   const open = () => {
     if (origin !== location.pathname || !source.isConnected) return;
+    triggerHaptic("snap");
     navigate(agentPath(ws, run), { dir: "none" });
     if (position) screen.restoreReadingPosition(position);
     if (editor) openAgentEditor(ws, run, findAgent);
@@ -1029,6 +1030,7 @@ document.addEventListener("click", (e) => {
   if (a.hasAttribute("data-link")) {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
+    if (a.matches(".ds-pn, .ds-agent, .row.agent, .card.project") && a.pathname !== location.pathname) triggerHaptic("selection");
     navigate(a.getAttribute("href"));
     return;
   }
@@ -1535,6 +1537,7 @@ function DesktopShell() {
       const at = channels.findIndex((row) => row.dataset.key === route?.ws);
       const next = at < 0 ? channels.at(dir > 0 ? 0 : -1) : channels[(at + dir + channels.length) % channels.length];
       if (next !== channels[at]) {
+        triggerHaptic("selection");
         navigate(channelPath(next.dataset.key));
         next.querySelector(".ds-pn").scrollIntoView({ block: "nearest" });
       }
@@ -1622,7 +1625,10 @@ function DesktopShell() {
   }
   const onPaneEvent = (e) => {
     const i = panes.findIndex((p) => p.el.contains(e.target));
-    if (splitShown && i >= 0 && i !== focused) takeFocus(i);
+    if (splitShown && i >= 0 && i !== focused) {
+      if (e.type === "pointerdown" && e.button === 0) triggerHaptic("selection");
+      takeFocus(i);
+    }
   };
   main.addEventListener("pointerdown", onPaneEvent, true);
   main.addEventListener("focusin", onPaneEvent);
@@ -1692,7 +1698,9 @@ function DesktopShell() {
     // Before the first row of its group whose name is below the pointer.
     const rows = groupRows(dragWs);
     const i = rows.findIndex((r) => { const b = r.querySelector(".ds-prow").getBoundingClientRect(); return e.clientY < b.top + b.height / 2; });
-    dropAt = i < 0 ? rows.length : i;
+    const next = i < 0 ? rows.length : i;
+    if (dropAt !== null && dropAt !== next) triggerHaptic("snap");
+    dropAt = next;
     const y = dropAt < rows.length ? rows[dropAt].getBoundingClientRect().top : rows[rows.length - 1].getBoundingClientRect().bottom;
     insertEl.style.top = `${y - projSec.getBoundingClientRect().top}px`;
     insertEl.hidden = false;
@@ -1721,6 +1729,7 @@ function DesktopShell() {
     const up = e.key === "ArrowUp";
     const from = groupRows(ws).findIndex((r) => r.dataset.key === ws);
     const m = moveProject(ws, from + (up ? -1 : 1));
+    if (m && m.at !== m.from) triggerHaptic("snap");
     // The repaint moved the row, which drops focus: put it back.
     e.target.focus();
     if (m) announce(moveSaid(m, up));
@@ -1766,7 +1775,9 @@ function DesktopShell() {
       return;
     }
     const m = moveAgent(ws, run, dir < 0 ? rows[to].id : rows[to + 1]?.id ?? null);
-    if (m) announce(`${m.name} moved to ${m.at + 1} of ${m.count} in ${m.project}`);
+    if (!m) return;
+    triggerHaptic("snap");
+    announce(`${m.name} moved to ${m.at + 1} of ${m.count} in ${m.project}`);
   };
   projectsEl.addEventListener("keydown", (e) => {
     if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
@@ -1876,6 +1887,7 @@ function DesktopShell() {
       if (d.sortable && b && d.y >= b.top && d.y < b.bottom) over = "list";
     }
     for (const z of zones) z.classList.toggle("over", z === zone);
+    if (zone && zone !== d.zone) triggerHaptic("snap");
     d.over = over; d.zone = zone;
     d.ghost.classList.toggle("refused", over === "away");
     placeGap(over !== "list");
@@ -1909,6 +1921,7 @@ function DesktopShell() {
     }
     const now = gap.nextElementSibling === row ? row.nextElementSibling : gap.nextElementSibling;
     if (now === before) return;
+    if (!home) triggerHaptic("snap");
     const others = [...list.children].filter((c) => c !== gap && c !== row);
     const was = others.map((c) => c.offsetTop);
     list.insertBefore(gap, before);
@@ -1990,7 +2003,9 @@ function DesktopShell() {
     el.classList.add("resizing");
     grip.addEventListener("pointermove", (ev) => {
       const x = ev.clientX - left + offset;
-      sideClosed = x < SIDE_MIN / 2;
+      const closed = x < SIDE_MIN / 2;
+      if (closed !== sideClosed) triggerHaptic("snap");
+      sideClosed = closed;
       if (!sideClosed) sideWidth = Math.round(Math.min(SIDE_MAX, window.innerWidth * 0.45, Math.max(SIDE_MIN, x)));
       paintSide();
     }, { signal: drag.signal });
@@ -2062,6 +2077,7 @@ function DesktopShell() {
     const next = at < 0 ? steps[dir > 0 ? 0 : steps.length - 1] : steps[(at + dir + steps.length) % steps.length];
     if (sameAgent(next, here)) return;
     const typing = !!document.activeElement?.closest(".composer");
+    triggerHaptic("selection");
     navigate(agentPath(next.ws, next.run), { revealSidebar: true });
     // Keep typing where you were: in the new agent's composer.
     if (typing) screen?.el.querySelector(".composer textarea")?.focus();
@@ -2147,7 +2163,7 @@ function DesktopShell() {
         { label: pinned ? "Unpin" : "Pin", icon: "pin", run: () => pinAgent({ ws: t.ws, run: t.run, find, pinned: !pinned, repaint: updateScreen }) },
         { label: "Branch", icon: "branch", run: () => branchAgent({ ws: t.ws, run: t.run, title: (find() || a).title, backend: (find() || a).backend }) },
         { label: "Notes", icon: "file", run: () => { navigate(agentPath(t.ws, t.run)); void openNotes({ ...t, findAgent }); } },
-        { label: "Open beside", icon: "split", disabled: !SPLIT_MQ.matches || !agentOf(route) || shownAgents().some((x) => sameAgent(x, t)), run: () => openIn(1, t) },
+        { label: "Open beside", icon: "split", disabled: !SPLIT_MQ.matches || !agentOf(route) || shownAgents().some((x) => sameAgent(x, t)), run: () => { triggerHaptic("snap"); openIn(1, t); } },
         ...(place < 0 ? [] : [
           "divider",
           { label: "Move up", icon: "up", disabled: place === 0 || !!rows[place - 1].pinned !== pinned, run: () => nudge(-1) },
@@ -2324,6 +2340,7 @@ function DesktopShell() {
     threadsPath: tabs.threadsPath,
     // Threads `first` and `second` side by side, the second focused.
     openBeside(first, second) {
+      triggerHaptic("snap");
       split = { panes: [first, second], ratio: split?.ratio ?? 0.5 };
       saveSplit();
       navigate(agentPath(second.ws, second.run));
@@ -2774,7 +2791,9 @@ function enableSwipeDelete(el) {
       if (Math.abs(my) > Math.abs(mx) || mx > 0) { tracking = false; return; }
       swiping = true; el.classList.add("swiping");
     }
+    const wasArmed = dx <= -SWIPE_DELETE_PX;
     dx = Math.max(-150, Math.min(0, mx));
+    if (!wasArmed && dx <= -SWIPE_DELETE_PX) triggerHaptic("snap");
     el.style.transform = `translateX(${dx}px)`;
     el.classList.toggle("swipe-armed", dx <= -SWIPE_DELETE_PX);
   }, { passive: true });
@@ -5531,7 +5550,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     try {
       await api("/api/app/visibility", { method: "POST", body: { workspace: ws, run, visibility: next } });
       a.visibility = next;
-      postNative({ type: "haptic" });
+      triggerHaptic();
       toast(next === "private" ? "Private. Teammates see only its status" : "Your team can see this agent again");
       paintLock();
       refreshState();
@@ -5637,7 +5656,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       const submission = await api("/api/app/answer", { method: "POST", body: { workspace: ws, run, ask: ask.id, answer } });
       if (submission?.askId === ask.id) localAnswerSubmission = submission;
       else answeredAsks.add(ask.id);
-      postNative({ type: "haptic" });
+      triggerHaptic();
       paint();
       refreshState();
       setTimeout(() => loadTranscript({ replace: true }), 800);
@@ -5667,7 +5686,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     interruptedAt = Date.now();
     plainInterrupt = true;
     paint({ hold: true });
-    postNative({ type: "haptic" });
+    triggerHaptic();
     try {
       await api("/api/app/keys", { method: "POST", body: { workspace: ws, run, keys: "esc" } });
       toast("Interrupted");

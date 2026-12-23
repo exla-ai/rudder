@@ -30,8 +30,8 @@ settings:
     MACOSX_DEPLOYMENT_TARGET: "14.0"
     # Apple Silicon only: no Intel (x86_64) slice in any build.
     ARCHS: arm64
-    MARKETING_VERSION: "5.28.0"
-    CURRENT_PROJECT_VERSION: "5028000"
+    MARKETING_VERSION: "6.0.0"
+    CURRENT_PROJECT_VERSION: "6000000"
 
 targets:
   Rudder:

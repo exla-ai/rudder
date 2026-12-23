@@ -1030,22 +1030,24 @@ export async function createForkWorkspace(params: {
   const rudderJj = rudderJjPath();
   if (!rudderJj) return { reason: "rudder-jj is not available" };
   if (process.platform === "linux" && !namespacesWork()) return { reason: "rootless user namespaces unavailable" };
-  const base = params.atChangeId
-    ? await commitOf(params.repoRoot, params.atChangeId)
-    : await currentBaseCommit(params.repoRoot);
-  if (params.atChangeId && !base) return { reason: `change ${params.atChangeId} not found` };
   // Projects with nothing to install or build keep the plain checkout.
   const warmable = warmCommands(params.repoRoot).length > 0;
   const skipped = warmable ? startWarmBuild(params.repoRoot) : null;
   const snaps = readySnapshots(params.repoRoot);
+  // No snapshot means workspace add will resolve its own base. Avoid a
+  // separate jj process and working-copy scan in the launch queue.
+  if (!snaps.length) return { reason: skipped ?? (warmable ? "no warm snapshot yet (building)" : "nothing to install or build") };
+  const base = params.atChangeId
+    ? await commitOf(params.repoRoot, params.atChangeId)
+    : await currentBaseCommit(params.repoRoot);
+  if (params.atChangeId && !base) return { reason: `change ${params.atChangeId} not found` };
   let snapshot = snaps.find((snap) => snap.commit === base);
   let gitDir: string | null = null;
-  if (base && !snapshot && snaps.length > 0) {
+  if (base && !snapshot) {
     gitDir = await gitDirOf(params.repoRoot);
     snapshot = (await nearestSnapshot(gitDir, snaps, base)).snap;
   }
   snapshot ??= snaps[0];
-  if (!snapshot) return { reason: skipped ?? (warmable ? "no warm snapshot yet (building)" : "nothing to install or build") };
   if (process.platform === "darwin") return await createCloneWorkspace(params, snapshot, base ?? snapshot.commit);
   const move = base && base !== snapshot.commit ? base : null;
   if (move) {

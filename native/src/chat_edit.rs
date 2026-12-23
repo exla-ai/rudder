@@ -717,26 +717,48 @@ fn codex_app_server(
         .spawn()
         .map_err(|error| format!("could not start codex app-server: {error}"))?;
     let stderr = child.stderr.take().ok_or_else(|| "codex app-server has no stderr".to_string());
-    let result = stderr
-        .and_then(codex_stderr_tail)
-        .map(|tail| (tail, codex_exchange(&mut child, work)));
-    // Its stdin is closed by now (dropped with the exchange): it exits on EOF.
+    let tail = match stderr.and_then(codex_stderr_tail) {
+        Ok(tail) => tail,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    let result = codex_exchange(&mut child, work);
+    // Closing stdin ends the exchange. The existing stderr reader wakes us
+    // on EOF, usually just before waitpid reports exit. A descendant can
+    // inherit the pipe, or the server can close it early, so check the child
+    // itself and retain the shutdown deadline in both cases.
+    drop(child.stdin.take());
     let stop_by = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < stop_by && matches!(child.try_wait(), Ok(None)) {
-        thread::sleep(Duration::from_millis(50));
-    }
-    if matches!(child.try_wait(), Ok(None)) {
-        let _ = child.kill();
+    let mut errors = None;
+    let mut delay = Duration::from_millis(1);
+    while let Ok(None) = child.try_wait() {
+        let remaining = stop_by.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = child.kill();
+            break;
+        }
+        if errors.is_none() {
+            match tail.recv_timeout(remaining.min(Duration::from_millis(100))) {
+                Ok(text) => errors = Some(text),
+                Err(mpsc::RecvTimeoutError::Disconnected) => errors = Some(String::new()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        } else {
+            thread::sleep(delay.min(remaining));
+            delay = (delay * 2).min(Duration::from_millis(50));
+        }
     }
     let _ = child.wait();
-    let (tail, result) = result?;
     match result {
         Ok(session) => {
             crate::gitio::note_rudder_session(&session);
             Ok(session)
         }
-        Err(error) => match tail.recv_timeout(Duration::from_secs(1)) {
-            Ok(tail) if !tail.trim().is_empty() => {
+        Err(error) => match errors.or_else(|| tail.recv_timeout(Duration::from_secs(1)).ok()) {
+            Some(tail) if !tail.trim().is_empty() => {
                 Err(format!("{error}. codex app-server said: {}", tail.trim()))
             }
             _ => Err(error),

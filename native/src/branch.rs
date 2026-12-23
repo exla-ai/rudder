@@ -637,7 +637,6 @@ impl App {
                 result.as_deref().map(Some).map_err(|error| (FailCode::Refused, error.as_str())),
             );
         }
-        let _ = self.write_rudder_context_timed(None);
         self.dirty = true;
     }
 
@@ -700,9 +699,7 @@ impl App {
             }
         }
         // It reads RUDDER.md first thing; it should find itself there.
-        if let Err(error) = self.write_rudder_context_timed(None) {
-            self.notice = Some(format!("context warning: {error}"));
-        }
+        self.write_launch_context(&outcome.push_status, Some(&workspace.path));
         let options = TerminalPaneOptions {
             size: TerminalSize::default(),
             cwd: Some(workspace.path.clone()),

@@ -149,19 +149,16 @@ async function installProjectRuntimeIgnores(repoRoot: string): Promise<void> {
     throw new Error(`git could not find the exclude file for ${repoRoot}: ${exclude.stderr.trim()}`);
   }
   const excludePath = path.resolve(repoRoot, exclude.stdout.trim());
-  for (const line of PROJECT_RUNTIME_IGNORES) {
-    await ensureIgnoreLine(excludePath, line);
-  }
-}
-
-async function ensureIgnoreLine(filePath: string, line: string): Promise<void> {
-  const existing = await fsp.readFile(filePath, "utf8").catch(() => "");
-  if (existing.split(/\r?\n/).some((item) => item.trim() === line)) {
-    return;
-  }
+  const existing = await fsp.readFile(excludePath, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const installed = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
+  const missing = PROJECT_RUNTIME_IGNORES.filter((line) => !installed.has(line));
+  if (!missing.length) return;
   const prefix = existing && !existing.endsWith("\n") ? "\n" : "";
-  await ensureDir(path.dirname(filePath));
-  await fsp.appendFile(filePath, `${prefix}${line}\n`, "utf8");
+  await ensureDir(path.dirname(excludePath));
+  await fsp.appendFile(excludePath, prefix + missing.join("\n") + "\n", "utf8");
 }
 
 export function runsDir(repoRoot: string): string {

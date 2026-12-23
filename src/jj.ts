@@ -57,11 +57,10 @@ export async function jjVersion(): Promise<string> {
  * jj repo, no-op. Otherwise runs `jj git init --colocate`.
  */
 export async function ensureColocated(repoRoot: string): Promise<void> {
-  // Every jj command snapshots the working copy by default, including `jj
-  // root`. Install the exclusions before even probing repository state.
+  // Install exclusions before the first command that can snapshot the checkout.
   await ensureProjectRuntimeIgnored(repoRoot);
   ensureJj();
-  if (!isJjRepo(repoRoot)) {
+  if (!hasLocalJjMarker(repoRoot) && !isJjRepo(repoRoot)) {
     const refusal = colocateRefusal(repoRoot);
     if (refusal) throw new Error(refusal);
     await runCommand("jj", ["git", "init", "--colocate"], { cwd: repoRoot });
@@ -128,7 +127,7 @@ export function isJjRepo(cwd: string): boolean {
   if (!commandExists("jj")) {
     return false;
   }
-  const result = runCommandSync("jj", ["root"], { cwd, allowFailure: true });
+  const result = runCommandSync("jj", ["--ignore-working-copy", "root"], { cwd, allowFailure: true });
   if (result.code === 0 && result.stdout.trim()) {
     return samePath(result.stdout.trim(), cwd);
   }
@@ -208,7 +207,9 @@ export async function jjWriteWithStaleRecovery(
  * The change id of `@` (the working-copy commit) in the given workspace.
  */
 export async function currentJjChangeId(workspacePath: string): Promise<string> {
-  const result = await jjReadInWorkspace(workspacePath, ["log", "--no-graph", "-r", "@", "-T", "change_id"]);
+  // The stable change id is already recorded by workspace add. Reading it
+  // must not rescan every checked-out file while other launches wait.
+  const result = await jjReadInWorkspace(workspacePath, ["--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "change_id"]);
   return result.code === 0 ? result.stdout.trim().split(/\s+/)[0] ?? "" : "";
 }
 
@@ -913,7 +914,7 @@ function ensureJjRepo(cwd: string): void {
   if (!commandExists("jj")) {
     throw new MissingToolError("jj");
   }
-  const result = runCommandSync("jj", ["root"], { cwd, allowFailure: true });
+  const result = runCommandSync("jj", ["--ignore-working-copy", "root"], { cwd, allowFailure: true });
   if (result.code !== 0 || !result.stdout.trim()) {
     throw new Error(`Expected ${cwd} to be inside a jj repository.`);
   }

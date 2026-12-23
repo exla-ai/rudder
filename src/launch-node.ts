@@ -26,7 +26,6 @@ export async function runLaunchNodeCommand(argv: string[]): Promise<void> {
   if (!values.repo) throw new Error("__launch-node requires --repo");
   if (!values.task) throw new Error("__launch-node requires --task");
   if (!values.node) throw new Error("__launch-node requires --node");
-  ensureJj();
   await ensureColocated(values.repo);
   const workspace = await createNodeWorkspace({
     repoRoot: values.repo,

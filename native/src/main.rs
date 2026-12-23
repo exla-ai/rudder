@@ -1555,12 +1555,6 @@ static WORKSPACE_PREP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl WorkspacePrepJob {
     fn run(self, run_id: String) -> WorkspacePrepOutcome {
-        let mut outcome = WorkspacePrepOutcome {
-            run_id,
-            workspace: None,
-            branched: None,
-            error: None,
-        };
         let prepared = {
             let _serial = WORKSPACE_PREP_LOCK
                 .lock()
@@ -1568,33 +1562,38 @@ impl WorkspacePrepJob {
             // A branch's copy of its source's files is a jj operation on the
             // same repo, so it runs under the same lock.
             let base = match (&self.branch, &self.files_of) {
-                (Some(source), _) => crate::branch::copy_code(&source.cwd, &outcome.run_id).map(Some),
-                (None, Some(cwd)) => crate::branch::copy_code(cwd, &outcome.run_id).map(Some),
+                (Some(source), _) => crate::branch::copy_code(&source.cwd, &run_id).map(Some),
+                (None, Some(cwd)) => crate::branch::copy_code(cwd, &run_id).map(Some),
                 (None, None) => Ok(self.base_change.clone()),
             };
             base.and_then(|base| {
-                prepare_jj_workspace_as(&self.cwd, &self.label, base.as_deref(), Some(&outcome.run_id))
+                prepare_jj_workspace_as(&self.cwd, &self.label, base.as_deref(), Some(&run_id))
                     .map_err(|error| error.to_string())
             })
         };
-        let workspace = match prepared {
-            Ok(workspace) => workspace,
-            Err(error) => {
-                outcome.error = Some(error);
-                return outcome;
+        let mut branched = None;
+        let (workspace, error) = match prepared {
+            Ok(workspace) => {
+                let finished = match (&self.branch, self.stage_claude_session) {
+                    (Some(source), _) => crate::branch::fork_conversation(source, &workspace.path)
+                        .map(|conversation| branched = Some(conversation)),
+                    (None, Some((source_cwd, session_id))) => stage_claude_session_for_cwd(
+                        &source_cwd, &session_id, &workspace.path, StagedSession::Fork,
+                    ),
+                    (None, None) => Ok(()),
+                };
+                (Some(workspace), finished.err())
             }
+            Err(error) => (None, Some(error)),
         };
-        let finished = match (&self.branch, self.stage_claude_session) {
-            (Some(source), _) => crate::branch::fork_conversation(source, &workspace.path)
-                .map(|branched| outcome.branched = Some(branched)),
-            (None, Some((source_cwd, session_id))) => {
-                stage_claude_session_for_cwd(&source_cwd, &session_id, &workspace.path, StagedSession::Fork)
-            }
-            (None, None) => Ok(()),
-        };
-        outcome.error = finished.err();
-        outcome.workspace = Some(workspace);
-        outcome
+        WorkspacePrepOutcome {
+            run_id,
+            workspace,
+            branched,
+            error,
+            // Read refs after jj and conversation setup, outside the shared jj lock.
+            push_status: git_push_status(&self.cwd),
+        }
     }
 }
 
@@ -1607,6 +1606,7 @@ struct WorkspacePrepOutcome {
     /// A branch's forked conversation.
     branched: Option<crate::branch::Branched>,
     error: Option<String>,
+    push_status: String,
 }
 
 /// A finished cloud deletion, reported back from its background thread.
@@ -3067,6 +3067,20 @@ impl App {
     }
 
     fn write_rudder_context_timed(&mut self, pending: Option<&WorkspaceInfo>) -> Result<()> {
+        self.publish_context_timed(pending, None)
+    }
+
+    fn write_launch_context(&mut self, push_status: &str, target: Option<&Path>) {
+        if let Err(error) = self.publish_context_timed(None, Some((push_status, target))) {
+            self.notice = Some(format!("context warning: {error}"));
+        }
+    }
+
+    fn publish_context_timed(
+        &mut self,
+        pending: Option<&WorkspaceInfo>,
+        launch: Option<(&str, Option<&Path>)>,
+    ) -> Result<()> {
         let started = Instant::now();
         // Every plan reports its own verdict: each verifies only the nodes it launched.
         let final_gates: Vec<(FinalGateStatus, Option<&str>)> = self
@@ -3080,14 +3094,15 @@ impl App {
             .iter()
             .map(|entry| (entry.marker.clone(), entry.outcome.clone()))
             .collect();
-        let result = write_rudder_context_with_history(
-            &self.cwd,
-            &self.agents,
-            pending,
-            &self.task_history,
-            &final_gates,
-            &control_results,
-        );
+        let result = match launch {
+            Some((push_status, target)) => publish_rudder_context(
+                &self.cwd, &self.agents, pending, &self.task_history, &final_gates, &control_results,
+                push_status, target,
+            ),
+            None => write_rudder_context_with_history(
+                &self.cwd, &self.agents, pending, &self.task_history, &final_gates, &control_results,
+            ),
+        };
         let duration = started.elapsed();
         self.record_perf_duration("write_rudder_context", duration);
         self.log_perf_duration_over(
@@ -8952,7 +8967,7 @@ impl App {
         );
         if self.workspace_prep_inline {
             let outcome = job.run(run_id);
-            self.finish_workspace_prep(outcome);
+            self.finish_workspace_preps([outcome]);
             return;
         }
         let tx = self.workspace_prep_tx.clone();
@@ -8969,12 +8984,13 @@ impl App {
                 }
             });
         if let Err(error) = spawned {
-            self.finish_workspace_prep(WorkspacePrepOutcome {
+            self.finish_workspace_preps([WorkspacePrepOutcome {
                 run_id,
                 workspace: None,
                 branched: None,
                 error: Some(format!("could not start workspace preparation: {error}")),
-            });
+                push_status: "- pushed: UNKNOWN; workspace preparation could not start.\n".into(),
+            }]);
         }
     }
 
@@ -9010,8 +9026,22 @@ impl App {
     }
 
     fn drain_workspace_preps(&mut self) {
-        while let Ok(outcome) = self.workspace_prep_rx.try_recv() {
+        let ready: Vec<_> = self.workspace_prep_rx.try_iter().collect();
+        self.finish_workspace_preps(ready);
+    }
+
+    fn finish_workspace_preps(&mut self, ready: impl IntoIterator<Item = WorkspacePrepOutcome>) {
+        // Each spawn gets its own context first. Send each receipt as soon
+        // as the run is saved, then mirror the final roster once for this batch.
+        let mut push_status = None;
+        for outcome in ready {
+            if self.pending_launches.contains_key(&outcome.run_id) {
+                push_status = Some(outcome.push_status.clone());
+            }
             self.finish_workspace_prep(outcome);
+        }
+        if let Some(status) = push_status {
+            self.write_launch_context(&status, None);
         }
     }
 
@@ -9137,9 +9167,7 @@ impl App {
             )
         };
         // The agent reads RUDDER.md first thing; it should find itself there.
-        if let Err(error) = self.write_rudder_context_timed(None) {
-            self.notice = Some(format!("context warning: {error}"));
-        }
+        self.write_launch_context(&outcome.push_status, Some(&workspace.path));
         let mut command = agent_command_for_repo(
             &self.cwd,
             backend,
@@ -9193,7 +9221,6 @@ impl App {
                 );
             }
         }
-        let _ = self.write_rudder_context_timed(None);
     }
 
     // A refresh on the submission alone races workspace preparation and can
@@ -18721,9 +18748,7 @@ impl App {
             }
             (run.backend, run.model.clone(), run.effort, run.account.clone())
         };
-        if let Err(error) = self.write_rudder_context_timed(None) {
-            self.notice = Some(format!("context warning: {error}"));
-        }
+        self.write_launch_context(&outcome.push_status, Some(&workspace.path));
         let mut forked_agy_session: Option<String> = None;
         let command = fork_command(backend, &model, effort, &session_id, seed.as_deref())
             .map_err(anyhow::Error::msg)
@@ -18766,7 +18791,6 @@ impl App {
         if let Some(run) = self.agents.get(index) {
             let _ = save_native_run_record(&self.cwd, run);
         }
-        let _ = self.write_rudder_context_timed(None);
     }
 
     /// `c` in the agents pane: clear every MERGED agent from the list in one

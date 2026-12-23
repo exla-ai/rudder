@@ -23,7 +23,7 @@ do them only when the user asked for that step.
 
 ```sh
 gh workflow run ios-appstore.yml --ref v5.1.0 -f step=upload
-gh workflow run ios-appstore.yml --ref v5.1.0 -f step=submit -f confirm=5.1.0
+gh workflow run ios-appstore.yml --ref main -f step=submit -f confirm=5.1.0
 gh run watch "$(gh run list --workflow ios-appstore.yml --limit 1 --json databaseId --jq '.[0].databaseId')" --exit-status
 ```
 
@@ -112,9 +112,9 @@ The iPhone app's version is Rudder's: `npm version` writes
 `MARKETING_VERSION` and the build number (5.1.0 is 5001000) into
 `ios/project.yml`. Never set them by hand. App Store Connect takes each build
 number once, so one Rudder version gives at most one iPhone build: a second
-upload needs a new Rudder release. Run every step with `--ref` at the release
-tag (or `main` while `package.json` still names that version), so the
-checkout's version is the build's. The iPhone app ships when the native shell
+upload needs a new Rudder release. Run submit from `main`. It checks out the release tag named by `confirm`
+to read the version, build and app identity. Run other steps with `--ref`
+at the release tag (or `main` while `package.json` still names that version). The iPhone app ships when the native shell
 changed; web app changes reach it through Cloud with no new build.
 
 ## First publication

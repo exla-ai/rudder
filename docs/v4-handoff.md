@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+App Review (2026-12-23)
+
+- Run the submit workflow from main with the confirmed version. It reads the app identity and build from that release tag and checks the attached build before submission. App Store errors include nested review blockers.
+
 Thread haptics (2026-12-23)
 
 - Thread, tab and pane changes and drag snap points automatically trigger haptics on supported devices. Sound settings are independent.

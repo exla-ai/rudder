@@ -286,6 +286,19 @@ export function planVersion(list, version) {
   return { action: "create" }
 }
 
+// A failed reviewSubmissionItems request usually has only a generic 409
+// at the top level. Apple puts the actual blockers under each resource.
+// Keep private review requests code-only, including their nested errors.
+function appleError(error, quiet) {
+  const reasons = [quiet ? error.code : `${error.code}: ${error.detail}`]
+  for (const related of Object.values(error.meta?.associatedErrors ?? {})) {
+    for (const nested of [related].flat()) {
+      if (nested?.code) reasons.push(appleError(nested, quiet))
+    }
+  }
+  return [...new Set(reasons)].join("; ")
+}
+
 function realClient() {
   const missing = KEY_ENV.filter((name) => !process.env[name])
   if (missing.length) throw new Error(`${missing.join(", ")} not set`)
@@ -309,7 +322,7 @@ function realClient() {
         // Apple's errors name fields and states. A quiet request's could quote what it sent.
         let detail = ""
         try {
-          detail = JSON.parse(text).errors.map((e) => quiet ? e.code : `${e.code}: ${e.detail}`).join("; ")
+          detail = JSON.parse(text).errors.map((e) => appleError(e, quiet)).join("; ")
         } catch {
           detail = quiet ? "" : text.slice(0, 300)
         }
@@ -682,7 +695,8 @@ async function main(argv) {
   if (positional.length !== 1 || !(command in COMMANDS)) {
     throw new Error(`usage: ios/scripts/appstore.mjs ${Object.keys(COMMANDS).join("|")} [--confirm X.Y.Z] [--release-after-approval X.Y.Z] [--dry-run]`)
   }
-  const shipped = { ...shippedVersion(), ...appIdentity() }
+  const root = process.env.IOS_RELEASE_ROOT
+  const shipped = { ...shippedVersion(root), ...appIdentity(root) }
   if (releaseAfterApproval !== undefined) {
     if (command !== "prepare" || releaseAfterApproval !== shipped.version) {
       throw new Error(`automatic release requires prepare --release-after-approval ${shipped.version}`)

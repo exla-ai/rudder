@@ -99,9 +99,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # The uploader may have run weeks ago. Read the build identity from
+      # the signed-off release tag while running the current submit tooling.
+      - name: Read the submitted version's release files
+        if: inputs.step == 'submit'
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.confirm }}
+          path: release
+          persist-credentials: false
+          sparse-checkout: |
+            ios
+            mac
+            cloud
       - name: App Store Connect
         env:
           STEP: ${{ inputs.step }}
+          IOS_RELEASE_ROOT: ${{ inputs.step == 'submit' && 'release' || '.' }}
           CONFIRM: ${{ inputs.confirm }}
           RELEASE_AFTER_APPROVAL: ${{ inputs.release_after_approval }}
           IOS_ASC_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}

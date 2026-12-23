@@ -100,6 +100,23 @@ try {
         if (error.name !== "TimeoutError") throw error;
       });
       checks[`${name}_send_survives_reload`] = await matching.count() === 1;
+      if (name === "mobile") {
+        // Leave a deep-linked conversation, then exercise the thread loop.
+        // Back from the channel used to reopen the thread we just closed.
+        const project = "/app/p/wsp_rudder";
+        await page.locator(".agent-bar .back").tap();
+        await page.waitForURL(origin + project);
+        await page.locator(".project-screen .back").tap();
+        await page.waitForURL(origin + "/app");
+        await page.locator('.mode-switch.mobile [data-mode="slack"]').tap();
+        await page.locator(`.screen:not([aria-hidden]) .card.project[href="${project}"]`).tap();
+        await page.locator('.sl-msg[data-key="run_a1"]').tap();
+        await page.locator(".sl-th-back").tap();
+        await page.waitForURL(origin + project);
+        await page.locator(".slack-screen .back").tap();
+        await page.waitForURL(origin + "/app");
+        checks.mobile_back_to_home = await page.locator(".card.project").first().isVisible();
+      }
     } finally {
       releaseState?.();
       await context.close();

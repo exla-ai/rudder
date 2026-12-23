@@ -889,14 +889,39 @@ function routeRank(r) {
 // Each screen replaces the last, so a back link goes to its fallback.
 const KEEP_HISTORY = PLATFORM !== "mac";
 let depth = history.state?.depth || 0;
+const phoneHistory = () => KEEP_HISTORY && !DESKTOP_MQ.matches;
+
+function pushPage(path) {
+  const home = depth === 0 ? location.pathname === "/app" : history.state?.home;
+  const threadBase = path.startsWith(location.pathname + "/thread/") ? location.pathname : null;
+  history.pushState({ depth: ++depth, home, threadBase }, "", path);
+}
+
 function navigate(path, { replace = false, revealSidebar = false, dir = null } = {}) {
   if (path === location.pathname && !replace) return;
   const prevRoute = parseRoute(location.pathname);
   const nextRoute = parseRoute(path);
   if (!replace && isChatRoute(nextRoute) && nextRoute.path === prevRoute.path && nextRoute.thread === prevRoute.thread) return;
   const resolvedDir = dir || (replace ? "fade" : (routeRank(nextRoute) < routeRank(prevRoute) ? "back" : "forward"));
-  if (replace || !KEEP_HISTORY) history.replaceState({ depth }, "", path);
-  else { depth += 1; history.pushState({ depth }, "", path); }
+  if (phoneHistory()) {
+    if (path === "/app") {
+      if (depth > 0 && history.state?.home) return history.go(-depth);
+      depth = 0;
+      replace = true;
+    }
+    // A remembered thread can open straight from Home. Keep the channel
+    // underneath it so the header button and an edge swipe go the same way.
+    if (nextRoute.thread) {
+      if (prevRoute.thread && prevRoute.path === nextRoute.path) replace = true;
+      else if (location.pathname === nextRoute.path) replace = false;
+      else if (!replace) pushPage(nextRoute.path);
+    }
+    // Expanding a thread shows the same conversation in a different layout.
+    if (prevRoute.thread && nextRoute.name === "agent" && !nextRoute.thread &&
+        prevRoute.ws === nextRoute.ws && prevRoute.thread === nextRoute.run) replace = true;
+  }
+  if (replace || !KEEP_HISTORY) history.replaceState({ ...history.state, depth }, "", path);
+  else pushPage(path);
   mountScreen(resolvedDir, { revealSidebar, reuseChat: !replace });
 }
 
@@ -957,7 +982,10 @@ function dismissSlackThread({ replace = false, ws, run } = {}) {
   const route = parseRoute(location.pathname);
   if (!route.thread || (run && (route.ws !== ws || route.thread !== run))) return;
   if (!replace) rememberThread(route.ws, null);
-  navigate(route.path, { replace, dir: "back" });
+  // Closing a phone thread must consume its entry. Pushing the channel
+  // here makes the next Back reopen the thread that was just closed.
+  if (phoneHistory() && history.state?.threadBase === route.path) return history.back();
+  navigate(route.path, { replace: replace || phoneHistory(), dir: "back" });
 }
 
 let threadRouteJob = Promise.resolve();
@@ -1015,13 +1043,16 @@ window.addEventListener("popstate", (e) => {
   // phone): its channel forgets it, as with the close button.
   const was = parseRoute(shownPath);
   const now = parseRoute(location.pathname);
-  if (was.thread && !now.thread && was.path === now.path) rememberThread(was.ws, null);
+  if (was.thread && !now.thread && was.path === now.path && activeSlackThread()) rememberThread(was.ws, null);
   const nativeSwipe = dir === "back" && (Date.now() - lastEdgeSwipeAt < 1100);
   lastEdgeSwipeAt = 0;
   mountScreen(nativeSwipe ? "none" : dir, { revealSidebar: true, reuseChat: true });
 });
 function goBack(fallback) {
-  if (depth > 0) history.back();
+  // A button labelled Back to projects/channels always returns to Home.
+  if (phoneHistory() && fallback === "/app" && ["project", "digest", "all", "all-agent"].includes(parseRoute(location.pathname).name)) {
+    navigate("/app", { replace: true, dir: "back" });
+  } else if (depth > 0) history.back();
   else navigate(fallback, { replace: true, dir: "back" });
 }
 
@@ -7462,18 +7493,23 @@ function approvePendingComputer() {
 }
 
 function restoreLastRoute() {
+  if (depth) return;
   const here = parseRoute(location.pathname);
-  if (here.name !== "home" || history.state?.depth) return;
-  const last = ls.get("rudder.lastRoute");
-  if (!last || Date.now() - last.at > 24 * 3600 * 1000) return;
-  const r = parseRoute(last.path || "");
+  let path = location.pathname;
+  if (here.name === "home") {
+    const last = ls.get("rudder.lastRoute");
+    if (!last || Date.now() - last.at > 24 * 3600 * 1000) return;
+    path = last.path || "";
+  } else if (!phoneHistory()) return;
+  // A notification can launch the phone directly into a chat or thread.
+  // Give it the same way home as a conversation restored after a restart.
+  const r = parseRoute(path);
   if (r.name !== "project" && r.name !== "agent") return;
-  if (!KEEP_HISTORY) { history.replaceState({ depth: 0 }, "", last.path); return; }
+  if (!KEEP_HISTORY) { history.replaceState({ depth: 0 }, "", path); return; }
   history.replaceState({ depth: 0 }, "", "/app");
-  depth = 1;
-  history.pushState({ depth }, "", projectPath(r.ws));
-  if (r.name === "agent") { depth += 1; history.pushState({ depth }, "", agentPath(r.ws, r.run)); }
-  if (r.thread) { depth += 1; history.pushState({ depth }, "", last.path); }
+  pushPage(projectPath(r.ws));
+  if (r.name === "agent") pushPage(agentPath(r.ws, r.run));
+  if (r.thread) pushPage(path);
 }
 
 noteAppOpened();

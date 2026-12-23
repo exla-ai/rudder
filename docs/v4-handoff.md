@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Phone navigation (2026-12-23)
+
+- Closing a thread returns to the channel without leaving a duplicate entry in history. Back from a project or channel goes home. Phone links and remembered threads include the parent page for swipe navigation.
+
 Inline tool images (2026-12-23)
 
 - Chat and Threads show embedded screenshots from Claude, Codex and OpenCode tools. The poll sends references, and the signed-in viewer requests visible images from the run's own transcript. No project file paths or remote URLs are opened.

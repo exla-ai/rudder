@@ -138,6 +138,16 @@ export function opencodeMessages(home, id, { start: from, end: to, limit }) {
   });
 }
 
+/** Embedded tool files from a single assistant message in this session. */
+export function opencodeToolAttachments(home, session, message) {
+  const rows = withDb(home, (db) => db.prepare(`
+    SELECT p.data FROM part p JOIN message m ON m.id = p.message_id AND m.session_id = p.session_id
+    WHERE p.session_id = ? AND m.id = ? AND json_extract(m.data, '$.role') = 'assistant'
+      AND json_extract(p.data, '$.type') = 'tool' AND json_extract(p.data, '$.state.status') = 'completed'
+  `).all(session, message));
+  return (rows ?? []).flatMap((row) => JSON.parse(row.data).state.attachments ?? []);
+}
+
 /** The newest text and its timestamp in session `id`, or null. */
 export function opencodeLastText(home, id) {
   return withDb(home, (db) => {

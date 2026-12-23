@@ -41,7 +41,7 @@ import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { annotateAgent } from "../dist/agent-status.js";
 import { digestRun } from "../worker/digest.mjs";
-import { readTranscript, showAttachments } from "../worker/transcripts.mjs";
+import { transcriptImage, readTranscript, showAttachments } from "../worker/transcripts.mjs";
 import { artifactsRpc } from "../worker/artifacts.mjs";
 import { decideThreadAsync } from "../worker/thread-decisions.mjs";
 import { emptyFlow, publicFlow, validateDesign } from "../worker/flow-store.mjs";
@@ -2005,6 +2005,16 @@ const server = http.createServer(async (req, res) => {
         subagents: all.map(trayLine),
         open: open && { ...trayLine(open), prompt: open.prompt, result: open.result, messages: open.messages, earlier: open.earlier },
       });
+    }
+    if (p === "/api/app/transcript/image" && req.method === "GET") {
+      const run = url.searchParams.get("run");
+      const image = mockSession && run === projects[0].agents[0].id && transcriptImage(path.join(mockSession.dir, "repo"), run, {
+        home: path.join(mockSession.dir, "home"), image: url.searchParams.get("image"),
+      });
+      if (!image) return json(res, 404, { error: "Image not found" });
+      res.writeHead(200, { "content-type": image.mime, "cache-control": "private, no-store" });
+      res.end(Buffer.from(image.data, "base64"));
+      return;
     }
     if (p === "/api/app/transcript" && req.method === "GET") {
       const t = transcriptFor(url.searchParams.get("workspace"), url.searchParams.get("run"));

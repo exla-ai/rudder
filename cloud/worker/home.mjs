@@ -24,7 +24,7 @@ import { WebSocket } from "ws";
 import pty from "node-pty";
 import { writeTerminalColors } from "./theme.mjs";
 
-import { lastAssistantText, userTask, transcriptFile, recentConversation, transcriptDetail, transcriptEtag, transcriptPoll } from "./transcripts.mjs";
+import { lastAssistantText, userTask, transcriptFile, recentConversation, transcriptImage, transcriptDetail, transcriptEtag, transcriptPoll } from "./transcripts.mjs";
 import { searchChats } from "./transcript-search.mjs";
 import { loadWorkspaceDiff } from "./diff.mjs";
 import { handoffPrompt, handoffRefusal, workChanges } from "./handoff.mjs";
@@ -1584,6 +1584,9 @@ async function dispatchRpc(method, params) {
     const etag = transcriptEtag(poll.etag, receipts);
     if (params.etag === etag) return { notModified: true, etag };
     return { ...poll.body, receipts, etag };
+  }
+  if (method === "transcriptImage") {
+    return transcriptImage(project.dir, String(params.runId || ""), { home: HOME, image: String(params.image || "") });
   }
   if (method === "transcriptDetail") {
     // A tool's output, a subagent's work or a compaction's summary, opened in the chat.

@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { transcriptDetail, transcriptPoll } from "../cloud/worker/transcripts.mjs";
+import { transcriptDetail, transcriptImage, transcriptPoll } from "../cloud/worker/transcripts.mjs";
 
 const line = (entry) => `${JSON.stringify(entry)}\n`;
 const at = (seconds) => new Date(Date.UTC(2026, 10, 23, 9, 0, seconds)).toISOString();
@@ -88,4 +88,49 @@ test("the chat poll is kept until a file it read or the agent's process changes"
   assert.notEqual(grown.etag, stopped.etag);
   assert.equal(grown.body.messages.at(-1).text, "Built.");
   assert.equal(poll().etag, grown.etag);
+});
+
+test("a reopened chat fetches only the selected tool image, without polling image bytes", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-tool-images-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, "home"), repo = path.join(root, "repo");
+  const png = fs.readFileSync(new URL("../cloud/app/icon-512.png", import.meta.url), "base64");
+  const other = fs.readFileSync(new URL("../cloud/app/apple-touch-icon.png", import.meta.url), "base64");
+  const session = "5e551011-0000-4000-8000-0000000000bb";
+  for (const backend of ["claude", "codex"]) {
+    const runDir = path.join(repo, ".rudder", "runs", backend);
+    fs.mkdirSync(runDir, { recursive: true });
+    fs.writeFileSync(path.join(runDir, "run.json"), JSON.stringify({
+      id: backend, backend, status: "done", repoRoot: repo, session: { nativeSessionId: session },
+    }));
+    const claude = backend === "claude";
+    const file = claude ? path.join(home, ".claude", "projects", "-x", session + ".jsonl")
+      : path.join(home, ".codex", "sessions", "2026", "12", "23", "rollout-2026-12-23T08-00-00-" + session + ".jsonl");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const images = [other, png].map((data) => claude
+      ? { type: "image", source: { type: "base64", media_type: "image/png", data } }
+      : { type: "input_image", image_url: "data:image/png;base64," + data });
+    const entries = claude ? [
+      { type: "assistant", uuid: "a", parentUuid: null, message: { content: [{ type: "tool_use", id: "read", name: "Read", input: { file_path: "图.png" } }] } },
+      { type: "user", uuid: "b", parentUuid: "a", message: { content: [{ type: "tool_result", tool_use_id: "read", content: [{ type: "text", text: "result" }, ...images] }] } },
+    ] : [
+      { type: "session_meta", payload: { id: session } },
+      { type: "response_item", payload: { type: "custom_tool_call", name: "exec", input: 'image("图")', call_id: "read" } },
+      { type: "response_item", payload: { type: "custom_tool_call_output", call_id: "read", output: [{ type: "input_text", text: "result" }, ...images] } },
+    ];
+    fs.writeFileSync(file, entries.map(line).join(""));
+    const poll = transcriptPoll(repo, backend, { home });
+    assert.ok(!JSON.stringify(poll).includes(png));
+    const tool = poll.body.messages.find((m) => m.tool).tool;
+    assert.equal(tool.output, "result");
+    assert.equal(tool.images.length, 2);
+    const { id, width, height } = tool.images[1];
+    assert.deepEqual([width, height], [512, 512]);
+    const get = (image) => transcriptImage(repo, backend, { home, image });
+    assert.deepEqual(get(id), { mime: "image/png", data: png });
+    assert.equal(get("../outside"), null);
+    assert.equal(get(id.split(".")[0] + "." + "x".repeat(43)), null);
+    fs.truncateSync(file, 0);
+    assert.equal(get(id), null);
+  }
 });

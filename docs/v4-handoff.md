@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Inline tool images (2026-12-23)
+
+- Chat and Threads show embedded screenshots from Claude, Codex and OpenCode tools. The poll sends references, and the signed-in viewer requests visible images from the run's own transcript. No project file paths or remote URLs are opened.
+
 App Review (2026-12-23)
 
 - Run prepare and submit from main with the confirmed version. It reads the app identity and build from that release tag and checks the attached build before submission. Prepare requires a screenshot for the embedded Watch app. App Store errors include nested review blockers.

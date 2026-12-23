@@ -8727,6 +8727,27 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     await sendAppPollJson(req, res, body, etag);
     return;
   }
+  if (req.method === "GET" && url.pathname === "/api/app/transcript/image") {
+    const { repo } = requireHomeRepo(account.accountId, url.searchParams.get("workspace") ?? "");
+    const result = await homeRpc(home.id, "transcriptImage", {
+      workspaceId: repo.id,
+      runId: url.searchParams.get("run") ?? "",
+      image: url.searchParams.get("image") ?? "",
+    });
+    const mime = stringField(result, "mime");
+    const data = stringField(result, "data");
+    if (!data || !mime || !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(mime)) {
+      throw Object.assign(new Error("This image is no longer in the chat."), { status: 404 });
+    }
+    const bytes = Buffer.from(data, "base64");
+    res.writeHead(200, {
+      "content-type": mime, "content-length": bytes.length, "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin",
+      "content-security-policy": "default-src 'none'; sandbox",
+    });
+    res.end(bytes);
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/api/app/transcript/detail") {
     // A tool's output, a subagent's work or a compaction's summary the chat opened.
     const { repo } = requireHomeRepo(account.accountId, url.searchParams.get("workspace") ?? "");

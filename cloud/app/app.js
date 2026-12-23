@@ -43,6 +43,7 @@ import { chatEdit } from "/app/chat-edit.js";
 import { mountQuoteReply, paintQuote } from "/app/quote-reply.js";
 import { duration, paintSubagent } from "/app/subagents.js";
 import { paintToolFiles, paintToolOutput, toolFilesSig } from "/app/tool-files.js";
+import { toolImages } from "/app/tool-images.js";
 import { COMPACTING_HTML, compactHasDetail, compactHtml, paintCompacting, paintCompaction } from "/app/compaction.js";
 import { mountSubagentTray } from "/app/subagent-tray.js";
 import { mountRunningStrip } from "/app/running-strip.js";
@@ -5342,6 +5343,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   const goalChip = GoalChip(el.querySelector(".subtitle"));
   const scroller = el.querySelector(".scroller");
   const msgsEl = el.querySelector(".msgs");
+  const images = ro ? null : toolImages(ws, run);
   const typing = el.querySelector(".typing");
   const pill = el.querySelector(".new-pill");
   const back = el.querySelector(".back");
@@ -6697,6 +6699,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     const anchor = seen.find((s) => kept.has(s.node.dataset.key));
     paintEarlier(t, earlier);
     reconcile(msgsEl, items, itemKey, createItem, updateItem);
+    images?.prune(msgsEl);
     // Hide the bottom bouncing dots when an Interrupt & send pending message is
     // already below the stopping turn so the dots never jump below your new message.
     typing.hidden = status !== "working" || !!t.compacting || !!agent?.background || pendingList.some((p) => p.interrupt);
@@ -6958,6 +6961,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     else setText(row.querySelector(".t-name"), `Worked${rest}`);
     setText(row.querySelector(".t-input"), open ? "" : `${last.name} ${last.input}`);
     const list = node.querySelector(".steps-list");
+    images?.paint(node, open ? [] : x.tools);
     list.hidden = !open;
     if (!open) { list.replaceChildren(); return; }
     reconcile(list, x.tools.map((m) => ({ kind: "msg", id: m.id, m })), (y) => y.id, createItem, updateItem);
@@ -7017,6 +7021,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       return paintSubagent(box, (open && wholeMessage(m)) || m, open, fileLinks);
     }
     const tool = m.tool || {};
+    images?.paint(box, [m]);
     const k = `${key}|${box.dataset.key}`;
     const open = store.expanded.has(k);
     // A long output comes on its own when the row opens (wholeMessage).
@@ -7038,10 +7043,11 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     toggle.setAttribute("aria-label", `${shown.name}${tool.running ? " (running)" : tool.isError ? " (error)" : ""}: ${shown.input}. ${open ? "Collapse" : "Expand"} output`);
     let out = box.querySelector(".tool-out");
     if (!open) { out?.remove(); return; }
-    if (!out) { out = h(`<div class="tool-out"></div>`); box.appendChild(out); }
+    if (!out) { out = h(`<div class="tool-out"></div>`); row.after(out); }
     if (tool.running) { out.innerHTML = `<div class="t-empty"></div>`; out.firstChild.appendChild(runningFor(m.ts)); return; }
     if (loading) { out.innerHTML = `<div class="t-empty"></div>`; setText(out.firstChild, loading); return; }
     const text = (whole ? whole.tool?.output : tool.output) ?? "";
+    if (!text && images && tool.images?.length) { out.remove(); return; }
     if (!text) { out.innerHTML = `<div class="t-empty">No output</div>`; return; }
     const full = store.showMore.has(k);
     const long = text.length > OUT_LIMIT;
@@ -7191,6 +7197,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("focus", onWinFocus);
       resizeObs.disconnect();
+      images?.destroy();
       agentStats.destroy();
       contextMeter.destroy();
       goalChip.destroy();

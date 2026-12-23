@@ -85,6 +85,12 @@ function authHeaders() {
   return headers;
 }
 
+export async function apiBlob(path, { signal } = {}) {
+  const res = await request(path, { method: "GET", headers: { ...authHeaders(), Accept: "image/*" }, signal });
+  if (!res.ok) return answer(res);
+  return res.blob();
+}
+
 export async function api(path, { method = "GET", body, raw, signal } = {}) {
   const headers = authHeaders();
   if (raw) headers["Content-Type"] = raw.type || "application/octet-stream";

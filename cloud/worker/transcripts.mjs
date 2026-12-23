@@ -11,6 +11,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { attachToolImages, findToolImage, MAX_RESULT_BYTES } from "./tool-images.mjs";
 import { statOrNull, toMillis } from "./utils.mjs";
 import { statusFields, pidAlive } from "./agent-status.mjs";
 import { contextUsage } from "./context-usage.mjs";
@@ -18,7 +19,7 @@ import { activeGoal } from "./chat-goal.mjs";
 import { promptSuggestion, suggestionFile } from "./suggestion.mjs";
 import { handoffShown } from "./handoff.mjs";
 import { antigravityCallFiles, antigravityResultFiles, claudeCallFiles, claudeResultFiles, codexChangedFiles, opencodeFiles, setToolFiles, withFiles } from "./tool-files.mjs";
-import { isOpencodeSessionId, opencodeChildSessions, opencodeContextWindow, opencodeDb, opencodeFirstPrompt, opencodeLastText, opencodeMessages, opencodeSessionExists, opencodeUpdatedAt } from "./opencode.mjs";
+import { isOpencodeSessionId, opencodeChildSessions, opencodeContextWindow, opencodeDb, opencodeFirstPrompt, opencodeLastText, opencodeMessages, opencodeToolAttachments, opencodeSessionExists, opencodeUpdatedAt } from "./opencode.mjs";
 import { CLAUDE_HARNESS_TEXT, activeClaudeLines, codexLineage, codexRolloutFile, codexTypedText, editablePrompts, readSessionLines, unwrapPastedContent } from "./session-lineage.mjs";
 
 const TAIL_BYTES = 6 * 1024 * 1024;
@@ -1399,7 +1400,8 @@ function opencodeRowTokens(tokens) {
 // OpenCode's rows as chat messages: a user's text, the agent's text and
 // tool calls (each with its result), a compaction's marker with its summary,
 // and a finished turn's duration.
-export function opencodeChat(rows, outputLimit = TOOL_OUTPUT_LIMIT) {
+export function opencodeChat(rows, { child = false } = {}) {
+  const outputLimit = child ? SUBAGENT_OUTPUT_LIMIT : TOOL_OUTPUT_LIMIT;
   const messages = [];
   const lines = [];
   const spawns = [];
@@ -1503,6 +1505,9 @@ export function opencodeChat(rows, outputLimit = TOOL_OUTPUT_LIMIT) {
           output: state.status === "completed" ? clip(state.output, outputLimit) : state.status === "error" ? clip(state.error, outputLimit) : null,
           isError: state.status === "error",
         };
+        if (!child && state.status === "completed" && state.attachments) {
+          attachToolImages(tool, state.attachments, { messageId: row.id });
+        }
         setToolFiles(tool, opencodeFiles(part, { text: state.output, limit: outputLimit }));
         const message = { id: part.callID || id, role: "tool", ts: toMillis(state.time?.start) ?? ts, text: "", tool };
         messages.push(message);
@@ -1589,7 +1594,7 @@ export function opencodeSubagentActivity(entry, { home, live, depth = 1 }) {
   if (!page) {
     return { ...entry, prompt: null, result: null, ...shownMessages(null) };
   }
-  const { messages, spawns } = opencodeChat(page.messages, SUBAGENT_OUTPUT_LIMIT);
+  const { messages, spawns } = opencodeChat(page.messages, { child: true });
   if (depth < SUBAGENT_DEPTH) {
     attachOpencodeSubagents(spawns, { home, parentId: entry.id, live, depth: depth + 1 });
   }
@@ -1767,7 +1772,7 @@ function claudeReader({ stats = null, sub = false, self = null } = {}) {
       if (entry.type === "assistant" && typeof entry.message?.model === "string" && entry.message.model && !entry.message.model.startsWith("<")) {
         reader.model = entry.message.model;
       }
-      add(entry, offset);
+      add(entry, offset, line);
       if (sub && reader.messages.length > SUBAGENT_KEEP * 2) {
         const extra = reader.messages.length - SUBAGENT_KEEP;
         reader.messages.splice(0, extra);
@@ -1793,7 +1798,7 @@ function claudeReader({ stats = null, sub = false, self = null } = {}) {
     messages.push(message);
   };
   let promptSeen = false;
-  function add(entry, offset) {
+  function add(entry, offset, line) {
     stats?.add(entry);
     // Claude Code writes a compaction once it ends (2.1.328): this boundary
     // with what set it off and the context's size before and after, then the
@@ -2022,7 +2027,8 @@ function claudeReader({ stats = null, sub = false, self = null } = {}) {
         const target = tools.get(block.tool_use_id);
         reader.onResult?.(target ?? null);
         if (target) {
-          const text = toolResultText(block.content);
+          const parts = sub ? block.content : attachToolImages(target.tool, block.content, { line, offset });
+          const text = toolResultText(parts);
           target.tool.output = clip(text, outputLimit);
           target.tool.isError = Boolean(block.is_error);
           setToolFiles(target.tool, claudeResultFiles(target.tool.name, inputs.get(block.tool_use_id), { isError: target.tool.isError, result: entry.toolUseResult, text, limit: outputLimit }));
@@ -2437,7 +2443,7 @@ function codexReader({ stats = null, child = false } = {}) {
       } catch {
         return;
       }
-      add(entry, offset);
+      add(entry, offset, line);
       if (child && reader.messages.length > SUBAGENT_KEEP * 2) {
         const extra = reader.messages.length - SUBAGENT_KEEP;
         reader.messages.splice(0, extra);
@@ -2460,7 +2466,7 @@ function codexReader({ stats = null, child = false } = {}) {
   let contextTokens = null;
   let compaction = null;
   let lastUserText = "";
-  function add(entry, offset) {
+  function add(entry, offset, line) {
     if (child) {
       if (entry.type === "session_meta") {
         if (!reader.meta) {
@@ -2613,7 +2619,7 @@ function codexReader({ stats = null, child = false } = {}) {
       const target = calls.get(payload.call_id);
       reader.onResult?.(target ?? null);
       if (target) {
-        const { output, isError } = codexOutput(payload.output);
+        const { output, isError } = codexOutput(payload.output, child ? null : { tool: target.tool, line, offset });
         target.tool.output = clip(output, outputLimit);
         target.tool.isError = isError;
         noteCodexOpen(target, callPayloads.get(payload.call_id), codexText(payload.output));
@@ -2814,7 +2820,7 @@ function codexArguments(payload) {
 // Codex tool output is a string, a JSON string ({output, metadata}), or an
 // array of content parts ([{type:"input_text", text}]). Code-mode output
 // (codeModeOutput) is either of the first and the last.
-function codexOutput(value) {
+function codexOutput(value, source = null) {
   let parsed = value;
   if (typeof value === "string") {
     const head = CODE_MODE_HEAD.exec(value);
@@ -2832,6 +2838,7 @@ function codexOutput(value) {
     }
   }
   if (Array.isArray(parsed)) {
+    if (source) parsed = attachToolImages(source.tool, parsed, source);
     const texts = parsed.map((part) => (part?.type === "input_image" ? "[image]" : part?.text ?? ""));
     const head = CODE_MODE_HEAD.exec(texts[0] ?? "");
     if (head) {
@@ -3826,6 +3833,53 @@ export function transcriptDetail(repoDir, runId, { id, limit = 300, home, before
     throw new Error("That step is no longer in this part of the chat. Reload the chat to see it.");
   }
   return { id, detail: detailToken(message), message };
+}
+
+// Read exactly one tool result again when its image scrolls into view.
+// Resolve the session from the authorized project and run, never from the client.
+export function transcriptImage(repoDir, runId, { home, image }) {
+  const match = /^([A-Za-z0-9_-]{1,128})\.([A-Za-z0-9_-]{43})$/.exec(image);
+  if (!match) return null;
+  const [, location, digest] = match;
+  const record = readRunRecord(repoDir, runId);
+  if (!record) return null;
+  if (record.backend === "opencode") {
+    const session = opencodeConversation(record, home);
+    return session && findToolImage(opencodeToolAttachments(home, session, location), digest);
+  }
+  const range = /^(\d+)-(\d+)$/.exec(location);
+  if (!range) return null;
+  const start = Number(range[1]);
+  const length = Number(range[2]);
+  if (!Number.isSafeInteger(start + length) || length < 1 || length > MAX_RESULT_BYTES) return null;
+  const file = transcriptFile(record, home);
+  if (!file || !statOrNull(file)?.size) return null;
+  const segments = sessionSegments(record, file, home);
+  if (start + length > segments.reduce((sum, segment) => sum + segment.end, 0)) return null;
+  const { lines, offsets } = readSessionLines(segments, start, start + length);
+  if (offsets[0] !== start || lines.length !== 1) return null;
+  let entry;
+  try {
+    entry = JSON.parse(lines[0]);
+  } catch {
+    return null; // A truncated line or an obsolete byte range.
+  }
+  if (record.backend === "codex") {
+    const payload = entry.payload;
+    if (entry.type !== "response_item" || !["function_call_output", "custom_tool_call_output", "local_shell_call_output"].includes(payload?.type)) return null;
+    let parts = payload.output;
+    if (typeof parts === "string") {
+      try { parts = JSON.parse(parts); } catch { return null; }
+    }
+    return Array.isArray(parts) ? findToolImage(parts, digest) : null;
+  }
+  if (entry.type !== "user" || !Array.isArray(entry.message?.content)) return null;
+  for (const block of entry.message.content) {
+    if (block?.type !== "tool_result" || !Array.isArray(block.content)) continue;
+    const found = findToolImage(block.content, digest);
+    if (found) return found;
+  }
+  return null;
 }
 
 /** The poll's ETag with the receipts the request asked for folded in. */

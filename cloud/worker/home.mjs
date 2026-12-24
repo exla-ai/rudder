@@ -371,6 +371,8 @@ function observeCompletionTransition(project, agent) {
 // Set by configureGitCredentials, which runs during boot: declared up here so
 // boot never reaches it uninitialized (2.16.5 crashed on exactly that).
 let githubCredentials = null;
+// The JJ_CONFIG for agents of the dashboards one project list starts (bootDashboardEnv).
+let bootJjConfig = null;
 const PORT_SCAN_INTERVAL_MS = 5000;
 const OUTSIDE_AGENTS_MS = 3000;
 // All module state lives up here, above the boot sequence below: boot calls
@@ -851,7 +853,7 @@ class Project {
     }
     acceptClaudeDialogs([this.dir]);
     this.connect();
-    this.spawnDashboard();
+    this.spawnDashboard(bootDashboardEnv);
   }
 
   // A local project (`local:<name>`, made from the app without GitHub): a
@@ -911,7 +913,7 @@ class Project {
     });
   }
 
-  spawnDashboard() {
+  spawnDashboard(dashboardEnv = nativeDashboardEnv) {
     if (this.stopped) {
       return;
     }
@@ -928,7 +930,7 @@ class Project {
       ...(this.coordinator ? { RUDDER_ALL_AGENTS: "1" } : {}),
     };
     this.term = pty.spawn(nativeDashboard, [], {
-      name: "xterm-256color", cols: this.cols, rows: this.rows, cwd: this.dir, env: nativeDashboardEnv(env),
+      name: "xterm-256color", cols: this.cols, rows: this.rows, cwd: this.dir, env: dashboardEnv(env),
     });
     this.status = "running";
     this.error = null;
@@ -1106,6 +1108,22 @@ function signalRepaint(pid) {
   }
 }
 
+// nativeDashboardEnv runs `jj config path --user` for each dashboard, about 20 ms
+// with the home blocked. The answer is the same for every dashboard a project
+// list starts, so the first one asks and the rest reuse it. A dashboard that
+// restarts later asks again and sees config files added since.
+function bootDashboardEnv(env) {
+  if (env.JJ_CONFIG) return nativeDashboardEnv(env);
+  if (!bootJjConfig) {
+    const first = nativeDashboardEnv(env);
+    bootJjConfig = JSON.parse(first.RUDDER_AGENT_TOOL_ENV).JJ_CONFIG;
+    return first;
+  }
+  // Only the agents get it: the dashboard's own environment stays without one.
+  const { JJ_CONFIG: _agentsOnly, ...rest } = nativeDashboardEnv({ ...env, JJ_CONFIG: bootJjConfig });
+  return rest;
+}
+
 function startProject(project) {
   project.started = project.start();
   // Requests wait on `started`, which would count as handling its error. This
@@ -1114,6 +1132,7 @@ function startProject(project) {
 }
 
 function reconcileProjects(descriptors) {
+  bootJjConfig = null;
   const wanted = new Map(descriptors.map((descriptor) => [descriptor.workspaceId, descriptor]));
   for (const [id, project] of projects) {
     if (!wanted.has(id)) {

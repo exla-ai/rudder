@@ -12,6 +12,7 @@ runSocketMcp({
   includeCwd: true,
   instructions: [
     "Rudder native Git-grounded shared memory (Markdown + local SQLite FTS5) and read-only sibling agent visibility.",
+    "When a needed integration is missing, use discover_tools to check configured MCP servers and suggest a relevant option in /mcp. Verify actual access with your available tools. Never install or enable one without approval.",
     "Use memory_profile or memory_search to check user preferences, environment landmines, rejected approaches, and recent project runs.",
     "Use memory_save only for durable non-code facts (preferences, environment quirks, landmines, architectural decisions), not file summaries already in Git.",
     "Check STALE tags on code-anchored hits against the live files before trusting them. Use list_agents / read_agent to inspect live sibling agents.",

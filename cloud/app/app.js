@@ -23,7 +23,7 @@ import { diffButton, diffOpen, followDiff, openDiffGuide, openDiffPanel, toggleD
 import { canvasButton, followCanvas } from "/app/canvas-panel.js";
 import { followPreview, openPreviewPanel, previewButton, previewOpen, togglePreviewPanel } from "/app/preview-panel.js";
 import { classifyFleet } from "./all-agents-state.js";
-import { bindNeedsDeckShortcuts, openNeedsDeck, triagePill } from "/app/needs-deck.js";
+import { bindNeedsDeckShortcuts, openNeedsDeck, triagePill, permissionReview } from "/app/needs-deck.js";
 import { FilesHubScreen } from "/app/files-hub.js";
 import { ArtifactScreen, ArtifactsFolder, ArtifactsSection, onArtifactsChange } from "/app/artifacts.js";
 import { NOTES_ICON, followNotes, notesButton, openNotes } from "/app/notes.js";
@@ -223,7 +223,7 @@ Object.assign(app, {
   openSignInPage: (url) => openSignInPage(url),
   openFeedback: (opts) => openFeedbackModal(opts),
   autoReportError: (opts) => autoReportUiError(opts),
-  openMonitors: (tab) => openMonitorCenter({ store, navigate, tab }),
+  openMonitors: (tab) => openMonitorCenter({ store, navigate, tab, workspaceId: parseRoute(location.pathname).ws }),
 });
 
 // When an agent you are not looking at newly needs you (the same rows as the
@@ -5056,7 +5056,7 @@ const ASK_WRITE_LINES = 20;
 
 // `onAnswer(answer)` resolves true when the answer was delivered. The card
 // keeps its own selections, so it is built once per ask and never repainted.
-function createAskCard(ask, { onAnswer }) {
+function createAskCard(ask, { ws, run, onAnswer }) {
   const input = ask.input && typeof ask.input === "object" ? ask.input : {};
   const tool = ask.tool || "Tool";
   const kind = ask.kind || "permission";
@@ -5282,6 +5282,7 @@ function createAskCard(ask, { onAnswer }) {
   if (tool === "Bash") {
     if (input.description) body.appendChild(note(String(input.description)));
     body.appendChild(pre(String(input.command || ""), "mono"));
+    if (ask.canReview) body.appendChild(permissionReview(ws, run, ask));
   } else if ((tool === "Edit" || tool === "MultiEdit") && input.file_path) {
     body.appendChild(note(String(input.file_path), "ask-path"));
     const edits = Array.isArray(input.edits) ? input.edits : [{ old_string: input.old_string, new_string: input.new_string }];
@@ -5666,7 +5667,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     }
     if (askCard?._askId !== ask.id) {
       askCard?.remove();
-      askCard = createAskCard(ask, { onAnswer: (answer) => answerAsk(ask, answer) });
+      askCard = createAskCard(ask, { ws, run, onAnswer: (answer) => answerAsk(ask, answer) });
       askCard._askId = ask.id;
       askSlot.appendChild(askCard);
     }
@@ -7386,7 +7387,8 @@ function paletteCommands() {
     { label: "Machine & Cache", detail: "Warm snapshots, overlay forks, sccache and remote cache", icon: icon("server"), keywords: ["vfs", "cache", "warm", "sccache", "burst", "disk"], run: openMachine },
     { label: "Digest", icon: icon("sun"), run: go(digestPath(null)) },
     ...(hasTeam(store.state) ? [{ label: "Team", icon: icon("users"), run: go(teamPath()) }] : []),
-    { label: "Notifications & Monitors", detail: "Cross-device alerts, HTTP/command/stream monitors & webhook", icon: icon("inbox"), keywords: ["notifications", "monitors", "alerts", "webhook", "ping", "reminders"], run: () => openMonitorCenter({ store, navigate }) },
+    { label: "Schedule routine", detail: "Run a project goal hourly, daily or weekly", icon: icon("refresh"), keywords: ["routines", "recurring", "schedule", "automate"], run: () => app.openMonitors("routine") },
+    { label: "Notifications & Monitors", detail: "Cross-device alerts, HTTP/command/stream monitors & webhook", icon: icon("inbox"), keywords: ["notifications", "monitors", "alerts", "webhook", "ping", "reminders"], run: () => app.openMonitors("inbox") },
     { label: "Settings", icon: icon("settings"), run: openSettings },
     { label: "Report feedback or bug", detail: "Creates an anonymized GitHub issue", icon: icon("inbox"), keywords: ["feedback", "bug", "issue", "report", "support"], run: () => openFeedbackModal() },
     { label: "Add project", icon: icon("plus"), run: openAddProject },

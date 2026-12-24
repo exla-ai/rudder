@@ -7,16 +7,11 @@ import { pathExists, readJson, writeJson } from "./util.js";
 import { agentContextPath, specPath, verifierPath } from "./state.js";
 import { PROPAGATION_RULES } from "./surfaces.js";
 import {
-  classifyPromptMode,
-  DEFAULT_SHIP_SUCCESS,
   deriveGoal,
   deriveSuccess,
   extractSuccess,
   formatGoalPrompt,
-  type PromptMode,
 } from "./goal.js";
-
-export { classifyPromptMode, type PromptMode };
 
 export type RepoAutonomySummary = {
   tier1AutoShip: boolean;
@@ -181,23 +176,14 @@ export async function createSpec(run: RunRecord): Promise<SpecContract> {
   const instructionsFiles = await loadInstructionFiles(workspace, run.repoRoot);
 
   const task = run.currentPrompt ?? run.task;
-  const policy = loadRepoAutonomySummary(run.repoRoot);
-  const mode = classifyPromptMode(task, { tier1AutoShip: policy?.tier1AutoShip });
   const explicitSuccess = extractSuccess(task);
-  const isAnswer = mode === "Answer" && !explicitSuccess;
-  const acceptanceCriteria = isAnswer ? [] : buildAcceptanceCriteria(task);
   const spec: SpecContract = {
     runId: run.id,
     runtimeRole: run.workspace.enabled ? "isolated-worker" : "main-owner",
     task,
-    // Answer/read-only prompts skip the Goal/Done-when wrapper so casual questions
-    // are not framed as implementation work. Build/Ship tasks lead with objective
-    // format (recovering any explicit planner Objective + Done-when).
-    goal: isAnswer ? "" : deriveGoal(task),
-    success: isAnswer
-      ? ""
-      : explicitSuccess ??
-        (mode === "Ship" ? DEFAULT_SHIP_SUCCESS : deriveSuccess(acceptanceCriteria)),
+    // Do not manufacture a deployment objective from words in the request.
+    goal: explicitSuccess ? deriveGoal(task) : "",
+    success: explicitSuccess ?? "",
     createdAt: new Date().toISOString(),
     repo: {
       root: workspace,
@@ -206,7 +192,7 @@ export async function createSpec(run: RunRecord): Promise<SpecContract> {
       status: await workspaceStatus(run),
     },
     instructionsFiles,
-    acceptanceCriteria,
+    acceptanceCriteria: explicitSuccess ? [explicitSuccess] : [],
     suggestedTests: await suggestTests(workspace),
   };
   await writeJson(specPath(run.repoRoot, run.id), spec);
@@ -221,12 +207,12 @@ export const PARALLEL_WORK_RULE =
 // Waiting and reading guidance. Mirrors the Rust `wait_and_read_rule!` in
 // native/src/tasks.rs; keep the text in parity (PLAN.md section 20).
 export const WAIT_AND_READ_RULE =
-  "Skip checks on trivial edits. Reuse or extend one focused integration or end-to-end test of the changed workflow. Do not write unit tests unless the user explicitly asks. Wait directly (Codex write_stdin), never poll. Use rudder-burst for heavy checks and jj in workspaces. Cap long output (`| tail -50`). Read targeted ranges. No CI wait or git archaeology.";
+  "Skip checks on trivial edits. For behavior changes, run one focused integration or end-to-end check. Reuse tests. Only write unit tests on explicit request. Wait directly (Codex write_stdin), never poll. Use rudder-burst for heavy checks and jj in workspaces. Cap long output (`| tail -50`). Read targeted ranges. No CI wait or git archaeology.";
 
 // Second opinions go through a helper agent that reads files itself. Mirrors
 // the Rust `helper_rule!` in native/src/tasks.rs; keep the text in parity.
 export const HELPER_RULE =
-  "For another model's review, call agents_start with file paths, not pasted contents (print CLIs cut at ~200 KB).";
+  "Discover and use relevant tools and MCPs. For model review, give agents_start file paths. Pasted files can truncate.";
 
 // Where the user reads the agent. Mirrors the Rust `chat_app_rule!` in
 // native/src/tasks.rs; keep the text in parity.
@@ -245,10 +231,10 @@ export const DEFAULT_OWNERSHIP =
 // real-output verification with a clean stop. Mirrors `autonomy_rule!` and
 // `verify_stop_rule!` in native/src/tasks.rs; keep the text in parity (<400 chars combined).
 export const AUTONOMY_RULE =
-  "Act on low-risk ambiguity via repo conventions (1-line assumptions); pause only for Tier-3 irreversible actions (external emails/tweets/customer messages, destructive DB/DNS/billing, App Store submission, force-push, quota resets).";
+  "Follow repo conventions on low-risk ambiguity. Require approval for Tier-3 actions (external messages, destructive DB/DNS, billing, App Store submission, force-push, quota resets).";
 
 export const VERIFY_STOP_RULE =
-  "Verify real runtime output, stop once checks/deploy pass (no extra refactoring), and close with: Status | Changed | Proof | Open blockers (if any).";
+  "Infer the intended outcome from context. Leave research and status queries read-only. For changes, verify the real workflow, then stop. Status | Changed | Proof | Open blockers (if any).";
 
 export function renderContract(
   spec: SpecContract,
@@ -258,7 +244,6 @@ export function renderContract(
     policy === undefined ? loadRepoAutonomySummary(spec.repo.root) : policy;
   const tier1AutoShip = resolvedPolicy?.tier1AutoShip === true;
   const ownership = tier1AutoShip ? TIER1_AUTOSHIP_OWNERSHIP : DEFAULT_OWNERSHIP;
-  const mode = classifyPromptMode(spec.task, { tier1AutoShip });
   const instructions = spec.instructionsFiles
     .map((file) => file.path)
     .join(", ");
@@ -282,12 +267,10 @@ export function renderContract(
     .filter(Boolean)
     .join("\n");
   const explicitSuccess = spec.success?.trim() || extractSuccess(spec.task);
-  if (mode === "Answer" && !explicitSuccess) {
+  if (!spec.goal && !explicitSuccess && !spec.acceptanceCriteria.length) {
     return body;
   }
-  const success =
-    explicitSuccess ||
-    (mode === "Ship" ? DEFAULT_SHIP_SUCCESS : deriveSuccess(spec.acceptanceCriteria));
+  const success = explicitSuccess || deriveSuccess(spec.acceptanceCriteria);
   // Lead with the goal header so the backend sees the objective and verifiable
   // stopping condition before the body without invoking a slash command.
   return formatGoalPrompt({
@@ -318,31 +301,11 @@ export async function verifyRun(
 
   const missing: string[] = [];
   const satisfied: string[] = [];
-  if (!changed) {
-    if (expectsCodeChanges(run.task)) {
-      missing.push("No file changes were detected.");
-    } else {
-      satisfied.push("No file changes were needed for this prompt.");
-    }
-  } else {
-    satisfied.push("The run produced file changes.");
-  }
-  // Verify against the node's own contract, not a keyword scan: the old
-  // /test|spec|check/ mention-regex passed a transcript that literally said
-  // "I did not run the tests". Look for evidence a concrete expected command
-  // ran (the spec's success line and suggested tests name them), or real
-  // test-runner output, and treat an explicit "couldn't run" as a gap.
-  // Verify against the node's own explicit contract, not repo-wide suggestedTests:
-  // small copy, CSS or straightforward edits should not be re-steered into running
-  // unit tests unless `spec.success` explicitly required a check command.
-  const explicitCommands = extractCommands(spec?.success ?? "").filter(
-    (cmd, index, all) => cmd && all.indexOf(cmd) === index,
-  );
-  const knownCommands = [
-    ...explicitCommands,
-    ...(spec?.suggestedTests ?? []),
-  ].filter((cmd, index, all) => cmd && all.indexOf(cmd) === index);
-  const ranCommand = knownCommands.find((cmd) => transcript.includes(cmd));
+  // A question, a deployment or an already fixed task may be complete without
+  // editing files. A named check still applies even if the tree did not change.
+  if (changed) satisfied.push("The run produced file changes.");
+  const explicitCommands = extractCommands(spec?.success ?? "");
+  const unobserved = explicitCommands.filter((cmd) => !transcript.includes(cmd));
   const testOutputEvidence =
     /\b(\d+\s+(?:passed|passing)|tests?\s+pass(?:ed)?|test result: ok|all checks passed|0 failures|exit code 0)\b/i.test(
       transcript,
@@ -356,17 +319,15 @@ export async function verifyRun(
     /\b(did not run|didn'?t run|skipp(?:ed|ing) (?:the )?(?:tests?|checks?|verification))\b/i.test(
       transcript,
     );
-  if (changed || expectsCodeChanges(run.task)) {
+  if (changed || explicitCommands.length > 0) {
     if (blockedVerification || skippedExplicitCheck) {
       missing.push("The transcript says verification was skipped or could not run.");
-    } else if (ranCommand) {
-      satisfied.push(`The transcript shows an expected check ran (${ranCommand}).`);
+    } else if (unobserved.length) {
+      missing.push(`No transcript evidence for ${unobserved.slice(0, 4).join(", ")}.`);
+    } else if (explicitCommands.length) {
+      satisfied.push(`The transcript mentions ${explicitCommands.join(", ")}.`);
     } else if (testOutputEvidence) {
       satisfied.push("The transcript contains test/check output evidence.");
-    } else if (explicitCommands.length > 0) {
-      missing.push(
-        `No evidence the expected checks ran (looked for: ${explicitCommands.slice(0, 4).join(", ")}).`,
-      );
     }
   }
 
@@ -379,50 +340,29 @@ export async function verifyRun(
       ? successLine
         ? `Local verifier checked produced changes and execution evidence against the task's own bar: ${successLine}`
         : "Local verifier checked for produced changes and evidence of verification."
-      : expectsCodeChanges(run.task)
-        ? "Local verifier found no changes. The worker may have only analyzed the task."
-        : "Local verifier accepted a no-change response for a non-edit prompt.",
-    shouldContinue: missing.some((item) => item.startsWith("No file changes")),
+      : "Local verifier found no file changes.",
+    shouldContinue: explicitCommands.length > 0 && missing.length > 0,
   };
   await writeJson(verifierPath(run.repoRoot, run.id), result);
   return result;
 }
 
-/**
- * Concrete runnable commands named by a success/done-when line: backtick-quoted
- * spans plus a bare common-runner invocation ("npm run check", "cargo test",
- * "pytest"). Used to check the transcript for execution evidence.
- */
+// Only named checks are obligations. Inline file names, suggested checks
+// and prose about a passing suite cannot stand in for an explicit command.
 function extractCommands(text: string): string[] {
-  const out: string[] = [];
-  for (const match of text.matchAll(/`([^`]+)`/g)) {
-    const cmd = match[1].trim();
-    if (cmd) {
-      out.push(cmd);
+  const commands = new Set<string>();
+  const prose = text.replace(/`([^`]+)`/g, (_, span: string, at: number) => {
+    const cmd = span.trim();
+    if (/^(?:(?:npm|npx|pnpm|yarn|cargo|go|node|python3?|bash|sh)\s|(?:make|pytest)(?:\s|$)|\.\/)/.test(cmd)
+      || /\brun\s+$/i.test(text.slice(0, at))) {
+      commands.add(cmd);
     }
+    return " ";
+  });
+  for (const match of prose.matchAll(/\b(?:(?:npm|pnpm|yarn) run [\w:-]+|(?:npm|pnpm|yarn|cargo|go|make) test|cargo check|pytest)\b/g)) {
+    commands.add(match[0]);
   }
-  const runner = text.match(
-    /\b((?:npm|npx|pnpm|yarn|cargo|pytest|go|make|node)\s+(?:run\s+)?[a-zA-Z0-9_.:-]+)/,
-  );
-  if (runner) {
-    out.push(runner[1].trim());
-  }
-  return out;
-}
-
-function expectsCodeChanges(task: string): boolean {
-  return classifyPromptMode(task) !== "Answer";
-}
-
-function buildAcceptanceCriteria(task: string): string[] {
-  const criteria = ["Address the user's requested task directly.", "Keep the change scoped and reviewable."];
-  if (/test|fail|bug|fix/i.test(task)) {
-    criteria.push("Run or explain the relevant failing test/check.");
-  }
-  if (/refactor/i.test(task)) {
-    criteria.push("Preserve existing behavior while improving structure.");
-  }
-  return criteria;
+  return [...commands];
 }
 
 export async function suggestTests(workspace: string): Promise<string[]> {

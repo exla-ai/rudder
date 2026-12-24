@@ -29,6 +29,7 @@ import https from "node:https";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { writeFileAtomic } from "./utils.mjs";
+import { DIRECTORY } from "../app/mcp-catalog.mjs";
 
 export const HUB_PORT = 47391;
 export const HARNESSES = [
@@ -528,6 +529,24 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
     }
   }
 
+  // Agents can reason about missing tools without probing servers, reading
+  // harness configs, or seeing commands, URLs, headers or provider errors.
+  function discoverTools() {
+    const configured = Object.entries(registry().servers).map(([name, server]) => {
+      const check = checks.get(name);
+      return {
+        name: checkName(name),
+        harnesses: server.harnesses.filter((id) => HARNESS_IDS.has(id)),
+        catalog: DIRECTORY.find((entry) => entry.url === server.url)?.name ?? null,
+        lastCheck: check ? {
+          at: check.at,
+          status: check.ok ? "passed" : check.needsSignIn ? "needs_sign_in" : "failed",
+        } : null,
+      };
+    });
+    return { configured, catalog: DIRECTORY.map(({ name, title, about }) => ({ name, title, about })) };
+  }
+
   async function list() {
     const servers = registry().servers;
     const found = new Map();
@@ -823,5 +842,5 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
     throw new McpError(`Unknown MCP request ${op}`);
   }
 
-  return { start, stop, apply, handle };
+  return { start, stop, apply, handle, discoverTools };
 }

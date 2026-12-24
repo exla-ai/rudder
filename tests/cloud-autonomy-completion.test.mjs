@@ -16,6 +16,7 @@ import {
 } from "../cloud/worker/autonomy-policy.mjs";
 import {
   evaluateCompletionGate,
+  extractTurnCommandReceipts,
   inspectWorkspaceDefault,
   matchGlob,
   resetCompletionGate,
@@ -28,6 +29,7 @@ import {
   shouldRecommendReset,
   updateWorkLedger,
 } from "../cloud/worker/work-ledger.mjs";
+import { recentConversation } from "../cloud/worker/transcripts.mjs";
 import { createMonitorManager } from "../cloud/worker/monitors.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -392,6 +394,40 @@ test("completion-gate: build mode requires matching checks AFTER latest edit (tr
     });
     assert.equal(r5.action, "allow_stop");
     assert.equal(r5.reason, "verified");
+
+    // Exercise the actual transcript reader. Shell text that only mentions
+    // the check and checks with no clock must not become fresh successes.
+    const runId = "run-receipts";
+    const session = "11111111-2222-3333-4444-555555555555";
+    const run = path.join(dir, ".rudder", "runs", runId);
+    const project = path.join(dir, ".claude", "projects", dir.replace(/[^A-Za-z0-9-]/g, "-"));
+    fs.mkdirSync(run, { recursive: true });
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(path.join(run, "run.json"), JSON.stringify({
+      id: runId, task: "fix the app", backend: "claude", session: { nativeSessionId: session }, workspace: { path: dir },
+    }));
+    const transcript = path.join(project, session + ".jsonl");
+    const attempt = async (id, command, at, failed = false) => {
+      const call = { type: "tool_use", id, name: "Bash", input: { command } };
+      const result = { type: "tool_result", tool_use_id: id, content: "output", is_error: failed };
+      fs.appendFileSync(transcript, [
+        { type: "assistant", uuid: id, timestamp: at && new Date(at).toISOString(), message: { role: "assistant", content: [call] } },
+        { type: "user", uuid: id + "-result", message: { role: "user", content: [result] } },
+      ].map((line) => JSON.stringify(line)).join("\n") + "\n");
+      const { messages } = recentConversation(dir, runId, { home: dir });
+      const gate = await evaluateCompletionGate({
+        repoDir: dir, runId, task: "fix the app", policy, inspectWorkspace: () => ws,
+        commandReceipts: extractTurnCommandReceipts(messages, 1000),
+      });
+      return gate.missing;
+    };
+    assert.deepEqual(await attempt("missing", "npm run check"), ["check_missing:npm run check"]);
+    assert.deepEqual(await attempt("mention", "echo 'npm run check'", 2500), ["check_missing:npm run check"]);
+    assert.deepEqual(await attempt("masked", "npm run check || true", 2600), ["check_missing:npm run check"]);
+    assert.deepEqual(await attempt("stale", "npm run check", 1500), ["check_stale:npm run check"]);
+    assert.deepEqual(await attempt("pass", "npm run check", 2900), []);
+    assert.deepEqual(await attempt("failed", "npm run check", 3000, true), ["check_failed:npm run check"]);
+
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -465,6 +501,8 @@ test("completion-gate: ship mode verifies clean tree, push, checks, and live HTT
     });
     assert.equal(blocked.action, "continue");
     assert.equal(blocked.mode, "ship");
+    assert.match(blocked.prompt, /grants no permission/);
+    assert.doesNotMatch(blocked.prompt, /Push committed|Commit or clean/);
     assert.ok(blocked.missing.includes("dirty_files:cloud/worker/foo.mjs"));
     assert.ok(blocked.missing.includes("unpushed_commits"));
     assert.ok(blocked.missing.includes("check_stale:npm test"));
@@ -500,8 +538,9 @@ test("completion-gate: ship mode verifies clean tree, push, checks, and live HTT
       repoDir: dir,
       workspaceDir: dir,
       runId: "run-ship",
-      task: "update cloud/worker/foo.mjs",
-      policy,
+      task: "deploy it",
+      policy: { ...policy, tier1AutoShip: false },
+      workspaceChanged: false,
       commandReceipts: [{ command: "npm test", exitCode: 0, treeHash: "t_clean" }],
       inspectWorkspace: () => ({
         dirtyFiles: [],
@@ -659,6 +698,13 @@ test("completion-gate: versionField matches package.json version, baselineTreeHa
     });
     assert.equal(skipped.action, "allow_stop");
     assert.equal(skipped.reason, "no_workspace_changes");
+    const untouched = await evaluateCompletionGate({
+      repoDir: dir, runId: "fresh-routine", policy,
+      task: "Monitor pipeline health", workspaceChanged: false,
+      inspectWorkspace: () => assert.fail("a clean scheduled task should not inspect old commits"),
+      probeHealth: () => assert.fail("a report should not trigger a release check"),
+    });
+    assert.equal(untouched.reason, "no_workspace_changes");
 
     // 2. versionField compares against package.json version (5.3.0), not commit SHA, and chained receipt passes
     const verified = await evaluateCompletionGate({
@@ -824,7 +870,7 @@ test("work-ledger: atomic read/update, array capping, brief <= 1500 chars, and r
       liveUrl: "https://app.example.com",
       liveVersion: "commit_34",
       touchedFiles: manyFiles,
-      openTier3Blockers: manyBlockers,
+      verificationGaps: manyBlockers,
       completedTasks: manyCompleted,
       turns: 12,
       compactions: 1,
@@ -833,7 +879,7 @@ test("work-ledger: atomic read/update, array capping, brief <= 1500 chars, and r
     assert.equal(saved.commits.length, LEDGER_LIMITS.maxCommits);
     assert.equal(saved.commits[saved.commits.length - 1], "commit_34");
     assert.equal(saved.touchedFiles.length, LEDGER_LIMITS.maxTouchedFiles);
-    assert.equal(saved.openTier3Blockers.length, LEDGER_LIMITS.maxOpenBlockers);
+    assert.equal(saved.verificationGaps.length, LEDGER_LIMITS.maxVerificationGaps);
     assert.equal(saved.completedTasks.length, LEDGER_LIMITS.maxCompletedTasks);
 
     const patched = updateWorkLedger(dir, "run-1", { turns: 15 });
@@ -849,6 +895,9 @@ test("work-ledger: atomic read/update, array capping, brief <= 1500 chars, and r
     assert.ok(brief.length <= 1500, `brief too long: ${brief.length}`);
     assert.match(brief, /^# Work Ledger/);
     assert.equal(brief.includes("\u2014"), false);
+
+    assert.match(brief, /Verification gaps/);
+    assert.doesNotMatch(formatLedgerBrief(updateWorkLedger(dir, "run-1", { verificationGaps: [] })), /Verification gaps/);
 
     // Reset recommendations
     assert.deepEqual(shouldRecommendReset({ turns: 10, compactions: 0, completedTasks: [] }), {

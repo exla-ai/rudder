@@ -56,6 +56,7 @@ const iso = (ms) => new Date(ms).toISOString();
 let signedOut = process.env.MOCK_SIGNED_OUT === "1";
 const codexExpired = process.env.MOCK_CODEX_EXPIRED === "1";
 let homeMode = "running";
+const monitors = [];
 let usageMode = "ok";
 // The Codex account's banked resets (src/usage.ts UsageReset), the soonest to expire first.
 let mockResets = [
@@ -221,7 +222,7 @@ const projects = [
     warm: { status: "ready", key: "11eec25736c0", commit: "11eec25736c07beeba277325b1be8424e6926d6a", layers: 3, maxLayers: 8, builtAt: iso(T0 - 14 * MIN), forkCount: 5 },
     agents: [
       agent({ id: "run_a1", title: "Phone app for agent control", task: "Build the phone-first web app under cloud/app", status: "working", backend: "claude", model: "opus", mode: "main", workspaceMode: { kind: "overlay-fork", snapshotKey: "11eec25736c0", layers: 3 }, updatedAt: T0 - 1 * MIN, lastMessage: "Wiring the transcript poll to keep scroll pinned only when you are already at the bottom.", remoteUrl: "https://claude.ai/code/session_01Abc" }),
-      agent({ id: "run_a2", title: "Fix flaky Ctrl+W chord test", task: "Stabilize the e2e chord tests", status: "waiting", backend: "codex", model: "gpt-6.1-sol", phase: "working", attention: "permission", workspaceMode: { kind: "overlay-fork", snapshotKey: "11eec25736c0", layers: 3 }, updatedAt: T0 - 4 * MIN, lastMessage: "I need permission to run `cargo test --release` with network access. Allow?" }),
+      agent({ id: "run_a2", title: "Fix flaky Ctrl+W chord test", task: "Stabilize the e2e chord tests", status: "waiting", backend: "codex", model: "gpt-6.1-sol", phase: "working", attention: "permission", ...(process.env.MOCK_REVIEW === "1" ? { backend: "claude", model: "opus", asks: [{ id: "1-ccddeeff", kind: "permission", tool: "Bash", canReview: true, input: { command: "cargo test --release" } }] } : {}), workspaceMode: { kind: "overlay-fork", snapshotKey: "11eec25736c0", layers: 3 }, updatedAt: T0 - 4 * MIN, lastMessage: "I need permission to run `cargo test --release` with network access. Allow?" }),
       agent({ id: "run_a3", title: "Tailnet HTTPS for previews", task: "Expose dev servers over tailnet https", status: "review", visibility: "private", backend: "claude", model: "sonnet", nodeId: "n2", planId: "plan_1", workspaceMode: { kind: "overlay-fork", snapshotKey: "de4609ec9c06", layers: 2 }, updatedAt: T0 - 18 * MIN, lastMessage: "Done. Ports 3000 and 5173 are reachable at https://rudder-home.tail4c2e1.ts.net. Ready to merge." }),
       agent({ id: "run_a4", title: "Delete cloud workspaces safely", task: "Request + reaper for deletes", status: "done", backend: "claude", model: "opus", workspaceMode: { kind: "plain" }, updatedAt: T0 - 3 * 60 * MIN, lastMessage: "Added the deletion reaper with a 30s sweep and 410s for dead rows." }),
       agent({ id: "run_a5", title: "Bump jj to 0.40 flags", task: "jj rebase -o", status: "merged", backend: "codex", model: "gpt-6.1-sol", updatedAt: T0 - 26 * 60 * MIN, lastMessage: "Merged into main." }),
@@ -1835,6 +1836,34 @@ const server = http.createServer(async (req, res) => {
         orgs: orgList(),
       });
     }
+    if (p === "/api/app/notifications" && req.method === "GET") {
+      return json(res, 200, { items: [], unreadCount: 0 });
+    }
+    if (p === "/api/app/review-permission" && req.method === "POST") {
+      const { workspace, run, ask } = await readBody(req);
+      if (workspace !== "wsp_rudder" || run !== "run_a2" || ask !== "1-ccddeeff") return json(res, 404, { error: "Unknown command" });
+      return json(res, 200, { assessment: "Runs the release tests. Tests can execute project code and use the network." });
+    }
+    if (p === "/api/app/monitors") {
+      // Fixture only. "Run now" creates a chat, never executes user commands.
+      const input = req.method === "POST" ? await readBody(req) : { action: "list" };
+      const monitor = monitors.find((m) => m.id === input.id);
+      if (input.action === "create") {
+        monitors.unshift({ ...input, id: randomUUID(), enabled: true, status: "scheduled" });
+      } else if (input.action !== "list") {
+        if (!monitor) return json(res, 404, { error: "Monitor not found" });
+        if (input.action === "delete") monitors.splice(monitors.indexOf(monitor), 1);
+        if (input.action === "toggle") Object.assign(monitor, { enabled: input.enabled, status: input.enabled ? "scheduled" : "paused" });
+        if (input.action === "runNow" && monitor.kind === "routine") {
+          const project = (freshProjects ?? projects).find((p) => p.workspaceId === monitor.workspaceId);
+          if (!project) return json(res, 404, { error: "Project not found" });
+          const lastRunId = startMockTask(project, monitor.target);
+          transcripts.set(lastRunId, [{ id: randomUUID(), role: "user", ts: now(), text: monitor.target }]);
+          Object.assign(monitor, { lastRunId, lastCheckedAt: now(), status: "delivered", lastOutput: "Delivered to a new chat" });
+        }
+      }
+      return json(res, 200, { monitor, monitors, history: [], homeOffline: homeMode !== "running", routinesSupported: true });
+    }
     if (p === "/api/app/project-file-scopes" && req.method === "GET") {
       return json(res, 200, { scopes: fileScopes(url.searchParams.get("workspaceId")) });
     }
@@ -2164,7 +2193,7 @@ const server = http.createServer(async (req, res) => {
         }));
         try {
           decision = await decideThreadAsync({
-            text: body.text, mode: body.mode, threads, apiKey: "mock",
+            text: body.text, mode: body.mode, threads, apiKey: "mock", redact: (value) => value,
             fetchImpl: async (_, request) => {
               const { topics } = JSON.parse(JSON.parse(request.body).input);
               const choice = topics.find((topic) => topic.localMatch)?.key || "general";

@@ -14,7 +14,7 @@ const VALID_MODES = new Set(["answer", "build", "ship"]);
 export const LEDGER_LIMITS = Object.freeze({
   maxCommits: 20,
   maxTouchedFiles: 40,
-  maxOpenBlockers: 15,
+  maxVerificationGaps: 15,
   maxCompletedTasks: 15,
   maxBriefChars: 1500,
 });
@@ -110,7 +110,7 @@ function defaultLedger() {
     liveUrl: null,
     liveVersion: null,
     touchedFiles: [],
-    openTier3Blockers: [],
+    verificationGaps: [],
     completedTasks: [],
     turns: 0,
     compactions: 0,
@@ -129,7 +129,7 @@ function normalizeLedger(raw) {
     liveUrl: clipText(raw.liveUrl, 512),
     liveVersion: clipText(raw.liveVersion, 120),
     touchedFiles: normalizeStringList(raw.touchedFiles, LEDGER_LIMITS.maxTouchedFiles, 260),
-    openTier3Blockers: normalizeStringList(raw.openTier3Blockers, LEDGER_LIMITS.maxOpenBlockers, 200),
+    verificationGaps: normalizeStringList(raw.verificationGaps, LEDGER_LIMITS.maxVerificationGaps, 200),
     completedTasks: normalizeCompletedTasks(raw.completedTasks),
     turns: normalizeNonNegativeInt(raw.turns, 0),
     compactions: normalizeNonNegativeInt(raw.compactions, 0),
@@ -206,13 +206,13 @@ export function updateWorkLedger(repoDir, runId, patch = {}) {
     }
     next.touchedFiles = normalizeStringList(patch.touchedFiles, LEDGER_LIMITS.maxTouchedFiles, 260);
   }
-  if (Object.prototype.hasOwnProperty.call(patch, "openTier3Blockers")) {
-    if (!Array.isArray(patch.openTier3Blockers)) {
-      throw new Error("patch.openTier3Blockers must be an array");
+  if (Object.prototype.hasOwnProperty.call(patch, "verificationGaps")) {
+    if (!Array.isArray(patch.verificationGaps)) {
+      throw new Error("patch.verificationGaps must be an array");
     }
-    next.openTier3Blockers = normalizeStringList(
-      patch.openTier3Blockers,
-      LEDGER_LIMITS.maxOpenBlockers,
+    next.verificationGaps = normalizeStringList(
+      patch.verificationGaps,
+      LEDGER_LIMITS.maxVerificationGaps,
       200,
     );
   }
@@ -277,8 +277,8 @@ export function formatLedgerBrief(rawLedger) {
     lines.push(`- Touched files: ${filesSummary}`);
   }
 
-  if (ledger.openTier3Blockers.length > 0) {
-    lines.push(`- Open tier-3 blockers: ${summarizeList(ledger.openTier3Blockers, 6)}`);
+  if (ledger.verificationGaps.length > 0) {
+    lines.push(`- Verification gaps: ${summarizeList(ledger.verificationGaps, 6)}`);
   }
 
   if (ledger.completedTasks.length > 0) {

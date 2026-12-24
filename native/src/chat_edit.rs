@@ -1254,24 +1254,13 @@ impl App {
         }
         let backend = run.backend;
         let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
-        // Started over: the agent's task is the edited text, framed as the
-        // old one was (an "Objective:" block for a task from the task bar).
-        // Orchestrators are refused, so the orchestrator flags are off.
+        // On restart, honor the edited text, including any explicit objective.
         let policy = if rewound.over {
             load_repo_autonomy_summary(&self.cwd).map_err(|error| error.to_string())?
         } else {
             None
         };
-        let new_task = if rewound.over {
-            let task = if starts_goal_prompt(&run.task) {
-                manual_goal_prompt_for_policy(&outcome.text, policy.as_ref())
-            } else {
-                outcome.text.clone()
-            };
-            Some(task)
-        } else {
-            None
-        };
+        let new_task = rewound.over.then(|| manual_goal_prompt(&outcome.text));
         // A discussion (route_fresh_task) launched with its scope as the first
         // turn, and it keeps that scope when it starts over.
         let discussion = run.turns.first().is_some_and(|turn| turn.prompt.starts_with(DISCUSSION_PROMPT_PREFIX));

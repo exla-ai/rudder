@@ -1732,35 +1732,17 @@ fn jj_merge_conflict_prompt_uses_jj_not_git() {
 }
 
 #[test]
-fn manual_goal_prompt_leads_with_objective_and_done_when() {
-    let prompt = manual_goal_prompt("fix the flaky login test");
-    assert!(prompt.starts_with("Objective: fix the flaky login test\n"));
-    assert!(prompt.contains("Done when: the task is implemented and works as asked"));
-    // The full task body follows the header.
-    assert!(prompt.contains("fix the flaky login test"));
-}
-
-#[test]
-fn manual_goal_prompt_skips_goal_wrapper_for_answer_prompts() {
+fn manual_goal_prompt_preserves_the_original_request() {
     for ask in [
         "hello is this updated?",
         "how is the deploy going?",
-        "check again",
-        "why is the build failing?",
-        "read only: inspect the deploy script",
-        "do not edit anything",
+        "fix the login bug",
+        "fix the bug, do not deploy",
+        "without changing the code, why do we deploy twice?",
+        "deploy the app",
     ] {
-        assert_eq!(classify_prompt_mode(ask, false), PromptMode::Answer, "{ask}");
-        assert_eq!(classify_prompt_mode(ask, true), PromptMode::Answer, "{ask}");
-        assert_eq!(manual_goal_prompt(ask), ask, "no Objective/Done-when on Answer: {ask}");
+        assert_eq!(manual_goal_prompt(ask), ask);
     }
-    assert_eq!(classify_prompt_mode("fix the login bug", false), PromptMode::Build);
-    assert_eq!(classify_prompt_mode("fix the login bug", true), PromptMode::Ship);
-    assert_eq!(classify_prompt_mode("deploy the app", false), PromptMode::Ship);
-    assert_eq!(classify_prompt_mode("fix the bug, do not deploy", true), PromptMode::Build);
-    let ship_prompt = manual_goal_prompt("deploy the app");
-    assert!(ship_prompt.starts_with("Objective: deploy the app\n"));
-    assert!(ship_prompt.contains(&format!("Done when: {DEFAULT_SHIP_GOAL_SUCCESS}")));
 }
 
 #[test]
@@ -1790,12 +1772,8 @@ fn policy_json_enables_tier1_autoship_ownership_wording() {
     assert!(main.contains(TIER1_AUTOSHIP_OWNERSHIP), "{main}");
     assert!(main.contains("Autonomy policy:"), "{main}");
 
-    let goal = manual_goal_prompt_for_policy("fix the sidebar", Some(&policy));
-    assert!(goal.contains(&format!("Done when: {DEFAULT_SHIP_GOAL_SUCCESS}")));
-    assert_eq!(
-        manual_goal_prompt_for_policy("hello is this updated?", Some(&policy)),
-        "hello is this updated?"
-    );
+    assert!(!worker.contains("Done when:"));
+    assert!(!main.contains("Done when:"));
 
     let _ = fs::remove_dir_all(&repo);
 }
@@ -10867,6 +10845,44 @@ fn a_slow_workspace_is_prepared_off_the_app_loop_behind_a_preparing_row() {
     assert_eq!(run.workspace_path.as_deref(), Some(workspace.as_path()));
     assert_eq!(run.workspace_name.as_deref(), Some("rudder-async-prep"));
     assert!(run.terminal.is_some(), "the agent starts in the prepared workspace: {:?}", run.last_error);
+
+    // A schedule uses the same isolated launch, never the waiting plan.
+    app.plan_mut().awaiting_approval = true;
+    app.focus = FocusPane::Agents;
+    app.workspace_prep_inline = true;
+    let inbox = repo.join(".rudder/steer");
+    fs::create_dir_all(&inbox).unwrap();
+    let scheduled = repo.join("scheduled");
+    write_fake_bin(&fake_cli, &format!(
+        "#!/bin/sh\nmkdir -p '{ws}'\necho '{{\"path\":\"{ws}\",\"workspaceName\":\"scheduled\",\"jjChangeId\":\"yyyy\"}}'\n",
+        ws = scheduled.display()
+    ));
+    for id in ["routine-1", "routine-1", "routine-2"] {
+        if id == "routine-2" {
+            write_fake_bin(&fake_cli, "#!/bin/sh\nexit 1\n");
+        }
+        let request = serde_json::json!({
+            "requestId": id, "kind": "routine", "taskId": "conductor",
+            "instruction": "Deploy status\n\nCheck yesterday's builds"
+        });
+        fs::write(inbox.join(format!("{id}.json")), request.to_string()).unwrap();
+        app.poll_steer_inbox();
+        let receipt: serde_json::Value = serde_json::from_slice(
+            &fs::read(repo.join(format!(".rudder/steer-receipts/{id}.json"))).unwrap()
+        ).unwrap();
+        if id == "routine-1" {
+            assert_eq!(app.agents.len(), 2);
+            assert_eq!(receipt["run"], app.agents[1].id);
+            assert_eq!(app.agents[1].workspace_path.as_deref(), Some(scheduled.as_path()));
+            assert_eq!(app.agents[1].task_summary, "Deploy status");
+            assert!(!app.agents[1].task.contains("Deploy status"));
+        } else {
+            assert_eq!(receipt["status"], "failed");
+            assert!(app.agents[2].terminal.is_none());
+        }
+        assert_eq!((app.selected_agent, app.focus), (0, FocusPane::Agents));
+        assert!(app.plan().awaiting_approval);
+    }
     let _ = fs::remove_dir_all(&repo);
 }
 

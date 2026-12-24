@@ -278,6 +278,7 @@ RUN PLAYWRIGHT_BROWSERS_PATH=/opt/rudder-browsers node node_modules/playwright-c
 # Every worker module, so a new one cannot be left out of the image (5.1.23
 # shipped home.mjs importing a monitors.mjs it lacked and never started).
 COPY cloud/worker/*.mjs ./
+COPY cloud/app/mcp-catalog.mjs /opt/app/mcp-catalog.mjs
 COPY cloud/worker/cache-env.sh ./cache-env.sh
 RUN printf '#!/bin/sh\nexec node /opt/rudder-worker/burst.mjs "$@"\n' > /usr/local/bin/rudder-burst \
   && printf '#!/bin/sh\nexec node /opt/rudder-worker/tailnet-link.mjs "$@"\n' > /usr/local/bin/tailnet-link \

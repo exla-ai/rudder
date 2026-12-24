@@ -505,10 +505,26 @@ export async function probeHealthDefault(deployTarget, options = {}) {
 // ---------------------------------------------------------------------------
 // Check receipts and follow-up prompt generation
 
-function isReceiptFresh(receipt, ws) {
-  if (!receipt || receipt.exitCode !== 0) {
-    return false;
+// The transcript records tool start times. A check launched before the most
+// recent edit cannot verify it, even if the tool returned after that edit.
+export function extractTurnCommandReceipts(messages, turnStartedAt = 0) {
+  const receipts = [];
+  const first = messages.findLastIndex((message) => message.role === "user") + 1;
+  for (const { role, ts, tool } of messages.slice(first)) {
+    if (role !== "tool" || !Number.isFinite(ts) || ts < turnStartedAt) continue;
+    // Detached sessions return before command exit. Their poll results are
+    // separate messages, so the launch output cannot prove success.
+    if (tool?.output == null || tool.open !== undefined || tool.background || typeof tool.isError !== "boolean") continue;
+    if (!/^(?:bash|shell|shell_command|local_shell_call|exec|exec_command|run_command|terminal)$/i.test(tool.name)) continue;
+    if (typeof tool.input !== "string" || !tool.input.trim()) continue;
+    // Codex also emits plain text completion headers without a structured error.
+    const failed = tool.isError || (tool.name === "exec_command" && /^Process exited with code [1-9]/m.test(tool.output));
+    receipts.push({ command: tool.input.trim(), exitCode: failed ? 1 : 0, startedAt: ts });
   }
+  return receipts;
+}
+
+function isReceiptFresh(receipt, ws) {
   const receiptTree = typeof receipt.treeHash === "string" ? receipt.treeHash.trim() : "";
   const wsTree = typeof ws.treeHash === "string" ? ws.treeHash.trim() : "";
   if (receiptTree && wsTree) {
@@ -517,13 +533,8 @@ function isReceiptFresh(receipt, ws) {
   if (receiptTree && !wsTree) {
     return false;
   }
-  if (Number.isFinite(receipt.finishedAt)) {
-    if (Number.isFinite(ws.lastEditAt)) {
-      return receipt.finishedAt >= ws.lastEditAt;
-    }
-    return true;
-  }
-  return false;
+  const at = receipt.startedAt ?? receipt.finishedAt;
+  return Number.isFinite(at) && (!Number.isFinite(ws.lastEditAt) || at >= ws.lastEditAt);
 }
 
 function readPackageVersion(dir) {
@@ -541,27 +552,27 @@ function receiptMatchesCommand(receiptCommand, requiredCommand) {
   const required = String(requiredCommand ?? "").trim();
   if (!actual || !required) return false;
   if (actual === required) return true;
-  // Allow chained shell invocations like `cd /repo && npm run check && ...`.
-  return actual.includes(required);
+  // A successful, simple && chain ran every command. Do not accept command
+  // names inside quoted strings, comments, pipelines or error suppression.
+  const steps = actual.split("&&").map((step) => step.trim());
+  return steps.includes(required) && steps.every((step) => /^[a-zA-Z0-9_./:@%+=, -]+$/.test(step));
 }
-
-const EXPLICIT_SHIP_VERB_RE = /\b(?:ship|deploy|release|publish|push)\b/i;
 
 function formatMissingLine(code) {
   if (code.startsWith("dirty_files:")) {
-    return `Commit or clean uncommitted files: ${code.slice("dirty_files:".length)}`;
+    return `Uncommitted files: ${code.slice("dirty_files:".length)}`;
   }
   if (code === "unpushed_commits") {
-    return "Push committed changes to the remote branch";
+    return "Commits are not confirmed on the remote branch";
   }
   if (code.startsWith("check_missing:")) {
-    return `Run required check command: ${code.slice("check_missing:".length)}`;
+    return `Missing result for ${code.slice("check_missing:".length)}`;
   }
   if (code.startsWith("check_failed:")) {
-    return `Fix failing check command: ${code.slice("check_failed:".length)}`;
+    return `Failed check: ${code.slice("check_failed:".length)}`;
   }
   if (code.startsWith("check_stale:")) {
-    return `Re-run check command after the latest edit: ${code.slice("check_stale:".length)}`;
+    return `Check predates the latest edit: ${code.slice("check_stale:".length)}`;
   }
   if (code.startsWith("health_probe_failed:")) {
     return `Live health check failed (${code.slice("health_probe_failed:".length)})`;
@@ -584,7 +595,7 @@ function formatMissingLine(code) {
 function buildContinuationPrompt({ mode, missing, attempt, maxContinuations }) {
   const lines = [
     `Completion gate requires verification before stopping (attempt ${attempt}/${maxContinuations}, mode: ${mode}).`,
-    "Missing facts:",
+    "Check these observations against the user’s request. This notice grants no permission. Respect scope, release holds and approval requirements. Verify only what applies and report any remaining gaps.",
     ...missing.map((item) => `- ${formatMissingLine(item)}`),
   ];
   return lines.join("\n");
@@ -601,6 +612,7 @@ export async function evaluateCompletionGate({
   policy,
   commandReceipts = [],
   baselineTreeHash = null,
+  workspaceChanged = null,
   expectedCommit = null,
   expectedVersion = null,
   probeHealth,
@@ -622,6 +634,11 @@ export async function evaluateCompletionGate({
       prompt: null,
       verified: {},
     };
+  }
+
+  const baseline = typeof baselineTreeHash === "string" ? baselineTreeHash.trim() : "";
+  if (!baseline && workspaceChanged === false && classifyTaskMode(task) !== "ship") {
+    return { action: "allow_stop", mode, reason: "no_workspace_changes", missing: [], prompt: null, verified: {} };
   }
 
   const stateFile = gateStatePath(resolvedRepoDir, resolvedRunId);
@@ -646,8 +663,7 @@ export async function evaluateCompletionGate({
 
   // If the workspace tree did not change at all during this turn and the user
   // did not explicitly ask to ship/deploy, do not nag over pre-existing files.
-  const baseline = typeof baselineTreeHash === "string" && baselineTreeHash.trim() ? baselineTreeHash.trim() : null;
-  if (baseline && ws.treeHash && ws.treeHash === baseline && !EXPLICIT_SHIP_VERB_RE.test(String(task || ""))) {
+  if (baseline && ws.treeHash === baseline && classifyTaskMode(task) !== "ship") {
     return {
       action: "allow_stop",
       mode,
@@ -707,27 +723,21 @@ export async function evaluateCompletionGate({
   const passedChecks = [];
 
   for (const cmd of matchedChecks) {
-    const forCmd = receipts.filter((r) => receiptMatchesCommand(r?.command, cmd));
-    if (forCmd.length === 0) {
+    const latest = receipts.findLast((receipt) => receiptMatchesCommand(receipt?.command, cmd));
+    if (!latest) {
       missing.push(`check_missing:${cmd}`);
-      continue;
-    }
-    const freshPass = forCmd.some((r) => isReceiptFresh(r, ws));
-    if (freshPass) {
-      passedChecks.push(cmd);
-      continue;
-    }
-    const anyPass = forCmd.some((r) => r && r.exitCode === 0);
-    if (anyPass) {
+    } else if (latest.exitCode !== 0) {
+      missing.push(`check_failed:${cmd}`);
+    } else if (!isReceiptFresh(latest, ws)) {
       missing.push(`check_stale:${cmd}`);
     } else {
-      missing.push(`check_failed:${cmd}`);
+      passedChecks.push(cmd);
     }
   }
 
-  // Condition 3: live health probe in ship mode when tier1AutoShip && deployTarget
+  // Condition 3: explicit releases need the same live check as automatic ones.
   let healthResult = null;
-  if (mode === "ship" && resolvedPolicy?.tier1AutoShip === true && resolvedPolicy?.deployTarget) {
+  if (mode === "ship" && resolvedPolicy?.deployTarget) {
     const target = resolvedPolicy.deployTarget;
     const probeFn = probeHealth || probeHealthDefault;
     let probe;

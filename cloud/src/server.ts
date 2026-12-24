@@ -9138,7 +9138,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, edited);
     return;
   }
-  if (req.method === "POST" && url.pathname === "/api/app/answer") {
+  if (req.method === "POST" && (url.pathname === "/api/app/answer" || url.pathname === "/api/app/review-permission")) {
     // The phone answering a prompt an agent is blocked on: a tool approval,
     // Claude's questions, or a plan (cloud/worker/asks.mjs builds the decision).
     const body = await readJsonBody(req);
@@ -9146,6 +9146,10 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     const ask = stringField(body, "ask") ?? "";
     if (!/^[0-9]+-[0-9a-f]{8}$/.test(ask)) {
       throw badRequest("ask is required");
+    }
+    if (url.pathname === "/api/app/review-permission") {
+      sendJson(res, 200, await homeRpc(home.id, "reviewPermission", { workspaceId: repo.id, runId: stringField(body, "run") ?? "", askId: ask }, 35000));
+      return;
     }
     const answer = body && typeof body === "object" ? (body as Record<string, unknown>).answer : undefined;
     if (!answer || typeof answer !== "object" || JSON.stringify(answer).length > 64_000) {

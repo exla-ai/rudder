@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { readAsks, askDecision, codexAsks, codexAskSteps, codexTypedAnswer, antigravityAsks, antigravityAskSteps } from "../cloud/worker/asks.mjs";
+import { readAsks, reviewPermission, askDecision, codexAsks, codexAskSteps, codexTypedAnswer, antigravityAsks, antigravityAskSteps } from "../cloud/worker/asks.mjs";
 
 const HOOK = path.resolve("native/src/permission_hook.mjs");
 
@@ -63,6 +63,15 @@ test("the phone's answer becomes the hook's decision, and the request is withdra
   assert.equal(ask.tool, "Bash");
   assert.deepEqual(ask.input, input);
   assert.equal(ask.suggestions.length, 1);
+  assert.equal(ask.canReview, true);
+  fs.writeFileSync(path.join(dir, "claude"), `#!/bin/sh
+grep -q 'rm -rf build' || exit 1
+echo "Removes build outputs."
+`, { mode: 0o700 });
+  const reviewer = { env: { PATH: dir + path.delimiter + process.env.PATH }, goal: "Clean up", redact: String };
+  const review = await reviewPermission(asks, ask.id, reviewer);
+  assert.equal(review.assessment, "Removes build outputs.");
+  assert.deepEqual(readAsks(asks), [ask]);
 
   const request = JSON.parse(fs.readFileSync(path.join(asks, `${ask.id}.json`), "utf8"));
   assert.equal(request.toolUseId, "toolu_1");

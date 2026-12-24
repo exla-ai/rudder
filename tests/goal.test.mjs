@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  classifyPromptMode,
-  DEFAULT_SHIP_SUCCESS,
   DEFAULT_SUCCESS,
   deriveGoal,
   deriveSuccess,
@@ -32,7 +30,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 // ---------------------------------------------------------------------------
-// The canonical objective-format convention: every spawned agent's launch prompt
+// The canonical objective-format convention: each explicit worker objective
 // leads with `Objective: <objective>` then `Done when: <success>` then the body.
 // ---------------------------------------------------------------------------
 
@@ -278,52 +276,7 @@ test("renderContract asks the worker to parallelize, in parity with the native p
   assert.ok(tasksRs.includes(`"- ${CHAT_APP_RULE}"`), "native chat_app_rule! drifted from TS");
 });
 
-test("classifyPromptMode distinguishes Answer, Build, and Ship prompts deterministically", () => {
-  for (const prompt of [
-    "",
-    "hello",
-    "hello is this updated?",
-    "how is the deploy going?",
-    "check again",
-    "why is the build failing?",
-    "read only: inspect the deploy script",
-    "read-only review of tasks.rs",
-    "do not edit anything, check status",
-    "Explain the architecture",
-    "can you check if it shipped?",
-  ]) {
-    assert.equal(classifyPromptMode(prompt), "Answer", `Answer: ${prompt}`);
-    assert.equal(classifyPromptMode(prompt, { tier1AutoShip: true }), "Answer", `Answer even with tier1AutoShip: ${prompt}`);
-  }
-
-  for (const prompt of [
-    "fix the flaky login test",
-    "add a dark mode toggle",
-    "refactor the scheduler",
-    "can you fix the parser?",
-    "why is CI failing? please fix it",
-    "check the logs and fix the crash",
-  ]) {
-    assert.equal(classifyPromptMode(prompt), "Build", `Build: ${prompt}`);
-    assert.equal(classifyPromptMode(prompt, { tier1AutoShip: true }), "Ship", `Auto-ship promotes Build: ${prompt}`);
-  }
-
-  for (const prompt of [
-    "ship it",
-    "deploy the app",
-    "release v4.1.0",
-    "publish to npm",
-    "fix the header and deploy",
-    "can you ship this?",
-  ]) {
-    assert.equal(classifyPromptMode(prompt), "Ship", `Ship: ${prompt}`);
-  }
-
-  assert.equal(classifyPromptMode("fix the bug, do not deploy", { tier1AutoShip: true }), "Build");
-  assert.equal(classifyPromptMode("do not deploy", { tier1AutoShip: true }), "Answer");
-});
-
-test("Answer prompts skip Objective/Done-when framing and policy.json enables Tier-1 auto-ship wording", async (t) => {
+test("Free-form prompts skip Objective/Done-when framing and policy.json enables Tier-1 auto-ship wording", async (t) => {
   const repo = await fs.promises.mkdtemp(path.join(os.tmpdir(), "rudder-policy-contract-"));
   t.after(() => fs.promises.rm(repo, { recursive: true, force: true }));
 
@@ -370,20 +323,24 @@ test("Answer prompts skip Objective/Done-when framing and policy.json enables Ti
     acceptanceCriteria: [],
     suggestedTests: [],
   });
-  assert.ok(shipContract.startsWith("Objective: fix the sidebar alignment\n"));
-  assert.ok(shipContract.includes(`Done when: ${DEFAULT_SHIP_SUCCESS}`));
+  assert.ok(!shipContract.startsWith("Objective:"));
+  assert.ok(!shipContract.includes("Done when:"));
   assert.ok(shipContract.includes(TIER1_AUTOSHIP_OWNERSHIP));
   assert.ok(shipContract.includes("Autonomy policy:"));
 
-  const answerSpec = await createSpec({
-    id: "r-spec-answer",
-    repoRoot: repo,
-    task: "how is the deploy going?",
-    baseCommit: "abc",
-    workspace: { enabled: true, path: repo },
-  });
-  assert.equal(answerSpec.goal, "");
-  assert.equal(answerSpec.success, "");
+  for (const task of ["how is the deploy going?", "fix the login bug", "fix the bug, do not deploy", "deploy it"]) {
+    const spec = await createSpec({
+      id: "r-spec-answer",
+      repoRoot: repo,
+      task,
+      baseCommit: "abc",
+      workspace: { enabled: true, path: repo },
+    });
+    assert.equal(spec.task, task);
+    assert.equal(spec.goal, "");
+    assert.equal(spec.success, "");
+    assert.ok(!renderContract(spec, policy).includes("Done when:"));
+  }
 });
 
 test("suggestTests and createSpec detect Makefile in a workspace without .git", async (t) => {

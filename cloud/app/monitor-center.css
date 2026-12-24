@@ -354,6 +354,10 @@ dialog.sheet.mc-sheet {
 }
 
 .mc-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding: 10px 13px;
   font-size: 13px;
   color: var(--muted);
@@ -387,6 +391,31 @@ dialog.sheet.mc-sheet {
   font-weight: 600;
   text-align: left;
   transition: border-color 120ms, background 120ms;
+}
+
+.mc-preset.mc-routine {
+  grid-column: 1 / -1;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 12px;
+  font-size: 14px;
+}
+
+.mc-routine small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.mc-routine svg:last-child {
+  margin-left: auto;
+}
+
+@media (max-width: 460px) {
+  .mc-routine small { display: none; }
+  .seg.mc-tabs button { padding: 5px 3px; font-size: 12px; }
+  .seg.modes.mc-tabs button { gap: 3px; }
+  .mc-mon-card .mc-mon-meta { white-space: normal; overflow-wrap: anywhere; }
 }
 
 .mc-preset:hover {
@@ -463,7 +492,13 @@ dialog.sheet.mc-sheet {
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
+.mc-error {
+  font-size: 13px;
+  color: var(--danger, var(--failed));
+}
+
 .mc-field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -703,8 +738,13 @@ code.mc-dl-v {
   overflow-wrap: anywhere;
 }
 
+.mc-goal {
+  white-space: pre-wrap;
+}
+
 .mc-mon-btns {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 7px;
 }

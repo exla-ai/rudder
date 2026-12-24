@@ -41,11 +41,24 @@ function formatCountdown(targetMs) {
   return mins > 0 ? `in ${hrs}h ${mins}m` : `in ${hrs}h`;
 }
 
+const routineIntervals = new Map([[3600, "Hourly"], [86400, "Daily"], [604800, "Weekly"]]);
+
+// datetime-local uses wall time. Send the selected instant in epoch milliseconds.
+function localMinute(ms) {
+  return new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
 function monitorStatusInfo(mon) {
   if (!mon.enabled && mon.status !== "completed") {
     return { cls: "paused", label: "Paused" };
   }
   switch (mon.status) {
+    case "queued":
+      return { cls: "scheduled", label: "Queued" };
+    case "delivered":
+      return { cls: "healthy", label: "Delivered" };
+    case "skipped":
+      return { cls: "warning", label: "Skipped" };
     case "healthy":
       return { cls: "healthy", label: "Healthy" };
     case "running":
@@ -66,6 +79,11 @@ function monitorStatusInfo(mon) {
 }
 
 function monitorCadenceLabel(mon) {
+  if (mon.kind === "routine") {
+    const frequency = routineIntervals.get(mon.intervalSec);
+    const when = new Date(mon.nextRunAt).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    return mon.enabled ? `${frequency} · next ${when}` : frequency;
+  }
   if (mon.kind === "stream") {
     return mon.enabled ? "Live stdout stream" : "Stream paused";
   }
@@ -143,7 +161,7 @@ export function monitorBellButton({ store, navigate } = {}) {
 /**
  * Opens the cross-device Notification & Monitor Center sheet.
  */
-export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
+export function openMonitorCenter({ store, navigate, tab = "inbox", workspaceId } = {}) {
   const nav = navigate || app.navigate;
   const st = store || app.store;
 
@@ -154,7 +172,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
   }
 
   const stateSummary = st?.state?.notifications || { unreadCount: 0, items: [] };
-  let activeTab = tab === "monitors" || tab === "send" || tab === "evals" ? tab : "inbox";
+  let activeTab = "inbox";
   let inboxFilter = "all"; // "all" | "urgent" | "monitors"
   let items = Array.isArray(stateSummary.items) ? [...stateSummary.items] : [];
   let unreadCount = Number(stateSummary.unreadCount) || 0;
@@ -164,6 +182,8 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
   let monitorHistory = [];
   let homeOffline = false;
   let monitorsLoaded = false;
+  let routinesSupported = false;
+  let monitorError = "";
   let createOpen = false;
   let createKind = "http";
   const expandedMonitorIds = new Set();
@@ -330,6 +350,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
         await loadNotifications();
       });
       empty.querySelector('[data-empty="monitor"]').addEventListener("click", () => {
+        createKind = "http";
         createOpen = true;
         setTab("monitors");
       });
@@ -397,9 +418,33 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
 
   function paintMonitors() {
     paintBadges();
+    // Keep the open form (including focus and any typed goal) through refreshes.
+    if (createOpen && monitorsPane.querySelector("form")?.dataset.kind === createKind) return;
+    const viewport = dlg.querySelector(".mc-body");
+    const scrollTop = monitorsPane.querySelector(".mc-presets") ? viewport.scrollTop : 0;
+    const focused = monitorsPane.contains(document.activeElement) ? document.activeElement : null;
+    const rowId = focused?.closest("[data-monitor-id]")?.dataset.monitorId;
     monitorsPane.replaceChildren();
+    if (createOpen) {
+      viewport.scrollTop = 0;
+      const projects = st?.state?.projects || [];
+      const reason = createKind !== "routine" ? ""
+        : !monitorsLoaded ? "Loading schedules..."
+        : monitorError || (homeOffline ? "Wake your cloud machine to schedule a routine."
+        : !routinesSupported ? "To use routines, go to Settings and choose Update now."
+        : !projects.length ? "Add a project to schedule a routine." : "");
+      if (reason) {
+        const banner = h(`<div class="card mc-banner"><span>${escapeHtml(reason)}</span><button type="button" class="mc-link-btn">Back</button></div>`);
+        banner.querySelector("button").addEventListener("click", () => { createOpen = false; paintMonitors(); });
+        monitorsPane.appendChild(banner);
+      } else {
+        monitorsPane.appendChild(buildMonitorCreateCard(projects));
+      }
+      return;
+    }
 
     const presetRow = h(`<div class="mc-presets">
+      <button type="button" class="mc-preset mc-routine" data-preset="routine">${icon("refresh")}<span>Schedule routine</span><small>Run an agent hourly, daily or weekly</small>${icon("chevron")}</button>
       <button type="button" class="mc-preset" data-preset="http">${icon("globe")}<span>Health check URL</span></button>
       <button type="button" class="mc-preset" data-preset="command">${icon("terminal")}<span>Command check</span></button>
       <button type="button" class="mc-preset" data-preset="stream">${PULSE_SVG}<span>Event stream</span></button>
@@ -412,7 +457,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
       createKind = p;
       createOpen = true;
       paintMonitors();
-      monitorsPane.querySelector(".mc-create-card input")?.focus();
+      monitorsPane.querySelector('[name="name"]')?.focus();
     });
     monitorsPane.appendChild(presetRow);
 
@@ -422,33 +467,26 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
       </div>`));
     }
 
-    if (createOpen) {
-      monitorsPane.appendChild(buildMonitorCreateCard());
-    }
-
     // Active / Configured Monitors section
     const activeHead = h(`<div class="mc-sec-head">
-      <span>Active Monitors</span>
+      <span>Routines &amp; monitors</span>
       <div class="mc-sec-right">
         <span class="mc-sec-count">${monitors.length}</span>
         <button type="button" class="mc-link-btn" data-act="refresh-monitors">Refresh</button>
-        ${!createOpen ? `<button type="button" class="mc-link-btn accent" data-act="new-monitor">+ New</button>` : ""}
       </div>
     </div>`);
     activeHead.querySelector('[data-act="refresh-monitors"]').addEventListener("click", () => loadMonitors());
-    activeHead.querySelector('[data-act="new-monitor"]')?.addEventListener("click", () => {
-      createOpen = true;
-      paintMonitors();
-    });
     monitorsPane.appendChild(activeHead);
 
     const activeBox = h(`<div class="mc-list"></div>`);
     if (!monitorsLoaded) {
       activeBox.appendChild(h(`<div class="mc-loading">Loading monitors...</div>`));
+    } else if (monitorError || homeOffline) {
+      activeBox.appendChild(h(`<div class="mc-subtle-note">${escapeHtml(monitorError || "Schedules unavailable while offline.")}</div>`));
     } else if (!monitors.length) {
       activeBox.appendChild(h(`<div class="card mc-empty compact">
-        <div class="mc-empty-title">No monitors configured yet</div>
-        <div class="mc-empty-sub">Pick a preset above or ask any Rudder agent to watch a URL, command, log stream, or reminder for you.</div>
+        <div class="mc-empty-title">No routines or monitors yet</div>
+        <div class="mc-empty-sub">Schedule a goal for an agent or choose a check above.</div>
       </div>`));
     } else {
       for (const mon of monitors) {
@@ -483,6 +521,16 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
       }
     }
     monitorsPane.appendChild(histBox);
+    viewport.scrollTop = scrollTop;
+    if (rowId) {
+      const row = monitorsPane.querySelector(`[data-monitor-id="${CSS.escape(rowId)}"]`);
+      const action = focused.dataset.monAct;
+      row?.querySelector(action ? `[data-mon-act="${action}"]` : ".mc-mon-summary")?.focus({ preventScroll: true });
+    } else if (focused?.dataset.preset) {
+      presetRow.querySelector(`[data-preset="${focused.dataset.preset}"]`)?.focus({ preventScroll: true });
+    } else if (focused?.dataset.act === "refresh-monitors") {
+      activeHead.querySelector("button").focus({ preventScroll: true });
+    }
   }
 
   function buildCombinedHistory() {
@@ -498,31 +546,62 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
       }));
   }
 
-  function buildMonitorCreateCard() {
+  function buildMonitorCreateCard(projects) {
+    const routine = createKind === "routine";
+    const now = Date.now();
+    const first = new Date(now + 10 * 60000);
+    first.setHours(first.getHours() + 1, 0, 0, 0);
     const isHttp = createKind === "http";
     const isCmd = createKind === "command";
     const isStream = createKind === "stream";
     const isRem = createKind === "reminder";
 
-    const card = h(`<form class="card mc-create-card">
+    const submitLabel = routine ? "Schedule routine" : isRem ? "Create reminder" : "Create monitor";
+    const card = h(`<form class="card mc-create-card" data-kind="${createKind}">
       <div class="mc-create-head">
-        <div class="mc-kind-tabs" role="tablist">
+        ${routine ? "<strong>Schedule routine</strong>" : `<div class="mc-kind-tabs" role="tablist">
           <button type="button" class="${isHttp ? "on" : ""}" data-kind="http">HTTP URL</button>
           <button type="button" class="${isCmd ? "on" : ""}" data-kind="command">Command</button>
           <button type="button" class="${isStream ? "on" : ""}" data-kind="stream">Stream</button>
           <button type="button" class="${isRem ? "on" : ""}" data-kind="reminder">Reminder</button>
-        </div>
+        </div>`}
         <button type="button" class="mc-link-btn" data-act="cancel-create">Cancel</button>
       </div>
 
       <label class="mc-field">
         <span>Name</span>
         <input class="input" name="name" required maxlength="140" placeholder="${
-          isHttp ? "Prod API health" : isCmd ? "Check build queue" : isStream ? "Watch error stream" : "Check ad review"
+          routine ? "Review recent changes" : isHttp ? "Prod API health" : isCmd ? "Check build queue" : isStream ? "Watch error stream" : "Check ad review"
         }">
       </label>
 
-      <label class="mc-field">
+      ${routine ? `
+        <label class="mc-field">
+          <span>Project</span>
+          <select class="input" name="workspaceId" required>
+            <option value="">Choose a project</option>
+            ${projects.map((p) => `<option value="${escapeHtml(p.workspaceId)}" ${p.workspaceId === workspaceId || projects.length === 1 ? "selected" : ""}>${escapeHtml(p.name || p.repo)}</option>`).join("")}
+          </select>
+        </label>
+        <label class="mc-field">
+          <span>Goal</span>
+          <textarea class="input mc-textarea" name="target" rows="3" required maxlength="4000" placeholder="Review yesterday’s changes for regressions and summarize any risks."></textarea>
+        </label>
+        <div class="mc-grid-2">
+          <label class="mc-field">
+            <span>Repeat</span>
+            <select class="input" name="intervalSec">
+              ${[...routineIntervals].map(([secs, label]) => `<option value="${secs}" ${secs === 86400 ? "selected" : ""}>${label}</option>`).join("")}
+            </select>
+          </label>
+          <label class="mc-field">
+            <span>First run (local time)</span>
+            <input class="input" type="datetime-local" name="nextRunAt" min="${localMinute(now + 60000)}" max="${localMinute(now + 604800000)}" value="${localMinute(first.getTime())}" required>
+          </label>
+        </div>
+        <div class="mc-subtle-note">Start within seven days. Runs repeat at fixed intervals, so local time can shift with daylight saving.</div>
+        <div class="mc-subtle-note">Each run opens a new chat with the project’s default agent and uses your plan. Normal permissions apply.</div>
+      ` : `<label class="mc-field">
         <span>${isHttp ? "Target URL" : isCmd ? "Shell command" : isStream ? "Long-running shell command" : "Note (optional)"}</span>
         <input class="input${isCmd || isStream ? " mono" : ""}" name="target" ${isRem ? "" : "required"} placeholder="${
           isHttp
@@ -533,7 +612,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
                 ? "tail -n 0 -F /var/log/app.log | grep --line-buffered ERROR"
                 : "Optional context shown in the alert"
         }">
-      </label>
+      </label>`}
 
       ${isHttp || isCmd ? `
         <div class="mc-grid-2">
@@ -588,12 +667,13 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
         </div>
       ` : ""}
 
+      <div role="alert" class="mc-error" hidden></div>
       <div class="mc-create-foot">
         <label class="mc-urgent-toggle">
           <input type="checkbox" name="urgent" checked>
-          <span>Urgent alert on phone & desktop</span>
+          <span>${routine ? "Urgent alert if launch fails" : "Urgent alert on phone &amp; desktop"}</span>
         </label>
-        <button type="submit" class="btn primary small mc-submit-btn">Create ${isRem ? "reminder" : "monitor"}</button>
+        <button type="submit" class="btn primary small mc-submit-btn">${submitLabel}</button>
       </div>
     </form>`);
 
@@ -633,6 +713,11 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
         contains: String(fd.get("contains") || "").trim() || undefined,
         urgent: fd.get("urgent") === "on",
       };
+      if (routine) {
+        payload.workspaceId = fd.get("workspaceId");
+        payload.intervalSec = Number(fd.get("intervalSec"));
+        payload.nextRunAt = new Date(fd.get("nextRunAt")).getTime();
+      }
       if (isHttp || isCmd) {
         payload.intervalSec = Number(fd.get("intervalSec")) || 60;
         payload.notifyOn = String(fd.get("notifyOn") || "failure");
@@ -644,19 +729,25 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
         payload.delaySec = Number(fd.get("delaySec")) || 1800;
       }
 
+      const error = card.querySelector('[role="alert"]');
+      error.hidden = true;
       try {
+        if (routine && localMinute(payload.nextRunAt) !== fd.get("nextRunAt")) {
+          throw new Error("Daylight saving skips this local time. Choose another time.");
+        }
         const res = await api("/api/app/monitors", { method: "POST", body: payload });
         monitors = Array.isArray(res?.monitors) ? res.monitors : monitors;
         if (Array.isArray(res?.history)) monitorHistory = res.history;
         homeOffline = false;
         createOpen = false;
-        toast(isRem ? "Reminder scheduled" : "Monitor active");
+        toast(routine ? "Routine scheduled" : isRem ? "Reminder scheduled" : "Monitor active");
         paintMonitors();
         await app.refreshState?.();
       } catch (err) {
-        showError(err);
+        error.hidden = false;
+        setText(error, err.message);
         submitBtn.disabled = false;
-        setText(submitBtn, `Create ${isRem ? "reminder" : "monitor"}`);
+        setText(submitBtn, submitLabel);
       }
     });
 
@@ -664,6 +755,8 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
   }
 
   function buildMonitorRow(mon) {
+    const routine = mon.kind === "routine";
+    const project = routine && st?.state?.projects?.find((p) => p.workspaceId === mon.workspaceId);
     const stInfo = monitorStatusInfo(mon);
     const expanded = expandedMonitorIds.has(mon.id);
     const cadence = monitorCadenceLabel(mon);
@@ -681,27 +774,36 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
             <span class="mc-mon-name">${escapeHtml(mon.name)}</span>
             <span class="mc-kind-badge">${escapeHtml(kindBadgeLabel(mon.kind))}</span>
           </div>
-          <div class="mc-mon-meta">${escapeHtml(cadence)}${mon.lastOutput ? ` · ${escapeHtml(mon.lastOutput)}` : ""}</div>
+          ${routine ? `<div class="mc-mon-meta">${escapeHtml(project?.name || project?.repo || mon.workspaceId)}</div>` : ""}
+          <div class="mc-mon-meta">${escapeHtml(cadence)}${!routine && mon.lastOutput ? ` · ${escapeHtml(mon.lastOutput)}` : ""}</div>
         </div>
         <span class="mc-caret">${icon("chevron")}</span>
       </button>
       <div class="mc-mon-details" ${expanded ? "" : "hidden"}>
-        ${mon.target ? `<div class="mc-detail-line"><span class="mc-dl-k">${mon.kind === "http" ? "URL" : mon.kind === "reminder" ? "Note" : "Command"}</span><code class="mc-dl-v">${escapeHtml(mon.target)}</code></div>` : ""}
+        ${routine ? `<div class="mc-detail-line"><span class="mc-dl-k">Goal</span><span class="mc-dl-v mc-goal">${escapeHtml(mon.target)}</span></div>` : mon.target ? `<div class="mc-detail-line"><span class="mc-dl-k">${mon.kind === "http" ? "URL" : mon.kind === "reminder" ? "Note" : "Command"}</span><code class="mc-dl-v">${escapeHtml(mon.target)}</code></div>` : ""}
         ${mon.contains ? `<div class="mc-detail-line"><span class="mc-dl-k">Expects</span><code class="mc-dl-v">${escapeHtml(mon.contains)}</code></div>` : ""}
-        ${mon.lastCheckedAt ? `<div class="mc-detail-line"><span class="mc-dl-k">Last checked</span><span class="mc-dl-v">${escapeHtml(rel(mon.lastCheckedAt))}${mon.lastLatencyMs != null ? ` (${mon.lastLatencyMs}ms)` : ""}</span></div>` : ""}
+        ${mon.lastCheckedAt ? `<div class="mc-detail-line"><span class="mc-dl-k">${routine ? "Last attempt" : "Last checked"}</span><span class="mc-dl-v">${escapeHtml(rel(mon.lastCheckedAt))}${mon.lastLatencyMs != null ? ` (${mon.lastLatencyMs}ms)` : ""}</span></div>` : ""}
         ${mon.lastOutput ? `<pre class="mc-mon-output">${escapeHtml(mon.lastOutput)}</pre>` : ""}
+        ${routine ? `<div class="mc-subtle-note">Run now uses your plan and keeps the schedule. Pausing or deleting only affects future runs.</div>` : ""}
         <div class="mc-mon-btns">
-          ${mon.status !== "completed" ? `<button type="button" class="btn small" data-mon-act="run">${escapeHtml(runLabel)}</button>` : ""}
-          <button type="button" class="btn small" data-mon-act="toggle">${mon.enabled ? "Pause" : "Resume"}</button>
+          ${routine && mon.lastRunId ? `<button type="button" class="btn small" data-mon-act="chat">Open last chat</button>` : ""}
+          ${mon.status !== "completed" ? `<button type="button" class="btn small" data-mon-act="run" ${routine && mon.requestId ? "disabled" : ""}>${escapeHtml(runLabel)}</button>` : ""}
+          <button type="button" class="btn small" data-mon-act="toggle" ${routine && !mon.enabled && mon.requestId ? "disabled" : ""}>${mon.enabled ? "Pause" : "Resume"}</button>
           <button type="button" class="btn small mc-danger-btn" data-mon-act="delete">Delete</button>
         </div>
       </div>
     </div>`);
 
+    row.dataset.monitorId = mon.id;
     row.querySelector(".mc-mon-summary").addEventListener("click", () => {
       if (expandedMonitorIds.has(mon.id)) expandedMonitorIds.delete(mon.id);
       else expandedMonitorIds.add(mon.id);
       paintMonitors();
+    });
+
+    row.querySelector('[data-mon-act="chat"]')?.addEventListener("click", () => {
+      dlg.close();
+      nav(`/app/p/${encodeURIComponent(mon.workspaceId)}/a/${encodeURIComponent(mon.lastRunId)}`);
     });
 
     row.querySelector('[data-mon-act="run"]')?.addEventListener("click", async (e) => {
@@ -712,7 +814,8 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
         const res = await api("/api/app/monitors", { method: "POST", body: { action: "runNow", id: mon.id } });
         if (Array.isArray(res?.monitors)) monitors = res.monitors;
         if (Array.isArray(res?.history)) monitorHistory = res.history;
-        toast(`Checked "${mon.name}"`);
+        if (!routine) toast(`Checked "${mon.name}"`);
+        else void app.refreshState?.();
         paintMonitors();
         await loadNotifications();
       } catch (err) {
@@ -746,7 +849,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
         const res = await api("/api/app/monitors", { method: "POST", body: { action: "delete", id: mon.id } });
         expandedMonitorIds.delete(mon.id);
         if (Array.isArray(res?.monitors)) monitors = res.monitors;
-        toast("Monitor deleted");
+        toast(routine ? "Routine deleted" : "Monitor deleted");
         paintMonitors();
       } catch (err) {
         showError(err);
@@ -890,9 +993,12 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
       monitors = Array.isArray(res?.monitors) ? res.monitors : [];
       monitorHistory = Array.isArray(res?.history) ? res.history : [];
       homeOffline = Boolean(res?.homeOffline);
+      routinesSupported = res?.routinesSupported === true;
+      monitorError = "";
       paintBadges();
       if (activeTab === "monitors") paintMonitors();
-    } catch {
+    } catch (err) {
+      monitorError = err.message;
       monitorsLoaded = true;
       if (activeTab === "monitors") paintMonitors();
     }
@@ -1034,6 +1140,11 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
   }
 
   function setTab(next) {
+    if (next === "routine") {
+      createOpen = true;
+      createKind = "routine";
+      next = "monitors";
+    }
     activeTab = next === "monitors" || next === "send" || next === "evals" ? next : "inbox";
     for (const tabBtn of dlg.querySelectorAll(".mc-tabs [data-tab]")) {
       tabBtn.setAttribute("aria-selected", String(tabBtn.dataset.tab === activeTab));
@@ -1062,7 +1173,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
   const pollTimer = setInterval(() => {
     if (!dlg.isConnected) return;
     void loadNotifications();
-    if (activeTab === "monitors") void loadMonitors();
+    if (activeTab === "monitors" && !monitorsPane.querySelector("form")) void loadMonitors();
   }, 6000);
 
   dlg.addEventListener("close", () => {
@@ -1074,7 +1185,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox" } = {}) {
   document.body.appendChild(dlg);
   dlg.showModal();
 
-  setTab(activeTab);
+  setTab(tab);
   void loadNotifications();
   void loadMonitors();
 

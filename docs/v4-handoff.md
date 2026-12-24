@@ -1,5 +1,12 @@
 # Rudder v4 handoff (2026-11-04)
 
+Agent routines, judgment and verification (2026-12-24)
+
+- Manual requests reach the active model in the user's own words. Planner goals and explicit success criteria remain structured. Exact thread destinations, pending questions and file collisions stay local. Configured homes use Gemini for ambiguous destinations with a redacted message and titles.
+- Schedule routine in the command palette opens Monitors. The home records a slot before dispatch, and the dashboard launches an isolated agent. A missing receipt pauses future launches. Delivered means a chat started. Review that chat for the outcome.
+- Review with Claude gives a tool-free Haiku assessment for a pending Claude shell command. The hook still waits for a human answer. The read-only discover_tools MCP tool lists configured and available integrations.
+- Cloud separates missing verification from approvals. Current-turn foreground results count toward configured checks. Skipped or detached checks are unconfirmed. No model can grant approval or mark a release live.
+
 Phone navigation (2026-12-23)
 
 - Closing a thread returns to the channel without leaving a duplicate entry in history. Back from a project or channel goes home. Phone links and remembered threads include the parent page for swipe navigation.

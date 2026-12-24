@@ -10,6 +10,7 @@
 //      with 5s debounce and 1s..60s exponential restart backoff
 //    - "reminder": one-shot timed alerts that mark completed once fired
 
+import { createRoutines } from "./routines.mjs";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -70,7 +71,7 @@ function writeJsonAtomic(filePath, value) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, `.${path.basename(filePath)}.${randomBytes(4).toString("hex")}.tmp`);
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(tmp, filePath);
 }
 
@@ -99,6 +100,14 @@ export function createMonitorManager(options = {}) {
   const eventsFile = path.join(rudderDir, "notifications", "events.jsonl");
   const cursorFile = path.join(rudderDir, "notifications", "cursor.json");
 
+  const routines = createRoutines({
+    file: path.join(rudderDir, "monitors", "routines.json"),
+    projectFor: options.routineProject,
+    log,
+    now: options.now,
+    write: writeJsonAtomic,
+    notify: recordMonitorNotification,
+  });
   const inFlight = new Set();
   const streams = new Map(); // monitorId -> streamState
   let tickTimer = null;
@@ -884,6 +893,7 @@ export function createMonitorManager(options = {}) {
     if (stopped) return;
     flushEvents();
     reconcileStreams();
+    if (!options.routinesReady || options.routinesReady()) routines.tick(maxConcurrent);
 
     const now = Date.now();
     const monitors = readMonitors();
@@ -1054,18 +1064,25 @@ export function createMonitorManager(options = {}) {
   }
 
   async function handleMonitorRpc(action, params = {}) {
+    const isRoutine = action === "create" ? params.kind === "routine" : String(params.id).startsWith("routine_");
+    if (action === "create" && readMonitors().length + routines.list().length >= MAX_MONITORS) {
+      throw new Error(`Maximum of ${MAX_MONITORS} monitors reached`);
+    }
+    const result = isRoutine ? routines.handle(action, params) : await handleCheckRpc(action, params);
+    if (action === "emit") return result;
+    return { ...result, monitors: [...readMonitors(), ...routines.list()], history: readHistory(), routinesSupported: !!options.routineProject };
+  }
+
+  async function handleCheckRpc(action, params) {
     const act = String(action || params.action || "list");
 
     if (act === "list") {
       reconcileStreams();
-      return { monitors: readMonitors(), history: readHistory() };
+      return {};
     }
 
     if (act === "create") {
       const current = readMonitors();
-      if (current.length >= MAX_MONITORS) {
-        throw new Error(`Maximum of ${MAX_MONITORS} monitors reached`);
-      }
       const created = buildValidatedMonitor(params);
       current.push(created);
       writeMonitors(current);
@@ -1077,7 +1094,7 @@ export function createMonitorManager(options = {}) {
         reconcileStreams();
         latest = readMonitors().find((m) => m.id === created.id) || created;
       }
-      return { monitor: latest, monitors: readMonitors(), history: readHistory() };
+      return { monitor: latest };
     }
 
     if (act === "toggle") {
@@ -1111,7 +1128,7 @@ export function createMonitorManager(options = {}) {
       });
       if (!updated) throw new Error(`Monitor ${id} not found`);
       reconcileStreams();
-      return { monitor: readMonitors().find((m) => m.id === id) || updated, monitors: readMonitors(), history: readHistory() };
+      return { monitor: readMonitors().find((m) => m.id === id) || updated };
     }
 
     if (act === "runNow") {
@@ -1119,7 +1136,7 @@ export function createMonitorManager(options = {}) {
       const existing = readMonitors().find((m) => m.id === id);
       if (!existing) throw new Error(`Monitor ${id} not found`);
       const updated = await runMonitorOnce(id, { force: true });
-      return { monitor: updated || existing, monitors: readMonitors(), history: readHistory() };
+      return { monitor: updated || existing };
     }
 
     if (act === "delete") {
@@ -1138,7 +1155,7 @@ export function createMonitorManager(options = {}) {
           log(`monitors state cleanup: ${error.message}`);
         }
       }
-      return { deleted: true, monitors: filtered, history: readHistory() };
+      return { deleted: true };
     }
 
     if (act === "emit") {

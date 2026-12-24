@@ -1141,6 +1141,11 @@ export const MEMORY_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "discover_tools",
+    description: "List MCP servers configured in Rudder by agent harness, their last check, and the catalog of integrations available through /mcp. Read-only. A catalog entry alone does not mean the server is installed.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
 ];
 
 export function formatSearchResults(namespaces, results) {
@@ -1212,10 +1217,11 @@ function resolveCallerProject(projects, { caller, cwd }) {
   return null;
 }
 
-export function createMemoryTools({ memory, coordinatorTools, projects }) {
+export function createMemoryTools({ memory, coordinatorTools, projects, discoverTools }) {
   return {
     list: () => MEMORY_TOOLS,
     async call(name, args = {}, context = {}) {
+      if (name === "discover_tools") return JSON.stringify(discoverTools());
       if (name === "list_agents" || name === "read_agent") {
         if (!coordinatorTools) throw new Error("Agent directory is not available.");
         return coordinatorTools.call(name, args, context);

@@ -16,6 +16,29 @@ import { harnessLogo } from "/app/harness-logos.js";
 
 const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
 
+export function permissionReview(workspace, run, ask) {
+  const el = h(`<div><button type="button" class="btn small" title="Send this command and task title to Claude Haiku for an assessment. You still decide.">Review with Claude</button><div class="ask-desc" role="status" hidden></div></div>`);
+  const button = el.querySelector("button");
+  const result = el.querySelector("[role=status]");
+  button.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    button.disabled = true;
+    result.hidden = false;
+    setText(result, "Reviewing the command…");
+    try {
+      const { assessment } = await api("/api/app/review-permission", {
+        method: "POST", body: { workspace, run, ask: ask.id },
+      });
+      button.remove();
+      setText(result, "Claude’s assessment · " + assessment);
+    } catch (error) {
+      setText(result, error.message);
+      button.disabled = false;
+    }
+  });
+  return el;
+}
+
 function resolveCtx(ctx) {
   return {
     getState: () => (ctx?.store || app.store)?.state || null,
@@ -594,6 +617,7 @@ export function openNeedsDeck({ store, navigate, queue } = {}) {
         setText(pre, prev.code);
         promptBox.appendChild(pre);
       }
+      if (ask.canReview) promptBox.appendChild(permissionReview(item.ws, item.run, ask));
       contentEl.appendChild(promptBox);
 
       const canAlways = Boolean(ask.allowAlways || (Array.isArray(ask.suggestions) && ask.suggestions.length > 0));

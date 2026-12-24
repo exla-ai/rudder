@@ -1510,9 +1510,14 @@ struct PendingLaunch {
     typed: Vec<u8>,
 }
 
+struct TaskRequest {
+    id: String,
+    scheduled: bool,
+}
+
 enum PendingLaunchKind {
     /// `start_execute_task_node`: a typed task (`single_run`) or a plan node.
-    Task { single_run: bool, request_id: Option<String> },
+    Task { single_run: bool, request: Option<TaskRequest> },
     /// `spawn_forked_conversation`: `/handoff`.
     Fork(PendingFork),
     /// `branch_agent` (branch.rs): `b` on an agent, or the app's Branch.
@@ -7863,7 +7868,8 @@ impl App {
             }
             TaskRoute::Execute => {
                 self.notice = None;
-                self.start_execute_task_node(request.task.trim(), None, None, None, request.request_id);
+                self.start_execute_task_node(request.task.trim(), None, None, None,
+                    request.request_id.map(|id| TaskRequest { id, scheduled: false }));
             }
             TaskRoute::Plan => {
                 self.start_rudder_plan_task(&request.task);
@@ -8783,7 +8789,7 @@ impl App {
         explicit_summary: Option<&str>,
         node: Option<PlannedNode>,
         files_of: Option<PathBuf>,
-        request_id: Option<String>,
+        request: Option<TaskRequest>,
     ) {
         let planner_title = explicit_summary
             .map(str::trim)
@@ -8828,11 +8834,7 @@ impl App {
             .map(|n| n.plan_id.clone())
             .filter(|id| !id.is_empty());
         let node_deps = node.as_ref().map(|n| n.deps.clone()).unwrap_or_default();
-        // Lead the launch prompt with the canonical Objective + Done-when block so
-        // every spawned agent has a clear objective and verifiable stopping condition.
-        // Idempotent: an already objective-formatted worker prompt is normalized and kept.
-        let policy = load_repo_autonomy_summary(&self.cwd).ok().flatten();
-        let goal_prompt = manual_goal_prompt_for_policy(input, policy.as_ref());
+        let goal_prompt = manual_goal_prompt(input);
 
         // The row goes in now, in the dashboard checkout with no workspace, no
         // session and no process; finish_task_launch fills those in.
@@ -8913,9 +8915,11 @@ impl App {
             };
 
         self.agents.push(run);
-        self.selected_agent = self.agents.len().saturating_sub(1);
-        self.delete_pending = None;
-        self.focus = FocusPane::Worker;
+        if !request.as_ref().is_some_and(|r| r.scheduled) {
+            self.selected_agent = self.agents.len().saturating_sub(1);
+            self.delete_pending = None;
+            self.focus = FocusPane::Worker;
+        }
         self.dirty = true;
         if should_generate_summary {
             self.queue_task_title(run_id.clone(), input.to_string());
@@ -8928,7 +8932,7 @@ impl App {
             branch: None,
             files_of,
         };
-        self.begin_workspace_prep(run_id, PendingLaunchKind::Task { single_run, request_id }, job);
+        self.begin_workspace_prep(run_id, PendingLaunchKind::Task { single_run, request }, job);
     }
 
     /// Is `run_id` a row still waiting on its workspace?
@@ -8996,8 +9000,8 @@ impl App {
 
     fn cancel_launch_receipt(&self, launch: &PendingLaunch) {
         let request_id = match &launch.kind {
-            PendingLaunchKind::Task { request_id, .. } => request_id,
-            PendingLaunchKind::Branch(branch) => &branch.request_id,
+            PendingLaunchKind::Task { request, .. } => request.as_ref().map(|r| &r.id),
+            PendingLaunchKind::Branch(branch) => branch.request_id.as_ref(),
             PendingLaunchKind::Fork(_) => return,
         };
         if let Some(id) = request_id {
@@ -9058,10 +9062,19 @@ impl App {
         };
         self.dirty = true;
         match kind {
-            PendingLaunchKind::Task { single_run, request_id } => {
-                self.finish_task_launch(index, outcome, single_run, &typed);
-                if let Some(id) = request_id {
-                    self.answer_task_launch(&id, index);
+            PendingLaunchKind::Task { single_run, request } => {
+                // An unattended run must never start in the shared checkout.
+                if request.as_ref().is_some_and(|r| r.scheduled)
+                    && (outcome.error.is_some() || !outcome.workspace.as_ref().is_some_and(|ws| ws.path_is_workspace))
+                {
+                    self.agents[index].status = AgentStatus::Failed;
+                    self.agents[index].last_error = Some("Routine requires an isolated workspace. Check the project checkout.".into());
+                    let _ = save_native_run_record(&self.cwd, &self.agents[index]);
+                } else {
+                    self.finish_task_launch(index, outcome, single_run, &typed);
+                }
+                if let Some(request) = request {
+                    self.answer_task_launch(&request.id, index);
                 }
             }
             PendingLaunchKind::Fork(fork) => self.finish_fork_launch(index, outcome, fork, &typed),
@@ -14432,6 +14445,24 @@ impl App {
                             continue;
                         }
                         Err(reason) => SteerDelivery::Failed(FailCode::Refused, reason),
+                    }
+                }
+                // A routine always owns a fresh workspace. It must never
+                // refine a waiting plan or act as a command in the composer.
+                "routine" if valid_request_id && task_id == "conductor" => {
+                    let content = sanitize_steer_instruction(&instruction);
+                    let (title, task) = content.split_once("\n\n").unwrap_or_default();
+                    if title.trim().is_empty() || task.trim().is_empty() {
+                        SteerDelivery::Failed(FailCode::Refused, "Missing routine name or goal".to_string())
+                    } else if let Err(error) = self.check_new_agent_account() {
+                        SteerDelivery::Failed(FailCode::Refused, error)
+                    } else if let Some(reason) = openrouter_key_refusal(self.backend, &self.model) {
+                        SteerDelivery::Failed(FailCode::Refused, reason.to_owned())
+                    } else {
+                        self.start_execute_task_node(task, Some(title), None, None,
+                            Some(TaskRequest { id: request_id, scheduled: true }));
+                        let _ = std::fs::remove_file(&path);
+                        continue;
                     }
                 }
                 "task" if valid_request_id && task_id == "conductor" => {

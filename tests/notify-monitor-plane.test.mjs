@@ -183,6 +183,67 @@ test("monitors.mjs: command check, one-shot reminder, and supervised stream moni
     assert.equal(delRes.deleted, true);
 
     manager.stop();
+
+    // A routine survives a supervisor restart, including the slot between
+    // queueing its request and the dashboard answering it.
+    let now = Date.now(), busy = false;
+    const hour = 3600_000;
+    const config = {
+      homeDir: dir, now: () => now,
+      routineProject: (id) => id === "project" ? { dir, ready: true, busy: () => busy } : null,
+      onNotification: (event) => emitted.push(event),
+    };
+    const first = createMonitorManager(config);
+    const spec = { kind: "routine", workspaceId: "project", name: "Build status",
+      target: "Review the latest build", intervalSec: 3600, nextRunAt: now + hour };
+    await assert.rejects(first.handleMonitorRpc("create", { ...spec, workspaceId: "wrong" }), /project/);
+    await assert.rejects(first.handleMonitorRpc("create", { ...spec, intervalSec: 5 }), /hourly/);
+    const { monitor: routine } = await first.handleMonitorRpc("create", spec);
+    const inbox = path.join(dir, ".rudder", "steer");
+    const receipts = path.join(dir, ".rudder", "steer-receipts");
+    await first.tick();
+    assert.equal(fs.existsSync(inbox), false);
+    now += hour;
+    await first.tick();
+    const [file] = fs.readdirSync(inbox);
+    const sent = JSON.parse(fs.readFileSync(path.join(inbox, file)));
+    assert.equal(sent.kind, "routine");
+    assert.equal(sent.taskId, "conductor");
+    assert.match(sent.instruction, /^Build status\n\nReview the latest build/);
+    assert.equal(sent.from, undefined);
+    first.stop();
+    const restarted = createMonitorManager(config);
+    const current = async () => (await restarted.handleMonitorRpc("list")).monitors.find((r) => r.id === routine.id);
+    const act = (action, enabled) => restarted.handleMonitorRpc(action, { id: routine.id, enabled });
+    await restarted.tick();
+    await assert.rejects(act("runNow"), /waiting/);
+    assert.equal(fs.readdirSync(inbox).length, 1);
+    fs.mkdirSync(receipts, { recursive: true });
+    fs.writeFileSync(path.join(receipts, sent.requestId + ".json"), JSON.stringify({ status: "delivered", run: "run-1" }));
+    await restarted.tick();
+    assert.equal((await current()).lastRunId, "run-1");
+    now += 4 * hour;
+    busy = true;
+    await restarted.tick();
+    assert.equal((await current()).status, "skipped");
+    assert.equal((await current()).nextRunAt, now + hour);
+    await act("toggle", false);
+    busy = false;
+    now += 2 * hour;
+    await restarted.tick();
+    assert.equal(fs.readdirSync(inbox).length, 1);
+    await act("toggle", true);
+    const next = (await current()).nextRunAt;
+    await act("runNow");
+    assert.equal((await current()).nextRunAt, next);
+    assert.equal(fs.readdirSync(inbox).length, 2);
+    now += 125_000;
+    await restarted.tick();
+    assert.equal((await current()).enabled, false);
+    assert.match(emitted.at(-1).body, /unconfirmed/);
+    await act("delete");
+    assert.equal(await current(), undefined);
+    restarted.stop();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

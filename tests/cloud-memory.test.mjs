@@ -25,6 +25,7 @@ import {
   titleMatchesOutcome,
 } from "../cloud/worker/memory.mjs";
 
+import { createMcpHub } from "../cloud/worker/mcp-hub.mjs";
 import { memoryEvalSummary } from "../scripts/self-rsi-memory-eval.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -268,7 +269,11 @@ test("memory-mcp.mjs stdio proxy exposes native Git-grounded memory + read-only 
         return `${name}: 1 sibling agent running`;
       },
     };
+    const hub = createMcpHub({ home: tmp, stateDir: tmp, baseEnv: { PATH: "" } });
+    await hub.handle({ op: "save", name: "docs", server: { url: "https://mcp.context7.com/mcp", harnesses: ["codex"] } });
+    await hub.handle({ op: "save", name: "local", server: { command: "private-binary", harnesses: ["claude"] } });
     const tools = createMemoryTools({
+      discoverTools: hub.discoverTools,
       memory,
       coordinatorTools,
       projects: () => [{ name: "exla-ai/rudder", dir: tmp, status: "running", agents: () => [{ id: "run-42" }] }],
@@ -308,9 +313,19 @@ test("memory-mcp.mjs stdio proxy exposes native Git-grounded memory + read-only 
 
     const listed = await rpc({ id: 2, method: "tools/list" });
     const names = listed.result.tools.map((t) => t.name);
-    assert.deepEqual(names, ["memory_search", "memory_save", "memory_profile", "memory_list", "memory_forget", "list_agents", "read_agent"]);
+    assert.deepEqual(names, ["memory_search", "memory_save", "memory_profile", "memory_list", "memory_forget", "list_agents", "read_agent", "discover_tools"]);
     assert.ok(!names.includes("send_message"));
     assert.ok(!names.includes("interrupt_agent"));
+
+    const discovered = await rpc({ id: 8, method: "tools/call", params: { name: "discover_tools", arguments: {} } });
+    const discovery = discovered.result.content[0].text;
+    const { configured, catalog } = JSON.parse(discovery);
+    assert.deepEqual(configured, [
+      { name: "docs", harnesses: ["codex"], catalog: "context7", lastCheck: null },
+      { name: "local", harnesses: ["claude"], catalog: null, lastCheck: null },
+    ]);
+    assert.ok(catalog.some(({ name, about }) => name === "exa" && /search/i.test(about)));
+    assert.doesNotMatch(discovery, /private-binary|https?:|command|header|envKeys/i);
 
     const searched = await rpc({ id: 3, method: "tools/call", params: { name: "memory_search", arguments: { query: "git push credential" } } });
     assert.equal(searched.result.isError, false);

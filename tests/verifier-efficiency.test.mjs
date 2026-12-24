@@ -60,6 +60,8 @@ test("verifier uses one status decision without requesting a patch", async (t) =
     { name: "skipped-checks", stdout: statuses.changed, transcript: "I did not run any checks.", changed: true, skipped: true },
     { name: "missing-checks", stdout: statuses.changed, transcript: "Finished the task.", changed: true, missingChecks: true },
     { name: "small-edit-no-tests", stdout: statuses.changed, transcript: "Skipped tests for this small CSS tweak.", success: "Button padding updated.", changed: true, noExplicitCheck: true },
+    { name: "partial-checks", stdout: "", transcript: "npm run check passed. All checks passed.", success: "Run `npm run check` and `cargo test`", changed: false, missingChecks: true, missingCommand: "cargo test" },
+    { name: "file-in-criteria", stdout: "", success: "`src/index.ts` contains the handler", changed: false, noExplicitCheck: true },
     { name: "stale-status", stdout: statuses.changed, stale: true, changed: true },
   ];
   for (const fixture of cases) {
@@ -81,18 +83,18 @@ test("verifier uses one status decision without requesting a patch", async (t) =
       assert.deepEqual(commands, fixture.stale
         ? [["status"], ["workspace", "update-stale"], ["status"]]
         : [["status"]]);
-      assert.equal(result.shouldContinue, !fixture.changed && !fixture.task);
+      assert.equal(result.hasChanges, fixture.changed);
+      assert.equal(result.shouldContinue, Boolean(fixture.skipped || fixture.missingChecks));
       assert.deepEqual(result.missing, fixture.skipped
         ? ["The transcript says verification was skipped or could not run."]
         : fixture.missingChecks
-          ? ["No evidence the expected checks ran (looked for: npm run check)."]
-          : !fixture.changed && !fixture.task ? ["No file changes were detected."] : []);
-      const expectedSatisfied = [fixture.changed ? "The run produced file changes." : fixture.task
-        ? "No file changes were needed for this prompt." : null];
-      if (!fixture.task && !fixture.skipped && !fixture.missingChecks && !fixture.noExplicitCheck) {
-        expectedSatisfied.push("The transcript shows an expected check ran (npm run check).");
+          ? [`No transcript evidence for ${fixture.missingCommand ?? "npm run check"}.`]
+          : []);
+      const expectedSatisfied = fixture.changed ? ["The run produced file changes."] : [];
+      if (!fixture.skipped && !fixture.missingChecks && !fixture.noExplicitCheck) {
+        expectedSatisfied.push("The transcript mentions npm run check.");
       }
-      assert.deepEqual(result.satisfied, expectedSatisfied.filter(Boolean));
+      assert.deepEqual(result.satisfied, expectedSatisfied);
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(runDir, "verifier.json"), "utf8")), result);
     });
   }

@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { decideThread, decideThreadAsync, rememberThreadDecision } from "../cloud/worker/thread-decisions.mjs";
+import { redactTaskSummarySecrets } from "../dist/task-summary.js";
+import { decideThreadAsync, rememberThreadDecision } from "../cloud/worker/thread-decisions.mjs";
 
 const now = Date.UTC(2026, 11, 10);
 const apns = {
@@ -22,286 +23,96 @@ const queue = {
   createdAt: now,
   routeReady: true,
 };
-const decide = (text, threads, mode = "auto") => decideThread({ text, threads, mode, now });
 const matched = { kind: "continue", reason: "matched", run: "apns", title: apns.title };
-
-test("a clear topic or exact project path continues one ready thread", () => {
-  assert.deepEqual(decide("What about APNs token registration after reinstall?", [apns, queue]), matched);
-  assert.deepEqual(decide("Can we cover malformed data in ios/Sources/PushToken.swift?", [apns, queue]), matched);
-});
-
-test("generic prompts, attachment paths and reply-only overlap cannot choose a thread", () => {
-  for (const text of [
-    "Keep working on it",
-    "Can you check PushToken.swift?",
-    "Check this problem.\n\nAttached files:\n- ios/Sources/PushToken.swift",
-    "Can you explain the reconnect retry?",
-  ]) {
-    assert.deepEqual(decide(text, [apns, queue]), { kind: "new", reason: "no_match" });
-  }
-  assert.deepEqual(decide("APNs token registration", [{ ...apns, createdAt: now - 8 * 86400_000 }]), { kind: "new", reason: "no_match" });
-  assert.deepEqual(decide("APNs token registration", [queue]), { kind: "new", reason: "no_match" });
-});
-
-test("an ambiguous or unavailable match starts work through the project composer", () => {
-  const blocked = { ...apns, routeReady: false };
-  assert.deepEqual(decide("APNs token registration", [blocked, queue]), { kind: "new", reason: "blocked" });
-  assert.deepEqual(decide("APNs token registration", [blocked, { ...apns, id: "other" }]), { kind: "new", reason: "ambiguous" });
-  assert.deepEqual(decide("APNs token registration", [apns], "new"), { kind: "new", reason: "explicit_new" });
-  assert.deepEqual(decide("/main APNs token registration", [apns]), { kind: "new", reason: "command" });
-});
-
-test("retries keep the same decision across changed context and do not save the message", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-thread-decisions-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const request = {
-    requestId: "4c54250d-6d40-4ca9-af22-aeb00b9d9bc4",
-    text: "Keep testing APNs token registration after reinstall",
-    mode: "auto",
-  };
-  assert.deepEqual(await rememberThreadDecision(dir, request, () => decide(request.text, [apns])), matched);
-  assert.deepEqual(await rememberThreadDecision(dir, request, () => assert.fail("retry recomputed its destination")), matched);
-  await assert.rejects(() => rememberThreadDecision(dir, { ...request, mode: "new" }, () => {}), { code: "bad_request" });
-  const record = fs.readFileSync(path.join(dir, ".rudder", "thread-decisions", `${request.requestId}.json`), "utf8");
-  assert.equal(record.includes(request.text), false);
-});
-
-test("matches work ledger touchedFiles, goal, completedTasks, directory prefixes, and bigrams", () => {
-  const workerThread = {
-    id: "worker-delivery",
-    title: "Worker reliability",
-    task: "Improve home worker queue handling",
-    touchedFiles: ["cloud/worker/delivery-queue.mjs"],
-    ledger: {
-      goal: "Eliminate steer drops on menu prompts",
-      touchedFiles: ["cloud/worker/thread-decisions.mjs"],
-      completedTasks: ["Added webhook idempotency guard"],
-    },
-    createdAt: now,
-    routeReady: true,
-  };
-  const nativeThread = {
-    id: "native-ui",
-    title: "Terminal rendering",
-    task: "Fix pane resize flicker",
-    touchedFiles: ["native/src/render.rs"],
-    createdAt: now,
-    routeReady: true,
-  };
-
-  // Exact touchedFiles and ledger.touchedFiles matches.
-  assert.deepEqual(
-    decide("Add backoff jitter to cloud/worker/delivery-queue.mjs", [workerThread, nativeThread]),
-    { kind: "continue", reason: "matched", run: "worker-delivery", title: workerThread.title },
-  );
-  assert.deepEqual(
-    decide("Check edge cases in cloud/worker/thread-decisions.mjs", [workerThread, nativeThread]),
-    { kind: "continue", reason: "matched", run: "worker-delivery", title: workerThread.title },
-  );
-
-  // Bigram + completedTasks match from work ledger.
-  assert.deepEqual(
-    decide("Revisit webhook idempotency behavior", [workerThread, nativeThread]),
-    { kind: "continue", reason: "matched", run: "worker-delivery", title: workerThread.title },
-  );
-
-  // Directory prefix + topic keyword match.
-  assert.deepEqual(
-    decide("Fix flicker inside native/src/", [workerThread, nativeThread]),
-    { kind: "continue", reason: "matched", run: "native-ui", title: nativeThread.title },
-  );
-});
-
-test("routes short replies cleanly for a single open ask or single recent thread", () => {
-  const asking = {
-    id: "deploy-ask",
-    title: "Release staging",
-    task: "Deploy staging build",
-    hasOpenAsk: true,
-    updatedAt: now - 10 * 60_000,
-    routeReady: true,
-  };
-  const quiet = {
-    id: "older-docs",
-    title: "Docs cleanup",
-    task: "Update README",
-    updatedAt: now - 30 * 60_000,
-    routeReady: true,
-  };
-
-  for (const reply of ["yes", "deploy it", "check again", "option 2", "staging"]) {
-    assert.deepEqual(
-      decide(reply, [asking, quiet]),
-      { kind: "continue", reason: "open_ask", run: "deploy-ask", title: asking.title },
-      `expected "${reply}" to route to single open-ask thread`,
-    );
-  }
-
-  // Two open asks are ambiguous instead of guessing.
-  const secondAsk = { ...quiet, hasOpenAsk: true };
-  assert.deepEqual(decide("yes", [asking, secondAsk]), { kind: "new", reason: "ambiguous" });
-
-  // Single thread updated within 5 minutes with no competing recent thread absorbs short replies.
-  const recentOnly = {
-    id: "recent-1",
-    title: "Fix metrics",
-    task: "Patch telemetry exporter",
-    updatedAt: now - 2 * 60_000,
-    routeReady: true,
-  };
-  for (const reply of ["yes", "deploy it", "check again"]) {
-    assert.deepEqual(
-      decide(reply, [recentOnly, quiet]),
-      { kind: "continue", reason: "recent_followup", run: "recent-1", title: recentOnly.title },
-      `expected "${reply}" to route to single recent thread`,
-    );
-  }
-
-  // Competing recent thread within 5 minutes prevents guessing.
-  const competingRecent = {
-    ...quiet,
-    updatedAt: now - 3 * 60_000,
-  };
-  assert.deepEqual(decide("deploy it", [recentOnly, competingRecent]), { kind: "new", reason: "no_match" });
-
-  // Stale thread older than 5 minutes without an open ask does not absorb a short reply.
-  assert.deepEqual(decide("deploy it", [quiet]), { kind: "new", reason: "no_match" });
-
-  // Unrelated multi-keyword new task is not hijacked into a single recent or open-ask thread.
-  assert.deepEqual(decide("Refactor Stripe billing webhook verification", [asking]), { kind: "new", reason: "no_match" });
-  assert.deepEqual(decide("Refactor Stripe billing webhook verification", [recentOnly]), { kind: "new", reason: "no_match" });
-});
-
-test("collision guard prevents duplicate writers on overlapping paths in auto mode and warns in new mode", () => {
-  const activeWorker = {
-    id: "active-worker",
-    title: "Worker queue overhaul",
-    task: "Rewrite delivery retries",
-    active: true,
-    routeReady: true,
-    touchedFiles: ["cloud/worker/home.mjs", "cloud/worker/delivery-queue.mjs"],
-    updatedAt: now - 60_000,
-  };
-  const idleWorker = {
-    id: "idle-worker",
-    title: "Old worker cleanup",
-    task: "Clean up cloud/worker/home.mjs",
-    active: false,
-    routeReady: true,
-    touchedFiles: ["cloud/worker/home.mjs"],
-    updatedAt: now - 10 * 60_000,
-  };
-
-  // Sibling file in same subsystem directory (cloud/worker/) triggers collision_avoided in auto mode.
-  assert.deepEqual(
-    decide("Add rate metrics to cloud/worker/metrics.mjs", [activeWorker]),
-    {
-      kind: "continue",
-      reason: "collision_avoided",
-      run: "active-worker",
-      title: activeWorker.title,
-      collision: {
-        run: "active-worker",
-        overlappingPaths: ["cloud/worker/"],
-      },
-    },
-  );
-
-  // Explicit directory prefix mention also triggers collision_avoided.
-  assert.deepEqual(
-    decide("Audit logging across cloud/worker/", [activeWorker]),
-    {
-      kind: "continue",
-      reason: "collision_avoided",
-      run: "active-worker",
-      title: activeWorker.title,
-      collision: {
-        run: "active-worker",
-        overlappingPaths: ["cloud/worker/"],
-      },
-    },
-  );
-
-  // Ambiguous tie on exact file resolves to the active writer via collision_avoided.
-  assert.deepEqual(
-    decide("Patch cloud/worker/home.mjs", [activeWorker, idleWorker]),
-    {
-      kind: "continue",
-      reason: "collision_avoided",
-      run: "active-worker",
-      title: activeWorker.title,
-      collision: {
-        run: "active-worker",
-        overlappingPaths: ["cloud/worker/home.mjs"],
-      },
-    },
-  );
-
-  // mode: "new" honors kind: "new" but attaches collisionWarning with overlappingPaths.
-  assert.deepEqual(
-    decide("Rewrite startup in cloud/worker/home.mjs", [activeWorker], "new"),
-    {
-      kind: "new",
-      reason: "explicit_new",
-      collisionWarning: {
-        run: "active-worker",
-        title: activeWorker.title,
-        overlappingPaths: ["cloud/worker/home.mjs"],
-      },
-    },
-  );
-  assert.deepEqual(
-    decide("Add helper to cloud/worker/new-file.mjs", [activeWorker], "new"),
-    {
-      kind: "new",
-      reason: "explicit_new",
-      collisionWarning: {
-        run: "active-worker",
-        title: activeWorker.title,
-        overlappingPaths: ["cloud/worker/"],
-      },
-    },
-  );
-
-  // No collision warning for unrelated paths, inactive threads, blocked active threads, or attachment paths.
-  assert.deepEqual(
-    decide("Fix styling in web/app/button.css", [activeWorker], "new"),
-    { kind: "new", reason: "explicit_new" },
-  );
-  assert.deepEqual(
-    decide("Add helper to cloud/worker/new-file.mjs", [idleWorker]),
-    { kind: "new", reason: "no_match" },
-  );
-  assert.deepEqual(
-    decide("Add helper to cloud/worker/new-file.mjs", [{ ...activeWorker, routeReady: false }]),
-    { kind: "new", reason: "no_match" },
-  );
-  assert.deepEqual(
-    decide("Look at this screenshot.\n\nAttached files:\n- cloud/worker/home.mjs", [activeWorker], "new"),
-    { kind: "new", reason: "explicit_new" },
-  );
-
-  // Shallow 1-segment dir overlap (src/ alone, score 2 < 4) does not spuriously collide.
-  const srcActive = {
-    id: "src-active",
-    title: "Brain prompt",
-    active: true,
-    touchedFiles: ["src/brain.ts"],
-    updatedAt: now,
-  };
-  assert.deepEqual(
-    decide("Adjust scheduler logic in src/scheduler.ts", [srcActive]),
-    { kind: "new", reason: "no_match" },
-  );
-});
 
 const general = { ...apns, id: "lobby", title: "General" };
 const route = (overrides) => decideThreadAsync({
-  text: "Do devices need to enroll again?", now, mode: "auto", threads: [apns, queue, general],
+  text: "Do devices need to enroll again?", now, mode: "auto", redact: redactTaskSummarySecrets, threads: [apns, queue, general],
   ...overrides,
 });
 const response = (choice, confidence = 0.92) => Response.json({
   answers: { destination: { type: "choice", choice, confidence } },
+});
+
+test("local routing follows a unique active title, never reply-only overlap, stale, ambiguous or blocked chats", async () => {
+  const live = { ...apns, active: true,
+    get lastMessage() { assert.fail("read a transcript"); },
+    get lastMessageAt() { assert.fail("read a transcript"); },
+    get ledger() { assert.fail("read ledger without an actual path"); },
+  };
+  const threads = [live, queue, general];
+  const text = "What about APNs token registration after reinstall?";
+  assert.deepEqual(await route({ text, threads }), matched);
+  for (const message of ["Keep working on it", "Can you check PushToken.swift?", "Can you explain the reconnect retry?",
+    "Check this problem.\n\nAttached files:\n- ios/Sources/PushToken.swift"]) {
+    assert.equal((await route({ text: message, threads })).run, "lobby");
+  }
+  for (const other of [
+    [{ ...apns, createdAt: now - 8 * 86400_000 }],
+    [{ ...apns, routeReady: false, active: true }], [live, { ...apns, id: "other", active: true }],
+  ]) assert.equal((await route({ text, threads: [...other, general] })).run, "lobby");
+});
+
+test("auto sends semantic conflicts to Gemini without exposing transcripts, credentials, or ledger text", async () => {
+  const thread = { ...apns, active: true, title: "APNs token registration person@example.org",
+    ledger: { goal: "private notes", touchedFiles: ["cloud/worker/delivery-queue.mjs"] } };
+  const text = "Leave APNs token registration alone. Focus on cloud/worker/new.mjs.\nAPI_KEY = private value\nBearer token-value\nhttps://example.org/private\n" + " ".repeat(4000) + "private suffix";
+  let classified;
+  const result = await route({
+    text, apiKey: "test", threads: [thread, queue, general],
+    fetchImpl: async (_, init) => {
+      classified = JSON.parse(JSON.parse(init.body).input);
+      return response("agent_1");
+    },
+  });
+  assert.equal(result.run, queue.id);
+  assert.equal(result.reason, "gemini");
+  assert.equal(classified.topics[0].localMatch, true);
+  assert.equal(classified.topics[0].title, "APNs token registration [redacted]");
+  assert.doesNotMatch(JSON.stringify(classified), /private|example\.org|token-value|delivery-queue|reconnect/);
+});
+
+test("exact active file owners bypass Gemini and explicit new threads warn on overlapping paths", async () => {
+  const activeWorker = {
+    id: "active-worker", title: "Worker queue overhaul", active: true, routeReady: true,
+    touchedFiles: ["cloud/worker/home.mjs", "src/brain.ts"],
+    ledger: { touchedFiles: ["cloud/worker/delivery-queue.mjs"] },
+  };
+  const idle = { ...activeWorker, active: false, id: "idle", updatedAt: now };
+  const options = { threads: [activeWorker, idle, general], apiKey: "test", fetchImpl: () => assert.fail("local decision") };
+  for (const file of ["cloud/worker/home.mjs", "cloud/worker/delivery-queue.mjs"]) {
+    const text = "Patch " + file;
+    assert.equal((await route({ ...options, text })).run, "active-worker");
+    assert.deepEqual((await route({ ...options, mode: "new", text })).collisionWarning,
+      { run: "active-worker", title: activeWorker.title, overlappingPaths: [file] });
+  }
+  for (const path of ["cloud/worker/metrics.mjs", "cloud/worker/", "cloud/worker"]) {
+    assert.deepEqual((await route({ ...options, mode: "new", text: "Audit " + path })).collisionWarning,
+      { run: "active-worker", title: activeWorker.title, overlappingPaths: ["cloud/worker/"] });
+  }
+  for (const text of ["Edit web/app/button.css", "Adjust src/scheduler.ts", "Look.\n\nAttached files:\n- cloud/worker/home.mjs"]) {
+    assert.deepEqual(await route({ ...options, mode: "new", text }), { kind: "new", reason: "explicit_new" });
+  }
+  assert.deepEqual(await decideThreadAsync({ mode: "new", text: "No paths", get threads() { assert.fail("read roster"); } }), { kind: "new", reason: "explicit_new" });
+  for (const thread of [idle, { ...activeWorker, routeReady: false }]) {
+    const result = await route({ mode: "new", text: "Patch cloud/worker/home.mjs", threads: [thread] });
+    assert.equal(result.collisionWarning, undefined);
+  }
+});
+
+test("auto never reassigns an approval to a different conversation", async () => {
+  const active = { ...apns, active: true };
+  const asks = { ...queue, routeReady: false, hasOpenAsk: true };
+  const options = { apiKey: "test", fetchImpl: () => assert.fail("sent an approval to Gemini") };
+  for (const text of ["ok fix the login form", "no one can log in", "yes the error still happens", "a new feature"]) {
+    const routed = await route({ text, threads: [active, asks, general], apiKey: "test", fetchImpl: () => response("agent_0") });
+    assert.equal(routed.reason, "gemini");
+  }
+  for (const text of ["yes", "yes, ship it", "deploy it", "option 2", "the first one", "go ahead", "approved"]) {
+    await assert.rejects(route({ ...options, text, threads: [active, asks, general] }), /Needs you/);
+    await assert.rejects(route({ ...options, text, threads: [active, general] }), /Choose the thread/);
+    assert.equal((await route({ ...options, text, mode: "general", threads: [active, asks, general] })).run, "lobby");
+  }
 });
 
 test("auto continues matching live work and short follow-ups without calling Gemini", async () => {
@@ -309,7 +120,7 @@ test("auto continues matching live work and short follow-ups without calling Gem
   const threads = [queue, live, general];
   const options = { threads, apiKey: "test", fetchImpl: () => assert.fail("local decision") };
   assert.deepEqual(await route({ ...options, text: "Check ios/Sources/PushToken.swift too" }), matched);
-  assert.deepEqual(await route({ threads, text: "APNs token registration" }), matched);
+  assert.deepEqual(await route({ ...options, text: "APNs token registration" }), matched);
   assert.deepEqual(await route({ ...options, text: "keep going" }), { ...matched, reason: "active_followup" });
   assert.equal((await route({ ...options, mode: "new", text: "keep going" })).kind, "new");
   assert.equal((await route({ ...options, mode: "general", text: "keep going" })).run, "lobby");
@@ -344,6 +155,9 @@ test("Gemini can route a paraphrase only to a ready project thread and a retry k
   }));
   assert.deepEqual(decision, { ...matched, reason: "gemini" });
   assert.deepEqual(await rememberThreadDecision(dir, request, () => assert.fail("duplicate classification")), decision);
+  await assert.rejects(() => rememberThreadDecision(dir, { ...request, mode: "new" }, () => {}), { code: "bad_request" });
+  const record = fs.readFileSync(path.join(dir, ".rudder", "thread-decisions", `${request.requestId}.json`), "utf8");
+  assert.equal(record.includes("Do devices need to enroll again?"), false);
 });
 
 test("General is reused for unrelated or uncertain messages, never silently duplicating a blocked chat", async () => {

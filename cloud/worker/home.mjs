@@ -33,7 +33,7 @@ import { createModelReconnect, opencodeConfigs, recentRuns, serverAnswers, WAIT_
 import { activeUsageLimit, antigravityAllPoolsLimit, antigravityError, antigravityModelPools, antigravityProbeArgs, antigravityUsageLimit, applyAccountChecks, claudeProbeArgs, claudeUsageLimit, claudeUsageLimitText, codexProbeArgs, codexUsageLimit, jsonEvents, liftedAccount, opencodeProbeArgs, quotaDetail, routingQuotaCheckFresh } from "./account-usage.mjs";
 import { listSubagents } from "./subagents.mjs";
 import { agentProcesses, watchOutsideAgents } from "./outside-agents.mjs";
-import { readAsks, askDecision, isAskId, codexAsks, codexAskSteps, codexTypedAnswer, antigravityAsks, antigravityAskSteps, createCodexAnswerQueue } from "./asks.mjs";
+import { readAsks, reviewPermission, askDecision, isAskId, codexAsks, codexAskSteps, codexTypedAnswer, antigravityAsks, antigravityAskSteps, createCodexAnswerQueue } from "./asks.mjs";
 import { holdsRestart, phoneStatus, pidAlive, statusFields } from "./agent-status.mjs";
 import { sanitizeHomeHookConfigs } from "./hook-paths.mjs";
 import { createLoginRunner, stripAnsi } from "./logins.mjs";
@@ -68,7 +68,7 @@ import { createMonitorManager } from "./monitors.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
 import { createFlowManager } from "./flow-runner.mjs";
 import { loadAutonomyPolicy, formatPolicyPrompt } from "./autonomy-policy.mjs";
-import { evaluateCompletionGate, inspectWorkspaceDefault, resetCompletionGate } from "./completion-gate.mjs";
+import { evaluateCompletionGate, extractTurnCommandReceipts, inspectWorkspaceDefault, resetCompletionGate } from "./completion-gate.mjs";
 import { readWorkLedger, updateWorkLedger, formatLedgerBrief } from "./work-ledger.mjs";
 import { createDurableDeliveryQueue } from "./delivery-queue.mjs";
 import { collectFleetMetrics } from "./fleet-metrics.mjs";
@@ -86,6 +86,7 @@ if (!rudderDist) {
 }
 const fromDist = (file) => pathToFileURL(path.join(rudderDist, file)).href;
 const codexAnswerQueue = createCodexAnswerQueue({ changed: scheduleStateSoon });
+const { redactTaskSummarySecrets } = await import(fromDist("task-summary.js"));
 const { modelName } = await import(fromDist("models.js"));
 // Several Claude Code and Codex accounts, each a config dir (src/accounts.ts).
 // Paths resolve from the agents' env: RUDDER_HOME here is a flag.
@@ -247,37 +248,6 @@ function captureTurnBaseline(project, runId, text) {
   });
 }
 
-function extractTurnCommandReceipts(projectDir, runId, turnStartedAt) {
-  try {
-    const recent = recentConversation(projectDir, runId, { home: HOME });
-    const messages = recent?.messages || [];
-    let startIdx = 0;
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i]?.role === "user") {
-        startIdx = i + 1;
-        break;
-      }
-    }
-    const receipts = [];
-    for (let i = startIdx; i < messages.length; i += 1) {
-      const m = messages[i];
-      if (m?.role !== "tool" || !m.tool || m.tool.isError || m.tool.output == null) continue;
-      const name = String(m.tool.name || "").toLowerCase();
-      if (!/(bash|command|shell|exec|terminal)/.test(name)) continue;
-      const inp = m.tool.input;
-      const cmd = typeof inp === "string"
-        ? inp
-        : (inp?.command || inp?.CommandLine || inp?.cmd || "");
-      if (!cmd || typeof cmd !== "string") continue;
-      const at = Number.isFinite(m.at) ? m.at : Math.max(Date.now(), turnStartedAt || 0);
-      receipts.push({ command: cmd.trim(), exitCode: 0, finishedAt: at });
-    }
-    return receipts;
-  } catch {
-    return [];
-  }
-}
-
 function latestUserPromptForRun(record, turnCtx) {
   if (turnCtx?.text) return turnCtx.text;
   if (Array.isArray(record?.turns) && record.turns.length) {
@@ -337,7 +307,9 @@ function observeCompletionTransition(project, agent) {
       // Never re-trigger completion gate on its own previous continuation prompt.
       if (latestPrompt.startsWith("Completion gate requires verification before stopping")) return;
       const workspaceDir = record.workspace?.path || project.dir;
-      const commandReceipts = extractTurnCommandReceipts(project.dir, agent.id, turnCtx?.startedAt || 0);
+      const commandReceipts = policy.checkCommands.length
+        ? extractTurnCommandReceipts(recentConversation(project.dir, agent.id, { home: HOME }).messages, turnCtx?.startedAt)
+        : [];
       const gate = await evaluateCompletionGate({
         repoDir: project.dir,
         workspaceDir,
@@ -346,14 +318,20 @@ function observeCompletionTransition(project, agent) {
         policy,
         commandReceipts,
         baselineTreeHash: turnCtx?.baselineTreeHash ?? null,
+        // A newly scheduled agent can finish before a baseline was observed.
+        workspaceChanged: record.workspace?.enabled ? record.workspace.hasChanges : null,
       });
-      if (gate.verified?.touchedFiles?.length || gate.verified?.headCommit || gate.verified?.liveUrl) {
+      // An answer or untouched turn says nothing about past verification.
+      // A fresh check replaces earlier gaps, including on a successful retry.
+      if (gate.reason === "verified" || gate.missing.length) {
         updateWorkLedger(project.dir, agent.id, {
           mode: gate.mode,
-          ...(gate.verified.touchedFiles?.length ? { touchedFiles: gate.verified.touchedFiles } : {}),
+          verificationGaps: gate.missing,
+          touchedFiles: gate.verified.touchedFiles,
           ...(gate.verified.headCommit ? { commits: [gate.verified.headCommit] } : {}),
-          ...(gate.verified.liveUrl ? { liveUrl: gate.verified.liveUrl } : {}),
-          ...(gate.verified.liveVersion ? { liveVersion: gate.verified.liveVersion } : {}),
+          ...(gate.verified.health ? {
+            liveVersion: gate.verified.health.ok ? gate.verified.health.version : null,
+          } : {}),
         });
       }
       if (gate.action === "continue" && gate.prompt && project.term) {
@@ -366,7 +344,6 @@ function observeCompletionTransition(project, agent) {
         });
       } else if (gate.action === "escalate_blocker") {
         log(`completion-gate ${agent.id}: circuit breaker tripped (${gate.missing.join("; ")})`);
-        updateWorkLedger(project.dir, agent.id, { openTier3Blockers: gate.missing });
       }
     } catch (error) {
       log(`completion-gate ${agent.id}: ${error instanceof Error ? error.message : String(error)}`);
@@ -624,9 +601,24 @@ function selfRsiEnabled() {
 const selfRsiActions = createSelfRsiActions({
   home: HOME, projectDir: (workspaceId) => projects.get(workspaceId)?.dir, enabled: selfRsiEnabled, log,
 });
+let projectsReady = false;
 const monitors = createMonitorManager({
+  routinesReady: () => projectsReady,
   homeDir: HOME,
   rudderDir: path.join(HOME, ".rudder"),
+  routineProject(workspaceId) {
+    const project = projects.get(workspaceId);
+    if (!project || project.coordinator) return null;
+    return {
+      dir: project.dir,
+      ready: project.dashboardRunning,
+      starting: project.status === "starting" || project.status === "cloning",
+      busy(runId) {
+        const record = readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json"));
+        return !!record && (["working", "waiting"].includes(phoneStatus(record)) || !!record.attention);
+      },
+    };
+  },
   env: baseChildEnv,
   isConnected: () => Boolean(controlSocket && controlSocket.readyState === WebSocket.OPEN),
   onNotification: (event) => {
@@ -641,6 +633,7 @@ const projectControl = createProjectControl({
   refresh: refreshVaultRepoFiles,
   reconcile(repos) {
     reconcileProjects(repos);
+    projectsReady = true;
     lastStateJson = "";
   },
   handleRpc,
@@ -725,7 +718,7 @@ const memoryService = createMemoryService({
 void memoryService.start().catch((error) => log(`memory: ${error.message}`));
 startMemoryBroker({
   socketPath: MEMORY_SOCKET,
-  tools: createMemoryTools({ memory: memoryService, coordinatorTools, projects: () => [...projects.values()] }),
+  tools: createMemoryTools({ memory: memoryService, discoverTools: mcpHub.discoverTools, coordinatorTools, projects: () => [...projects.values()] }),
   log,
 });
 // Per-project Agent Flow runner and passive Custom Evals engine.
@@ -1675,6 +1668,7 @@ async function dispatchRpc(method, params) {
   if (method === "threadMessage") {
     const decision = await rememberThreadDecision(project.dir, params, () => decideThreadAsync({
       apiKey: baseChildEnv.GEMINI_API_KEY,
+      redact: redactTaskSummarySecrets,
       text: params.text,
       mode: params.mode,
       // Explicit new threads only need existing agents for path collisions.
@@ -1792,6 +1786,17 @@ async function dispatchRpc(method, params) {
   }
   if (method === "upload") {
     return await receiveUpload(project, params);
+  }
+  if (method === "reviewPermission") {
+    const { runId, askId } = params;
+    if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(runId) || !isAskId(askId)) throw new Error("Unknown prompt");
+    const record = readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json"));
+    if (record?.id !== runId || record.backend !== "claude") throw new Error("Choose a Claude permission request");
+    return reviewPermission(asksDir(runId), askId, {
+      env: loginEnv("claude", record.account ?? accounts.MAIN_ACCOUNT),
+      redact: redactTaskSummarySecrets,
+      goal: String(record.taskSummary || ""),
+    });
   }
   if (method === "answer") {
     return await answerAsk(project, params);
@@ -2625,15 +2630,14 @@ function readRunJson(file) {
 }
 
 // Sorting and the 60-row cutoff only need metadata. Read the expensive
-// transcript, asks and ledger at most once per candidate, only if the
-// router actually uses them. Explicit destinations don't need scoring.
+// asks and ledger only if the router needs them. No transcript reads.
 function threadRoutingContext(record, options, repoDir) {
   if (record.parentRunId || !["execute", "main", "one-off"].includes(record.mode)) return null;
   const status = statusFields(record, options);
   const active = record.status === "running" && status.status === "working"
     && Number.isInteger(record.process?.pid) && record.process.pid > 0;
   const completed = record.status === "completed" && (status.status === "done" || status.status === "review");
-  let preview, ledger, hasOpenAsk;
+  let ledger, hasOpenAsk;
   return {
     id: record.id,
     title: agentTitle(record),
@@ -2642,8 +2646,6 @@ function threadRoutingContext(record, options, repoDir) {
     createdAt: toMillis(record.createdAt),
     updatedAt: toMillis(record.updatedAt) ?? toMillis(record.createdAt),
     inputAt: toMillis(record.lastUserInputAt),
-    get lastMessage() { return (preview ??= agentPreview(record)).lastMessage; },
-    get lastMessageAt() { return (preview ??= agentPreview(record)).lastMessageAt; },
     get ledger() {
       if (ledger === undefined) ledger = safeReadLedger(repoDir, record.id);
       return ledger;

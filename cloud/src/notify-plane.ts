@@ -699,9 +699,11 @@ export class NotifyPlane {
           try {
             const raw = (await this.#deps.homeRpc(accountId, "monitors", { action: "list" })) as {
               monitors?: unknown[];
+              routinesSupported?: boolean;
               history?: unknown[];
             } | null;
             this.#sendJson(res, 200, {
+              routinesSupported: raw?.routinesSupported === true,
               monitors: Array.isArray(raw?.monitors) ? raw.monitors : [],
               history: Array.isArray(raw?.history) ? raw.history : [],
               homeOffline: false,

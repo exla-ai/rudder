@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { RequestSlots } from "./request-slots.js";
 
 /**
  * The pages agents publish for the user to look at (native/src/artifacts.rs,
@@ -105,7 +106,7 @@ export class ArtifactRoutes {
   #held = new Map<string, Held>();
   /** Account, project, artifact and revision, to the token holding it. */
   #tokens = new Map<string, string>();
-  #active = 0;
+  readonly #slots = new RequestSlots(8, 16);
   constructor(private readonly dependencies: Dependencies) {}
 
   #prune(): number {
@@ -169,8 +170,8 @@ export class ArtifactRoutes {
       res.end(JSON.stringify(value));
     };
     try {
-      if (this.#active >= 16) throw new ArtifactRouteError(429, "Too many artifact requests");
-      this.#active++;
+      const release = this.#slots.take(accountId);
+      if (!release) throw new ArtifactRouteError(429, "Too many artifact requests");
       try {
         let workspace: string;
         let params: Record<string, unknown>;
@@ -210,7 +211,7 @@ export class ArtifactRoutes {
         const bytes = Buffer.from(base64, "base64");
         if (artifact.kind === "markdown") send(200, { ...artifact, text: bytes.toString("utf8") });
         else send(200, { ...artifact, url: this.#hold(JSON.stringify([accountId, workspace, artifact.id, artifact.revision]), bytes, file, artifact.id) });
-      } finally { this.#active--; }
+      } finally { release(); }
     } catch (error) {
       // Anything else (a project the account cannot reach, a bug) goes to the
       // server's handler, which answers with its status and logs it.

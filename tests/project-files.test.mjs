@@ -202,6 +202,28 @@ test("private Cloud relay checks account/project/owner both sides of exact home 
   await assert.rejects(relay.query("other-account", query()));
 });
 
+test("A home that does not answer uses only its own account's file requests", async () => {
+  const relay = new CloudProjectFiles({ authorize: async (actor, identity) => ({ scope: identity, homeId: actor }),
+    rpc: async (home, _method, request) => {
+      if (home === "stuck") return new Promise(() => {});
+      if (home === "failing") throw new Error("the home disconnected");
+      return request.operation === "list" ? { path: request.path, entries: [], truncated: false }
+        : { path: request.path, revision: "a".repeat(64), kind: "text", mime: "text/plain", text: "x" };
+    } });
+  for (const [operation, own] of [["list", 8], ["read", 4]]) {
+    // Twice: every slot comes back after a cancelled or failed request.
+    for (let round = 0; round < 2; round++) {
+      const controller = new AbortController();
+      const held = Array.from({ length: own }, () => relay.query("stuck", query(operation), controller.signal).catch((error) => error));
+      await assert.rejects(relay.query("stuck", query(operation)), { status: 429 });
+      assert.equal((await relay.query("other", query(operation))).path, "README.md");
+      for (let i = 0; i < own + 1; i++) await assert.rejects(relay.query("failing", query(operation)), /disconnected/);
+      controller.abort();
+      await Promise.all(held);
+    }
+  }
+});
+
 test("Cloud revocation, stale ownership and moved home never publish a response", async () => {
   for (const change of [{ scope: { ...scope, ownerEpoch: 10 }, homeId: "home-a" }, { scope, homeId: "home-other" }]) {
     let checks = 0;

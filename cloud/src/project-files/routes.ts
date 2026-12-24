@@ -4,6 +4,7 @@ import { AgentSetupRoutes, AGENT_SETUP_PATHS } from "./agent-setup.js";
 import { AgentNotesRoutes, AGENT_NOTES_PATH } from "./agent-notes.js";
 import { FileRefRoutes, FILE_REF_PATH } from "./file-refs.js";
 import { DOWNLOAD_PATH, FileDownloads } from "./downloads.js";
+import { RequestSlots } from "../request-slots.js";
 
 type Dependencies = {
   workspace(accountId: string, workspaceId: string): { homeId: string };
@@ -26,7 +27,7 @@ function validScope(value: unknown): value is CloudFileScope {
 export class ProjectFileRoutes {
   #bindings = new Map<string, Binding>();
   #relay: CloudProjectFiles<string>;
-  #listing = 0;
+  readonly #listing = new RequestSlots(8, 64);
   #setup: AgentSetupRoutes;
   #notes: AgentNotesRoutes;
   #fileRefs: FileRefRoutes;
@@ -104,15 +105,15 @@ export class ProjectFileRoutes {
         if (url.search) throw new CloudProjectFileError(400, "Send the save as JSON");
         result = await this.#relay.save(accountId, await jsonBody(req, SAVE_BODY_BYTES, SAVE_TOO_LARGE, signal), signal);
       } else if (url.pathname.endsWith("project-file-scopes")) {
-        if (this.#listing >= 8) throw new CloudProjectFileError(429, "Too many projects are open");
         const workspaceId = url.searchParams.get("workspaceId") ?? "";
         if (!workspaceId || workspaceId.length > 256 || [...url.searchParams.keys()].some(key => key !== "workspaceId")
           || url.searchParams.getAll("workspaceId").length !== 1) throw new CloudProjectFileError(400, "Select a project workspace");
         const { homeId } = this.dependencies.workspace(accountId, workspaceId);
-        this.#listing++;
+        const release = this.#listing.take(accountId);
+        if (!release) throw new CloudProjectFileError(429, "Too many projects are open");
         let scopes: unknown;
         try { scopes = await this.dependencies.rpc(homeId, "projectFileScopes", { workspaceId }, signal); }
-        finally { this.#listing--; }
+        finally { release(); }
         if (signal.aborted || this.dependencies.workspace(accountId, workspaceId).homeId !== homeId
           || !Array.isArray(scopes) || scopes.length > 16 || !scopes.every(validScope)) throw new CloudProjectFileError(403, "Project file access changed");
         for (const [id, item] of this.#bindings) {

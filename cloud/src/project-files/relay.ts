@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { RequestSlots } from "../request-slots.js";
 
 /** Structural v1 wire contract mirrors src/project-files/types.ts. Cloud never
  * resolves client file paths on the control plane and never receives a root.
@@ -91,11 +92,15 @@ function saveFrom(body: unknown): CloudFileRequest {
   return { version: 1, operation: "write", scope, path: value.path, baseRevision: value.baseRevision, text: value.text };
 }
 
-/** One instance per control-plane service bounds concurrent file RPCs. No
+/** One instance per control-plane service bounds concurrent file RPCs, for each
+ * actor and in total. A file's contents can take about 80 MB here on their way
+ * to the browser, so only 8 may be in flight on a 1 GB machine. Folder lists
+ * are small, so many homes can be slow at once without refusing another. No
  * transport readiness or private IP is treated as application authorization.
  */
 export class CloudProjectFiles<Actor> {
-  #active = 0;
+  readonly #lists = new RequestSlots<Actor>(8, 64);
+  readonly #files = new RequestSlots<Actor>(4, 8);
   constructor(private readonly dependencies: CloudFileDependencies<Actor>) {}
   /** GET: list a folder or read a file. */
   async query(actor: Actor, url: URL, signal?: AbortSignal): Promise<unknown> {
@@ -110,9 +115,9 @@ export class CloudProjectFiles<Actor> {
     return this.#dispatch(actor, saveFrom(body), signal);
   }
   async #dispatch(actor: Actor, request: CloudFileRequest, signal?: AbortSignal): Promise<unknown> {
-    if (this.#active >= 8) throw new CloudProjectFileError(429, "Too many project files are open");
+    const release = (request.operation === "list" ? this.#lists : this.#files).take(actor);
+    if (!release) throw new CloudProjectFileError(429, "Too many project files are open");
     const bounded = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]);
-    this.#active++;
     try {
       bounded.throwIfAborted();
       const grant = await abortable(this.dependencies.authorize(actor, request.scope, bounded), bounded);
@@ -163,6 +168,6 @@ export class CloudProjectFiles<Actor> {
       const document = { path: request.path, revision: value.revision, kind: value.kind, mime: value.mime };
       if (unchanged) return { ...document, unchanged: true };
       return { ...document, ...(media ? { base64: value.base64 } : value.kind !== "binary" ? { text: value.text } : {}) };
-    } finally { this.#active--; }
+    } finally { release(); }
   }
 }

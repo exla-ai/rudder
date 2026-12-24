@@ -1145,6 +1145,8 @@ struct App {
     /// one started, and what each live Codex worker's rollout leaves waiting
     /// on the user.
     codex_rollout_rx: Option<mpsc::Receiver<Vec<codex_rollout::ScanResult>>>,
+    /// The token usage scan in flight (usage.rs).
+    token_usage_rx: Option<mpsc::Receiver<TokenUsageJob>>,
     last_codex_rollout_scan: Instant,
     codex_waits: HashMap<String, Vec<codex_rollout::CodexWait>>,
     /// Background work (background.rs): the scan in flight, when the last one
@@ -1974,6 +1976,8 @@ struct AgentRun {
     /// cost accounting reads run.tokens, which the TS __worker path also writes).
     tokens_in: u64,
     tokens_out: u64,
+    /// The totals are behind the session log; `poll_token_usage` rereads it.
+    tokens_due: bool,
     /// The run that started this one as its helper (`agents_start`,
     /// helpers.rs). Persisted as run.json `parentRunId`.
     parent_run: Option<String>,
@@ -2270,6 +2274,7 @@ fn fork_row(
         done_summary: None,
         tokens_in: 0,
         tokens_out: 0,
+        tokens_due: false,
         parent_run: None,
     }
 }
@@ -2797,6 +2802,7 @@ impl App {
             subagent_scan_rx: None,
             last_subagent_scan: Instant::now(),
             codex_rollout_rx: None,
+            token_usage_rx: None,
             last_codex_rollout_scan: Instant::now(),
             codex_waits: HashMap::new(),
             background_scan_rx: None,
@@ -5933,20 +5939,16 @@ impl App {
         }
         // Token totals come from the backend's session log; refresh them
         // while the panel is open so the header's cost keeps up with the turn.
-        let tokens_due = self
-            .diff_panel
-            .tokens_refreshed_at
-            .is_none_or(|at| at.elapsed() >= DIFF_PANEL_TOKEN_REFRESH);
+        let tokens_due = self.diff_panel.timeline_rx.is_none()
+            && self
+                .diff_panel
+                .tokens_refreshed_at
+                .is_none_or(|at| at.elapsed() >= DIFF_PANEL_TOKEN_REFRESH);
         if tokens_due && !cfg!(test) && !is_cloud_agent(run) {
-            let before = (run.tokens_in, run.tokens_out);
-            if self.diff_panel.open { refresh_run_token_usage(run); }
+            run.tokens_due |= self.diff_panel.open;
             self.diff_panel.tokens_refreshed_at = Some(Instant::now());
-            if (run.tokens_in, run.tokens_out) != before {
-                self.diff_panel.revision += 1;
-                self.dirty = true;
-            }
             let request = timeline::TimelineRequest::for_run(&self.cwd, run);
-            timeline::spawn_timeline_job(self.diff_panel.timeline_tx.clone(), request);
+            self.diff_panel.timeline_rx = Some(timeline::spawn_timeline_job(request));
         }
         if cfg!(test) {
             return;
@@ -8789,6 +8791,7 @@ impl App {
             done_summary: None,
             tokens_in: 0,
             tokens_out: 0,
+            tokens_due: false,
             parent_run: None,
             };
 
@@ -8955,6 +8958,7 @@ impl App {
             done_summary: None,
             tokens_in: 0,
             tokens_out: 0,
+            tokens_due: false,
             parent_run: None,
             };
 
@@ -9445,6 +9449,7 @@ impl App {
             done_summary: None,
             tokens_in: 0,
             tokens_out: 0,
+            tokens_due: false,
             parent_run: None,
             };
 
@@ -12737,6 +12742,7 @@ impl App {
             done_summary: None,
             tokens_in: 0,
             tokens_out: 0,
+            tokens_due: false,
             parent_run: None,
             };
         match TerminalPane::spawn_shell_or_command(Some(command), options) {
@@ -21455,6 +21461,7 @@ What to do\n\
         // After the loop, so a plan turn that just ended (mark_run_done clears
         // needs_user_input) shows its "Implement this plan?" wait this tick.
         self.poll_codex_rollouts();
+        self.poll_token_usage();
         self.relaunch_settled_model_switches();
         self.drive_deliveries();
         self.drive_compact_follow_ups();

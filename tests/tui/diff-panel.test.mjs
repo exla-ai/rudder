@@ -2,9 +2,11 @@
 // its jj workspace, the panel opens beside the worker with that file parsed
 // from `jj diff`, stays visible with the worker under ⌥h, and closes on Esc.
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
 
-import { assertPrerequisites, fakeBackends, launchRudder, removeScratch, scratchRepo } from "./helpers.mjs";
+import { assertPrerequisites, fakeBackends, launchRudder, removeScratch, scratchRepo, waitUntil } from "./helpers.mjs";
 
 assertPrerequisites();
 
@@ -61,4 +63,44 @@ test("⌥d opens a diff panel with the worker's change set and Esc closes it", {
   await session.press("Escape");
   await session.waitFor((s) => !s.includes("╭ diff"), { timeout: 10_000, label: "the diff panel closing" });
   assert.ok((await session.screen()).includes("╭ claude"));
+});
+
+test("a finished Codex turn records its own rollout's tokens", { timeout: 90_000 }, async (t) => {
+  const repo = await scratchRepo("rudder-tui-codex-tokens-");
+  t.after(() => removeScratch(repo));
+  const home = path.join(repo, "home");
+  const rudderHome = path.join(repo, ".tui-home");
+  await fs.mkdir(home);
+  await fs.mkdir(rudderHome);
+  await fs.writeFile(path.join(rudderHome, "config.json"), JSON.stringify({ version: 1, defaultBackend: "codex" }));
+  // The worker's rollout opens with its own session_meta and its parent's, as
+  // a subagent's does; the other rollout belongs to another folder.
+  const codex = path.join(repo, "codex-fake");
+  await fs.writeFile(codex, `#!/bin/sh
+case " $* " in *" exec "*) exit 0 ;; esac
+day="$HOME/.codex/sessions/2099/01/01"
+mkdir -p "$day"
+meta() { printf '{"timestamp":"2099-01-01T00:00:00.000Z","type":"session_meta","payload":{"id":"%s","timestamp":"2099-01-01T00:00:00.000Z","cwd":"%s"}}\\n' "$1" "$2"; }
+total() { printf '{"timestamp":"2099-01-01T00:00:01.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%s,"cached_input_tokens":0,"output_tokens":%s}}}}\\n' "$1" "$2"; }
+{ meta own /somewhere/else; meta parent "$PWD"; total 1200 34; } > "$day/own.jsonl"
+{ meta other /somewhere/else; total 9999 9999; } > "$day/other.jsonl"
+echo "done marker" > DONE.txt
+sleep 1
+`, { mode: 0o755 });
+  const session = await launchRudder(t, { repo, claudeBin: codex, home, cols: 160, rows: 40 });
+  await session.waitForText("describe a task", { timeout: 20_000 });
+  await session.type("write the done marker");
+  await session.press("Enter");
+  await session.waitForText("review changes", { timeout: 30_000 });
+
+  const runs = path.join(repo, ".rudder", "runs");
+  await waitUntil(async () => {
+    const [id] = await fs.readdir(runs);
+    const run = JSON.parse(await fs.readFile(path.join(runs, id, "run.json"), "utf8"));
+    return run.tokens?.input === 1200 && run.tokens.output === 34;
+  }, { label: "the turn's tokens in run.json" });
+  await session.press("Ctrl+W");
+  await session.press("2");
+  await session.write(ALT_D);
+  await session.waitForText("tokens in 1.2k · out 34", { timeout: 10_000 });
 });

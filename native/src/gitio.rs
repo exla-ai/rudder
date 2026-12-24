@@ -377,6 +377,7 @@ pub(crate) fn create_main_agent(
         done_summary: None,
         tokens_in: 0,
         tokens_out: 0,
+        tokens_due: false,
         parent_run: None,
     }
 }
@@ -958,6 +959,7 @@ fn parse_agent_run_record(repo_root: &Path, record: serde_json::Value) -> Option
             .map(ToOwned::to_owned),
         tokens_in,
         tokens_out,
+        tokens_due: false,
         parent_run: record.get("parentRunId").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
     };
     // A record persisted with the resolver labels ("Resolve merge conflicts: …")

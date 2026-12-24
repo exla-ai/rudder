@@ -840,20 +840,15 @@ pub(crate) const ANTIGRAVITY_MCP_ENV: &str = "RUDDER_AGY_MCP";
 /// The `rudder_agents` entry of Antigravity's global MCP file. agy starts
 /// every configured server with the session's environment and has no launch
 /// flag for one, so the entry runs the script `RUDDER_AGY_MCP` names (a
-/// Rudder agent's own server, `antigravity_mcp_script`). An Antigravity
-/// session Rudder did not launch gets a server with no tools.
+/// Rudder agent's own server, `antigravity_mcp_script`). In a session Rudder
+/// did not launch it exits, so agy has no such server there. It must not serve
+/// an empty tool list: every session shares one folder of tool schemas
+/// (`antigravity-cli/mcp/rudder_agents/<tool>.json`), which agents read before
+/// a call, and agy deletes from it each tool a connected server does not list.
 pub(crate) fn antigravity_mcp_entry() -> serde_json::Value {
-    let outside = concat!(
-        r#"while IFS= read -r line; do id=$(printf '%s' "$line" | sed -n 's/.*"id":\("[^"]*"\|[0-9]*\).*/\1/p'); "#,
-        r#"case "$line" in "#,
-        r#"*'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"rudder_agents","version":"0"}}}\n' "$id";; "#,
-        r#"*'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id";; "#,
-        r#"*'"id"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id";; "#,
-        r#"esac; done"#,
-    );
     serde_json::json!({
         "command": "sh",
-        "args": ["-c", format!("if [ -n \"${0}\" ]; then exec \"${0}\"; fi; {1}", ANTIGRAVITY_MCP_ENV, outside)],
+        "args": ["-c", format!("exec \"${{{ANTIGRAVITY_MCP_ENV}:?is set only for agents Rudder starts}}\"")],
     })
 }
 

@@ -23,7 +23,7 @@ records the stronger privilege/readiness and networking gates for the next slice
 Managed execution isolates files, users, mounts and processes but retains the
 host network namespace. [PrivateMountNamespace](../../engine/src/vfs/linux.rs)
 unshares USER/MNT; the execution child adds PID isolation, not NEWNET.
-[ExecutionIsolation](../../engine/src/execution/linux.rs) explicitly reports
+[ExecutionIsolation](https://github.com/exla-ai/rudder/blob/v6.8.1/engine/src/execution/linux.rs) explicitly reports
 network_isolated=false. Therefore guest 127.0.0.1 reaches host loopback listeners.
 Read-only mounts, a private HOME and closed authority FDs do not change that.
 

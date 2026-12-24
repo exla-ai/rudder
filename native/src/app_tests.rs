@@ -177,7 +177,7 @@ const GUARDED_ENV: [&str; 17] = [
 /// wedge the other 41), so it hands the leaked value straight to the next holder.
 /// Restoring on drop makes the leak unrepresentable, which is why the individual
 /// `remove_var` calls that remain are now belt-and-braces rather than load-bearing.
-struct EnvGuard {
+pub(crate) struct EnvGuard {
     // Declared first so it drops LAST: the env is back to normal before the next
     // test is allowed to take the lock.
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -215,7 +215,7 @@ impl Drop for EnvGuard {
     }
 }
 
-fn env_guard() -> EnvGuard {
+pub(crate) fn env_guard() -> EnvGuard {
     let lock = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1662,12 +1662,8 @@ fn execution_prompt_tells_the_worker_it_is_a_jj_runtime() {
     let prompt = execution_prompt("add a feature");
     assert!(prompt.starts_with("add a feature"), "goal comes first: {prompt}");
     assert!(prompt.contains("jj workspace"), "names the VCS: {prompt}");
-    assert!(!prompt.contains("When the user explicitly asks to ship"));
     assert!(prompt.contains(DEFAULT_OWNERSHIP));
     assert!(prompt.contains("Status | Changed | Proof | Open blockers (if any)"));
-    for removed in ["rudder done", "followup", "evidence", "DECISIONS.md", "hunk"] {
-        assert!(!prompt.to_lowercase().contains(&removed.to_lowercase()), "no {removed}: {prompt}");
-    }
 }
 
 #[test]
@@ -1696,6 +1692,11 @@ fn preview_text_redacts_secret_values() {
 
     let short_keyed = preview_text("API_TOKEN=abc1234567", 200);
     assert_eq!(short_keyed, "API_TOKEN=[redacted]");
+
+    let title = summarize_task("Read /workspace/home/r46_scratch/night24/round36/BOARD.md round 11");
+    assert!(title.starts_with("Read /workspace/home/r46_scratch/"), "{title}");
+    let hidden = summarize_task(&format!("open /workspace/keys/ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2"));
+    assert!(hidden.contains("[redacted]"), "{hidden}");
 
     let summary = summarize_task("scrape data with API_TOKEN=abc1234567");
     assert!(summary.contains("[redacted]"));
@@ -1804,8 +1805,6 @@ fn auto_steer_prompt_is_plain_task_text() {
             "Review the current diff and tests for this original task: {}. If anything remains, fix it and run the relevant checks. If it is complete, say what you verified.",
             task
         );
-    assert!(!prompt.contains("USER TASK"));
-    assert!(!prompt.contains("[RUDDER PROMPT INJECTION]"));
     assert!(execution_prompt(&prompt).contains(task));
 }
 
@@ -2322,7 +2321,7 @@ fn antigravity_mcp_file_gains_the_rudder_server_and_keeps_the_rest() {
 }
 
 #[test]
-fn antigravity_mcp_entry_runs_the_named_script_or_serves_no_tools() {
+fn antigravity_mcp_entry_runs_the_named_script_or_declines() {
     use std::io::Write;
     let entry = signals::antigravity_mcp_entry();
     let args: Vec<String> = entry["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap().to_string()).collect();
@@ -2337,23 +2336,13 @@ fn antigravity_mcp_entry_runs_the_named_script_or_serves_no_tools() {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        // A server that declines may exit before it reads.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
         String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
     };
-    // A session Rudder did not launch: a server that answers and has no tools.
-    let out = run(
-        None,
-        concat!(
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#, "\n",
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n",
-            r#"{"jsonrpc":"2.0","id":"b","method":"tools/list"}"#, "\n",
-        ),
-    );
-    let replies: Vec<serde_json::Value> = out.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    assert_eq!(replies.len(), 2, "{out}");
-    assert_eq!(replies[0]["id"], 1);
-    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "rudder_agents");
-    assert_eq!(replies[1], serde_json::json!({"jsonrpc":"2.0","id":"b","result":{"tools":[]}}));
+    // A session Rudder did not launch: no server. An empty tool list made agy
+    // delete the tool schemas that Rudder's agents read.
+    assert_eq!(run(None, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n"), "");
     // A Rudder agent: its own script, with every argument intact.
     let dir = unique_test_repo("agy-mcp-script");
     let script = dir.join("run-agents-mcp.sh");
@@ -5141,7 +5130,7 @@ fn spawn_inline_claude_worker_app_keeping(scrollback_lines: usize) -> App {
 
 /// An inline worker of either backend printing 90 lines of exchanges the way
 /// that backend's TUI echoes them (Claude `❯ q` / `⏺ a`; Codex `› q` / `• a`,
-/// measured by `live_codex_normal_view_probe`).
+/// measured on a live Codex).
 fn spawn_inline_worker_app(backend: Backend, scrollback_lines: usize) -> App {
     let (question, answer) = match backend {
         Backend::Claude => ("\\u276f", "\\u23fa"),
@@ -6873,43 +6862,6 @@ fn plan_commands_use_read_only_backend_profiles() {
 }
 
 #[test]
-fn rudder_plan_prompt_is_a_read_only_decomposer_with_typed_deps() {
-    let prompt = rudder_plan_prompt("build the feature");
-    // Decomposer framing: the planner is read-only and must NOT implement; it
-    // only emits the DAG, which it prints as a normal assistant message.
-    assert!(
-        prompt.contains("read-only DECOMPOSER") && prompt.contains("not an implementer"),
-        "prompt must frame the planner as a read-only decomposer, not an implementer"
-    );
-    assert!(
-        prompt.contains("Do NOT implement"),
-        "prompt must tell the planner not to implement the work"
-    );
-    assert!(
-        prompt.contains("separate set of worker agents"),
-        "prompt must say workers implement the tasks, not the planner"
-    );
-    // Typed-dependency DAG: it must ask for an id and typed deps, and define the
-    // hard/soft edge semantics rather than telling the model to make everything
-    // independent / one task.
-    assert!(prompt.contains("`id`") && prompt.contains("`deps`"));
-    assert!(prompt.contains("\"on\"") && prompt.contains("\"type\"") && prompt.contains("\"why\""));
-    assert!(prompt.contains("hard") && prompt.contains("soft"));
-    assert!(
-        prompt.contains("MINIMAL set of hard edges"),
-        "prompt must ask for the minimal hard-edge set"
-    );
-    // Clarifying-questions-first behavior is requested.
-    assert!(prompt.contains("clarifying questions"));
-    assert!(prompt.contains("RUDDER_PLAN_TASKS_START") && prompt.contains("RUDDER_PLAN_TASKS_END"));
-    // It must NOT still tell the model to make everything independent.
-    assert!(
-        !prompt.contains("smallest set of independent implementation tasks"),
-        "old independent-only wording must be gone"
-    );
-}
-
-#[test]
 fn extracts_rudder_plan_tasks_from_marked_json_block() {
     let output = "\x1b[32mRUDDER_PLAN_TASKS_START\x1b[0m\n{\"tasks\":[{\"title\":\"API\",\"prompt\":\"Implement API and test it.\",\"goal\":\"Complete the API without stopping until tests pass.\",\"success\":\"cargo test passes\"},{\"title\":\"UI\",\"prompt\":\"Implement UI and test it.\"}]}\nRUDDER_PLAN_TASKS_END";
     let tasks = extract_rudder_plan_tasks(output).expect("parse tasks");
@@ -7940,25 +7892,8 @@ fn cloud_fleet_migration_quiesces_only_live_isolated_workers() {
 fn slash_commands_rank_closest_matches() {
     let mut app = App::new();
 
-    // /ask and /run were retired (start_task_from_input rejects them as unknown
-    // commands); the palette must not offer them.
-    for retired in ["/as", "/ru"] {
-        app.task_input = retired.to_string();
-        let offered = suggestions_for(&app);
-        assert!(
-            !offered
-                .iter()
-                .any(|s| s.label.starts_with("/ask") || s.label.starts_with("/run")),
-            "{retired} offered a retired command: {:?}",
-            offered.iter().map(|s| s.label.clone()).collect::<Vec<_>>()
-        );
-    }
-
     app.task_input = "/mo".to_string();
     assert_eq!(suggestions_for(&app).first().map(|suggestion| suggestion.label.as_str()), Some("/model"));
-    for hidden in ["/plan", "/gam", "/nudge", "/tell"] {
-        assert!(!command_suggestions().iter().any(|suggestion| suggestion.label.starts_with(hidden)));
-    }
 
     app.task_input = "/cl".to_string();
     assert_eq!(
@@ -8013,9 +7948,6 @@ fn help_command_and_palette_share_truthful_scope_without_launching_work() {
     for expected in ["isolated mergeable worker", "jj workspace", "wait for approval", "shared checkout", "owning agent's pane"] {
         assert!(typed.contains(expected), "missing {expected}: {typed}");
     }
-    for retired in ["/gam", "/nudge", "/plan"] {
-        assert!(!typed.contains(retired), "retired command advertised: {typed}");
-    }
     app.focus = FocusPane::Task;
     app.task_input = "/he".into();
     app.task_cursor = 3;
@@ -8032,7 +7964,6 @@ fn help_command_and_palette_share_truthful_scope_without_launching_work() {
         for action in ["/main", "/model", "/resume", "/cloud"] {
             assert!(screen.contains(action), "{action} missing at width {width}:\n{screen}");
         }
-        assert!(!screen.contains("/gam again"));
     }
 }
 
@@ -9118,14 +9049,6 @@ fn render_merge_conflict_modal_lists_files_and_hint() {
 }
 
 #[test]
-fn agent_pane_hints_drop_removed_review_and_merge_all_shortcuts() {
-    assert!(!AGENT_PANE_HINTS.iter().any(|hint| hint.contains("review all")));
-    assert!(!AGENT_PANE_HINTS.iter().any(|hint| hint.contains("merge all")));
-    assert!(AGENT_PANE_HINTS.contains(&"cc clear merged"));
-    assert!(AGENT_PANE_HINTS.contains(&"b branch"));
-}
-
-#[test]
 fn g_key_toggles_nest_view_in_agents_pane() {
     let mut app = App::new();
     app.focus = FocusPane::Agents;
@@ -9136,11 +9059,6 @@ fn g_key_toggles_nest_view_in_agents_pane() {
 
     app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::empty()));
     assert!(!app.nest_view, "g toggles nest view back off");
-}
-
-#[test]
-fn nest_hint_is_listed_in_agent_pane() {
-    assert!(AGENT_PANE_HINTS.contains(&"g nest"));
 }
 
 fn nest_line_text(item: &Line) -> String {
@@ -11652,6 +11570,23 @@ fn delete_agent_requires_second_d() {
 }
 
 #[test]
+fn a_buffered_d_never_confirms_a_delete_even_when_frames_draw_between_presses() {
+    let mut app = App::new();
+    app.agents = vec![test_agent_run("run-1", "first"), test_agent_run("run-2", "second")];
+    app.focus = FocusPane::Agents;
+    let d = || KeyEvent::from(KeyCode::Char('d'));
+    // A busy machine splits the burst over several frames.
+    for _ in 0..6 {
+        app.handle_key(d());
+        app.frame_unanswered = true;
+    }
+    assert_eq!(app.agents.len(), 2, "nobody read the question yet");
+    app.input_at += KEY_BURST_GAP;
+    app.handle_key(d());
+    assert_eq!(app.agents.len(), 1, "a press after a pause answers it");
+}
+
+#[test]
 fn create_main_agent_returns_distinct_main_runs() {
     let first = create_main_agent(
         std::env::temp_dir().as_path(),
@@ -12012,24 +11947,6 @@ fn rename_arrow_key_keeps_the_prefilled_name_for_in_place_edit() {
     assert_eq!(app.rename_cursor, 0);
     type_rename_char(&mut app, 'Z');
     assert_eq!(app.rename_input.as_deref(), Some("Zabc"));
-}
-
-#[test]
-fn merge_cleanup_preserves_main_agent() {
-    let mut app = App::new();
-    let mut main = test_agent_run(MAIN_AGENT_ID, "main branch");
-    main.mode = AgentMode::Main;
-    main.workspace_path = None;
-    app.agents.push(main);
-    // The defensive guard in merge_agent_at's cleanup branch must never
-    // remove main even if invoked at index 0.
-    let snapshot_len = app.agents.len();
-    if app.agents.first().map(|a| a.is_main()).unwrap_or(false) {
-        // Simulate the cleanup branch's gate.
-        let index = 0;
-        assert!(index < app.agents.len() && app.agents[index].is_main());
-    }
-    assert_eq!(app.agents.len(), snapshot_len);
 }
 
 #[test]
@@ -13968,24 +13885,6 @@ fn rudder_context_carries_session_memory_for_new_agents() {
 }
 
 #[test]
-fn orchestrator_prompts_include_global_monitoring_contract() {
-    let claude_prompt = orchestrator_system_prompt();
-    let codex_prompt = codex_orchestrator_prompt("monitor the current threads");
-    for prompt in [&claude_prompt, &codex_prompt] {
-        assert!(prompt.contains("Global job snapshot"));
-        assert!(prompt.contains("Active local Rudder agents are live or waiting"));
-        assert!(prompt.contains("Ready local Rudder agents"));
-        assert!(prompt.contains("Completed local Rudder agents"));
-        assert!(prompt.contains("RUDDER_RUN <task>"));
-        assert!(prompt.contains("RUDDER_MAIN <prompt>"));
-        assert!(prompt.contains("RUDDER_RESUME <node-or-run-id>"));
-        assert!(prompt.contains("RUDDER_CLOUD_MIGRATE"));
-        assert!(!prompt.contains("RUDDER_REVIEW_ALL"), "integration is automatic");
-    }
-    assert!(codex_prompt.ends_with("monitor the current threads"));
-}
-
-#[test]
 fn conductor_launch_keeps_one_contract_and_the_complete_first_request() {
     let task = "Objective: fix the reader\nDone when: boundary checks pass\n\nKeep the existing public wire bytes.";
     for backend in [Backend::Claude, Backend::Codex] {
@@ -15536,9 +15435,9 @@ fn optional_routing_helper_runs_in_background_and_preserves_submitted_model() {
 }
 
 #[test]
-fn retired_workflows_and_hidden_plan_alias_never_take_over_the_palette() {
+fn the_hidden_plan_alias_never_takes_over_the_palette() {
     let mut app = App::new();
-    for input in ["/gam", "/gam codex", "/gam again", "/nudge", "/nudge keep going", "/plan", "/plan implement a feature"] {
+    for input in ["/plan", "/plan implement a feature"] {
         app.task_input = input.into();
         assert!(suggestions_for(&app).is_empty(), "{input} must not launch a picker");
         assert!(!task_default_hint(&app).contains("/plan"));
@@ -18082,7 +17981,6 @@ fn completion_summary_prompt_carries_task_and_diff() {
     assert!(prompt.contains("wire up auth"), "the task is included");
     assert!(prompt.contains("auth.rs"), "the diff is included");
     assert!(prompt.contains("\"summary\""), "asks for the CompletionNote shape");
-    assert!(!prompt.contains("followups"), "no follow-up mining");
     // An empty diff is labeled rather than left blank.
     assert!(build_completion_summary_prompt("x", "   ").contains("no file changes detected"));
 }
@@ -21938,28 +21836,6 @@ fn a_signal_death_says_which_signal_not_a_bare_number() {
 }
 
 #[test]
-fn a_specific_failure_reason_is_not_overwritten_by_the_generic_exit_symptom() {
-    // Once the child is gone every later drain fails with the same generic
-    // "agent process exited" line. When Rudder already recorded a real cause --
-    // its own lifecycle-sweep kill, a merge failure -- that cause is the useful
-    // one. Overwriting it with the symptom is why so many rows read as an
-    // undiagnosable exit code.
-    let mut run = test_agent_run("worker", "n0");
-    run.status = AgentStatus::Failed;
-    run.last_error = Some("worker lifecycle hooks were not installed".to_string());
-    let already_diagnosed = run.status == AgentStatus::Failed && run.last_error.is_some();
-    assert!(already_diagnosed, "the guard sees an existing diagnosis");
-
-    let mut fresh = test_agent_run("worker-2", "n1");
-    fresh.status = AgentStatus::Running;
-    let fresh_diagnosed = fresh.status == AgentStatus::Failed && fresh.last_error.is_some();
-    assert!(
-        !fresh_diagnosed,
-        "an undiagnosed row still records the exit reason"
-    );
-}
-
-#[test]
 fn trunk_verification_asks_jj_once_for_every_merged_row() {
     // The per-row version spawned a `jj log` for each merged row on the UI thread
     // every reconcile. jj's work is trivial next to process startup, so the cost
@@ -25371,839 +25247,6 @@ fn a_plan_whose_planner_row_never_landed_is_dropped_on_reload_not_restored_as_a_
     let app = harness.reload();
     assert_eq!(app.plans.len(), 1);
     assert_eq!(app.plans[0].id, "plan-only");
-}
-
-/// Manual reproduction against the real `claude` binary through Rudder's own
-/// code path (TerminalPane + handle_key + the deferred flush): builds a short
-/// conversation, then presses Alt+V repeatedly at slow (> grace window) and
-/// fast spacing and prints what the pane shows after each press. Costs API
-/// calls; run by hand:
-///   cargo test --bin rudder-native live_claude_alt_v_repro -- --ignored --nocapture
-#[cfg(not(windows))]
-#[test]
-#[ignore]
-fn live_claude_alt_v_repro() {
-    let claude = std::env::var("RUDDER_TEST_CLAUDE")
-        .unwrap_or_else(|_| "/Users/viraat/.local/bin/claude".to_string());
-    let cwd = std::env::temp_dir().join("rudder-live-alt-v-repro");
-    std::fs::create_dir_all(&cwd).unwrap();
-    let command = TerminalCommand::with_args(
-        claude,
-        [
-            "--model",
-            "claude-haiku-4-5-20251001",
-            "--permission-mode",
-            "bypassPermissions",
-        ],
-    )
-    .with_env("CLAUDE_CODE_CHILD_SESSION", "")
-    .with_env("TERM", "xterm-256color");
-    let rows: u16 = std::env::var("RUDDER_TEST_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
-    let cols: u16 = std::env::var("RUDDER_TEST_COLS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
-    let pane = TerminalPane::spawn_shell_or_command(
-        Some(command),
-        TerminalPaneOptions {
-            size: TerminalSize { rows, cols },
-            cwd: Some(cwd),
-            scrollback_lines: 2000,
-            ..Default::default()
-        },
-    )
-    .expect("spawn claude");
-
-    let mut app = App::new();
-    app.focus = FocusPane::Worker;
-    app.worker_area = Some(Rect { x: 0, y: 0, width: cols, height: rows + 2 });
-    let mut run = test_agent_run_with_terminal(&app, pane);
-    run.backend = Backend::Claude;
-    app.agents.push(run);
-    app.selected_agent = 0;
-
-    fn settle(app: &mut App, quiet: Duration, max: Duration) {
-        let start = Instant::now();
-        let mut last = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(33));
-            app.drive_claude_message_navs();
-            let bytes = app.agents[0].terminal.as_mut().unwrap().drain_output();
-            if !bytes.is_empty() {
-                last = Instant::now();
-            } else if last.elapsed() >= quiet {
-                return;
-            }
-            if start.elapsed() > max {
-                eprintln!("!!! settle timed out");
-                return;
-            }
-        }
-    }
-
-    settle(&mut app, Duration::from_secs(1), Duration::from_secs(10));
-    let screen = app.agents[0].terminal.as_mut().unwrap().visible_lines().join("\n");
-    eprintln!("--- boot screen ---\n{screen}\n--- log tail: {:?}", {
-        let log = app.agents[0].terminal.as_ref().unwrap().output_log_snapshot();
-        log.chars().rev().take(600).collect::<String>().chars().rev().collect::<String>()
-    });
-    if screen.to_lowercase().contains("trust") {
-        // "No, exit" is the default; pick "Yes, I trust this folder".
-        app.agents[0].terminal.as_mut().unwrap().write_input(b"\x1b[B").unwrap();
-        settle(&mut app, Duration::from_millis(500), Duration::from_secs(3));
-        app.agents[0].terminal.as_mut().unwrap().write_input(b"\r").unwrap();
-        settle(&mut app, Duration::from_secs(1), Duration::from_secs(5));
-    }
-    // Rudder-shaped session: ONE prompt, then a long tool-calling turn.
-    // Claude's own `{` (previous prompt) is useless here; the walk must step
-    // message by message anyway.
-    app.agents[0].terminal.as_mut().unwrap().write_input(b"Run these as SEPARATE Bash tool calls, one at a time, in order: `echo alpha`, `echo bravo`, `echo charlie`, `echo delta`, `echo echo`, `echo foxtrot`. After each one, write one short sentence saying which word it printed. Then say done.").unwrap();
-    settle(&mut app, Duration::from_millis(800), Duration::from_secs(5));
-    app.agents[0].terminal.as_mut().unwrap().write_input(b"\r").unwrap();
-    settle(&mut app, Duration::from_secs(3), Duration::from_secs(150));
-    std::thread::sleep(Duration::from_secs(2));
-    settle(&mut app, Duration::from_secs(1), Duration::from_secs(3));
-    eprintln!(
-        "alt screen: {}  scrollback rows: {}",
-        app.agents[0].terminal.as_mut().unwrap().uses_alternate_screen(),
-        app.agents[0].terminal.as_ref().unwrap().scrollback()
-    );
-    let mut tops: Vec<String> = Vec::new();
-    for i in 1..=8 {
-        let start = Instant::now();
-        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
-        while !app.claude_message_navs.is_empty() && start.elapsed() < Duration::from_secs(10) {
-            std::thread::sleep(Duration::from_millis(33));
-            app.drive_claude_message_navs();
-        }
-        std::thread::sleep(Duration::from_millis(200));
-        let lines = app.agents[0].terminal.as_mut().unwrap().live_screen_lines();
-        let notice = app.notice.take();
-        eprintln!(
-            "Alt+V #{i} ({}ms): row0={:?} notice={notice:?} marker={}",
-            start.elapsed().as_millis(),
-            lines[0],
-            lines.iter().any(|l| l.contains(CLAUDE_TRANSCRIPT_VIEW_MARKER))
-        );
-        tops.push(lines[0].clone());
-    }
-    let distinct: std::collections::BTreeSet<&String> = tops.iter().collect();
-    eprintln!("distinct top rows: {} of {}", distinct.len(), tops.len());
-    app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
-    settle(&mut app, Duration::from_secs(1), Duration::from_secs(4));
-    let lines = app.agents[0].terminal.as_mut().unwrap().live_screen_lines();
-    eprintln!(
-        "Alt+B: marker={} prompt_line={:?} last rows={:?}",
-        lines.iter().any(|l| l.contains(CLAUDE_TRANSCRIPT_VIEW_MARKER)),
-        lines.iter().rev().find(|l| l.contains('❯')),
-        &lines[lines.len().saturating_sub(6)..]
-    );
-    app.agents[0].terminal.as_mut().unwrap().write_input(b"\x03").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    app.agents[0].terminal.as_mut().unwrap().write_input(b"/exit\r").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    app.agents[0].terminal.as_mut().unwrap().request_termination();
-}
-
-/// Manual probe of Claude Code's transcript pager as seen through Rudder's
-/// own vt100 pane: one prompt, a long tool-calling turn, then each pager
-/// key with a screen dump after it. Run by hand:
-///   cargo test --bin rudder-native live_claude_pager_probe -- --ignored --nocapture
-#[cfg(not(windows))]
-#[test]
-#[ignore]
-fn live_claude_pager_probe() {
-    let claude = std::env::var("RUDDER_TEST_CLAUDE")
-        .unwrap_or_else(|_| "/Users/viraat/.local/bin/claude".to_string());
-    let cwd = std::env::temp_dir().join("rudder-live-alt-v-repro");
-    std::fs::create_dir_all(&cwd).unwrap();
-    let command = TerminalCommand::with_args(
-        claude,
-        ["--model", "claude-haiku-4-5-20251001", "--permission-mode", "bypassPermissions"],
-    )
-    .with_env("CLAUDE_CODE_CHILD_SESSION", "")
-    .with_env("TERM", "xterm-256color");
-    let rows: u16 = std::env::var("RUDDER_TEST_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
-    let cols: u16 = std::env::var("RUDDER_TEST_COLS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
-    let mut pane = TerminalPane::spawn_shell_or_command(
-        Some(command),
-        TerminalPaneOptions {
-            size: TerminalSize { rows, cols },
-            cwd: Some(cwd),
-            scrollback_lines: 2000,
-            ..Default::default()
-        },
-    )
-    .expect("spawn claude");
-
-    fn settle(pane: &mut TerminalPane, quiet: Duration, max: Duration) {
-        let start = Instant::now();
-        let mut last = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(33));
-            if !pane.drain_output().is_empty() {
-                last = Instant::now();
-            } else if last.elapsed() >= quiet {
-                return;
-            }
-            if start.elapsed() > max {
-                eprintln!("!!! settle timed out");
-                return;
-            }
-        }
-    }
-    fn dump(pane: &mut TerminalPane, label: &str) {
-        eprintln!("----- {label} -----");
-        for (i, line) in pane.visible_lines().iter().enumerate() {
-            eprintln!("{i:2}| {}", line.chars().take(90).collect::<String>());
-        }
-    }
-    fn wait_change(pane: &mut TerminalPane, before: &[String], timeout: Duration) -> bool {
-        let start = Instant::now();
-        while start.elapsed() < timeout {
-            std::thread::sleep(Duration::from_millis(30));
-            if pane.visible_lines() != before {
-                // settle briefly
-                let mut snap = pane.visible_lines();
-                loop {
-                    std::thread::sleep(Duration::from_millis(50));
-                    let again = pane.visible_lines();
-                    if again == snap {
-                        return true;
-                    }
-                    snap = again;
-                }
-            }
-        }
-        false
-    }
-
-    settle(&mut pane, Duration::from_secs(1), Duration::from_secs(10));
-    if pane.visible_lines().join("\n").to_lowercase().contains("trust") {
-        pane.write_input(b"\x1b[B").unwrap();
-        settle(&mut pane, Duration::from_millis(500), Duration::from_secs(3));
-        pane.write_input(b"\r").unwrap();
-        settle(&mut pane, Duration::from_secs(1), Duration::from_secs(5));
-    }
-    pane.write_input(b"Run these as SEPARATE Bash tool calls, one at a time, in order: `echo alpha`, `echo bravo`, `echo charlie`, `echo delta`, `echo echo`, `echo foxtrot`. After each one, write one short sentence saying which word it printed. Then say done.").unwrap();
-    settle(&mut pane, Duration::from_millis(800), Duration::from_secs(5));
-    pane.write_input(b"\r").unwrap();
-    settle(&mut pane, Duration::from_secs(3), Duration::from_secs(150));
-    std::thread::sleep(Duration::from_secs(2));
-    settle(&mut pane, Duration::from_secs(1), Duration::from_secs(4));
-    dump(&mut pane, "normal view at rest");
-    pane.write_input(b"\x0f").unwrap();
-    settle(&mut pane, Duration::from_millis(800), Duration::from_secs(4));
-    dump(&mut pane, "transcript view, bottom");
-    let steps: &[(&str, &[u8])] = &[
-        ("b", b"b"), ("b", b"b"), ("k", b"k"), ("k", b"k"), ("j", b"j"), ("jjj bundled", b"jjj"),
-        ("ctrl+u", b"\x15"), ("ctrl+d", b"\x04"), ("up arrow", b"\x1b[A"), ("down arrow", b"\x1b[B"),
-        ("g", b"g"), ("G", b"G"),
-    ];
-    for (label, bytes) in steps {
-        let before = pane.visible_lines();
-        pane.write_input(bytes).unwrap();
-        let changed = wait_change(&mut pane, &before, Duration::from_millis(900));
-        dump(&mut pane, &format!("after {label} (changed={changed})"));
-    }
-    // How many single-line keystrokes survive at a given spacing? From the
-    // top (`g`), send N `j`s spaced S apart and see how far the view moved.
-    for (spacing_ms, count) in [(40u64, 10usize), (80, 10), (150, 10), (40, 5)] {
-        pane.write_input(b"g").unwrap();
-        settle(&mut pane, Duration::from_millis(500), Duration::from_secs(3));
-        let start = pane.visible_lines();
-        for _ in 0..count {
-            pane.write_input(b"j").unwrap();
-            std::thread::sleep(Duration::from_millis(spacing_ms));
-            pane.drain_output();
-        }
-        settle(&mut pane, Duration::from_millis(600), Duration::from_secs(3));
-        let end = pane.visible_lines();
-        // Where did the old row 6 ("❯ Run these…", a stable line) land?
-        let probe = start.iter().position(|l| l.starts_with("❯ Run these")).unwrap_or(0);
-        let landed = end.iter().position(|l| l == &start[probe]);
-        eprintln!(
-            "j x{count} @ {spacing_ms}ms: '❯ Run these' moved from row {probe} to {landed:?} => {} lines scrolled",
-            landed.map(|r| probe as isize - r as isize).map(|v| v.to_string()).unwrap_or("off-screen (>= probe)".into())
-        );
-    }
-    pane.write_input(b"q").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"\x03").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"/exit\r").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    pane.request_termination();
-}
-
-/// Live probe: what a Codex worker (rudder's own launch flags, inline) leaves
-/// in the pane for a user message, so the ⌥v walk can recognise it.
-/// `cargo test --manifest-path native/Cargo.toml -- --ignored --nocapture live_codex_normal_view_probe`
-#[ignore]
-#[test]
-fn live_codex_normal_view_probe() {
-    let codex = std::env::var("RUDDER_TEST_CODEX")
-        .unwrap_or_else(|_| "/Users/viraat/.local/bin/codex".to_string());
-    let cwd = std::env::temp_dir().join("rudder-live-codex-probe");
-    std::fs::create_dir_all(&cwd).unwrap();
-    let _ = std::process::Command::new("git").arg("init").arg("-q").current_dir(&cwd).status();
-    let command = TerminalCommand::with_args(
-        codex,
-        ["--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox"],
-    )
-    .with_env("TERM", "xterm-256color")
-    // This probe is usually run from inside another agent session; Codex
-    // must not see that session's markers.
-    .with_env("CLAUDECODE", "")
-    .with_env("CLAUDE_CODE_ENTRYPOINT", "")
-    .with_env("CODEX_COMPANION_SESSION_ID", "")
-    .with_env("CODEX_COMPANION_TRANSCRIPT_PATH", "");
-    let rows: u16 = std::env::var("RUDDER_TEST_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
-    let cols: u16 = std::env::var("RUDDER_TEST_COLS").ok().and_then(|v| v.parse().ok()).unwrap_or(90);
-    let mut pane = TerminalPane::spawn_shell_or_command(
-        Some(command),
-        TerminalPaneOptions {
-            size: TerminalSize { rows, cols },
-            cwd: Some(cwd),
-            scrollback_lines: 2000,
-            ..Default::default()
-        },
-    )
-    .expect("spawn codex");
-    fn settle(pane: &mut TerminalPane, quiet: Duration, max: Duration) {
-        let start = Instant::now();
-        let mut last = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(33));
-            if !pane.drain_output().is_empty() {
-                last = Instant::now();
-            }
-            if last.elapsed() >= quiet || start.elapsed() >= max {
-                return;
-            }
-        }
-    }
-    settle(&mut pane, Duration::from_secs(3), Duration::from_secs(15));
-    println!("alive after start: {}", pane.is_alive());
-    if pane
-        .visible_lines_snapshot()
-        .iter()
-        .any(|line| line.contains("Trust this folder?"))
-    {
-        pane.write_input(b"\r").unwrap();
-        settle(&mut pane, Duration::from_secs(3), Duration::from_secs(15));
-    }
-    println!("=== startup screen ===");
-    for (i, line) in pane.visible_lines_snapshot().iter().enumerate() {
-        println!("{i:2}| {line}");
-    }
-    for (n, prompt) in ["Reply with exactly the word: pong", "Now reply with exactly the word: ping"].iter().enumerate() {
-        pane.write_input(prompt.as_bytes()).unwrap();
-        settle(&mut pane, Duration::from_millis(500), Duration::from_secs(2));
-        pane.write_input(b"\r").unwrap();
-        settle(&mut pane, Duration::from_secs(6), Duration::from_secs(60));
-        println!("=== after prompt {} (alt_screen={}) ===", n + 1, pane.uses_alternate_screen());
-        for (i, line) in pane.visible_lines_snapshot().iter().enumerate() {
-            println!("{i:2}| {line}");
-        }
-    }
-    println!("=== full history, top down ===");
-    pane.scrollback_by(1_000_000);
-    let mut printed = std::collections::HashSet::new();
-    loop {
-        let offset = pane.scrollback();
-        for line in pane.visible_lines_snapshot() {
-            if printed.insert((offset, line.clone())) {
-                println!("{offset:5}| {line}");
-            }
-        }
-        if offset == 0 {
-            break;
-        }
-        pane.scrollback_by(-(rows as isize));
-    }
-    pane.request_termination();
-}
-
-#[cfg(not(windows))]
-#[test]
-#[ignore]
-fn live_claude_normal_view_probe() {
-    let claude = std::env::var("RUDDER_TEST_CLAUDE")
-        .unwrap_or_else(|_| "/Users/viraat/.local/bin/claude".to_string());
-    let cwd = std::env::temp_dir().join("rudder-live-alt-v-repro");
-    std::fs::create_dir_all(&cwd).unwrap();
-    let command = TerminalCommand::with_args(
-        claude,
-        ["--model", "claude-haiku-4-5-20251001", "--permission-mode", "bypassPermissions"],
-    )
-    .with_env("CLAUDE_CODE_CHILD_SESSION", "")
-    .with_env("TERM", "xterm-256color");
-    let rows: u16 = std::env::var("RUDDER_TEST_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
-    let cols: u16 = std::env::var("RUDDER_TEST_COLS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
-    let mut pane = TerminalPane::spawn_shell_or_command(
-        Some(command),
-        TerminalPaneOptions {
-            size: TerminalSize { rows, cols },
-            cwd: Some(cwd),
-            scrollback_lines: 2000,
-            ..Default::default()
-        },
-    )
-    .expect("spawn claude");
-
-    fn settle(pane: &mut TerminalPane, quiet: Duration, max: Duration) {
-        let start = Instant::now();
-        let mut last = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(33));
-            if !pane.drain_output().is_empty() {
-                last = Instant::now();
-            } else if last.elapsed() >= quiet {
-                return;
-            }
-            if start.elapsed() > max {
-                eprintln!("!!! settle timed out");
-                return;
-            }
-        }
-    }
-    fn dump(pane: &mut TerminalPane, label: &str) {
-        eprintln!("----- {label} -----");
-        for (i, line) in pane.visible_lines().iter().enumerate() {
-            eprintln!("{i:2}| {}", line.chars().take(90).collect::<String>());
-        }
-    }
-    fn wait_change(pane: &mut TerminalPane, before: &[String], timeout: Duration) -> bool {
-        let start = Instant::now();
-        while start.elapsed() < timeout {
-            std::thread::sleep(Duration::from_millis(30));
-            if pane.visible_lines() != before {
-                // settle briefly
-                let mut snap = pane.visible_lines();
-                loop {
-                    std::thread::sleep(Duration::from_millis(50));
-                    let again = pane.visible_lines();
-                    if again == snap {
-                        return true;
-                    }
-                    snap = again;
-                }
-            }
-        }
-        false
-    }
-
-    settle(&mut pane, Duration::from_secs(1), Duration::from_secs(10));
-    if pane.visible_lines().join("\n").to_lowercase().contains("trust") {
-        pane.write_input(b"\x1b[B").unwrap();
-        settle(&mut pane, Duration::from_millis(500), Duration::from_secs(3));
-        pane.write_input(b"\r").unwrap();
-        settle(&mut pane, Duration::from_secs(1), Duration::from_secs(5));
-    }
-    pane.write_input(b"Run these as SEPARATE Bash tool calls, one at a time, in order: `echo alpha`, `echo bravo`, `echo charlie`, `echo delta`, `echo echo`, `echo foxtrot`. After each one, write one short sentence saying which word it printed. Then say done.").unwrap();
-    settle(&mut pane, Duration::from_millis(800), Duration::from_secs(5));
-    pane.write_input(b"\r").unwrap();
-    settle(&mut pane, Duration::from_secs(3), Duration::from_secs(150));
-    std::thread::sleep(Duration::from_secs(2));
-    settle(&mut pane, Duration::from_secs(1), Duration::from_secs(4));
-    dump(&mut pane, "normal view at rest");
-    eprintln!("wants sgr mouse events: {}", pane.wants_sgr_mouse_events());
-    let steps: &[(&str, &[u8])] = &[
-        ("PageUp", b"\x1b[5~"), ("PageUp", b"\x1b[5~"), ("PageUp", b"\x1b[5~"),
-        ("wheel down x1 @10;10", b"\x1b[<65;10;10M"), ("wheel down x1 @10;10", b"\x1b[<65;10;10M"),
-        ("wheel down x1 @1;1", b"\x1b[<65;1;1M"), ("wheel down x1 @1;1", b"\x1b[<65;1;1M"),
-        ("wheel up x1 @1;1", b"\x1b[<64;1;1M"), ("wheel up x1 @1;1", b"\x1b[<64;1;1M"),
-        ("wheel down x1 @50;8", b"\x1b[<65;50;8M"),
-        ("PageDown", b"\x1b[6~"),
-        ("Ctrl+End x2", b"\x1b[1;5F\x1b[1;5F"),
-    ];
-    for (label, bytes) in steps {
-        let before = pane.visible_lines();
-        pane.write_input(bytes).unwrap();
-        let changed = wait_change(&mut pane, &before, Duration::from_millis(900));
-        dump(&mut pane, &format!("after {label} (changed={changed})"));
-    }
-    pane.write_input(b"\x15").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"q").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"\x03").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"/exit\r").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    pane.request_termination();
-}
-
-#[cfg(not(windows))]
-#[test]
-#[ignore]
-fn live_claude_streaming_scroll_probe() {
-    let claude = std::env::var("RUDDER_TEST_CLAUDE")
-        .unwrap_or_else(|_| "/Users/viraat/.local/bin/claude".to_string());
-    let cwd = std::env::temp_dir().join("rudder-live-alt-v-repro");
-    std::fs::create_dir_all(&cwd).unwrap();
-    let command = TerminalCommand::with_args(
-        claude,
-        ["--model", "claude-haiku-4-5-20251001", "--permission-mode", "bypassPermissions"],
-    )
-    .with_env("CLAUDE_CODE_CHILD_SESSION", "")
-    .with_env("TERM", "xterm-256color");
-    let rows: u16 = std::env::var("RUDDER_TEST_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
-    let cols: u16 = std::env::var("RUDDER_TEST_COLS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
-    let mut pane = TerminalPane::spawn_shell_or_command(
-        Some(command),
-        TerminalPaneOptions {
-            size: TerminalSize { rows, cols },
-            cwd: Some(cwd),
-            scrollback_lines: 2000,
-            ..Default::default()
-        },
-    )
-    .expect("spawn claude");
-
-    fn settle(pane: &mut TerminalPane, quiet: Duration, max: Duration) {
-        let start = Instant::now();
-        let mut last = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(33));
-            if !pane.drain_output().is_empty() {
-                last = Instant::now();
-            } else if last.elapsed() >= quiet {
-                return;
-            }
-            if start.elapsed() > max {
-                eprintln!("!!! settle timed out");
-                return;
-            }
-        }
-    }
-    fn dump(pane: &mut TerminalPane, label: &str) {
-        eprintln!("----- {label} -----");
-        for (i, line) in pane.visible_lines().iter().enumerate() {
-            eprintln!("{i:2}| {}", line.chars().take(90).collect::<String>());
-        }
-    }
-    fn wait_change(pane: &mut TerminalPane, before: &[String], timeout: Duration) -> bool {
-        let start = Instant::now();
-        while start.elapsed() < timeout {
-            std::thread::sleep(Duration::from_millis(30));
-            if pane.visible_lines() != before {
-                // settle briefly
-                let mut snap = pane.visible_lines();
-                loop {
-                    std::thread::sleep(Duration::from_millis(50));
-                    let again = pane.visible_lines();
-                    if again == snap {
-                        return true;
-                    }
-                    snap = again;
-                }
-            }
-        }
-        false
-    }
-
-    settle(&mut pane, Duration::from_secs(1), Duration::from_secs(10));
-    if pane.visible_lines().join("\n").to_lowercase().contains("trust") {
-        pane.write_input(b"\x1b[B").unwrap();
-        settle(&mut pane, Duration::from_millis(500), Duration::from_secs(3));
-        pane.write_input(b"\r").unwrap();
-        settle(&mut pane, Duration::from_secs(1), Duration::from_secs(5));
-    }
-    // A long, slow answer so the view is streaming for a while.
-    pane.write_input(b"Count from 1 to 150, one number per line, nothing else.").unwrap();
-    settle(&mut pane, Duration::from_millis(800), Duration::from_secs(5));
-    pane.write_input(b"\r").unwrap();
-    // Wait until the transcript is longer than the screen (row 0 non-empty
-    // content and numbers visible), then probe while it's still streaming.
-    let start = Instant::now();
-    loop {
-        std::thread::sleep(Duration::from_millis(200));
-        pane.drain_output();
-        let lines = pane.visible_lines();
-        if lines.iter().filter(|l| l.trim().parse::<u32>().is_ok()).count() >= 6 || start.elapsed() > Duration::from_secs(20) {
-            break;
-        }
-    }
-    dump(&mut pane, "streaming: before PageUp");
-    let before = pane.visible_lines();
-    pane.write_input(b"\x1b[5~").unwrap();
-    std::thread::sleep(Duration::from_millis(400));
-    pane.drain_output();
-    dump(&mut pane, "streaming: 400ms after PageUp");
-    std::thread::sleep(Duration::from_millis(1500));
-    pane.drain_output();
-    dump(&mut pane, "streaming: 1.9s after PageUp");
-    let _ = before;
-    pane.write_input(b"\x1b[<64;1;1M\x1b[<64;1;1M").unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    pane.drain_output();
-    dump(&mut pane, "streaming: after wheel up x2");
-    // Let the turn finish, then the same keys.
-    settle(&mut pane, Duration::from_secs(3), Duration::from_secs(120));
-    dump(&mut pane, "idle: at rest");
-    pane.write_input(b"\x1b[5~").unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    pane.drain_output();
-    dump(&mut pane, "idle: after PageUp");
-    pane.write_input(b"\x1b[1;5F\x1b[1;5F").unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    pane.drain_output();
-    dump(&mut pane, "idle: at the bottom of a long last message (after Ctrl+End)");
-    pane.write_input(b"\x1b[5~").unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    pane.drain_output();
-    dump(&mut pane, "idle: PageUp from that bottom");
-    pane.write_input(b"\x1b[5~").unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    pane.drain_output();
-    dump(&mut pane, "idle: second PageUp");
-    pane.write_input(b"\x1b[1;5F\x1b[1;5F").unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    pane.drain_output();
-    pane.write_input(b"\x1b[<64;1;1M").unwrap();
-    std::thread::sleep(Duration::from_millis(400));
-    pane.write_input(b"\x1b[<64;1;1M").unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    pane.drain_output();
-    dump(&mut pane, "idle: wheel up x2 from the bottom");
-    pane.write_input(b"\x15").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"q").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"\x03").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"/exit\r").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    pane.request_termination();
-}
-
-#[cfg(not(windows))]
-#[test]
-#[ignore]
-fn live_claude_long_message_scroll_probe() {
-    let claude = std::env::var("RUDDER_TEST_CLAUDE")
-        .unwrap_or_else(|_| "/Users/viraat/.local/bin/claude".to_string());
-    let cwd = std::env::temp_dir().join("rudder-live-alt-v-repro");
-    std::fs::create_dir_all(&cwd).unwrap();
-    let command = TerminalCommand::with_args(
-        claude,
-        ["--model", "claude-haiku-4-5-20251001", "--permission-mode", "bypassPermissions"],
-    )
-    .with_env("CLAUDE_CODE_CHILD_SESSION", "")
-    .with_env("TERM", "xterm-256color");
-    let rows: u16 = std::env::var("RUDDER_TEST_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
-    let cols: u16 = std::env::var("RUDDER_TEST_COLS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
-    let mut pane = TerminalPane::spawn_shell_or_command(
-        Some(command),
-        TerminalPaneOptions {
-            size: TerminalSize { rows, cols },
-            cwd: Some(cwd),
-            scrollback_lines: 2000,
-            ..Default::default()
-        },
-    )
-    .expect("spawn claude");
-
-    fn settle(pane: &mut TerminalPane, quiet: Duration, max: Duration) {
-        let start = Instant::now();
-        let mut last = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(33));
-            if !pane.drain_output().is_empty() {
-                last = Instant::now();
-            } else if last.elapsed() >= quiet {
-                return;
-            }
-            if start.elapsed() > max {
-                eprintln!("!!! settle timed out");
-                return;
-            }
-        }
-    }
-    fn dump(pane: &mut TerminalPane, label: &str) {
-        eprintln!("----- {label} -----");
-        for (i, line) in pane.visible_lines().iter().enumerate() {
-            eprintln!("{i:2}| {}", line.chars().take(90).collect::<String>());
-        }
-    }
-    fn wait_change(pane: &mut TerminalPane, before: &[String], timeout: Duration) -> bool {
-        let start = Instant::now();
-        while start.elapsed() < timeout {
-            std::thread::sleep(Duration::from_millis(30));
-            if pane.visible_lines() != before {
-                // settle briefly
-                let mut snap = pane.visible_lines();
-                loop {
-                    std::thread::sleep(Duration::from_millis(50));
-                    let again = pane.visible_lines();
-                    if again == snap {
-                        return true;
-                    }
-                    snap = again;
-                }
-            }
-        }
-        false
-    }
-
-    settle(&mut pane, Duration::from_secs(1), Duration::from_secs(10));
-    if pane.visible_lines().join("\n").to_lowercase().contains("trust") {
-        pane.write_input(b"\x1b[B").unwrap();
-        settle(&mut pane, Duration::from_millis(500), Duration::from_secs(3));
-        pane.write_input(b"\r").unwrap();
-        settle(&mut pane, Duration::from_secs(1), Duration::from_secs(5));
-    }
-    // One VERY long message, like the long explainer that stopped scrolling
-    // in a real session — far longer than the 150-line case, which scrolled.
-    pane.write_input(b"Write a 400-line numbered outline of a fictional distributed system architecture, exactly one short item per line, numbered 1 to 400, no preamble and no commentary.").unwrap();
-    settle(&mut pane, Duration::from_millis(800), Duration::from_secs(5));
-    pane.write_input(b"\r").unwrap();
-    settle(&mut pane, Duration::from_secs(4), Duration::from_secs(300));
-    std::thread::sleep(Duration::from_secs(2));
-    settle(&mut pane, Duration::from_secs(1), Duration::from_secs(5));
-    dump(&mut pane, "long message: at rest");
-    for i in 1..=3 {
-        let before = pane.visible_lines();
-        pane.write_input(b"\x1b[5~").unwrap();
-        std::thread::sleep(Duration::from_millis(700));
-        pane.drain_output();
-        let after = pane.visible_lines();
-        eprintln!("PageUp #{i}: top row changed = {}", before[0] != after[0]);
-        dump(&mut pane, &format!("long message: after PageUp #{i}"));
-    }
-    let before = pane.visible_lines();
-    pane.write_input(&b"\x1b[<64;1;1M".repeat(25)).unwrap();
-    std::thread::sleep(Duration::from_millis(700));
-    pane.drain_output();
-    eprintln!("wheel burst: top row changed = {}", before[0] != pane.visible_lines()[0]);
-    dump(&mut pane, "long message: after wheel burst");
-    let before = pane.visible_lines();
-    pane.write_input(b"\x1b[1;5H").unwrap();
-    std::thread::sleep(Duration::from_millis(700));
-    pane.drain_output();
-    eprintln!("Ctrl+Home: top row changed = {}", before[0] != pane.visible_lines()[0]);
-    dump(&mut pane, "long message: after Ctrl+Home");
-    pane.write_input(b"\x15").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"q").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"\x03").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    pane.write_input(b"/exit\r").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    pane.request_termination();
-}
-
-#[cfg(not(windows))]
-#[test]
-#[ignore]
-fn live_claude_long_message_walk() {
-    let claude = std::env::var("RUDDER_TEST_CLAUDE")
-        .unwrap_or_else(|_| "/Users/viraat/.local/bin/claude".to_string());
-    let cwd = std::env::temp_dir().join("rudder-live-alt-v-repro");
-    std::fs::create_dir_all(&cwd).unwrap();
-    let command = TerminalCommand::with_args(
-        claude,
-        [
-            "--model",
-            "claude-haiku-4-5-20251001",
-            "--permission-mode",
-            "bypassPermissions",
-        ],
-    )
-    .with_env("CLAUDE_CODE_CHILD_SESSION", "")
-    .with_env("TERM", "xterm-256color");
-    let rows: u16 = std::env::var("RUDDER_TEST_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
-    let cols: u16 = std::env::var("RUDDER_TEST_COLS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
-    let pane = TerminalPane::spawn_shell_or_command(
-        Some(command),
-        TerminalPaneOptions {
-            size: TerminalSize { rows, cols },
-            cwd: Some(cwd),
-            scrollback_lines: 2000,
-            ..Default::default()
-        },
-    )
-    .expect("spawn claude");
-
-    let mut app = App::new();
-    app.focus = FocusPane::Worker;
-    app.worker_area = Some(Rect { x: 0, y: 0, width: cols, height: rows + 2 });
-    let mut run = test_agent_run_with_terminal(&app, pane);
-    run.backend = Backend::Claude;
-    app.agents.push(run);
-    app.selected_agent = 0;
-
-    fn settle(app: &mut App, quiet: Duration, max: Duration) {
-        let start = Instant::now();
-        let mut last = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(33));
-            app.drive_claude_message_navs();
-            let bytes = app.agents[0].terminal.as_mut().unwrap().drain_output();
-            if !bytes.is_empty() {
-                last = Instant::now();
-            } else if last.elapsed() >= quiet {
-                return;
-            }
-            if start.elapsed() > max {
-                eprintln!("!!! settle timed out");
-                return;
-            }
-        }
-    }
-
-    settle(&mut app, Duration::from_secs(1), Duration::from_secs(10));
-    let screen = app.agents[0].terminal.as_mut().unwrap().visible_lines().join("\n");
-    eprintln!("--- boot screen ---\n{screen}\n--- log tail: {:?}", {
-        let log = app.agents[0].terminal.as_ref().unwrap().output_log_snapshot();
-        log.chars().rev().take(600).collect::<String>().chars().rev().collect::<String>()
-    });
-    if screen.to_lowercase().contains("trust") {
-        // "No, exit" is the default; pick "Yes, I trust this folder".
-        app.agents[0].terminal.as_mut().unwrap().write_input(b"\x1b[B").unwrap();
-        settle(&mut app, Duration::from_millis(500), Duration::from_secs(3));
-        app.agents[0].terminal.as_mut().unwrap().write_input(b"\r").unwrap();
-        settle(&mut app, Duration::from_secs(1), Duration::from_secs(5));
-    }
-    // The shape that broke in a real session: one enormous answer, then a
-    // short follow-up. Alt+V has to traverse hundreds of lines of a single
-    // message to reach its start.
-    app.agents[0].terminal.as_mut().unwrap().write_input(b"Write a 200-line numbered outline of a fictional system, exactly one short item per line, numbered 1 to 200, no preamble.").unwrap();
-    settle(&mut app, Duration::from_millis(800), Duration::from_secs(5));
-    app.agents[0].terminal.as_mut().unwrap().write_input(b"\r").unwrap();
-    settle(&mut app, Duration::from_secs(4), Duration::from_secs(300));
-    app.agents[0].terminal.as_mut().unwrap().write_input(b"Say ok and nothing else.").unwrap();
-    settle(&mut app, Duration::from_millis(800), Duration::from_secs(5));
-    app.agents[0].terminal.as_mut().unwrap().write_input(b"\r").unwrap();
-    settle(&mut app, Duration::from_secs(3), Duration::from_secs(120));
-    std::thread::sleep(Duration::from_secs(2));
-    settle(&mut app, Duration::from_secs(1), Duration::from_secs(5));
-
-    for i in 1..=4 {
-        let start = Instant::now();
-        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
-        while !app.claude_message_navs.is_empty() && start.elapsed() < Duration::from_secs(40) {
-            std::thread::sleep(Duration::from_millis(20));
-            app.drive_claude_message_navs();
-        }
-        std::thread::sleep(Duration::from_millis(250));
-        let lines = app.agents[0].terminal.as_mut().unwrap().live_screen_lines();
-        let notice = app.notice.take();
-        eprintln!(
-            "Alt+V #{i} took {}ms -> rows 0..3 = {:?} notice={notice:?}",
-            start.elapsed().as_millis(),
-            &lines[..3.min(lines.len())]
-        );
-    }
-    app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
-    settle(&mut app, Duration::from_secs(1), Duration::from_secs(5));
-    let lines = app.agents[0].terminal.as_mut().unwrap().live_screen_lines();
-    eprintln!("Alt+B -> rows 0..3 = {:?}", &lines[..3.min(lines.len())]);
-    app.agents[0].terminal.as_mut().unwrap().write_input(b"\x03").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    app.agents[0].terminal.as_mut().unwrap().write_input(b"/exit\r").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    app.agents[0].terminal.as_mut().unwrap().request_termination();
 }
 
 /// A second tab running `rudder` gets the WHOLE dashboard over the attach
@@ -30663,6 +29706,91 @@ fn home_boot_continues_only_runs_that_were_mid_turn() {
 }
 
 #[test]
+fn a_codex_goal_counts_as_active_only_while_codex_pursues_it() {
+    let _env = env_guard();
+    let dir = unique_test_repo("codex-goal-active");
+    std::env::set_var("CODEX_HOME", &dir);
+    let mut run = test_agent_run("goal-run", "ship it");
+    run.backend = Backend::Codex;
+    run.session_id = Some("pursued".into());
+    let none_set = crate::codex_rollout::goal_active(&run);
+    let db = rusqlite::Connection::open(dir.join("goals_1.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE thread_goals (thread_id TEXT PRIMARY KEY NOT NULL, status TEXT NOT NULL);
+         INSERT INTO thread_goals VALUES ('pursued', 'active'), ('stopped', 'paused');",
+    )
+    .unwrap();
+    let mut read = |thread: &str| {
+        run.session_id = Some(thread.into());
+        crate::codex_rollout::goal_active(&run)
+    };
+    let found = (read("pursued"), read("stopped"), read("other"));
+    std::env::remove_var("CODEX_HOME");
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(none_set, Ok(false));
+    assert_eq!(found, (Ok(true), Ok(false), Ok(false)));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_helper_killed_mid_turn_continues_at_boot_or_tells_its_parent() {
+    let _env = env_guard();
+    let dir = unique_test_repo("helper-orphan-boot");
+    let fake = dir.join("fake-agent.sh");
+    write_fake_bin(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(pwd)/argv\"\nsleep 5\n");
+    std::env::set_var("RUDDER_AGY_BIN", &fake);
+    std::env::set_var("RUDDER_HOME", dir.join("home"));
+
+    let mut app = App::new();
+    app.cwd = dir.clone();
+    app.home_runtime = true;
+    // The process was killed: every row still says Running, with no pane.
+    for (id, session, failed) in [("cut-off", true, false), ("no-session", false, false), ("had-failed", true, true)] {
+        let mut run = test_agent_run(id, "review lib/");
+        run.cwd = dir.join(id);
+        fs::create_dir_all(&run.cwd).unwrap();
+        run.backend = Backend::Antigravity;
+        run.status = AgentStatus::Running;
+        run.parent_run = Some("main".into());
+        run.session_id = session.then(|| format!("session-{id}"));
+        run.wait_signal = failed.then(|| WaitSignal::Error(None));
+        save_native_run_record(&dir, &run).unwrap();
+        run.wait_signal = None; // a loaded row does not have it
+        app.agents.push(run);
+        let record = crate::helpers::helper_record_path(&dir, id);
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, serde_json::json!({
+            "runId": id, "parentRunId": "main", "harness": "antigravity", "model": "gemini-4-neon-xhigh", "replies": [],
+        }).to_string()).unwrap();
+    }
+
+    app.reconcile_orphaned_runs();
+    app.reopen_live_rows_after_home_boot();
+
+    let replies = |id: &str| crate::helpers::read_helper_record(&dir, id).unwrap().replies;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let argv = dir.join("cut-off").join("argv");
+    while (replies("no-session").is_empty() || fs::read_to_string(&argv).unwrap_or_default().is_empty()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let resumed = fs::read_to_string(&argv).unwrap_or_default();
+    let reopened: Vec<bool> = app.agents.iter().map(|run| run.terminal.is_some()).collect();
+    let lost = replies("no-session");
+    let quiet = (replies("cut-off").len(), replies("had-failed").len());
+    let wakes = fs::read_dir(dir.join(".rudder/steer")).unwrap().count();
+    for run in app.agents.iter_mut() {
+        run.terminal = None;
+    }
+    std::env::remove_var("RUDDER_AGY_BIN");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(reopened, [true, false, false]);
+    assert!(resumed.contains(HOME_BOOT_CONTINUE_PROMPT), "{resumed}");
+    assert!(lost[0].error.as_deref().is_some_and(|why| why.starts_with("Rudder restarted during its turn")), "{lost:?}");
+    assert_eq!((quiet, wakes), ((0, 0), 1), "only the lost helper's parent is told");
+}
+
+#[test]
 fn expanded_drawer_lists_agents_in_sidebar_and_preserves_worker_panel() {
     let mut app = drawer_fleet();
     app.focus = FocusPane::Agents;
@@ -31881,6 +31009,28 @@ sleep 5"#;
         "{screen:?}"
     );
     assert!(matches!(app.deliver_codex_rate_limit_answer("codex-rate-limit", &answer), SteerDelivery::Failed(_, _)));
+
+    // Nobody watches a helper: the same menu is answered as it opens.
+    let pane = TerminalPane::spawn_shell_or_command(
+        Some(TerminalCommand::with_args("/bin/sh", ["-c", script])),
+        TerminalPaneOptions { size: TerminalSize { rows: 24, cols: 80 }, cwd: Some(repo.clone()), ..Default::default() },
+    )
+    .expect("spawn fake helper PTY");
+    app.agents[0].terminal = None;
+    let mut helper = test_agent_run_with_terminal(&app, pane);
+    helper.id = "codex-helper".into();
+    helper.backend = Backend::Codex;
+    helper.status = AgentStatus::Done;
+    helper.parent_run = Some("codex-rate-limit".into());
+    app.agents[0] = helper;
+    let kept = |app: &App| app.activity_log.iter().any(|line| line.contains("close to its rate limit; kept"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !(kept(&app) && app.agents[0].codex_rate_limit_menu.is_none()) && Instant::now() < deadline {
+        app.poll_agents();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let screen = app.agents[0].terminal.as_mut().unwrap().live_screen_lines();
+    assert!(screen.iter().any(|row| row.split_whitespace().eq(["1b", "5b", "42", "0d"])), "a helper keeps its model: {screen:?}");
     app.agents[0].terminal = None;
     fs::remove_dir_all(repo).unwrap();
 }

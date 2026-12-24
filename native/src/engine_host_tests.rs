@@ -536,7 +536,13 @@ fn long_checkout_relative_and_dangling_attach_links_are_classified_before_connec
     symlink("../../relative.sock", &path).unwrap();
     assert!(attach_is_live(&path).unwrap(), "long relative spelling resolves to a short live socket");
     drop(listener);
-    assert!(!attach_is_live(&path).unwrap(), "a refused stale socket is quiescent");
+    // A child that a test beside this one is forking holds a copy of the
+    // listener until it execs, so the socket can answer a moment longer.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while attach_is_live(&path).unwrap() {
+        assert!(Instant::now() < deadline, "a refused stale socket is quiescent");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     fs::remove_file(&path).unwrap();
     symlink(scratch.0.join("absent.sock"), &path).unwrap();
     assert!(!attach_is_live(&path).unwrap());

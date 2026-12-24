@@ -23,6 +23,7 @@
 //!
 //! The scan runs on its own thread and returns typed results; the App loop
 //! only applies them (AGENTS.md: no file IO in the loop).
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,32 @@ const TAIL_BYTES: u64 = 512 * 1024;
 const HEAD_BYTES: u64 = 16 * 1024;
 /// The title of Codex's plan menu, on the pane's live screen while it is up.
 pub(crate) const PLAN_MENU: &str = "Implement this plan?";
+
+/// Whether this chat is pursuing a `/goal`: Codex's own row for the thread
+/// (`goals_1.sqlite`, 0.170), as cloud/worker/chat-goal.mjs reads it. One key
+/// lookup, for the App loop only when a menu opens; it never waits on a lock.
+pub(crate) fn goal_active(run: &crate::AgentRun) -> Result<bool, String> {
+    let Some(thread) = &run.session_id else {
+        return Ok(false);
+    };
+    let home = match crate::signals::account_env(run.backend, run.account.as_deref()).map_err(|error| error.to_string())? {
+        Some((_, dir)) => dir,
+        None => crate::chat_edit::codex_home()?,
+    };
+    let db = home.join("goals_1.sqlite");
+    if !db.exists() {
+        return Ok(false); // no goal was ever set for this account
+    }
+    let open = || -> rusqlite::Result<bool> {
+        let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(Duration::ZERO)?;
+        let status: Option<String> = conn
+            .query_row("SELECT status FROM thread_goals WHERE thread_id = ?1", [thread], |row| row.get(0))
+            .optional()?;
+        Ok(status.as_deref() == Some("active"))
+    };
+    open().map_err(|error| format!("{}: {error}", db.display()))
+}
 
 /// A prompt the rollout leaves waiting, named as asks.mjs names the card's `tool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

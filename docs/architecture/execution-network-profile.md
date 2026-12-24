@@ -19,7 +19,7 @@ that child-namespace bounding set. The original evidence wrapper's contrary
 bounding-set assertion failed; its raw evidence and limitations remain explicit.
 TUN open failed `EACCES`; packet-device creation was not qualified.
 
-Legacy [drop_privileges](../../engine/src/execution/linux.rs) sets NNP and zeros
+Legacy [drop_privileges](https://github.com/exla-ai/rudder/blob/v6.8.1/engine/src/execution/linux.rs) sets NNP and zeros
 effective/permitted/inheritable through capset. It does not explicitly drop or
 verify the bounding set. It makes no all-five-sets guarantee. The new offline
 profile uses the separate all-five drop/verify in every actual server/frontend

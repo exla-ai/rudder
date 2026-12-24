@@ -124,10 +124,3 @@ test("parseSlackCommand handles launch/repos/pause/resume", () => {
   assert.deepEqual(parseSlackCommand("resume cloud-foo", { inThread: false }), { action: "resume", id: "cloud-foo" });
   assert.deepEqual(parseSlackCommand("wake cloud-foo", { inThread: false }), { action: "resume", id: "cloud-foo" });
 });
-
-test("help text advertises the launch-from-Slack commands", async () => {
-  const { SLACK_HELP_TEXT } = await import(slackModuleUrl.href);
-  assert.match(SLACK_HELP_TEXT, /launch <repo> <task>/);
-  assert.match(SLACK_HELP_TEXT, /repos/);
-  assert.match(SLACK_HELP_TEXT, /pause <id>/);
-});

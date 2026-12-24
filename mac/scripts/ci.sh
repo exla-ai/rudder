@@ -2,14 +2,18 @@
 # The Mac app's CI, one stage per call, run on an offstage Mac by
 # .offstage/mac.mjs from the checkout's root (which holds mac/):
 #
-#   check     pinned tools, xcodegen, the core tests and a Debug build
-#   sign      archive unsigned, sign with the Developer ID certificate and verify
+#   tools     pinned tools and xcodegen
+#   check     the core tests, and a Debug build unless this is a release
+#   archive   the unsigned Release archive
+#   sign      sign the archived app with the Developer ID certificate and verify
 #   notarize  notarize and staple the app
 #   dmg       Rudder.dmg, signed, notarized and stapled, and build/release.env
 #   collect   ../out.tgz with the logs and whatever dmg made
 #
 # Each stage is its own command (30 minutes at most) in the same sandbox, so
-# tools/ and mac/build/ carry over between them. notarize and dmg need
+# tools/ and mac/build/ carry over between them. check and archive only need
+# tools, so mac.mjs runs them at the same time: archive has its own
+# DerivedData, because two xcodebuilds cannot share one. notarize and dmg need
 # ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 (the App Store Connect key for
 # notarytool); sign needs MAC_DEVELOPER_ID_P12 (base64 of
 # the exported "Developer ID Application" certificate with its private key)
@@ -19,7 +23,7 @@
 # tools go next to the checkout.
 set -euo pipefail
 
-stage="${1:?usage: mac/scripts/ci.sh check|sign|notarize|dmg|collect}"
+stage="${1:?usage: mac/scripts/ci.sh tools|check|archive|sign|notarize|dmg|collect}"
 root="$PWD"
 tools="$root/../tools"
 TEAM=3C4383262W
@@ -91,13 +95,17 @@ notarize() {
 }
 
 case "$stage" in
-  check)
+  tools)
     install_tools
     use_tools
     xcodebuild -version | sed -n 1p
     echo "xcodegen $(xcodegen --version), $(python3 --version)"
     cd mac
     xcodegen generate --quiet
+    ;;
+  check)
+    use_tools
+    cd mac
     run_logged test.log xcodebuild test -project Rudder.xcodeproj -scheme RudderCoreTests \
       -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
     grep -E "Executed [0-9]+ tests" test.log | tail -1
@@ -109,13 +117,18 @@ case "$stage" in
       echo "Debug build succeeded"
     fi
     ;;
+  archive)
+    use_tools
+    cd mac
+    run_logged archive.log xcodebuild -project Rudder.xcodeproj -scheme Rudder -configuration Release \
+      -destination 'generic/platform=macOS' -archivePath build/Rudder.xcarchive \
+      -derivedDataPath "$root/../archive-data" CODE_SIGNING_ALLOWED=NO archive
+    echo "Release archive succeeded"
+    ;;
   sign)
     use_tools
     developer_id_keychain
     cd mac
-    run_logged archive.log xcodebuild -project Rudder.xcodeproj -scheme Rudder -configuration Release \
-      -destination 'generic/platform=macOS' -archivePath build/Rudder.xcarchive \
-      CODE_SIGNING_ALLOWED=NO archive
     mkdir -p build/export
     ditto build/Rudder.xcarchive/Products/Applications/Rudder.app build/export/Rudder.app
     bash scripts/sign-app.sh build/export/Rudder.app 'Developer ID Application' "$TEAM" 2>&1 | tee sign.log
@@ -160,7 +173,7 @@ case "$stage" in
     tar -czf ../out.tgz "${files[@]}"
     ;;
   *)
-    echo "unknown stage: $stage (check, sign, notarize, dmg or collect)" >&2
+    echo "unknown stage: $stage (tools, check, archive, sign, notarize, dmg or collect)" >&2
     exit 2
     ;;
 esac

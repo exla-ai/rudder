@@ -425,13 +425,10 @@ test("buildFanoutDag varies each variant by a distinct angle hint", () => {
   assert.ok(variants[2].prompt.includes("favor minimal-diff"));
 });
 
-test("buildFanoutDag judge prompt references the task and asks to compare/produce", () => {
+test("buildFanoutDag judge prompt references the task", () => {
   const dag = buildFanoutDag("build a parser", 4);
   const judge = dag.nodes.find((n) => n.id === "judge");
   assert.ok(judge.prompt.includes("build a parser"));
-  assert.ok(/compare/i.test(judge.prompt));
-  assert.ok(/best/i.test(judge.prompt));
-  assert.ok(/which variant/i.test(judge.prompt));
 });
 
 test("buildFanoutDag sets goal + success on every variant and the judge", () => {

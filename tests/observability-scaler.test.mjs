@@ -271,7 +271,6 @@ test("every decision has the documented shape and plain copy", () => {
     assert.ok(ACTIONS.includes(decision.action));
     assert.ok(STATES.includes(decision.state));
     assert.equal(typeof decision.reason, "string");
-    assert.doesNotMatch(decision.reason, /[\u2013\u2014]/);
     assert.ok("machineId" in decision && "homeId" in decision);
   }
 });

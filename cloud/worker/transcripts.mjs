@@ -465,6 +465,7 @@ const RUDDER_PROMPTS = [
   // A helper's reply, sent to the agent that started it (native helpers.rs wake_message).
   [/^Rudder: your helper \S+ \([^)]*\) replied\./, "A helper replied"],
   [/^Rudder: your helper \S+ \([^)]*\) sent no reply: /, "A helper sent no reply"],
+  [/^Rudder: your helper \S+ \([^)]*\) was stopped by Claude's safety classifier \(/, "A helper was stopped by Claude's safety classifier"],
 ];
 
 function rudderPrompt(message, record) {

@@ -41,7 +41,8 @@ use rudder_native::pty_terminal::{
 /// thread signalling that fresh child output is ready to drain, or the steer
 /// inbox watch (steer_watch.rs) saying a request may have arrived.
 enum LoopSignal {
-    Term(Event),
+    /// The event and when it was read off the terminal.
+    Term(Event, Instant),
     PtyOutput,
     SteerInbox,
 }
@@ -408,34 +409,15 @@ const CONFLICT_RESOLVER_IDLE: Duration = Duration::from_secs(5 * 60);
 /// row writes its record on the UI thread, so a wave of ready nodes is spread
 /// over passes; this paces a launch and does not limit how many run.
 const LAUNCHES_PER_PASS: usize = 8;
+/// Keys closer together than this are one burst: a held key, or presses
+/// buffered while the machine was busy. A deliberate double tap is slower.
+const KEY_BURST_GAP: Duration = Duration::from_millis(100);
 /// Braille spinner frames for the orchestrator "planning" phase (and, as a nice
 /// touch, running agents' status badge).
 pub(crate) const SPINNER_FRAMES: [&str; 10] = [
     "\u{280B}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283C}", "\u{2834}", "\u{2826}", "\u{2827}",
     "\u{2807}", "\u{280F}",
 ];
-#[cfg_attr(not(test), allow(dead_code))]
-const AGENT_PANE_HINTS: &[&str] = &[
-    "j/k move",
-    // ⌥v/⌥b share this line rather than taking one of their own: the hint
-    // list is as long as the agents pane can afford, and an extra row costs
-    // every user a row of agents forever.
-    "⌥j/k scroll · ⌥v/b msg",
-    "⌥h full screen",
-    "⌥[/] agents",
-    "Enter focus",
-    "r rename",
-    "⌥d diff · ⌥g god's view",
-    "g nest",
-    "m merge",
-    "o web ui",
-    "x stop",
-    "b branch",
-    "dd delete",
-    "cc clear merged",
-    "P model",
-];
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FocusPane {
     Agents,
@@ -1016,7 +998,16 @@ struct App {
     /// arm+confirm pairs: each pair deleted the next row (selection advances
     /// after a delete), so hammering dd during a slow delete serially wiped
     /// every workspace on the board. Field report 2026-08-14.
+    /// A frame counts here only once a key arrives after a pause
+    /// (`KEY_BURST_GAP`): on a busy machine a frame is drawn in the middle of
+    /// a burst, and the next buffered `d` is not an answer to it.
     frames_drawn: u64,
+    /// A frame was drawn that no key has followed yet.
+    frame_unanswered: bool,
+    last_key_at: Option<Instant>,
+    /// When the event being handled was read. Handling can lag far behind on
+    /// a busy machine, which would stretch a burst into separate presses.
+    input_at: Instant,
     /// The next frame repaints every cell (in place, no clear). Set by a
     /// SIGWINCH: `rudder cloud` asks for one when it reconnects, because the
     /// relay's replay is only the tail of what was drawn.
@@ -2736,6 +2727,9 @@ impl App {
             closed_list: None,
             delete_pending: None,
             frames_drawn: 0,
+            frame_unanswered: false,
+            last_key_at: None,
+            input_at: Instant::now(),
             repaint_all: false,
             delete_armed_frame: 0,
             bg_notice_tx: bg_notices.0,
@@ -3777,6 +3771,13 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> bool {
+        let at = self.input_at;
+        let burst = self.last_key_at.is_some_and(|last| at.duration_since(last) < KEY_BURST_GAP);
+        self.last_key_at = Some(at);
+        if self.frame_unanswered && !burst {
+            self.frames_drawn = self.frames_drawn.wrapping_add(1);
+            self.frame_unanswered = false;
+        }
         let quit = self.dispatch_key(key);
         self.reconcile_full_screen();
         quit
@@ -9837,6 +9838,11 @@ impl App {
                 let _ = save_native_run_record(&self.cwd, run);
                 reconciled += 1;
             } else {
+                // Shutdown never ran, so nothing recorded that this helper was
+                // mid-turn, and its parent still waits for the reply. Continue
+                // it at boot like a turn a clean shutdown cut off. A helper that
+                // was waiting on an error or a question was not working.
+                run.resume_turn |= run.parent_run.is_some() && !recorded_waiting(&self.cwd, &run.id);
                 run.status = AgentStatus::Orphaned;
                 run.last_error = Some(
                     "orphaned run: native PTY/controller is gone; resume explicitly".to_string(),
@@ -9936,6 +9942,18 @@ impl App {
         // Reopen the conversation each agent was last in, not the one it
         // started with.
         self.adopt_reported_sessions();
+        let cut_off_helpers: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|run| {
+                run.parent_run.is_some()
+                    && run.resume_turn
+                    && matches!(run.status, AgentStatus::Paused | AgentStatus::Orphaned)
+                    && !self.restart_home_boot_suppressed.contains(&run.id)
+                    && !is_cloud_owned_agent(run)
+            })
+            .map(|run| run.id.clone())
+            .collect();
         let mut candidates: Vec<(u128, String)> = self
             .agents
             .iter()
@@ -10019,6 +10037,13 @@ impl App {
                 self.focus_resume_attempted.insert(run_id);
                 reopened += 1;
                 continued += usize::from(continue_turn);
+            }
+        }
+        for run in self.agents.iter_mut() {
+            if run.terminal.is_none() && cut_off_helpers.contains(&run.id) {
+                run.resume_turn = false;
+                let _ = save_native_run_record(&self.cwd, run);
+                crate::helpers::spawn_lost_helper(&self.cwd, &run.id);
             }
         }
         if reopened > 0 {
@@ -15528,6 +15553,35 @@ impl App {
         self.deliver_keys_request(task_id, &keys.join(","))
     }
 
+    /// Codex opened its "Approaching rate limits" menu. A helper, or a chat
+    /// pursuing a `/goal`, has nobody watching to answer it, and the open menu
+    /// refuses every message, so the agent stopped there for good. Keep the model
+    /// it was started on, for this time only: "never show again" would change the
+    /// user's own Codex settings. Any other chat leaves the choice to the user.
+    fn keep_model_when_unattended(&mut self, run_id: &str, opened_at: &str) {
+        let Some(run) = self.agents.iter().find(|run| run.id == run_id) else {
+            return;
+        };
+        let label = crate::agent_life::agent_label(run);
+        if run.parent_run.is_none() {
+            match crate::codex_rollout::goal_active(run) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    self.push_activity(format!("{label}: Codex's rate-limit question waits for you; its goal could not be read: {error}"));
+                    return;
+                }
+            }
+        }
+        let model = run.model.clone();
+        match self.deliver_codex_rate_limit_answer(run_id, &format!("{opened_at} keep")) {
+            SteerDelivery::Failed(_, why) => {
+                self.push_activity(format!("{label}: Codex's rate-limit question waits for you: {why}"));
+            }
+            _ => self.push_activity(format!("{label}: Codex is close to its rate limit; kept {model}")),
+        }
+    }
+
     fn deliver_keys_request(&mut self, task_id: &str, keys: &str) -> SteerDelivery {
         let Some(index) = self.agent_index_for_token(task_id) else {
             return SteerDelivery::Failed(FailCode::NotFound, format!("target not found: {task_id}"));
@@ -20801,6 +20855,7 @@ What to do\n\
                 }
             }
         }
+        let mut opened_rate_limit_menus: Vec<(String, String)> = Vec::new();
         for (index, run) in self.agents.iter_mut().enumerate() {
             // This lifecycle is consumed only by managed_app's authenticated
             // helper channel. Legacy exit/hooks cannot certify its checkpoint.
@@ -20961,6 +21016,9 @@ What to do\n\
                         model: model.to_owned(),
                     });
                     changed = true;
+                    if let Some(menu) = &run.codex_rate_limit_menu {
+                        opened_rate_limit_menus.push((run.id.clone(), menu.opened_at.clone()));
+                    }
                 }
                 let menu = codex_goal_menu_from_lines(&lines);
                 changed |= CodexGoalMenu::update(&mut run.codex_goal_menu, menu.as_ref().map(|(objective, _)| objective.as_str()));
@@ -21472,6 +21530,10 @@ What to do\n\
         self.drive_compact_follow_ups();
 
         self.finish_interrupt_sends();
+
+        for (run_id, opened_at) in opened_rate_limit_menus {
+            self.keep_model_when_unattended(&run_id, &opened_at);
+        }
 
         // The INITIAL planner run is KEPT as the pinned orchestrator (no removal),
         // so its index stays stable. A RECONCILE planner is transient and removed by
@@ -22182,7 +22244,7 @@ fn run_app_loop(mut terminal: Option<&mut Tui>, mut ownership: EngineOwnership) 
             .spawn(move || loop {
                 match event::read() {
                     Ok(ev) => {
-                        if term_tx.send(LoopSignal::Term(ev)).is_err() {
+                        if term_tx.send(LoopSignal::Term(ev, Instant::now())).is_err() {
                             break;
                         }
                     }
@@ -22274,7 +22336,7 @@ fn run_app_loop(mut terminal: Option<&mut Tui>, mut ownership: EngineOwnership) 
                     drawn?;
                     // The frame counter gates destructive confirms (dd): a confirm
                     // only counts after the confirmation notice has actually rendered.
-                    app.frames_drawn = app.frames_drawn.wrapping_add(1);
+                    app.frame_unanswered = true;
                     let scroll_events = app.consume_scroll_draw_stats();
                     let draw_duration = draw_started.elapsed();
                     app.record_perf_duration("terminal_draw", draw_duration);
@@ -22305,7 +22367,8 @@ fn run_app_loop(mut terminal: Option<&mut Tui>, mut ownership: EngineOwnership) 
             }
             let active_us_before_block = frame_started.elapsed().as_micros() as u64;
             match signal_rx.recv_timeout(poll_timeout) {
-                Ok(LoopSignal::Term(ev)) => {
+                Ok(LoopSignal::Term(ev, at)) => {
+                    app.input_at = at;
                     last_input_at = Some(Instant::now());
                     if handle_event(&mut app, ev) {
                         break;
@@ -22360,7 +22423,8 @@ fn drain_ready_events(
     let mut drained_events = 0_usize;
     while drained_events < max_events {
         match signal_rx.try_recv() {
-            Ok(LoopSignal::Term(ev)) => {
+            Ok(LoopSignal::Term(ev, at)) => {
+                app.input_at = at;
                 *last_input_at = Some(Instant::now());
                 if handle_event(app, ev) {
                     app.perf.log(

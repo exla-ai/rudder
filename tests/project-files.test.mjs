@@ -17,6 +17,7 @@ const { taskFileReference, projectFileLink } = await load("../src/project-files/
 const { openProjectFile } = await load("../src/project-files/open.ts");
 const { handleProjectFiles, parseProjectFileQuery } = await load("../src/project-files/http.ts");
 const { CloudProjectFiles } = await load("../cloud/src/project-files/relay.ts");
+const { ProjectFileRoutes } = await load("../cloud/src/project-files/routes.ts");
 const { FileDownloads } = await load("../cloud/src/project-files/downloads.ts");
 const scope = { projectId: "project-a", workspaceId: "workspace-a", attemptId: "attempt-a", ownerEpoch: 9 };
 const req = (operation, relative, identity = scope) => ({ version: 1, operation, path: relative, scope: identity });
@@ -202,25 +203,48 @@ test("private Cloud relay checks account/project/owner both sides of exact home 
   await assert.rejects(relay.query("other-account", query()));
 });
 
-test("A home that does not answer uses only its own account's file requests", async () => {
-  const relay = new CloudProjectFiles({ authorize: async (actor, identity) => ({ scope: identity, homeId: actor }),
-    rpc: async (home, _method, request) => {
-      if (home === "stuck") return new Promise(() => {});
-      if (home === "failing") throw new Error("the home disconnected");
-      return request.operation === "list" ? { path: request.path, entries: [], truncated: false }
-        : { path: request.path, revision: "a".repeat(64), kind: "text", mime: "text/plain", text: "x" };
+test("A home that does not answer holds only its own account's file requests, and files over the limit wait", async (t) => {
+  const answers = [];
+  const routes = new ProjectFileRoutes({ workspace: (account) => ({ homeId: account }), ownHome: (account) => account,
+    rpc: async (home, method, { request }, signal) => {
+      if (method === "projectFileScopes") return [scope];
+      if (home === "stuck") await new Promise((resolve, reject) => { answers.push(resolve); signal.addEventListener("abort", () => reject(signal.reason)); });
+      if (request.operation === "list") return { path: request.path, entries: [], truncated: false };
+      return { path: request.path, revision: "a".repeat(64), kind: "text", mime: "text/plain", text: "x" };
     } });
-  for (const [operation, own] of [["list", 8], ["read", 4]]) {
-    // Twice: every slot comes back after a cancelled or failed request.
-    for (let round = 0; round < 2; round++) {
-      const controller = new AbortController();
-      const held = Array.from({ length: own }, () => relay.query("stuck", query(operation), controller.signal).catch((error) => error));
-      await assert.rejects(relay.query("stuck", query(operation)), { status: 429 });
-      assert.equal((await relay.query("other", query(operation))).path, "README.md");
-      for (let i = 0; i < own + 1; i++) await assert.rejects(relay.query("failing", query(operation)), /disconnected/);
-      controller.abort();
-      await Promise.all(held);
-    }
+  const server = http.createServer((req, res) => { void routes.handle(req, res, new URL(req.url, "http://cloud"), req.headers["x-account"]); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const get = async (account, url, signal) => (await fetch(`http://127.0.0.1:${server.address().port}${url}`, { headers: { "x-account": account }, signal })).status;
+  const files = (operation) => `/api/app/project-files${query(operation).search}`;
+  const chatFile = "/api/app/file-ref?workspaceId=w&runId=r&path=/w/a.txt";
+  const until = async (ready) => { while (!ready()) await new Promise((resolve) => setTimeout(resolve, 5)); };
+  await get("other", "/api/app/project-file-scopes?workspaceId=w");
+
+  const lists = new AbortController();
+  await get("stuck", "/api/app/project-file-scopes?workspaceId=w");
+  const folders = Array.from({ length: 8 }, () => get("stuck", files("list"), lists.signal).catch(() => "cancelled"));
+  await until(() => answers.length === 8);
+  assert.equal(await get("stuck", files("list")), 429);
+  assert.equal(await get("other", files("list")), 200);
+  lists.abort();
+  await Promise.all(folders);
+
+  // Files from the Files panel and from chat links share the limit. Twice:
+  // every slot comes back after a cancelled request.
+  for (let round = 0; round < 2; round++) {
+    answers.length = 0;
+    const cancelled = new AbortController();
+    const held = [files("read"), chatFile, files("read"), chatFile].map((url) => get("stuck", url, cancelled.signal).catch(() => "cancelled"));
+    await until(() => answers.length === 4);
+    const waiting = get("stuck", chatFile);
+    assert.deepEqual([await get("other", files("read")), await get("other", chatFile)], [200, 200]);
+    assert.equal(answers.length, 4);
+    cancelled.abort();
+    await until(() => answers.length === 5);
+    answers[4]();
+    assert.equal(await waiting, 200);
+    await Promise.all(held);
   }
 });
 

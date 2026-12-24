@@ -28,6 +28,10 @@ export class ProjectFileRoutes {
   #bindings = new Map<string, Binding>();
   #relay: CloudProjectFiles<string>;
   readonly #listing = new RequestSlots(8, 64);
+  readonly #lists = new RequestSlots(8, 64);
+  /** Requests that can carry a file's contents. One can take about 80 MB here
+   * until the browser has it, so a 1 GB machine has room for 8. */
+  readonly #contents = new RequestSlots(4, 8);
   #setup: AgentSetupRoutes;
   #notes: AgentNotesRoutes;
   #fileRefs: FileRefRoutes;
@@ -76,6 +80,14 @@ export class ProjectFileRoutes {
     if (!file) throw new CloudProjectFileError(400, "Invalid download request");
     return this.#downloads.hold(file);
   }
+  /** Holds a slot until the response is written or its connection closes. A
+   * folder list over the limit is refused; a file waits its turn. */
+  async #admit(res: ServerResponse, accountId: string, list: boolean, signal: AbortSignal): Promise<void> {
+    const release = list ? this.#lists.take(accountId) : await this.#contents.wait(accountId, signal).catch(() => null);
+    if (!release) throw new CloudProjectFileError(429, "Too many project files are open");
+    if (res.closed) release();
+    else res.once("close", release);
+  }
   async handle(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<boolean> {
     const setup = AGENT_SETUP_PATHS.includes(url.pathname);
     const notes = url.pathname === AGENT_NOTES_PATH;
@@ -92,6 +104,9 @@ export class ProjectFileRoutes {
       const save = req.method === "POST" && url.pathname === "/api/app/project-files";
       if (!setup && !notes && !fileRef && !download && req.method !== "GET" && !save) throw new CloudProjectFileError(405, "Use GET to read project files and POST to save one");
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+      if (url.pathname === "/api/app/project-files" || url.pathname === "/api/app/agent-setup/files" || fileRef || download) {
+        await this.#admit(res, accountId, req.method === "GET" && !fileRef && url.searchParams.get("operation") === "list", signal);
+      }
       let result: unknown;
       if (setup) {
         result = await this.#setup.handle(req, url, accountId, signal);

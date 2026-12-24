@@ -18,8 +18,11 @@ import { paneFind, selectionIn } from "/app/chat-find.js";
 const FILE_POLL_MS = 2000;
 // Folders listed at once while someone waits (Refresh, a link to a file). The
 // background poll lists one at a time: Cloud refuses an account's 9th list in
-// flight, over all its tabs and devices (cloud/src/project-files/relay.ts).
+// flight, over all its tabs and devices (cloud/src/project-files/routes.ts).
 const WAITED_LISTS = 3;
+// Images of one document read at once: a machine refuses the 9th file in flight
+// (src/project-files/home.ts).
+const IMAGE_READS = 3;
 const EDIT_BYTES = 1024 * 1024;
 
 const utf8Bytes = (text) => new TextEncoder().encode(text).length;
@@ -436,7 +439,8 @@ export function FileView({ onBack = null, onFolder = null, onLink, onEdit, onRea
     // Repository Markdown must not restyle or re-id the app around it.
     for (const node of box.querySelectorAll("style, link, meta, base")) node.remove();
     for (const node of box.querySelectorAll("[style], [id]")) { node.removeAttribute("style"); node.removeAttribute("id"); }
-    await Promise.all([...box.querySelectorAll("img")].map(async (img) => {
+    const images = [...box.querySelectorAll("img")];
+    const load = async (img) => {
       const src = img.getAttribute("src") || "";
       if (/^(?:https?:|data:image\/)/i.test(src)) return;
       img.removeAttribute("src");
@@ -446,7 +450,9 @@ export function FileView({ onBack = null, onFolder = null, onLink, onEdit, onRea
         const data = imageData(await f.source.read(resolved));
         if (data) img.setAttribute("src", data);
       } catch { img.alt = img.alt || `${resolved} is not available`; }
-    }));
+    };
+    const next = async () => { while (file === f && images.length) await load(images.shift()); };
+    await Promise.all(Array.from({ length: IMAGE_READS }, next));
     for (const a of box.querySelectorAll("a[href]")) {
       const href = a.getAttribute("href");
       if (/^[a-z][a-z\d+.-]*:/i.test(href) || href.startsWith("#") || href.startsWith("/")) continue;

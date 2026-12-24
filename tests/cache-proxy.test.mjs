@@ -388,6 +388,17 @@ test("pruneWarmSnapshots removes stale unreferenced materialized lower dirs and 
   fs.mkdirSync(`${ws2}.fork`, { recursive: true });
   fs.writeFileSync(path.join(`${ws2}.fork`, "lower"), usedByFork);
 
+  // An old snapshot whose `.links` holds a bare tree a workspace without `.fork` mounts -> both stay
+  const oldSnap = path.join(warm, "0123456789ab");
+  const usedInLinks = makeMaterialized(`${oldSnap}.links`, "moved-tree", tenMinAgo);
+  fs.mkdirSync(oldSnap);
+  fs.writeFileSync(`${oldSnap}.ready`, JSON.stringify({
+    key: "0123456789ab", commit: "b".repeat(40), dir: oldSnap, builtAt: tenMinAgo.toISOString(),
+  }));
+  const ws3 = path.join(workspacesRoot, "agent-3");
+  fs.mkdirSync(path.join(ws3, ".jj", "working_copy"), { recursive: true });
+  fs.writeFileSync(path.join(ws3, ".jj", "working_copy", "lower"), usedInLinks);
+
   // Valid symlink to kept snapshot -> stays; broken symlinks -> pruned
   const validLink = path.join(lowerLinks, "valid-link");
   const brokenLink = path.join(lowerLinks, "broken-link");
@@ -410,6 +421,10 @@ test("pruneWarmSnapshots removes stale unreferenced materialized lower dirs and 
   // With lowerGraceMs: 0, even freshUnreferenced is pruned while referenced ones stay.
   await pruneWarmSnapshots(repoRoot, 1, { lowerGraceMs: 0 });
   assert.equal(fs.existsSync(freshUnreferenced), false);
+  assert.equal(fs.existsSync(path.join(usedInLinks, "sub", "file.txt")) && fs.existsSync(oldSnap), true, "a bare tree in use keeps its snapshot");
+  fs.rmSync(ws3, { recursive: true });
+  await pruneWarmSnapshots(repoRoot, 1, { lowerGraceMs: 0 });
+  assert.equal(fs.existsSync(`${oldSnap}.links`) || fs.existsSync(oldSnap), false, "both go once nothing uses them");
   assert.equal(fs.existsSync(usedByWc), true);
   assert.equal(fs.existsSync(usedByFork), true);
 });

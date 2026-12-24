@@ -2112,9 +2112,15 @@ async function sweepIdleWorkspaces(): Promise<void> {
   }
 }
 
+// The longest a scheduled save waits, however busy the server is.
+const PERSIST_WINDOW_MS = 15_000;
 let persistTimer: NodeJS.Timeout | undefined;
-let persistInFlight = false;
-let persistAgain = false;
+let persistInFlight: Promise<void> | undefined;
+// total_changes() as of the last upload S3 accepted. Every write, Better Auth's
+// included, goes through this one connection, so an equal count means S3
+// already has these rows. Undefined until the first upload.
+let persistedChanges: number | undefined;
+const countChanges = database.prepare("select total_changes()").pluck();
 
 async function restoreDatabaseFromS3(): Promise<void> {
   if (!snapshotBucket || !persistStateToS3) {
@@ -2142,16 +2148,15 @@ async function restoreDatabaseFromS3(): Promise<void> {
 }
 
 function schedulePersistDatabase(): void {
-  if (!snapshotBucket || !persistStateToS3) {
+  // A pending timer is never pushed back, or steady traffic would hold off the
+  // upload forever.
+  if (!snapshotBucket || !persistStateToS3 || persistTimer) {
     return;
-  }
-  if (persistTimer) {
-    clearTimeout(persistTimer);
   }
   persistTimer = setTimeout(() => {
     persistTimer = undefined;
     void persistDatabaseToS3();
-  }, 750);
+  }, PERSIST_WINDOW_MS);
   persistTimer.unref?.();
 }
 
@@ -2159,12 +2164,24 @@ async function persistDatabaseToS3(): Promise<void> {
   if (!snapshotBucket || !persistStateToS3) {
     return;
   }
-  if (persistInFlight) {
-    persistAgain = true;
+  // A running upload may have read the file before the caller's write. Wait for
+  // it, then upload whatever it missed.
+  while (persistInFlight) {
+    await persistInFlight;
+  }
+  if (countChanges.get() === persistedChanges) {
     return;
   }
-  persistInFlight = true;
+  persistInFlight = uploadDatabase().finally(() => {
+    persistInFlight = undefined;
+  });
+  await persistInFlight;
+}
+
+async function uploadDatabase(): Promise<void> {
   try {
+    // Counted before the read, so a write during the upload stays unsaved.
+    const changes = countChanges.get() as number;
     database.pragma("wal_checkpoint(FULL)");
     const body = await fs.readFile(dbPath);
     await s3.send(new PutObjectCommand({
@@ -2174,14 +2191,10 @@ async function persistDatabaseToS3(): Promise<void> {
       ContentType: "application/vnd.sqlite3",
       ServerSideEncryption: "AES256",
     }));
+    persistedChanges = changes;
   } catch (error) {
     console.warn(`rudder cloud state persist failed: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    persistInFlight = false;
-    if (persistAgain) {
-      persistAgain = false;
-      schedulePersistDatabase();
-    }
+    schedulePersistDatabase();
   }
 }
 
@@ -3145,7 +3158,7 @@ async function handleSecretsApi(req: IncomingMessage, res: ServerResponse, url: 
     const body = await readJsonBody(req, 4 * 1024 * 1024);
     const saved = secretsVault().put(authContext.accountId, parseSecretItem(body));
     // Persist immediately: a secret acknowledged to the client must survive a
-    // control-plane crash, not wait out the 750ms debounce window.
+    // control-plane crash, not wait out the save window.
     await persistDatabaseToS3();
     sendJson(res, 200, { ok: true, secret: saved as unknown as Json });
     return;

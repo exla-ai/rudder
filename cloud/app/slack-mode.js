@@ -570,7 +570,7 @@ export function SlackChannelScreen({
       <div class="sl-feed"></div>
     </div>
     <div class="sl-route-result" role="status" hidden>
-      <span></span><button class="sl-open sl-separate" type="button" hidden>Send in new thread</button>
+      <span class="sl-route-label"></span><button class="sl-open sl-separate" type="button" hidden>Send in new thread</button>
       <button class="sl-open sl-existing" type="button">Open thread</button>
       <button type="button" class="icon-btn" aria-label="Dismiss destination">${icon("x")}</button>
     </div>

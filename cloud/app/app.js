@@ -3916,7 +3916,7 @@ async function redeemPairCode(code, errorEl) {
 function HomeScreen() {
   const el = h(`<section class="screen">
     <header class="topbar home-topbar">
-      <div class="brand"><img src="/app/icon.svg" alt=""><span>Rudder</span></div>
+      <div class="brand"><img src="/app/icon.svg" alt=""><span class="brand-name">Rudder</span></div>
       <span class="tb-actions" style="display:flex;align-items:center"></span>
     </header>
     <div class="scroller">

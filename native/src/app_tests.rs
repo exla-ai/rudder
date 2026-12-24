@@ -32107,6 +32107,25 @@ fn agents_start_runs_a_linked_helper_on_its_own_model_without_moving_the_default
     let why = refused(&mut app, "gone-run", "antigravity gemini-4-neon-low\nreview");
     assert!(why.contains("not in this dashboard"), "{why}");
     assert_eq!(app.agents.len(), 2);
+    // One parent can submit more work while four helpers are still running.
+    // The fake workspace launcher leaves rows preparing, so mark prior turns live.
+    for n in 2..=6 {
+        for run in &mut app.agents[1..] {
+            run.status = AgentStatus::Running;
+        }
+        let request = format!("helper-more-{n}");
+        let result = app.deliver_helper_request(
+            "parent-run", &format!("antigravity gemini-4-neon-low\nReview module {n}."), &request,
+        );
+        assert!(result.is_none(), "helper {n} was refused");
+        let receipt: serde_json::Value = serde_json::from_slice(
+            &fs::read(dir.join(format!(".rudder/steer-receipts/{request}.json"))).unwrap(),
+        ).unwrap();
+        assert_eq!(receipt["status"], "delivered");
+        assert_eq!(receipt["runId"], app.agents[n].id);
+        assert_eq!(app.agents[n].parent_run.as_deref(), Some("parent-run"));
+    }
+    assert_eq!(app.agents.len(), 7);
     let _ = fs::remove_dir_all(&dir);
 }
 

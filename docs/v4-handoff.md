@@ -1,5 +1,9 @@
 # Rudder v4 handoff (2026-11-04)
 
+Helper concurrency (2026-12-24)
+
+- A parent can start more than four live helpers through `agents_start`. Helpers still cannot start nested helpers. Provider quotas, machine capacity and the separate plan scheduler still apply.
+
 Shared decisions (2026-12-24)
 
 - Task and thread routing share bounded choice validation and a short in-memory cache. New tasks can apply an available model and workflow for one launch. Local discussion and plan approval constraints still apply.

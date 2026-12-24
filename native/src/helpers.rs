@@ -30,8 +30,6 @@ use super::*;
 use std::sync::Mutex;
 
 const SHAPE: &str = "expected <harness> <model> [effort], then the task on the next lines";
-/// Live helpers one agent may have at a time.
-const MAX_LIVE_HELPERS: usize = 4;
 /// How long a finished turn's final message may take to reach its session record.
 const REPLY_WAIT: Duration = Duration::from_secs(30);
 /// The most of one reply a wake carries into the asking agent's chat; past
@@ -275,18 +273,6 @@ impl App {
             return Err("a helper cannot start helpers of its own".to_string());
         }
         let parent_id = parent.id.clone();
-        let live = self
-            .agents
-            .iter()
-            .filter(|run| run.parent_run.as_deref() == Some(parent_id.as_str()))
-            .filter(|run| run.status == AgentStatus::Running)
-            .count();
-        if live >= MAX_LIVE_HELPERS {
-            return Err(format!(
-                "this agent already has {live} helpers working; wait for one with agents_result first"
-            ));
-        }
-        let parent = &self.agents[parent_index];
         let parent_label = if parent.task_summary.trim().is_empty() {
             summarize_task(&parent.task)
         } else {

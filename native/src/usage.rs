@@ -207,7 +207,8 @@ pub(crate) fn codex_rollout_is_for(path: &Path, cwd: &str) -> bool {
         return false;
     };
     let mut session_cwd = None;
-    for line in io::BufReader::new(file).lines() {
+    // One disk read covers these lines, about 22 KB each.
+    for line in io::BufReader::with_capacity(64 * 1024, file).lines() {
         let Some(head) = line.ok().and_then(|line| serde_json::from_str::<Head>(&line).ok()) else {
             break;
         };
@@ -428,7 +429,8 @@ pub(crate) fn collect_run_token_usage_in(
 /// One run's token totals, read off the App loop.
 #[derive(Debug)]
 pub(crate) struct TokenUsageJob {
-    pub(crate) run_id: String,
+    /// The run's `completed_at` when the scan began.
+    completed_at: Option<Instant>,
     pub(crate) input: u64,
     pub(crate) output: u64,
 }
@@ -450,40 +452,49 @@ impl App {
     /// (`tokens_due`). A session log can be hundreds of MB, so it is read on a
     /// thread, one run at a time.
     pub(crate) fn poll_token_usage(&mut self) {
-        if let Some(rx) = &self.token_usage_rx {
+        if let Some((run_id, rx)) = &self.token_usage_rx {
+            // The row may have been deleted while its log was read.
+            let run = self.agents.iter_mut().find(|run| &run.id == run_id);
             match rx.try_recv() {
                 Ok(job) => {
-                    self.token_usage_rx = None;
-                    // The row may have been deleted while its log was read.
-                    if let Some(run) = self.agents.iter_mut().find(|run| run.id == job.run_id) {
+                    if let Some(run) = run {
+                        // A turn that ended during the scan needs its own.
+                        run.tokens_due = run.completed_at != job.completed_at;
                         if raise_run_token_usage(run, job.input, job.output) {
-                            // While a turn runs only the diff panel asks, and
-                            // the save at the turn's end records it.
-                            if run.status != AgentStatus::Running {
-                                let _ = save_native_run_record(&self.cwd, run);
-                            }
                             self.diff_panel.revision += 1;
                             self.dirty = true;
+                        }
+                        // While a turn runs only the diff panel asks, and the
+                        // save at the turn's end records it.
+                        if run.status != AgentStatus::Running {
+                            let _ = save_native_run_record(&self.cwd, run);
                         }
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
-                Err(mpsc::TryRecvError::Disconnected) => self.token_usage_rx = None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // The scan died. Do not start the same one again.
+                    if let Some(run) = run {
+                        run.tokens_due = false;
+                    }
+                }
             }
+            self.token_usage_rx = None;
         }
-        let Some(run) = self.agents.iter_mut().find(|run| run.tokens_due) else {
+        let Some(run) = self.agents.iter().find(|run| run.tokens_due) else {
             return;
         };
-        run.tokens_due = false;
+        let completed_at = run.completed_at;
         let request = crate::timeline::TimelineRequest::for_run(&self.cwd, run);
+        let run_id = run.id.clone();
         let (tx, rx) = mpsc::channel();
         let _ = std::thread::Builder::new()
             .name("rudder-tokens".into())
             .spawn(move || {
                 let (input, output) = collect_run_token_usage(&request);
-                let _ = tx.send(TokenUsageJob { run_id: request.run_id, input, output });
+                let _ = tx.send(TokenUsageJob { completed_at, input, output });
             });
-        self.token_usage_rx = Some(rx);
+        self.token_usage_rx = Some((run_id, rx));
     }
 }
 

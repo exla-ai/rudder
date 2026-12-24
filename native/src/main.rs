@@ -1147,8 +1147,8 @@ struct App {
     /// one started, and what each live Codex worker's rollout leaves waiting
     /// on the user.
     codex_rollout_rx: Option<mpsc::Receiver<Vec<codex_rollout::ScanResult>>>,
-    /// The token usage scan in flight (usage.rs).
-    token_usage_rx: Option<mpsc::Receiver<TokenUsageJob>>,
+    /// The token usage scan in flight (usage.rs) and the run it reads.
+    token_usage_rx: Option<(String, mpsc::Receiver<TokenUsageJob>)>,
     last_codex_rollout_scan: Instant,
     codex_waits: HashMap<String, Vec<codex_rollout::CodexWait>>,
     /// Background work (background.rs): the scan in flight, when the last one
@@ -1967,6 +1967,7 @@ struct AgentRun {
     tokens_in: u64,
     tokens_out: u64,
     /// The totals are behind the session log; `poll_token_usage` rereads it.
+    /// Persisted as run.json `tokensDue` until that scan is in.
     tokens_due: bool,
     /// The run that started this one as its helper (`agents_start`,
     /// helpers.rs). Persisted as run.json `parentRunId`.

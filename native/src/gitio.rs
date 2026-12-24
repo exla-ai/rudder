@@ -959,7 +959,7 @@ fn parse_agent_run_record(repo_root: &Path, record: serde_json::Value) -> Option
             .map(ToOwned::to_owned),
         tokens_in,
         tokens_out,
-        tokens_due: false,
+        tokens_due: record.get("tokensDue").and_then(serde_json::Value::as_bool).unwrap_or(false),
         parent_run: record.get("parentRunId").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
     };
     // A record persisted with the resolver labels ("Resolve merge conflicts: …")
@@ -1469,6 +1469,13 @@ pub(crate) fn save_native_run_record(repo_root: &Path, run: &AgentRun) -> Result
         } else {
             map.remove("resumeTurn");
         }
+        // The turn ended and its token scan has not: a dashboard that stops
+        // now leaves the scan to the next one.
+        if run.tokens_due {
+            map.insert("tokensDue".to_string(), serde_json::json!(true));
+        } else {
+            map.remove("tokensDue");
+        }
         if run.merge_requested {
             map.insert("mergeRequested".to_string(), serde_json::json!(true));
         } else {
@@ -1542,8 +1549,9 @@ pub(crate) fn save_native_run_record(repo_root: &Path, run: &AgentRun) -> Result
         return Ok(());
     }
     // A new name is not activity either: a renamed row kept jumping to the
-    // top of every list, out from under the pointer in the app's sidebar.
-    if same_apart_from(&record, &existing_record, &["updatedAt", "taskSummary"]) {
+    // top of every list, out from under the pointer in the app's sidebar. Nor
+    // are the token totals of a turn whose end is already recorded.
+    if same_apart_from(&record, &existing_record, &["updatedAt", "taskSummary", "tokens", "tokensDue"]) {
         if let (Some(map), Some(at)) =
             (record.as_object_mut(), existing_record.get("updatedAt"))
         {

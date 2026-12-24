@@ -103,4 +103,18 @@ sleep 1
   await session.press("2");
   await session.write(ALT_D);
   await session.waitForText("tokens in 1.2k · out 34", { timeout: 10_000 });
+
+  // The next dashboard finishes the scan of one that stopped before it was in.
+  await session.kill();
+  await session.close();
+  const [id] = await fs.readdir(runs);
+  const record = path.join(runs, id, "run.json");
+  const { tokens, ...stopped } = JSON.parse(await fs.readFile(record, "utf8"));
+  assert.equal(stopped.tokensDue, undefined);
+  await fs.writeFile(record, JSON.stringify({ ...stopped, tokensDue: true }));
+  await launchRudder(t, { repo, claudeBin: codex, home, cols: 160, rows: 40 });
+  await waitUntil(async () => {
+    const run = JSON.parse(await fs.readFile(record, "utf8"));
+    return run.tokens?.input === tokens.input && run.tokensDue === undefined;
+  }, { label: "the owed tokens in run.json" });
 });

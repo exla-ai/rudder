@@ -5,7 +5,7 @@ import {
 } from "/app/render.js";
 
 import {
-  app, NATIVE, PLATFORM, postNative, openExternal, ls, coarse, fitTextarea, toMs, rel, ApiError, api, livePoll, checkQuiet, toast, confirmDialog, track, showError, openSheet,
+  app, NATIVE, PLATFORM, postNative, openExternal, ls, coarse, fitTextarea, toMs, rel, ApiError, api, livePoll, checkQuiet, watchWorkerInstall, toast, confirmDialog, track, showError, openSheet,
   noteAppOpened, noteSignInViewed, noteSignInClicked, noteSignedIn, noteScreenInVisit, watchVisits, accountUsageLabel,
 } from "/app/core.js";
 import {
@@ -459,7 +459,7 @@ async function refreshState({ poll = false } = {}) {
       }
     } catch (err) {
       stateQuiet = !!err.quiet;
-      if (err.status !== 401 && !err.slept) {
+      if (err.status !== 401 && !err.untold) {
         if (!store.stateError || store.stateError !== err.message) toast(err.message, { error: true });
         store.stateError = err.message;
       }
@@ -6410,8 +6410,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       }
     } catch (err) {
       if (controller.signal.aborted) return;
-      // The state poll says so (refreshState); the chat stays as it is.
-      if (err.quiet) return;
+      // The state poll says so (refreshState), and one toast is enough for the
+      // same outage; the chat stays as it is.
+      if (err.quiet) { lastErr = err.message; return; }
       // A dropped read says nothing about the agent or pending sends. Keep the
       // cached page and its ETag so the next poll can pick up where it left off.
       transcriptNotice = err.transcriptUnavailable ? err.message
@@ -7562,6 +7563,7 @@ if (!NATIVE && "serviceWorker" in navigator && (location.protocol === "https:" |
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/app/sw.js", { scope: "/app" })
       .catch(() => navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }))
+      .then(watchWorkerInstall)
       .catch((err) => console.warn("service worker not registered", err));
   });
 }

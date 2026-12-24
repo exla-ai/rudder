@@ -121,8 +121,9 @@ export async function pollApi(path, { etag = null, signal, heard } = {}) {
  * minutes. When none of them has received a byte for `quietLimit`, they all end
  * and their callers ask again. Bytes, not total time: a slow link still
  * delivering a big answer is left alone, and so is a chat the machine is slow
- * to read while the state still answers. Reads only: a send is never ended
- * here, since asking twice could run an agent twice.
+ * to read while the state still answers. The clock waits for the first answer,
+ * which shows how slow this link and server are. Reads only: a send is never
+ * ended here, since asking twice could run an agent twice.
  *
  * 12 seconds fits how Chromium replaces a silent HTTP/2 connection: it checks
  * one only when a request starts over 10 s after the last byte, and gives up on
@@ -132,42 +133,57 @@ export async function pollApi(path, { etag = null, signal, heard } = {}) {
 const QUIET_MS = 12_000;
 const QUIET_MAX_MS = 80_000;
 const livePolls = new Set();
-let quietLimit = QUIET_MS;
+let quietLimit = null; // until the first answer
+let quietBefore = false; // the last polls were ended for silence too
 let quietTimer = null;
 let heardAt = 0;
+let worker = null;
+
+/** Watches the service worker: installing a build downloads all of it, which
+ * can leave a slow link no room for a poll. The clock waits for that. */
+export function watchWorkerInstall(registration) {
+  worker = registration.installing;
+  registration.addEventListener("updatefound", () => { worker = registration.installing; });
+}
 
 /** Also called when the app is back in front or online: timers stop while a computer sleeps. */
 export function checkQuiet() {
   clearTimeout(quietTimer);
-  if (!livePolls.size) return;
+  if (!livePolls.size || !quietLimit) return;
+  if (worker?.state === "installing") heardAt = Date.now();
   const left = heardAt + quietLimit - Date.now();
   if (left > 0) { quietTimer = setTimeout(checkQuiet, left); return; }
   // Hidden, or this timer is far too late: the page was asleep, which says
   // nothing about the connection. Ask again without an error.
   const slept = document.hidden || left < -5000;
-  if (!slept) quietLimit = Math.min(quietLimit * 2, QUIET_MAX_MS);
+  // One silence can be a busy link. Say so once the retry, given twice as long, is silent too.
+  const untold = slept || !quietBefore;
+  if (!slept) { quietBefore = true; quietLimit = Math.min(quietLimit * 2, QUIET_MAX_MS); }
   const ended = [...livePolls];
   // Before their replacements join, so the first of those starts the clock again.
   livePolls.clear();
-  for (const end of ended) end(slept);
+  for (const end of ended) end(untold);
 }
 
 /** pollApi for a live poll. One ended for silence throws an error marked
- * `quiet`, and `slept` when there is nothing to tell the user. */
+ * `quiet`, and `untold` when there is nothing to tell the user yet. */
 export async function livePoll(path, { etag, signal } = {}) {
   const life = new AbortController();
   const asked = Date.now();
   let ended = null;
   let answered = false;
-  const end = (slept) => {
-    ended = Object.assign(new ApiError("Can't reach Rudder. Check your connection.", 0), { quiet: true, slept });
+  const end = (untold) => {
+    ended = Object.assign(new ApiError("Can't reach Rudder. Check your connection.", 0), { quiet: true, untold });
     life.abort();
   };
   const heard = () => {
     heardAt = Date.now();
+    quietBefore = false;
+    const first = !quietLimit;
     // A link this slow to answer gets twice that long next time.
     if (!answered) quietLimit = Math.min(Math.max(QUIET_MS, (heardAt - asked) * 2), QUIET_MAX_MS);
     answered = true;
+    if (first) checkQuiet();
   };
   signal?.addEventListener("abort", () => life.abort());
   livePolls.add(end);

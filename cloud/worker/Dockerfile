@@ -119,7 +119,7 @@ RUN apt-get update \
 
 # Agents run `ssh host 'one command'` thousands of times a week. The first call
 # to a host leaves its connection open for 10 minutes and later calls reuse it:
-# 0.12 s each instead of 0.6 s through Tailscale. The keepalives drop a dead one
+# 0.1 to 0.2 s each instead of 0.6 s over Tailscale. The keepalives drop a dead one
 # within 45 seconds. `ssh -F <file>` reads only that file and is not affected.
 RUN printf '%s\n' \
     'Host *' \

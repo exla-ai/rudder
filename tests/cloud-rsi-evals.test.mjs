@@ -207,6 +207,15 @@ test("parallel searches are graded once their individual results arrive", async 
   assert.equal(reads.mock.callCount(), 0);
   reads.mock.restore();
 
+  // Nor is a session replaced by one of the same size and time passed over.
+  const file = path.join(logs, "transcript_full.jsonl");
+  const { atime, mtime } = fs.statSync(file);
+  fs.utimesSync(file, atime, mtime);
+  await scan();
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"step_index":1,', '"step_index":9,'));
+  fs.utimesSync(file, atime, mtime);
+  assert.equal((await scan()).length, 6);
+
   // A publish whose timer fires while a scan still runs must not stop later scans.
   const search = (step_index) => {
     append({ step_index, source: "MODEL", type: "PLANNER_RESPONSE", tool_calls: [{ name: "search_web", args: { query: `q${step_index}` } }] });
@@ -220,7 +229,7 @@ test("parallel searches are graded once their individual results arrive", async 
   t.mock.timers.tick(5_000);
   await new Promise(setImmediate);
   search(5);
-  assert.equal((await scan()).length, 4);
+  assert.equal((await scan()).length, 7);
 });
 
 test("silent failure eval recognizes diagnostic output without alerting on source text", () => {

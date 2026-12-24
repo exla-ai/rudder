@@ -36,8 +36,8 @@ const SUBAGENT_PROMPT_LIMIT = 6_000;
 const SUBAGENT_DEPTH = 3;
 
 // What the read under way depended on (transcriptPoll at the end of this
-// file): each file it looked at, by size and mtime as stat saw it before the
-// read (null for one not there), when a miss it remembered is looked for
+// file): each file it looked at, by size, times and inode as stat saw it before
+// the read ("none" for one not there), when a miss it remembered is looked for
 // again, and the agent's process. Reads made outside a poll record nothing.
 let reading = null; // { files: Map<file, signature>, recheckAt, live: { pid, alive } | null }
 
@@ -60,7 +60,7 @@ function dependUntil(at) {
 }
 
 function fileSignature(stat) {
-  return stat ? `${stat.size}:${stat.mtimeMs}` : "none";
+  return stat ? `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}` : "none";
 }
 
 
@@ -3911,7 +3911,7 @@ function pollEntry(repoDir, runId, { limit, home, before, after }) {
 
 /** readTranscript, with what the read depended on (`deps`, for transcriptUnchanged). */
 export function readTrackedTranscript(repoDir, runId, page) {
-  const deps = { files: new Map(), recheckAt: Infinity, live: null };
+  const deps = { files: new Map(), readAt: Date.now(), recheckAt: Infinity, live: null };
   reading = deps;
   try {
     // The record first: one written while the session is read changes this.
@@ -3924,7 +3924,9 @@ export function readTrackedTranscript(repoDir, runId, page) {
 
 /** Whether everything a tracked read depended on is as it was. */
 export function transcriptUnchanged(entry) {
-  if (Date.now() >= entry.recheckAt) {
+  const now = Date.now();
+  // Set back since the read, the clock would put its recheck far off.
+  if (now < entry.readAt || now >= entry.recheckAt) {
     return false;
   }
   if (entry.live && pidAlive(entry.live.pid) !== entry.live.alive) {

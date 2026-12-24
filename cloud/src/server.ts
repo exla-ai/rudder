@@ -9,7 +9,7 @@ import { betterAuth } from "better-auth";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import Database from "better-sqlite3";
 import { toNodeHandler } from "better-auth/node";
-import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, NoSuchKey, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { fromTokenFile } from "@aws-sdk/credential-provider-web-identity";
 import type { Duplex } from "node:stream";
@@ -2116,29 +2116,31 @@ let persistTimer: NodeJS.Timeout | undefined;
 let persistInFlight = false;
 let persistAgain = false;
 
+// S3 holds the only copy of the state, and the first write after boot uploads
+// over it. So only a missing object may start empty: any other failure throws,
+// which exits before the server listens, and Fly restarts it to try again.
 async function restoreDatabaseFromS3(): Promise<void> {
   if (!snapshotBucket || !persistStateToS3) {
     return;
   }
+  let buffer: Buffer;
   try {
     const response = await s3.send(new GetObjectCommand({
       Bucket: snapshotBucket,
       Key: stateKey,
     }));
-    if (!response.Body) {
-      return;
-    }
-    const buffer = await streamToBuffer(response.Body);
-    if (buffer.length === 0) {
-      return;
-    }
-    await fs.writeFile(dbPath, buffer, { mode: 0o600 });
+    buffer = await streamToBuffer(response.Body);
   } catch (error) {
-    const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
-    if (name !== "NoSuchKey" && name !== "NotFound") {
-      console.warn(`rudder cloud state restore skipped: ${error instanceof Error ? error.message : String(error)}`);
+    if (error instanceof NoSuchKey) {
+      console.log(`rudder cloud state: no ${stateKey} in S3, starting with an empty database`);
+      return;
     }
+    throw new Error(`rudder cloud state restore failed, refusing to start: could not read ${stateKey} from S3`, { cause: error });
   }
+  if (buffer.length === 0) {
+    throw new Error(`rudder cloud state restore failed, refusing to start: ${stateKey} in S3 is empty`);
+  }
+  await fs.writeFile(dbPath, buffer, { mode: 0o600 });
 }
 
 function schedulePersistDatabase(): void {

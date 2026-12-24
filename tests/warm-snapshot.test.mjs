@@ -493,7 +493,14 @@ test("Rust compiles through sccache in a warm build and a fork while a server ru
       removeRoot(root);
     }
   });
-  assert.equal(spawnSync("sccache", ["--start-server"], { env: process.env, stdio: "ignore" }).status, 0, "outside server started");
+  // sccache stops waiting after 10 s, which a busy machine can outlast while
+  // the server still comes up: wait for its socket, not for the exit code.
+  spawnSync("sccache", ["--start-server"], { env: process.env, stdio: "ignore" });
+  const up = () => fs.readFileSync("/proc/net/unix", "utf8").includes(`@rudder-test-outside-${process.pid}`);
+  for (const deadline = Date.now() + 60_000; !up(); ) {
+    assert.ok(Date.now() < deadline, "outside server started");
+    await new Promise((done) => setTimeout(done, 50));
+  }
   const compile = (out) => `mkdir -p ${out} && sccache rustc --crate-name l --edition=2021 l.rs --crate-type lib --emit=link -C metadata=${process.pid} --out-dir ${out}`;
   fs.mkdirSync(repo, { recursive: true });
   fs.writeFileSync(path.join(repo, "l.rs"), "pub fn seven() -> u32 { 7 }\n");

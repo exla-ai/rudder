@@ -264,47 +264,6 @@ pub struct ReadOnlyJournal<'a> {
     held: &'a HeldJournalFile,
 }
 
-impl ReadOnlyJournal<'_> {
-    /// Uses this actual held existing Journal and one fresh read transaction.
-    /// No caller-supplied path, CREATE, migration, issuance or renewal is used.
-    #[cfg(target_os = "linux")]
-    pub fn authorize_host_connect(
-        &self,
-        token: &str,
-        binding: &crate::execution::network::connected::ConnectBinding,
-        expected_expiry_ms: i64,
-        now_ms: i64,
-    ) -> Result<HostConnectAuthorization> {
-        self.held.check_current()?;
-        check_sqlite_file_current(&self.journal.conn)?;
-        let tx = self.journal.conn.unchecked_transaction()?;
-        validate_existing_schema(&tx)?;
-        let result = Journal::authorize_host_connect_transaction(
-            &tx, token, binding, expected_expiry_ms, now_ms);
-        check_sqlite_file_current(&tx)?;
-        self.held.check_current()?;
-        tx.commit()?;
-        result
-    }
-
-    pub fn authorize_host_source(
-        &self,
-        token: &str,
-        binding: &crate::vfs::partial_rpc::PartialBinding,
-        now_ms: i64,
-    ) -> Result<HostSourceAuthorization> {
-        self.held.check_current()?;
-        check_sqlite_file_current(&self.journal.conn)?;
-        let tx = self.journal.conn.unchecked_transaction()?;
-        validate_existing_schema(&tx)?;
-        let result = Journal::authorize_host_source_transaction(&tx, token, binding, now_ms);
-        check_sqlite_file_current(&tx)?;
-        self.held.check_current()?;
-        tx.commit()?;
-        result
-    }
-}
-
 #[cfg(test)]
 #[path = "readonly_tests.rs"]
 mod tests;

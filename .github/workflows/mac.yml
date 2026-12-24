@@ -43,7 +43,7 @@ jobs:
           ASC_KEY_P8: ${{ inputs.signing_check && secrets.IOS_ASC_KEY_P8 || '' }}
           MAC_DEVELOPER_ID_P12: ${{ inputs.signing_check && secrets.MAC_DEVELOPER_ID_P12 || '' }}
           MAC_DEVELOPER_ID_PASSWORD: ${{ inputs.signing_check && secrets.MAC_DEVELOPER_ID_PASSWORD || '' }}
-        run: node .offstage/mac.mjs
+        run: exec node .offstage/mac.mjs
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v4

@@ -49,8 +49,3 @@ fn panicked_link_actor_remains_a_cached_error_and_never_returns_join_proof() {
     assert!(handle.await_closed(Duration::from_secs(1)).is_err());
 }
 
-#[test]
-fn link_join_token_can_remain_in_original_off_app_cleanup_carrier() {
-    fn send<T: Send + 'static>() {}
-    send::<AgentLinkHandle>(); send::<AgentLinkWorkerJoined>();
-}

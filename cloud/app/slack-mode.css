@@ -569,7 +569,7 @@ body.slack-mode .card.project .p-name::before { content: "# "; color: var(--fain
   flex: none;
 }
 .sl-route-result:has(.sl-separate:not([hidden])) { flex-wrap: wrap; row-gap: 4px; }
-.sl-route-result:has(.sl-separate:not([hidden])) span { flex: 1 0 100%; }
+.sl-route-result:has(.sl-separate:not([hidden])) .sl-route-label { flex: 1 0 100%; }
 .sl-route-result:has(.sl-separate:not([hidden])) .icon-btn { margin-left: auto; }
 .sl-route-result span { flex: 1; overflow-wrap: anywhere; max-height: 5em; overflow-y: auto; }
 .sl-route-result .icon-btn { width: 28px; height: 28px; }

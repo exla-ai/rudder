@@ -72,7 +72,7 @@ pub(crate) fn is_claude_question_start(line: &str) -> bool {
 
 /// Codex's TUI (0.156, `--no-alt-screen` as Rudder launches it) echoes each
 /// user message into the history as `› <text>`, the same glyph its composer
-/// uses, and answers as `• <text>`. Measured with `live_codex_normal_view_probe`.
+/// uses, and answers as `• <text>`. Measured on a live Codex.
 pub(crate) fn is_codex_question_start(line: &str) -> bool {
     line.starts_with("\u{203a} ")
 }

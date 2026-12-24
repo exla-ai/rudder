@@ -19,7 +19,7 @@
 .all-btn.tb { margin-right: auto; height: 34px; padding: 0 12px 0 10px; border-radius: 17px; background: var(--surface-2); font-size: 14px; gap: 6px; }
 .all-btn.tb > svg { width: 17px; height: 17px; }
 .all-btn.tb .all-dot { margin-left: 2px; }
-body:not(.desktop) .topbar .brand:has(+ .all-btn) span { display: none; }
+body:not(.desktop) .topbar .brand:has(+ .all-btn) .brand-name { display: none; }
 @media (max-width: 369px) { .all-btn.tb .all-l { display: none; } .all-btn.tb { padding: 0 9px; } }
 body.desktop .all-btn.tb { display: none; }
 body.desktop .topbar .brand:has(+ .all-btn) { flex: 1; }

@@ -1,11 +1,8 @@
 //! Explicit V2 seed bytes. This does not mint accepted-source, Root-read or
 //! task authority. The caller retains the actual quiesced repository/lease.
 use super::*;
-use rudder_engine::{content::{self, StagedContentStore}, directory::{self, LocalDirectoryStore,
-    PagedDirectory, DirectoryEntry, EntryNode}, execution::finalization_budget::FinalizationBudget,
-    store::LocalStore};
-use std::{os::unix::fs::MetadataExt, sync::{Arc, Mutex,
-    atomic::{AtomicBool, Ordering}}};
+use rudder_engine::{directory::{self, PagedDirectory, EntryNode}, store::LocalStore};
+use std::sync::Mutex;
 
 /// V1 remains the default. Selecting V2 is DATA, never a Root qualification ACK.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,14 +152,4 @@ pub(super) fn private_root(store:&LocalStore,metadata:&ObjectRef,objects:&Object
 }
 
 
-#[cfg(feature="jj")]
-#[path="seed_paged_builder.rs"]
-mod builder;
-#[cfg(feature="jj")]
-pub use builder::{PagedSeedGeneration,PagedSeedWork};
-#[cfg(feature="jj")]
-pub(crate) use builder::PagedSnapshot;
 
-#[cfg(all(test,feature="jj"))]
-#[path="seed_paged_tests.rs"]
-mod tests;

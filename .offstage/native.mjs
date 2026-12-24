@@ -80,7 +80,7 @@ try {
   const deadline = Date.now() + timeoutMs + queueTimeoutMs + 5 * 60_000
   readProgress(task.info)
   while (!task.done && Date.now() < deadline) {
-    await sleep(10_000)
+    await sleep(2_000)
     readProgress(await task.refresh())
   }
   if (!task.done) throw new Error(`Offstage task ${task.id} exceeded the CI wait limit`)

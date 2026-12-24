@@ -1,6 +1,6 @@
 {
   "name": "@exla/rudder",
-  "version": "6.8.1",
+  "version": "6.8.3",
   "description": "Run Claude Code and Codex locally or in Rudder Cloud, with one dashboard for tasks and agent communication.",
   "keywords": [
     "tui",
@@ -31,6 +31,7 @@
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "tsc -p tsconfig.json && npm run chmod-cli && node --test tests/*.test.mjs",
     "test:tui": "node --test tests/tui/*.test.mjs",
+    "test:clis": "node --test tests/installed-clis/*.test.mjs",
     "test:worker-scroll": "cargo test --manifest-path native/Cargo.toml top_origin_scroll_region_history_scrolls_like_terminal_scrollback && cargo test --manifest-path native/Cargo.toml worker_wheel && cargo test --manifest-path native/Cargo.toml wheel_scroll && cargo test --manifest-path native/Cargo.toml worker_page && cargo test --manifest-path native/Cargo.toml codex_alternate_screen_page_key",
     "copy-native": "node scripts/copy-native.mjs",
     "chmod-cli": "node -e \"require('fs').chmodSync('dist/index.js',0o755)\"",

@@ -73,7 +73,7 @@ jobs:
           IOS_ASC_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}
           IOS_ASC_ISSUER_ID: ${{ secrets.IOS_ASC_ISSUER_ID }}
           IOS_ASC_KEY_P8: ${{ secrets.IOS_ASC_KEY_P8 }}
-        run: node .offstage/ios-appstore.mjs
+        run: exec node .offstage/ios-appstore.mjs
       - name: Wait for TestFlight
         env:
           IOS_ASC_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}

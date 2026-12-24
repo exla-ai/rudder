@@ -1736,6 +1736,9 @@ redirect there). It is deliberately simple: an agent panel and an orchestrator
 (plan) panel, a model picker instead of typing `/model`, no god's view. The Mac
 app is the same web UI in a native shell plus local abilities. Agents always run
 on the user's own Claude Code / Codex subscription.
+- **`:has()` in the app's CSS.** Never end a `:has()` rule in `*` or a bare tag
+  (`.a:has(.b) span`): Chromium then restyles the whole page on nearly every DOM
+  change. Put a class on the element the rule styles.
 - **The tour** (`cloud/app/tutorial.js`, `tutorial.css`): the one first-run flow.
   The first home screen on a device opens it once (localStorage `rudder.tourSeen`,
   cleared on sign-out); Settings > Show the tour reopens it. Five or six steps,

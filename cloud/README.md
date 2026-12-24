@@ -226,6 +226,12 @@ heartbeats, and Better Auth tables available across control-plane restarts
 without requiring a database server. Set `RUDDER_CLOUD_PERSIST_STATE=0` to
 disable that behavior for local development.
 
+If that object cannot be read at boot, or is empty, the control plane exits with
+an error instead of starting, so it can never upload an empty database over the
+good copy. Only a missing object (`NoSuchKey`) starts empty, which S3 reports
+only when the credentials have `s3:ListBucket`; without it the first boot gets
+a 403 and stops.
+
 ## Hosting
 
 The control plane runs on a single Fly Machine in the `rudder-cloud-control`

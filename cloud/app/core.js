@@ -155,7 +155,13 @@ async function request(path, { method, headers, signal, body }) {
 async function answer(res) {
   if (res.status === 401) { app.onSignedOut?.(); throw new ApiError("Signed out", 401); }
   let data = null;
-  try { data = await res.json(); } catch { /* empty body */ }
+  try {
+    const text = await res.text();
+    if (text) data = JSON.parse(text);
+  } catch {
+    // A response cut off part way is a failure, never an empty answer.
+    if (res.ok) throw new ApiError("The connection was lost while loading.", 0);
+  }
   if (!res.ok) {
     const err = new ApiError(data?.error || `${res.status} ${res.statusText || "Request failed"}`.trim(), res.status, !!data?.waking, data?.needsUpdate === true);
     err.transcriptUnavailable = data?.transcriptUnavailable === true;

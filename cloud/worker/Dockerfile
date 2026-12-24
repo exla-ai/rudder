@@ -117,6 +117,20 @@ RUN apt-get update \
   && ln -s /usr/bin/fdfind /usr/local/bin/fd \
   && rm -rf /var/lib/apt/lists/*
 
+# Agents run `ssh host 'one command'` thousands of times a week. The first call
+# to a host leaves its connection open for 10 minutes and later calls reuse it:
+# 0.12 s each instead of 0.6 s through Tailscale. The keepalives drop a dead one
+# within 45 seconds. `ssh -F <file>` reads only that file and is not affected.
+RUN printf '%s\n' \
+    'Host *' \
+    '  ControlMaster auto' \
+    '  ControlPath /tmp/ssh-%C' \
+    '  ControlPersist 10m' \
+    '  ServerAliveInterval 15' \
+    '  ServerAliveCountMax 3' \
+    > /etc/ssh/ssh_config.d/rudder.conf \
+  && ssh -G example.com | grep -qx 'controlpersist 600'
+
 # Debian marks its Python as externally managed; agents run `pip install` as a
 # non-root user on a disposable machine, so let it install into ~/.local.
 ENV PIP_BREAK_SYSTEM_PACKAGES=1

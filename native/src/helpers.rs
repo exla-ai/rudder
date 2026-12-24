@@ -56,6 +56,9 @@ pub(crate) struct HelperReply {
     pub(crate) at: String,
     pub(crate) text: Option<String>,
     pub(crate) error: Option<String>,
+    /// The category (or, unnamed, "unspecified") when Claude's safety classifier
+    /// stopped a response in this turn. `text` is then what the helper said after.
+    pub(crate) refusal: Option<String>,
 }
 
 /// A run id that is safe as a file name.
@@ -104,7 +107,7 @@ pub(crate) fn append_helper_reply(repo: &Path, run_id: &str, reply: HelperReply)
     let repeated = record
         .replies
         .last()
-        .is_some_and(|last| last.text == reply.text && last.error == reply.error);
+        .is_some_and(|last| last.text == reply.text && last.error == reply.error && last.refusal == reply.refusal);
     if repeated {
         return Ok(());
     }
@@ -118,7 +121,12 @@ pub(crate) fn append_helper_reply(repo: &Path, run_id: &str, reply: HelperReply)
 /// user's.
 pub(crate) fn wake_message(record: &HelperRecord) -> String {
     let reply = record.replies.last().expect("a wake follows a reply");
-    let who = format!("Rudder: your helper {} ({} {})", record.run_id, record.harness, record.model);
+    let mut who = format!("Rudder: your helper {} ({} {})", record.run_id, record.harness, record.model);
+    if let Some(category) = &reply.refusal {
+        who.push_str(&format!(
+            " was stopped by Claude's safety classifier ({category}). Its work may be incomplete: check it, and reframe the task or use another model for the rest. It"
+        ));
+    }
     match (&reply.text, &reply.error) {
         (Some(text), _) if text.len() > WAKE_REPLY_BYTES => {
             let mut end = WAKE_REPLY_BYTES;
@@ -370,14 +378,7 @@ pub(crate) fn spawn_helper_reply(run: &AgentRun) {
     if run.parent_run.is_none() {
         return;
     }
-    let job = HelperReplyJob {
-        repo: dashboard_root(&run.cwd),
-        run_id: run.id.clone(),
-        backend: run.backend,
-        session: run.session_id.clone(),
-        cwd: run.cwd.clone(),
-        account: run.account.clone(),
-    };
+    let job = HelperReplyJob::of(run);
     let _ = thread::Builder::new()
         .name("rudder-helper-reply".to_string())
         .spawn(move || job.run());
@@ -390,9 +391,32 @@ pub(crate) fn spawn_helper_failure(run: &AgentRun, detail: &str) {
     if run.parent_run.is_none() {
         return;
     }
-    let repo = dashboard_root(&run.cwd);
-    let run_id = run.id.clone();
-    let reply = HelperReply { at: now_stamp(), text: None, error: Some(format!("the helper's turn failed: {detail}")) };
+    let job = HelperReplyJob::of(run);
+    let error = format!("the helper's turn failed: {detail}");
+    let _ = thread::Builder::new()
+        .name("rudder-helper-reply".to_string())
+        .spawn(move || {
+            // Claude Code reports a refusal only as "invalid_request". A
+            // session it cannot read still fails with the detail it has.
+            let refusal = match job.backend {
+                Backend::Claude => job.claude_transcript().ok().and_then(|raw| claude_turn_refusal(&raw)),
+                _ => None,
+            };
+            let reply = HelperReply { at: now_stamp(), text: None, error: Some(error), refusal };
+            let _ = append_helper_reply(&job.repo, &job.run_id, reply);
+        });
+}
+
+/// The home restarted in the middle of a helper's turn and did not bring the
+/// helper back, so its parent would wait for a reply that is not coming.
+pub(crate) fn spawn_lost_helper(repo: &Path, run_id: &str) {
+    let (repo, run_id) = (repo.to_path_buf(), run_id.to_string());
+    let reply = HelperReply {
+        at: now_stamp(),
+        text: None,
+        error: Some("Rudder restarted during its turn and could not resume it. Start another helper if you still need the answer.".to_string()),
+        refusal: None,
+    };
     let _ = thread::Builder::new()
         .name("rudder-helper-reply".to_string())
         .spawn(move || {
@@ -410,24 +434,50 @@ pub(crate) struct HelperReplyJob {
 }
 
 impl HelperReplyJob {
+    fn of(run: &AgentRun) -> Self {
+        Self {
+            repo: dashboard_root(&run.cwd),
+            run_id: run.id.clone(),
+            backend: run.backend,
+            session: run.session_id.clone(),
+            cwd: run.cwd.clone(),
+            account: run.account.clone(),
+        }
+    }
+
     pub(crate) fn run(self) {
         let deadline = Instant::now() + REPLY_WAIT;
         let reply = loop {
             match self.final_text() {
-                Ok(text) => break HelperReply { at: now_stamp(), text: Some(text), error: None },
+                Ok((text, refusal)) => break HelperReply { at: now_stamp(), text: Some(text), error: None, refusal },
                 Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_secs(1)),
                 Err(reason) => break HelperReply {
                     at: now_stamp(),
                     text: None,
                     error: Some(format!("the helper's turn ended, but its final message could not be read: {reason}")),
+                    refusal: None,
                 },
             }
         };
         let _ = append_helper_reply(&self.repo, &self.run_id, reply);
     }
 
-    /// The turn's final message from the backend's own session record.
-    pub(crate) fn final_text(&self) -> Result<String, String> {
+    fn claude_transcript(&self) -> Result<String, String> {
+        let session = self.session.as_deref().ok_or("claude has not reported its session")?;
+        let root = match signals::account_env(self.backend, self.account.as_deref()).map_err(|error| error.to_string())? {
+            Some((_, dir)) => dir,
+            None => user_home_dir().ok_or("HOME is not set")?.join(".claude"),
+        };
+        let path = root
+            .join("projects")
+            .join(encode_claude_project_dir(&self.cwd))
+            .join(format!("{session}.jsonl"));
+        fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// The turn's final message from the backend's own session record, and the
+    /// category when Claude's safety classifier stopped a response in the turn.
+    pub(crate) fn final_text(&self) -> Result<(String, Option<String>), String> {
         let session = match (&self.session, self.backend) {
             (Some(session), _) => session.clone(),
             // Antigravity names its conversation through its SessionStart hook.
@@ -438,17 +488,11 @@ impl HelperReplyJob {
         let account_dir = signals::account_env(self.backend, self.account.as_deref())
             .map_err(|error| error.to_string())?
             .map(|(_, dir)| dir);
+        let mut refusal = None;
         let text = match self.backend {
             Backend::Claude => {
-                let root = match account_dir {
-                    Some(dir) => dir,
-                    None => user_home_dir().ok_or("HOME is not set")?.join(".claude"),
-                };
-                let path = root
-                    .join("projects")
-                    .join(encode_claude_project_dir(&self.cwd))
-                    .join(format!("{session}.jsonl"));
-                let raw = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                let raw = self.claude_transcript()?;
+                refusal = claude_turn_refusal(&raw);
                 parse_transcript_final_text(&raw)
             }
             Backend::Codex => {
@@ -464,8 +508,39 @@ impl HelperReplyJob {
             Backend::Opencode => crate::opencode::final_assistant_text(&session),
             Backend::Antigravity => crate::antigravity::final_assistant_text(&session),
         };
-        text.ok_or_else(|| format!("{} session {session} has no final message yet", self.backend.as_str()))
+        text.map(|text| (text, refusal)).ok_or_else(|| format!("{} session {session} has no final message yet", self.backend.as_str()))
     }
+}
+
+/// The category when Claude's safety classifier stopped a response in the
+/// transcript's last turn (`stop_reason` "refusal", Claude Code 2.1.358).
+/// Claude Code continues once after a refusal, so the turn can still end with an
+/// ordinary message. Its own note to the model there is `isMeta`, not a new turn.
+pub(crate) fn claude_turn_refusal(raw: &str) -> Option<String> {
+    let mut refusal = None;
+    for line in raw.lines() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let content = &value["message"]["content"];
+        match value["type"].as_str() {
+            Some("user") if value["isMeta"] != true && value["isCompactSummary"] != true => {
+                let tool_result = content
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"));
+                if !tool_result {
+                    refusal = None;
+                }
+            }
+            Some("assistant") if value["message"]["stop_reason"] == "refusal" => {
+                // The API error row that ends a refused turn names no category.
+                let category = value["message"]["stop_details"]["category"].as_str().map(str::to_string);
+                refusal = category.or(refusal).or(Some("unspecified".to_string()));
+            }
+            _ => {}
+        }
+    }
+    refusal
 }
 
 /// The last finished turn's message in a Codex rollout (`task_complete`).
@@ -527,7 +602,7 @@ mod tests {
             replies: Vec::new(),
         };
         write_helper_record(&repo, &record).unwrap();
-        let reply = |text: &str| HelperReply { at: "1".into(), text: Some(text.into()), error: None };
+        let reply = |text: &str| HelperReply { at: "1".into(), text: Some(text.into()), error: None, refusal: None };
         append_helper_reply(&repo, "review-1a2b", reply("first")).unwrap();
         append_helper_reply(&repo, "review-1a2b", reply("first")).unwrap();
         append_helper_reply(&repo, "review-1a2b", reply("second")).unwrap();
@@ -549,13 +624,32 @@ mod tests {
         long.replies.push(reply(&"é".repeat(WAKE_REPLY_BYTES)));
         let message = wake_message(&long);
         assert!(message.ends_with("[Cut at 16000 of 32000 bytes. Call agents_result with run_id review-1a2b and after 2 for all of it.]"), "{}", &message[message.len() - 120..]);
-        long.replies.push(HelperReply { at: "2".into(), text: None, error: Some("the helper's turn failed: usage limit".into()) });
+        long.replies.push(HelperReply { at: "2".into(), text: None, error: Some("the helper's turn failed: usage limit".into()), refusal: None });
         assert_eq!(wake_message(&long), "Rudder: your helper review-1a2b (antigravity gemini-4-neon-xhigh) sent no reply: the helper's turn failed: usage limit");
+        long.replies.push(HelperReply { refusal: Some("cryptanalysis".into()), ..reply("Partly done.") });
+        assert_eq!(wake_message(&long), "Rudder: your helper review-1a2b (antigravity gemini-4-neon-xhigh) was stopped by Claude's safety classifier (cryptanalysis). \
+            Its work may be incomplete: check it, and reframe the task or use another model for the rest. It replied.\n\nPartly done.");
         assert_eq!(read_helper_record(&repo, "other").unwrap_err(), "no helper other in this project");
         for bad in ["", "../x", ".hidden", "a/b"] {
             assert!(read_helper_record(&repo, bad).unwrap_err().contains("is not a run id"), "{bad:?}");
         }
         let _ = fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn a_refusal_is_read_from_the_turn_it_stopped() {
+        let ask = r#"{"type":"user","message":{"role":"user","content":"review it"}}"#;
+        let refused = r#"{"type":"assistant","message":{"role":"assistant","stop_reason":"refusal","stop_details":{"type":"refusal","category":"cryptanalysis"},"content":[]}}"#;
+        let note = r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"Your response above was stopped by a safety classifier"}}"#;
+        let result = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}"#;
+        let answer = r#"{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Not finished."}]}}"#;
+        let api_error = r#"{"type":"assistant","isApiErrorMessage":true,"message":{"role":"assistant","stop_reason":"refusal","content":[]}}"#;
+        let read = |lines: &[&str]| claude_turn_refusal(&lines.join("\n"));
+        assert_eq!(read(&[ask, answer]), None);
+        assert_eq!(read(&[ask, refused, note, result, answer]).as_deref(), Some("cryptanalysis"), "it continued after the refusal");
+        assert_eq!(read(&[ask, refused, note, refused, api_error]).as_deref(), Some("cryptanalysis"), "it ended on one");
+        assert_eq!(read(&[ask, api_error]).as_deref(), Some("unspecified"));
+        assert_eq!(read(&[ask, refused, note, answer, ask, answer]), None, "an earlier turn's refusal is over");
     }
 
     #[test]

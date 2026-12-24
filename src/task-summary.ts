@@ -520,7 +520,17 @@ function looksLikeSecretKey(key: string): boolean {
   return /token|api_key|apikey|secret|password/i.test(key);
 }
 
+/** A file path, unless one of its names is token-shaped (native tasks.rs is_plain_path). */
+function isPlainPath(value: string): boolean {
+  return /^(?:\/|~\/|\.\.?\/)/.test(value) &&
+    value.split("/").length > 2 &&
+    value.split("/").every((part) =>
+      !/^(?:sk-|xox|gh[a-z]_|github_pat_|glpat-|npm_|vc[a-z]_|AKIA|ASIA|AIza|ya29\.|GOCSPX-|[sr]k_|whsec_|csdk_|ph[xc]_|eyJ)/.test(part) &&
+      !(part.length >= 32 && !part.includes(".") && /[a-z]/.test(part) && /[A-Z]/.test(part) && /[0-9]/.test(part)));
+}
+
 function looksLikeSecretValue(value: string): boolean {
+  if (isPlainPath(value)) return false;
   const lower = value.toLowerCase();
   const hasSecretPrefix =
     lower.includes("api_") ||

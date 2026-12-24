@@ -9844,6 +9844,11 @@ impl App {
                 let _ = save_native_run_record(&self.cwd, run);
                 reconciled += 1;
             } else {
+                // Shutdown never ran, so nothing recorded that this helper was
+                // mid-turn, and its parent still waits for the reply. Continue
+                // it at boot like a turn a clean shutdown cut off. A helper that
+                // was waiting on an error or a question was not working.
+                run.resume_turn |= run.parent_run.is_some() && !recorded_waiting(&self.cwd, &run.id);
                 run.status = AgentStatus::Orphaned;
                 run.last_error = Some(
                     "orphaned run: native PTY/controller is gone; resume explicitly".to_string(),
@@ -9943,6 +9948,18 @@ impl App {
         // Reopen the conversation each agent was last in, not the one it
         // started with.
         self.adopt_reported_sessions();
+        let cut_off_helpers: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|run| {
+                run.parent_run.is_some()
+                    && run.resume_turn
+                    && matches!(run.status, AgentStatus::Paused | AgentStatus::Orphaned)
+                    && !self.restart_home_boot_suppressed.contains(&run.id)
+                    && !is_cloud_owned_agent(run)
+            })
+            .map(|run| run.id.clone())
+            .collect();
         let mut candidates: Vec<(u128, String)> = self
             .agents
             .iter()
@@ -10026,6 +10043,13 @@ impl App {
                 self.focus_resume_attempted.insert(run_id);
                 reopened += 1;
                 continued += usize::from(continue_turn);
+            }
+        }
+        for run in self.agents.iter_mut() {
+            if run.terminal.is_none() && cut_off_helpers.contains(&run.id) {
+                run.resume_turn = false;
+                let _ = save_native_run_record(&self.cwd, run);
+                crate::helpers::spawn_lost_helper(&self.cwd, &run.id);
             }
         }
         if reopened > 0 {
@@ -15536,6 +15560,35 @@ impl App {
         self.deliver_keys_request(task_id, &keys.join(","))
     }
 
+    /// Codex opened its "Approaching rate limits" menu. A helper, or a chat
+    /// pursuing a `/goal`, has nobody watching to answer it, and the open menu
+    /// refuses every message, so the agent stopped there for good. Keep the model
+    /// it was started on, for this time only: "never show again" would change the
+    /// user's own Codex settings. Any other chat leaves the choice to the user.
+    fn keep_model_when_unattended(&mut self, run_id: &str, opened_at: &str) {
+        let Some(run) = self.agents.iter().find(|run| run.id == run_id) else {
+            return;
+        };
+        let label = crate::agent_life::agent_label(run);
+        if run.parent_run.is_none() {
+            match crate::codex_rollout::goal_active(run) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    self.push_activity(format!("{label}: Codex's rate-limit question waits for you; its goal could not be read: {error}"));
+                    return;
+                }
+            }
+        }
+        let model = run.model.clone();
+        match self.deliver_codex_rate_limit_answer(run_id, &format!("{opened_at} keep")) {
+            SteerDelivery::Failed(_, why) => {
+                self.push_activity(format!("{label}: Codex's rate-limit question waits for you: {why}"));
+            }
+            _ => self.push_activity(format!("{label}: Codex is close to its rate limit; kept {model}")),
+        }
+    }
+
     fn deliver_keys_request(&mut self, task_id: &str, keys: &str) -> SteerDelivery {
         let Some(index) = self.agent_index_for_token(task_id) else {
             return SteerDelivery::Failed(FailCode::NotFound, format!("target not found: {task_id}"));
@@ -20809,6 +20862,7 @@ What to do\n\
                 }
             }
         }
+        let mut opened_rate_limit_menus: Vec<(String, String)> = Vec::new();
         for (index, run) in self.agents.iter_mut().enumerate() {
             // This lifecycle is consumed only by managed_app's authenticated
             // helper channel. Legacy exit/hooks cannot certify its checkpoint.
@@ -20969,6 +21023,9 @@ What to do\n\
                         model: model.to_owned(),
                     });
                     changed = true;
+                    if let Some(menu) = &run.codex_rate_limit_menu {
+                        opened_rate_limit_menus.push((run.id.clone(), menu.opened_at.clone()));
+                    }
                 }
                 let menu = codex_goal_menu_from_lines(&lines);
                 changed |= CodexGoalMenu::update(&mut run.codex_goal_menu, menu.as_ref().map(|(objective, _)| objective.as_str()));
@@ -21481,6 +21538,10 @@ What to do\n\
         self.drive_compact_follow_ups();
 
         self.finish_interrupt_sends();
+
+        for (run_id, opened_at) in opened_rate_limit_menus {
+            self.keep_model_when_unattended(&run_id, &opened_at);
+        }
 
         // The INITIAL planner run is KEPT as the pinned orchestrator (no removal),
         // so its index stays stable. A RECONCILE planner is transient and removed by

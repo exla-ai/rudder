@@ -6,7 +6,8 @@
 // to specific accounts via `<repo>/.rudder/runs/*/run.json` (`sessionId` ->
 // `account`), falling back to `"main"` for standalone CLI sessions.
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -128,7 +129,52 @@ function rangeSince(range, now = new Date()) {
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0);
 
-const fileCache = new Map(); // file -> { mtimeMs, size, events }
+// What a log's rows add up to only changes with the log, so each parsed log is
+// kept in ~/.rudder/spend/files.json, as Wrapped keeps its summaries. The first
+// line signs the rest together with this parser: a damaged file, or one written
+// by another version of it, is read as no cache.
+const MAX_LOG_AGE_MS = 91 * 24 * 3600_000; // The longest range is 90 days.
+const PARSER = fs.readFileSync(import.meta.filename);
+const sign = (body) => createHash("sha256").update(PARSER).update(body).digest("hex");
+
+async function loadParsed(cacheFile) {
+  let text;
+  try {
+    text = await fsp.readFile(cacheFile, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return new Map();
+    throw error;
+  }
+  const end = text.indexOf("\n");
+  const body = text.slice(end + 1);
+  return new Map(text.slice(0, end) === sign(body) ? Object.entries(JSON.parse(body)) : []);
+}
+
+async function saveParsed(cacheFile, parsed) {
+  await fsp.mkdir(path.dirname(cacheFile), { recursive: true, mode: 0o700 });
+  const tmp = `${cacheFile}.tmp`;
+  const body = JSON.stringify(Object.fromEntries(parsed));
+  await fsp.writeFile(tmp, `${sign(body)}\n${body}`, { mode: 0o600 });
+  await fsp.rename(tmp, cacheFile);
+}
+
+/** A log's events as { id, names, rows }: names once each, a row per model call. */
+function pack(id, events) {
+  const names = new Map();
+  const at = (name) => names.get(name) ?? (names.set(name, names.size), names.size - 1);
+  const rows = [];
+  for (const ev of events) {
+    const ts = new Date(ev.ts).getTime();
+    if (!Number.isNaN(ts)) rows.push([ts, at(ev.provider), at(ev.model), at(ev.cwd), at(ev.sessionId), ev.input, ev.output, ev.cacheWrite, ev.cacheRead]);
+  }
+  return { id, names: [...names.keys()], rows };
+}
+
+function unpack({ names, rows }, sinceMs) {
+  return rows.filter(([ts]) => ts >= sinceMs).map(([ts, provider, model, cwd, sessionId, input, output, cacheWrite, cacheRead]) => ({
+    ts, provider: names[provider], model: names[model], cwd: names[cwd], sessionId: names[sessionId], input, output, cacheWrite, cacheRead,
+  }));
+}
 
 async function eachLine(file, onLine) {
   const stream = fs.createReadStream(file, { encoding: "utf8" });
@@ -161,20 +207,6 @@ async function listJsonl(root, depth) {
   }
   await walk(root, depth);
   return out;
-}
-
-async function cachedParse(file, parser) {
-  let stat;
-  try {
-    stat = await fsp.stat(file);
-  } catch {
-    return [];
-  }
-  const hit = fileCache.get(file);
-  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.events;
-  const events = await parser(file);
-  fileCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, events });
-  return events;
 }
 
 async function parseClaudeFile(file) {
@@ -364,6 +396,7 @@ export async function buildSpendReport({
   credentials = {},
   quotaReport = null,
   now = new Date(),
+  cacheFile = path.join(homeDir, ".rudder", "spend", "files.json"),
 } = {}) {
   const validRange = range === "7d" || range === "90d" ? range : "30d";
   const since = rangeSince(validRange, now);
@@ -393,19 +426,36 @@ export async function buildSpendReport({
   ];
 
   const events = [];
+  const known = await loadParsed(cacheFile);
+  const parsed = new Map();
+  let changed = false;
   let scannedFiles = 0;
   for (const { file, parser } of candidates) {
     let stat;
     try { stat = await fsp.stat(file); } catch { continue; }
-    if (stat.mtimeMs < sinceMs) continue;
-    scannedFiles += 1;
-    const parsed = await cachedParse(file, parser);
-    for (const ev of parsed) {
-      const t = new Date(ev.ts).getTime();
-      if (Number.isNaN(t) || t < sinceMs) continue;
-      events.push(ev);
+    if (stat.mtimeMs < now.getTime() - MAX_LOG_AGE_MS) continue;
+    const id = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    let log = known.get(file);
+    if (stat.mtimeMs >= sinceMs) {
+      scannedFiles += 1;
+      if (log?.id !== id) {
+        try {
+          log = pack(id, await parser(file));
+        } catch (error) {
+          if (error.code === "ENOENT") continue; // deleted since the listing
+          throw error;
+        }
+        changed = true;
+      }
+      for (const ev of unpack(log, sinceMs)) events.push(ev);
     }
+    if (log) parsed.set(file, log);
   }
+  if (changed || parsed.size !== known.size) {
+    // The numbers are right without it; the next report reads the logs again.
+    await saveParsed(cacheFile, parsed).catch((error) => console.error(`spend: could not keep the parsed logs: ${error.message}`));
+  }
+
   for (const ev of await parseOpencodeDb(ocDb, sinceMs)) {
     const t = new Date(ev.ts).getTime();
     if (!Number.isNaN(t) && t >= sinceMs) events.push(ev);
@@ -541,4 +591,38 @@ export async function buildSpendReport({
     days: [...days.values()],
     pricingNote: "API-equivalent estimates use published Anthropic, OpenAI, and Google token list rates on local CLI session logs. Subscription plans are flat-rate unless Extra usage overage is enabled.",
   };
+}
+
+const reports = new Map(); // range -> the report being built
+let lastReport = Promise.resolve();
+
+/**
+ * buildSpendReport in a process of its own: a first scan reads gigabytes of
+ * logs. One at a time, so each finds what the one before it parsed, and
+ * requests for the same range share one.
+ */
+export function spendReport(options, log = () => {}) {
+  const { range } = options;
+  if (reports.has(range)) return reports.get(range);
+  const report = lastReport.then(() => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, "spend-report.mjs")], { stdio: ["pipe", "pipe", "pipe"] });
+    const stop = () => child.kill("SIGKILL");
+    process.once("exit", stop);
+    const out = [];
+    let stderr = "";
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-2000); });
+    child.stdin.on("error", () => {}); // It died first; "close" says why.
+    child.stdin.end(JSON.stringify(options));
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      process.removeListener("exit", stop);
+      if (stderr) log(stderr.trim());
+      if (code === 0) resolve(JSON.parse(Buffer.concat(out).toString("utf8")));
+      else reject(new Error(`The spend report stopped (${signal ?? `exit ${code}`}) ${stderr.trim()}`.trim()));
+    });
+  })).finally(() => reports.delete(range));
+  reports.set(range, report);
+  lastReport = report.catch(() => {});
+  return report;
 }

@@ -752,7 +752,7 @@ test("completion-gate: default git workspace inspection detects dirty edits, ign
     git(dir, ["add", "."]);
     git(dir, ["commit", "-m", "initial"]);
 
-    const cleanWs = inspectWorkspaceDefault(dir);
+    const cleanWs = await inspectWorkspaceDefault(dir);
     assert.deepEqual(cleanWs.dirtyFiles, []);
     assert.ok(cleanWs.headCommit && cleanWs.headCommit.length >= 40);
     assert.ok(cleanWs.treeHash);
@@ -760,7 +760,7 @@ test("completion-gate: default git workspace inspection detects dirty edits, ign
 
     // Edit file -> dirtyFiles includes src/index.js and treeHash changes
     fs.writeFileSync(path.join(dir, "src", "index.js"), "export const v = 2;\n", "utf8");
-    const dirtyWs1 = inspectWorkspaceDefault(dir);
+    const dirtyWs1 = await inspectWorkspaceDefault(dir);
     assert.deepEqual(dirtyWs1.dirtyFiles, ["src/index.js"]);
     assert.notEqual(dirtyWs1.treeHash, cleanWs.treeHash);
 
@@ -786,7 +786,7 @@ test("completion-gate: default git workspace inspection detects dirty edits, ign
     assert.equal(gate1.action, "continue");
     assert.deepEqual(gate1.verified.dirtyFiles, ["src/index.js"]);
 
-    const dirtyWsAfterGateWrite = inspectWorkspaceDefault(dir);
+    const dirtyWsAfterGateWrite = await inspectWorkspaceDefault(dir);
     assert.deepEqual(dirtyWsAfterGateWrite.dirtyFiles, ["src/index.js"]);
     assert.equal(dirtyWsAfterGateWrite.treeHash, dirtyWs1.treeHash);
 
@@ -802,7 +802,7 @@ test("completion-gate: default git workspace inspection detects dirty edits, ign
     assert.equal(gate2.action, "allow_stop");
 
     // Also verify default workspace inspection works on this real colocated jj workspace
-    const jjWs = inspectWorkspaceDefault(repoRoot);
+    const jjWs = await inspectWorkspaceDefault(repoRoot);
     assert.ok(jjWs.headCommit && jjWs.headCommit.length >= 16);
     assert.ok(jjWs.treeHash);
     assert.equal(Array.isArray(jjWs.dirtyFiles), true);

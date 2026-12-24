@@ -26,16 +26,9 @@ pub mod object_sets;
 pub use object_sets::ObjectSetReceipt;
 mod image_import;
 mod build_input_custody;
-pub(crate) mod preparation;
 pub mod backed_data;
 pub mod environment_dependency_data;
 pub mod source_dependency_data;
-#[cfg(target_os = "linux")]
-pub mod backed_inputs;
-#[cfg(target_os = "linux")]
-pub mod backed_retention;
-#[cfg(target_os = "linux")]
-pub use backed_retention::environment_dependencies;
 #[cfg(target_os = "linux")]
 pub mod baked_image;
 #[cfg(target_os = "linux")]

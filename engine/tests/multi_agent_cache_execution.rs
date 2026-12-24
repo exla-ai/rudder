@@ -8,7 +8,7 @@ use rudder_engine::{
         DirectoryEntry as PagedEntry, EntryNode as PagedNode, LocalDirectoryStore, PagedDirectory,
     },
     journal::{
-        CapabilityGrant, IntegrationEvidence, IntegrationRequest, Journal, MessageIntent,
+        CapabilityGrant, Journal, MessageIntent,
         MessagePriority, MessageRequest, OwnerFence,
     },
     protocol::{
@@ -50,7 +50,6 @@ struct Report {
     compiler_output: ObjectRef,
     execution_stdout: Vec<u8>,
     mailbox_acknowledged: bool,
-    integrated: bool,
     elapsed_ns: u128,
 }
 struct Fixture {
@@ -416,7 +415,6 @@ fn worker_process() {
         &fs::read(scratch_path.join("target/fixture")).unwrap(),
     );
     let mut mailbox_acknowledged = false;
-    let mut integrated = false;
     if id == "left" || id == "right" {
         let peer = if id == "left" { "right" } else { "left" };
         let tokens: BTreeMap<String, String> =
@@ -467,22 +465,6 @@ fn worker_process() {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-        let request = IntegrationRequest {
-            idempotency_key: format!("integrate-{id}"),
-            expected_head: "base".into(),
-            new_head: format!("accepted-{id}"),
-            proposed_source_root: input.source_root.clone(),
-            proposed_environment_root: prepared.root.clone(),
-            versions: BTreeMap::new(),
-            evidence: IntegrationEvidence {
-                tested_head: "base".into(),
-                tested_source_root: input.source_root.clone(),
-                tested_environment_root: prepared.root.clone(),
-                action_results: vec![],
-                checks: serde_json::json!({"scope":"local compiler fixture only", "compiler_output":compiler_output,"exit_code":0}),
-            },
-        };
-        integrated = journal.integrate(&input.owner, &request, 1000).is_ok();
     }
     let report = Report {
         pid: std::process::id(),
@@ -498,7 +480,6 @@ fn worker_process() {
         compiler_output,
         execution_stdout: executed.stdout,
         mailbox_acknowledged,
-        integrated,
         elapsed_ns: began.elapsed().as_nanos(),
     };
     fs::write(
@@ -529,10 +510,6 @@ fn real_processes_coalesce_cold_preparation_and_keep_source_git_and_scratch_priv
     assert_eq!(left.execution_stdout, b"shared immutable source\n");
     assert_eq!(right.execution_stdout, left.execution_stdout);
     assert!(left.mailbox_acknowledged && right.mailbox_acknowledged);
-    assert_eq!(
-        usize::from(left.integrated) + usize::from(right.integrated),
-        1
-    );
     assert_ne!(left.view_id, right.view_id);
     assert_ne!(left.namespace, right.namespace);
     assert_ne!(left.private_source, right.private_source);
@@ -546,7 +523,7 @@ fn real_processes_coalesce_cold_preparation_and_keep_source_git_and_scratch_priv
     assert_eq!(warm.immutable_source, left.immutable_source);
     println!(
         "RUDDER_MULTI_PROCESS_CACHE_V1={}",
-        serde_json::json!({"scope":"real local VFS worker processes, host cc fixture, durable mailbox acknowledgment, journal integration fence and preparation index; no model inference, mount, managed compiler or frontend action-cache claim", "cold_workers":[left,right],"warm_worker":warm,"preparation_callbacks":1,"integration_owner":"qualification-serial-integrator:1"})
+        serde_json::json!({"scope":"real local VFS worker processes, host cc fixture, durable mailbox acknowledgment and preparation index; no model inference, mount, managed compiler or frontend action-cache claim", "cold_workers":[left,right],"warm_worker":warm,"preparation_callbacks":1,"integration_owner":"qualification-serial-integrator:1"})
     );
 }
 

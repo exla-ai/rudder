@@ -2250,6 +2250,3 @@ fn write_checked<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os="linux")]
-#[path="workspace/retained_build_input.rs"]
-pub mod retained_build_input;

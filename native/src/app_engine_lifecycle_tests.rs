@@ -191,6 +191,9 @@ fn owner_screen_control_distinguishes_live_history_and_unknown_runs() {
 
 #[test]
 fn owner_input_state_rechecks_the_live_pane_without_sending_keys_or_returning_text() {
+    // Polling binds a broker under RUDDER_HOME, which tests holding this
+    // guard point at temp dirs they delete.
+    let _env = crate::app_tests::env_guard();
     let mut h = Harness::new();
     h.start();
     let script = r#"stty raw -echo

@@ -36,24 +36,11 @@ mod schema;
 mod surface_receipts;
 mod runtime;
 pub use runtime::restart_recovery;
-mod vcs;
 mod managed;
-mod host_source;
-#[cfg(target_os = "linux")]
-mod host_connect;
 mod readonly;
 mod capability_issue;
 pub use capability_issue::{PreparedCapabilityIssuance, CapabilityIssuanceObservation};
 pub use readonly::{HeldJournalFile, ReadOnlyJournal, READ_ONLY_MAX_BUSY_TIMEOUT};
-
-pub use host_source::{
-    host_source_scope, HostSourceAuthorization, HOST_SOURCE_PURPOSE, HOST_SOURCE_REQUIRED_OPERATION,
-};
-#[cfg(target_os = "linux")]
-pub use host_connect::{
-    host_connect_principal, host_connect_scope, HostConnectAuthorization,
-    HOST_CONNECT_PURPOSE, HOST_CONNECT_REQUIRED_OPERATION,
-};
 
 pub use commands::{
     CommandReceipt, CommandRequest, CommandState, EffectClaim, Reconciliation, Recovery,
@@ -61,16 +48,9 @@ pub use commands::{
 pub use decisions::{
     AcceptedDecision, DecisionRequest, IntegrationEvidence, IntegrationReceipt, IntegrationRequest,
 };
-pub use decisions::canonical_versions::{CanonicalDecisionSnapshot,CANONICAL_DECISION_SET_TOPIC,CANONICAL_BUILD_POLICY_TOPIC};
 pub use mailbox::{MailboxCursor, MessageEnvelope, MessageIntent, MessagePriority, MessageRequest};
 pub use runtime::{DiscoveredAgent, RuntimeObservation, RuntimePhase, RuntimeSnapshot, RUNTIME_MAX_AGE_MS};
 
-pub use vcs::{
-    PreparedVcsOperation, VcsIntentReceipt, VcsIntentRequest, VcsIntentState,
-    VcsPublicationObservation, VcsPublisher, VcsRunFence,
-};
-#[cfg(target_os="linux")]
-pub use vcs::VcsRetainedInputs;
 pub use managed::{ManagedProjectNamespace, ManagedProjectPrepare, ManagedProjectReceipt, ManagedRecoveryCursor,
     ManagedAttemptRecovery, ManagedAttemptRecoveryPage, MANAGED_WRITER_PROTOCOL};
 

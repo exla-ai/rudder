@@ -215,6 +215,8 @@ test("headless view confirms deletion after rendering and SIGTERM persists a res
   await view.press("1");
   await view.press("d");
   await view.waitForText("press d again to confirm", { timeout: 10_000 });
+  // Presses under 100 ms apart are one burst, which never confirms.
+  await new Promise((done) => setTimeout(done, 200));
   await view.press("d");
   // A delete closes the chat: it leaves the list, and its record, conversation
   // and workspace wait a day under Show closed so it can be reopened.

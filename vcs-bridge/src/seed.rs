@@ -480,102 +480,6 @@ pub struct PrivateMetadataFork {
     pub kernel_readonly_objects: bool,
 }
 
-/// Destination must be a fresh private metadata root, independently mounted at
-/// the attempt's .git/.jj paths. No source view or engine repository is scanned.
-/// Presence alone is not readiness: launch only after the returned receipt and
-/// atomically synced `rudder-metadata-ready.json` exist and validate.
-pub fn fork_private_metadata(
-    template: &VerifiedMetadataTemplate,
-    destination: &Path,
-    binding: AttemptBinding,
-    activation: Option<&crate::LiveObservation>,
-) -> Result<PrivateMetadataFork> {
-    ensure!(template.profile()==SeedProfile::SmallV1,"V2 private metadata requires the actual Root CoW factory");
-    binding.validate()?;
-    if let Some(retained) = &template.retained_seed {
-        ensure!(
-            &binding.seed == retained,
-            "attempt seed differs from retained immutable artifact"
-        );
-    } else {
-        ensure!(
-            cfg!(feature = "local-development") && !template.require_readonly,
-            "metadata fork requires a retained VCS seed root"
-        );
-    }
-    ensure!(
-        binding.baseline == template.manifest.baseline
-            && binding.baseline_operation == template.manifest.operation,
-        "attempt baseline differs from metadata template"
-    );
-    if template.require_readonly {
-        require_readonly_mount(&template.object_mount)?;
-    }
-    create_private_directory(destination)?;
-    let mut files = 0;
-    let mut bytes = 0;
-    for (path, descriptor) in &template.manifest.metadata {
-        let rel = relative_path(path)?;
-        // Verify while copying, never hardlink mutable VCS state to the seed.
-        copy_verified(
-            &template.root.join("metadata").join(&rel),
-            &destination.join(rel),
-            descriptor,
-        )?;
-        files += 1;
-        bytes += descriptor.size_bytes;
-    }
-    let object_info = destination.join(".git/objects/info");
-    create_parents_private(&object_info)?;
-    let mount = template
-        .object_mount
-        .to_str()
-        .context("object mount path is not UTF-8")?;
-    ensure!(
-        !mount.contains(['\n', '\r']),
-        "invalid Git alternates pathname"
-    );
-    write_new(
-        &object_info.join("alternates"),
-        format!("{mount}\n").as_bytes(),
-    )?;
-    File::open(&object_info)?.sync_all()?;
-    #[cfg(not(feature = "jj"))]
-    {
-        let _ = activation;
-        ensure!(
-            fs::read_to_string(destination.join(".jj/working_copy/type"))? != "rudder-vfs-v1",
-            "production metadata rebinding requires the jj feature"
-        );
-    }
-    #[cfg(feature = "jj")]
-    if fs::read_to_string(destination.join(".jj/working_copy/type"))?
-        == crate::working_copy::TYPE_NAME
-    {
-        let observation = activation
-            .context("production metadata requires a fresh engine-issued view observation")?;
-        crate::working_copy::rebind_private_fork(
-            &destination.join(".jj/working_copy"),
-            &binding,
-            observation,
-        )?;
-    }
-    let receipt = PrivateMetadataFork {
-        format_version: 1,
-        seed_manifest: template.identity.clone(),
-        binding,
-        metadata_files: files,
-        metadata_bytes: bytes,
-        kernel_readonly_objects: template.require_readonly,
-    };
-    atomic::write_json(&destination.join("rudder-metadata-ready.json"), &receipt)?;
-    File::open(destination)?.sync_all()?;
-    if let Some(parent) = destination.parent() {
-        File::open(parent)?.sync_all()?;
-    }
-    Ok(receipt)
-}
-
 fn collect_copy(
     source: &Path,
     relative: &Path,
@@ -701,40 +605,6 @@ fn collect_descriptors(
     }
     Ok(())
 }
-fn copy_verified(source: &Path, target: &Path, expected: &SeedFile) -> Result<()> {
-    let mut input = atomic::open_read(source)?;
-    ensure!(
-        input.metadata()?.len() == expected.size_bytes,
-        "metadata size mismatch"
-    );
-    create_parents_private(target.parent().context("missing metadata parent")?)?;
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    options
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    let mut output = options.open(target)?;
-    let mut hash = Sha256::new();
-    let mut copied = 0;
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let count = input.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        output.write_all(&buffer[..count])?;
-        hash.update(&buffer[..count]);
-        copied += count as u64;
-    }
-    ensure!(
-        copied == expected.size_bytes && hex::encode(hash.finalize()) == expected.sha256,
-        "metadata changed or failed checksum"
-    );
-    output.sync_all()?;
-    File::open(target.parent().unwrap())?.sync_all()?;
-    Ok(())
-}
 fn copy_digest(source: &Path, target: &Path) -> Result<SeedFile> {
     let mut input = atomic::open_read(source)?;
     let expected_size = input.metadata()?.len();
@@ -840,31 +710,9 @@ fn require_readonly_mount(_: &Path) -> Result<()> {
     anyhow::bail!("read-only seed mount qualification requires Unix");
 }
 
-// Actual retained fork custody is Linux-only; legacy DATA forks stay unchanged.
-#[cfg(all(feature = "jj", target_os = "linux"))]
-#[path = "seed_fork_localization.rs"]
-mod fork_localization;
-#[cfg(all(feature = "jj", target_os = "linux"))]
-pub use fork_localization::*;
-
-#[cfg(all(feature="jj",unix))]
-#[path="seed_cas_generation.rs"]
-mod cas_generation;
-#[cfg(all(feature="jj",unix))]
-pub use cas_generation::{RetainedSeedCasCache,SeedCasGeneration,SeedCasWork};
-
 #[path="seed_paged.rs"]
 pub mod paged;
 pub use paged::{SeedProfile,PagedSeedDescriptor,PagedSeedFile,read_paged_seed};
-#[cfg(feature="jj")]
-pub use paged::{PagedSeedGeneration,PagedSeedWork};
-
-#[path="seed_paged_template.rs"]
-mod paged_template;
 
 
-#[cfg(all(feature="jj",target_os="linux"))]
-#[path="seed_cow_archive.rs"]
-mod cow_archive;
-#[cfg(all(feature="jj",target_os="linux"))]
-pub use cow_archive::{CowMetadataFloor,CowArchiveLocalization};
+

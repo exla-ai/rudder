@@ -57,6 +57,8 @@ test("dd on an ongoing session reaps the whole process group (no orphans)", { ti
   await session.press("1");
   await session.press("d");
   await session.waitForText("press d again", { timeout: 20_000 });
+  // Presses under 100 ms apart are one burst, which never confirms.
+  await new Promise((done) => setTimeout(done, 200));
   await session.press("d");
   await session.waitForText("no agents yet", { timeout: 20_000 });
 

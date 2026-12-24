@@ -68,6 +68,8 @@ view_state! {
     cloud_prompt: Option<CloudLaunchPrompt> = None,
     delete_pending: Option<String> = None,
     frames_drawn: u64 = 0,
+    frame_unanswered: bool = false,
+    last_key_at: Option<Instant> = None,
     delete_armed_frame: u64 = 0,
     merge_confirm: Option<MergeConfirmation> = None,
     cloud_delete_confirm: Option<CloudDeleteConfirm> = None,
@@ -377,6 +379,7 @@ impl App {
     /// Apply one terminal event from a remote view. Returns true when that
     /// view asked to close (its quit keys close the tab, never the dashboard).
     pub(crate) fn handle_view_event(&mut self, client_id: u64, event: Event) -> bool {
+        self.input_at = Instant::now();
         let closed = self
             .with_view(client_id, |app, _| match event {
                 Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
@@ -430,7 +433,7 @@ impl App {
                     app.project_engine_notice();
                     let drawn = terminal.draw(|frame| render(frame, app)).is_ok();
                     if drawn {
-                        app.frames_drawn = app.frames_drawn.wrapping_add(1);
+                        app.frame_unanswered = true;
                     }
                     drawn
                 })

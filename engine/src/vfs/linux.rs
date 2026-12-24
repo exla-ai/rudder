@@ -620,8 +620,6 @@ impl Filesystem for Adapter {
     }
 }
 
-#[path="metadata_mount.rs"]
-pub mod metadata;
 
 #[cfg(test)]
 pub(super) fn test_image_callback<T>(view: &VfsView, call: impl FnOnce(&VfsView) -> Result<T>) -> Result<T> {

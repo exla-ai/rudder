@@ -14,3 +14,16 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Tests hash and store files of 200 MB and more. Unoptimized SHA-256 and
+# SQLite made that a third of the whole suite's time.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3
+[profile.dev.package.generic-array]
+opt-level = 3
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3

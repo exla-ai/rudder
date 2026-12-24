@@ -151,9 +151,9 @@ export function AgentStats(line) {
   function fit() {
     el.classList.remove("fit-tps");
     if (el.hidden || problem || !line.clientWidth) return;
-    el.classList.add("as-measure");
+    line.classList.add("as-measure");
     const over = line.scrollWidth > line.clientWidth;
-    el.classList.remove("as-measure");
+    line.classList.remove("as-measure");
     el.classList.toggle("fit-tps", over);
   }
   const resize = new ResizeObserver(fit);

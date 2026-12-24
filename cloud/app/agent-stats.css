@@ -13,9 +13,9 @@
 
 /* Header line: "· 86 tok/s" after "Working". When it is short,
    agent-stats.js fit() drops the speed whole (fit-tps on the chip).
-   as-measure lays the parts out at full width to see what fits. */
+   as-measure on the line lays the parts out at full width to see what fits. */
 /* Important: measuring must beat every rule above that lets a part shrink. */
-.topbar .subtitle:has(> .as-chip.as-measure) > * { flex-shrink: 0 !important; }
+.topbar .subtitle.as-measure > * { flex-shrink: 0 !important; }
 .as-chip.fit-tps { display: none; }
 .as-chip {
   flex: 0 1 auto; min-width: 0; overflow: hidden; display: inline-flex; align-items: center; gap: 6px;

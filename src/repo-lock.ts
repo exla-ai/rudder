@@ -9,19 +9,28 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** Longer than any checkout; a holder this slow is reported, never overtaken. */
-const WAIT_MS = 180_000;
+/**
+ * How long one holder may keep the lock before a waiter gives up and says so.
+ * A full checkout of a big repo on a busy disk takes minutes, so this counts
+ * from when that holder took it, never the whole time spent in the queue.
+ */
+const HOLDER_MS = 15 * 60_000;
 
-function holderAlive(lock: string): boolean {
-  let pid: number;
+/** The holder's pid, or "" when nobody holds the lock. */
+function holderOf(lock: string): string {
   try {
-    pid = Number(fs.readFileSync(lock, "utf8"));
+    return fs.readFileSync(lock, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw error;
   }
+}
+
+function holderAlive(lock: string): boolean {
+  const pid = holderOf(lock);
+  if (!pid) return false;
   try {
-    process.kill(pid, 0);
+    process.kill(Number(pid), 0);
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
@@ -35,7 +44,8 @@ export async function withRepoWriteLock<T>(repoRoot: string, fn: () => Promise<T
   const mine = `${lock}.${process.pid}`;
   fs.mkdirSync(path.dirname(lock), { recursive: true });
   fs.writeFileSync(mine, String(process.pid));
-  const deadline = Date.now() + WAIT_MS;
+  let holder = "";
+  let holderSince = 0;
   try {
     for (;;) {
       try {
@@ -57,8 +67,12 @@ export async function withRepoWriteLock<T>(repoRoot: string, fn: () => Promise<T
         fs.rmSync(stale, { force: true });
         continue;
       }
-      if (Date.now() >= deadline) {
-        throw new Error(`another jj write in ${repoRoot} has held ${lock} for ${WAIT_MS / 1000} seconds`);
+      const current = holderOf(lock);
+      if (current !== holder) {
+        holder = current;
+        holderSince = Date.now();
+      } else if (Date.now() - holderSince >= HOLDER_MS) {
+        throw new Error(`process ${holder} has held ${lock} for ${HOLDER_MS / 60_000} minutes; stop it to start agents in this project again`);
       }
       await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 10));
     }

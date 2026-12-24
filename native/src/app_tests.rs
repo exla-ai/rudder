@@ -1693,6 +1693,11 @@ fn preview_text_redacts_secret_values() {
     let short_keyed = preview_text("API_TOKEN=abc1234567", 200);
     assert_eq!(short_keyed, "API_TOKEN=[redacted]");
 
+    let title = summarize_task("Read /workspace/home/r46_scratch/night24/round36/BOARD.md round 11");
+    assert!(title.starts_with("Read /workspace/home/r46_scratch/"), "{title}");
+    let hidden = summarize_task(&format!("open /workspace/keys/ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2"));
+    assert!(hidden.contains("[redacted]"), "{hidden}");
+
     let summary = summarize_task("scrape data with API_TOKEN=abc1234567");
     assert!(summary.contains("[redacted]"));
     assert!(!summary.contains("abc1234567"));
@@ -2316,7 +2321,7 @@ fn antigravity_mcp_file_gains_the_rudder_server_and_keeps_the_rest() {
 }
 
 #[test]
-fn antigravity_mcp_entry_runs_the_named_script_or_serves_no_tools() {
+fn antigravity_mcp_entry_runs_the_named_script_or_declines() {
     use std::io::Write;
     let entry = signals::antigravity_mcp_entry();
     let args: Vec<String> = entry["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap().to_string()).collect();
@@ -2331,23 +2336,13 @@ fn antigravity_mcp_entry_runs_the_named_script_or_serves_no_tools() {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        // A server that declines may exit before it reads.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
         String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
     };
-    // A session Rudder did not launch: a server that answers and has no tools.
-    let out = run(
-        None,
-        concat!(
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#, "\n",
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n",
-            r#"{"jsonrpc":"2.0","id":"b","method":"tools/list"}"#, "\n",
-        ),
-    );
-    let replies: Vec<serde_json::Value> = out.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    assert_eq!(replies.len(), 2, "{out}");
-    assert_eq!(replies[0]["id"], 1);
-    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "rudder_agents");
-    assert_eq!(replies[1], serde_json::json!({"jsonrpc":"2.0","id":"b","result":{"tools":[]}}));
+    // A session Rudder did not launch: no server. An empty tool list made agy
+    // delete the tool schemas that Rudder's agents read.
+    assert_eq!(run(None, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n"), "");
     // A Rudder agent: its own script, with every argument intact.
     let dir = unique_test_repo("agy-mcp-script");
     let script = dir.join("run-agents-mcp.sh");
@@ -29711,6 +29706,91 @@ fn home_boot_continues_only_runs_that_were_mid_turn() {
 }
 
 #[test]
+fn a_codex_goal_counts_as_active_only_while_codex_pursues_it() {
+    let _env = env_guard();
+    let dir = unique_test_repo("codex-goal-active");
+    std::env::set_var("CODEX_HOME", &dir);
+    let mut run = test_agent_run("goal-run", "ship it");
+    run.backend = Backend::Codex;
+    run.session_id = Some("pursued".into());
+    let none_set = crate::codex_rollout::goal_active(&run);
+    let db = rusqlite::Connection::open(dir.join("goals_1.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE thread_goals (thread_id TEXT PRIMARY KEY NOT NULL, status TEXT NOT NULL);
+         INSERT INTO thread_goals VALUES ('pursued', 'active'), ('stopped', 'paused');",
+    )
+    .unwrap();
+    let mut read = |thread: &str| {
+        run.session_id = Some(thread.into());
+        crate::codex_rollout::goal_active(&run)
+    };
+    let found = (read("pursued"), read("stopped"), read("other"));
+    std::env::remove_var("CODEX_HOME");
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(none_set, Ok(false));
+    assert_eq!(found, (Ok(true), Ok(false), Ok(false)));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_helper_killed_mid_turn_continues_at_boot_or_tells_its_parent() {
+    let _env = env_guard();
+    let dir = unique_test_repo("helper-orphan-boot");
+    let fake = dir.join("fake-agent.sh");
+    write_fake_bin(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(pwd)/argv\"\nsleep 5\n");
+    std::env::set_var("RUDDER_AGY_BIN", &fake);
+    std::env::set_var("RUDDER_HOME", dir.join("home"));
+
+    let mut app = App::new();
+    app.cwd = dir.clone();
+    app.home_runtime = true;
+    // The process was killed: every row still says Running, with no pane.
+    for (id, session, failed) in [("cut-off", true, false), ("no-session", false, false), ("had-failed", true, true)] {
+        let mut run = test_agent_run(id, "review lib/");
+        run.cwd = dir.join(id);
+        fs::create_dir_all(&run.cwd).unwrap();
+        run.backend = Backend::Antigravity;
+        run.status = AgentStatus::Running;
+        run.parent_run = Some("main".into());
+        run.session_id = session.then(|| format!("session-{id}"));
+        run.wait_signal = failed.then(|| WaitSignal::Error(None));
+        save_native_run_record(&dir, &run).unwrap();
+        run.wait_signal = None; // a loaded row does not have it
+        app.agents.push(run);
+        let record = crate::helpers::helper_record_path(&dir, id);
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, serde_json::json!({
+            "runId": id, "parentRunId": "main", "harness": "antigravity", "model": "gemini-4-neon-xhigh", "replies": [],
+        }).to_string()).unwrap();
+    }
+
+    app.reconcile_orphaned_runs();
+    app.reopen_live_rows_after_home_boot();
+
+    let replies = |id: &str| crate::helpers::read_helper_record(&dir, id).unwrap().replies;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let argv = dir.join("cut-off").join("argv");
+    while (replies("no-session").is_empty() || fs::read_to_string(&argv).unwrap_or_default().is_empty()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let resumed = fs::read_to_string(&argv).unwrap_or_default();
+    let reopened: Vec<bool> = app.agents.iter().map(|run| run.terminal.is_some()).collect();
+    let lost = replies("no-session");
+    let quiet = (replies("cut-off").len(), replies("had-failed").len());
+    let wakes = fs::read_dir(dir.join(".rudder/steer")).unwrap().count();
+    for run in app.agents.iter_mut() {
+        run.terminal = None;
+    }
+    std::env::remove_var("RUDDER_AGY_BIN");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(reopened, [true, false, false]);
+    assert!(resumed.contains(HOME_BOOT_CONTINUE_PROMPT), "{resumed}");
+    assert!(lost[0].error.as_deref().is_some_and(|why| why.starts_with("Rudder restarted during its turn")), "{lost:?}");
+    assert_eq!((quiet, wakes), ((0, 0), 1), "only the lost helper's parent is told");
+}
+
+#[test]
 fn expanded_drawer_lists_agents_in_sidebar_and_preserves_worker_panel() {
     let mut app = drawer_fleet();
     app.focus = FocusPane::Agents;
@@ -30929,6 +31009,28 @@ sleep 5"#;
         "{screen:?}"
     );
     assert!(matches!(app.deliver_codex_rate_limit_answer("codex-rate-limit", &answer), SteerDelivery::Failed(_, _)));
+
+    // Nobody watches a helper: the same menu is answered as it opens.
+    let pane = TerminalPane::spawn_shell_or_command(
+        Some(TerminalCommand::with_args("/bin/sh", ["-c", script])),
+        TerminalPaneOptions { size: TerminalSize { rows: 24, cols: 80 }, cwd: Some(repo.clone()), ..Default::default() },
+    )
+    .expect("spawn fake helper PTY");
+    app.agents[0].terminal = None;
+    let mut helper = test_agent_run_with_terminal(&app, pane);
+    helper.id = "codex-helper".into();
+    helper.backend = Backend::Codex;
+    helper.status = AgentStatus::Done;
+    helper.parent_run = Some("codex-rate-limit".into());
+    app.agents[0] = helper;
+    let kept = |app: &App| app.activity_log.iter().any(|line| line.contains("close to its rate limit; kept"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !(kept(&app) && app.agents[0].codex_rate_limit_menu.is_none()) && Instant::now() < deadline {
+        app.poll_agents();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let screen = app.agents[0].terminal.as_mut().unwrap().live_screen_lines();
+    assert!(screen.iter().any(|row| row.split_whitespace().eq(["1b", "5b", "42", "0d"])), "a helper keeps its model: {screen:?}");
     app.agents[0].terminal = None;
     fs::remove_dir_all(repo).unwrap();
 }

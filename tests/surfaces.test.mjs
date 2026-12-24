@@ -207,6 +207,9 @@ test("summarizeTask redacts token values from local labels", () => {
   const summary = summarizeTask("scrape data with API_TOKEN=abc1234567");
   assert.match(summary, /\[redacted\]/);
   assert.doesNotMatch(summary, /abc1234567/);
+  // A path is long and punctuated, not secret.
+  assert.match(summarizeTask("Read /workspace/home/r46_scratch/night24/round36/BOARD.md"), /^Read \/workspace\/home\/r46_scratch\//);
+  assert.match(summarizeTask("open /workspace/keys/ghp_a1B2c3D4e5F6g7H8i9J0k1L2"), /\[redacted\]/);
 });
 
 test("appendCompletionNote writes a DONE bullet with interfaces + scoped follow-ups", async () => {

@@ -177,7 +177,7 @@ const GUARDED_ENV: [&str; 17] = [
 /// wedge the other 41), so it hands the leaked value straight to the next holder.
 /// Restoring on drop makes the leak unrepresentable, which is why the individual
 /// `remove_var` calls that remain are now belt-and-braces rather than load-bearing.
-struct EnvGuard {
+pub(crate) struct EnvGuard {
     // Declared first so it drops LAST: the env is back to normal before the next
     // test is allowed to take the lock.
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -215,7 +215,7 @@ impl Drop for EnvGuard {
     }
 }
 
-fn env_guard() -> EnvGuard {
+pub(crate) fn env_guard() -> EnvGuard {
     let lock = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

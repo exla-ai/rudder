@@ -36,6 +36,9 @@ env:
   OFFSTAGE_SDK_SHA256: 804333522a502dc1e61936f38823f5c704696e797d8ee3dda6daa5326ce629b1
 
 jobs:
+  # The two builds start with this job, not after it: they only need the draft
+  # when they upload, minutes later, and release.mjs fails there if the draft is
+  # missing or stages another commit.
   draft:
     name: Draft release
     if: github.ref_type == 'branch'
@@ -71,7 +74,7 @@ jobs:
 
   darwin:
     name: darwin-arm64 pair on Offstage
-    needs: draft
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -106,7 +109,7 @@ jobs:
 
   mac:
     name: Mac app on Offstage
-    needs: draft
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:

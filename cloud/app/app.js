@@ -5,7 +5,7 @@ import {
 } from "/app/render.js";
 
 import {
-  app, NATIVE, PLATFORM, postNative, openExternal, ls, coarse, fitTextarea, toMs, rel, ApiError, api, pollApi, toast, confirmDialog, track, showError, openSheet,
+  app, NATIVE, PLATFORM, postNative, openExternal, ls, coarse, fitTextarea, toMs, rel, ApiError, api, livePoll, checkQuiet, toast, confirmDialog, track, showError, openSheet,
   noteAppOpened, noteSignInViewed, noteSignInClicked, noteSignedIn, noteScreenInVisit, watchVisits, accountUsageLabel,
 } from "/app/core.js";
 import {
@@ -416,13 +416,16 @@ async function finishLaunch({ ws, run, thread, title, reply, open, focus, select
 // is a 304, and then the timed poll (`poll`) leaves the screen as it is. A
 // refresh after something the person did repaints either way.
 let stateTag = { state: null, etag: null };
+// The last read ended because the connection went silent (core.js livePoll): the next poll goes at once.
+let stateQuiet = false;
 async function refreshState({ poll = false } = {}) {
   if (store.signedOut && !NATIVE) return;
   if (stateInflight) return stateInflight;
   stateInflight = (async () => {
     let changed = true;
+    stateQuiet = false;
     try {
-      const { data, etag } = await pollApi("/api/app/state", { etag: stateTag.state && stateTag.state === store.state ? stateTag.etag : null });
+      const { data, etag } = await livePoll("/api/app/state", { etag: stateTag.state && stateTag.state === store.state ? stateTag.etag : null });
       changed = !poll || !!data || !!store.stateError || store.signedOut;
       if (data) {
         store.state = data;
@@ -455,12 +458,14 @@ async function refreshState({ poll = false } = {}) {
         if (tourDue() && parseRoute(location.pathname).name === "home") openTour();
       }
     } catch (err) {
-      if (err.status !== 401) {
+      stateQuiet = !!err.quiet;
+      if (err.status !== 401 && !err.slept) {
         if (!store.stateError || store.stateError !== err.message) toast(err.message, { error: true });
         store.stateError = err.message;
       }
     } finally {
       stateInflight = null;
+      if (stateQuiet) pollState();
       if (changed) updateScreen();
     }
   })();
@@ -6365,7 +6370,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       for (const id of editAction.queued()) page.append("pending", id);
       const query = page.toString();
       const have = store.transcripts.get(key);
-      const { data: t, etag } = await pollApi(transcriptUrl(query ? `&${query}` : ""), { etag: have && have === tag.t ? tag.etag : null, signal: controller.signal });
+      const { data: t, etag } = await livePoll(transcriptUrl(query ? `&${query}` : ""), { etag: have && have === tag.t ? tag.etag : null, signal: controller.signal });
       if (controller.signal.aborted) return;
       // Asked for before the first earlier page pinned it: the next poll asks again.
       if ((store.earlier.get(key)?.pin ?? null) !== pin) return;
@@ -6405,6 +6410,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       }
     } catch (err) {
       if (controller.signal.aborted) return;
+      // The state poll says so (refreshState); the chat stays as it is.
+      if (err.quiet) return;
       // A dropped read says nothing about the agent or pending sends. Keep the
       // cached page and its ETag so the next poll can pick up where it left off.
       transcriptNotice = err.transcriptUnavailable ? err.message
@@ -7280,7 +7287,7 @@ function pollState() {
   stateTimer = setTimeout(async () => {
     if (!document.hidden) await refreshState({ poll: true });
     pollState();
-  }, [...fastPolls].some((f) => f()) ? 1500 : 4000);
+  }, stateQuiet ? 0 : [...fastPolls].some((f) => f()) ? 1500 : 4000);
 }
 // Back in view (a tab, the Mac window, the iPhone app's foreground through
 // rudderRefresh): a deploy since this page opened reloads it (build-check.js).
@@ -7308,6 +7315,9 @@ window.addEventListener("focus", () => {
   void checkBuild();
   pollState();
 });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkQuiet(); });
+window.addEventListener("focus", checkQuiet);
+window.addEventListener("online", checkQuiet);
 // Re-render relative times every 30s even when data holds still.
 setInterval(() => { if (!document.hidden) screen?.update?.(); }, 30000);
 

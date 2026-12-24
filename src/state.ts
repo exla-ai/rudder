@@ -532,9 +532,6 @@ export async function loadRunRecord(repoRoot: string, runId: string): Promise<Ru
   if (record && !record.taskSummary) {
     record.taskSummary = summarizeTask(record.task);
   }
-  if (record) {
-    maybeBackgroundLlmSummarize(record);
-  }
   return record;
 }
 
@@ -618,7 +615,12 @@ export async function backfillLlmTaskSummaries(repoRoot: string, maxInFlight = 8
   }
 }
 
-function maybeBackgroundLlmSummarize(record: RunRecord): void {
+/**
+ * Title a run with a model call that keeps this process alive until it ends.
+ * Only the run's own worker and the capped dashboard backfill start one:
+ * reading a run never does, or `rudder ls` waits on a call per untitled run.
+ */
+export function maybeBackgroundLlmSummarize(record: RunRecord): void {
   if (record.taskSummaryLlm) {
     return;
   }

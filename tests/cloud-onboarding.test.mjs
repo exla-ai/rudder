@@ -152,6 +152,29 @@ test("a signed-in phone approves `rudder login` with a short code", async (t) =>
   assert.equal((await post("/api/app/computer/lookup", { code: started.userCode }, phone)).status, 400);
 });
 
+test("the CLI sign-in page offers providers only for a live login, and crawlers stay out", async (t) => {
+  const { base } = await bootServer(t, {
+    GOOGLE_CLIENT_ID: "google-id",
+    GOOGLE_CLIENT_SECRET: "google-secret",
+    GITHUB_CLIENT_ID: "github-id",
+    GITHUB_CLIENT_SECRET: "github-secret",
+  });
+  const page = async (query) => (await fetch(`${base}/cli/login${query}`)).text();
+  const bare = await page("");
+  assert.doesNotMatch(bare, /href="\/cli\//);
+  assert.match(bare, /<code>rudder login<\/code>/);
+
+  const { deviceCode } = await (await client(base)("/api/cli/login", {})).json();
+  const live = await page(`?device_code=${encodeURIComponent(deviceCode)}`);
+  for (const provider of ["google", "github"]) {
+    assert.ok(live.includes(`/cli/oauth/${provider}/start?device_code=${encodeURIComponent(deviceCode)}`), provider);
+  }
+
+  const robots = await fetch(`${base}/robots.txt`);
+  assert.match(robots.headers.get("content-type"), /^text\/plain/);
+  assert.equal(await robots.text(), "User-agent: *\nDisallow: /cli/\n");
+});
+
 test("denying on the phone stops the CLI waiting, and the code dies with it", async (t) => {
   const { base, dbPath } = await bootServer(t);
   addToken(dbPath, "rdr_phone_deny", "acct-deny", "me@example.com");

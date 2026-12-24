@@ -2111,8 +2111,11 @@ async function sweepIdleWorkspaces(): Promise<void> {
         setHomeRepoStatus.run({ homeId: workspace.id, status: "stopped", updatedAt: new Date().toISOString() });
       }
       if (digestOnly) {
-        digestWakes.delete(workspace.id);
         console.log(`[digest] ${workspace.id} stopped: only the digest woke it`);
+        // Someone used it while the stop was on its way: bring it straight back.
+        if (!digestWakes.delete(workspace.id)) {
+          wakeHomeInBackground(workspace.accountId);
+        }
       }
     } catch {
       // ignore; will retry next sweep
@@ -6444,6 +6447,7 @@ async function updateFlyHome(home: Workspace, raw: Record<string, unknown>, now:
       return "the machine changed while Rudder Cloud checked it; try again";
     }
     homeUpdating.set(home.id, now);
+    noteHomeUsed(home.id);
     console.log(`[home] ${home.id} ${whenQuiet ? "idle" : "asked to update"} on ${image}; updating to ${flyWorkerImage}`);
     // The restart is also the one moment a home can take a new worker token
     // without cutting off an agent. The new token is accepted alongside the
@@ -6705,57 +6709,29 @@ const upsertAccountTimeZone = database.prepare(`
 const digestInflight = new Set<string>();
 const digestWakeAt = new Map<string, number>();
 
-// Homes that are awake only because the digest woke them, so the idle sweep
-// can stop them without waiting out homeIdleMs. Any use of the home drops its
-// entry (noteHomeUsed: a wake, an RPC, typing, an attached terminal, a busy
-// agent), and the home then stays up as usual. In memory on purpose: a control
-// plane that restarted cannot know what it missed, so its homes wait too.
-type DigestWake = { wokenAt: number; connectedAt: number | null; done: boolean };
-const digestWakes = new Map<string, DigestWake>();
+// Homes awake only for the digest; the idle sweep stops them without waiting
+// out homeIdleMs. Any use drops the entry (noteHomeUsed) and the home stays up
+// as usual. In memory: after a restart nothing is marked, so homes wait too.
+const digestWakes = new Map<string, { wokenAt: number; done: boolean }>();
 
 function noteHomeUsed(homeId: string): void {
   digestWakes.delete(homeId);
 }
 
-// Agents that will not carry on by themselves. Any other status (paused,
-// waiting on a limit, queued) keeps the home up.
-const SETTLED_AGENT = new Set(["done", "merged", "review", "failed", "stopped"]);
-
 /** Whether the digest is stored and was the only reason this home is awake. */
-function digestWakeOver(homeId: string, now = Date.now()): boolean {
+function digestWakeOver(homeId: string): boolean {
   const wake = digestWakes.get(homeId);
-  // As long after it connected as an idle update waits: by then its dashboards
-  // have reopened their agents, and one that carried on has shown up as busy.
-  if (!wake?.done || !wake.connectedAt || now - wake.connectedAt < HOME_IDLE_UPDATE_MS || !homeStateLive(homeId)) {
-    return false;
-  }
-  // An update still to come (or on its way) goes first.
+  // The update sweep reads the image only after HOME_IDLE_UPDATE_MS of quiet,
+  // so a read since the wake also gave reopened agents time to show as busy.
   const checked = homeImageChecked.get(homeId);
-  if (!checked || checked.at < wake.wokenAt || checked.image !== flyWorkerImage || homeUpdateFlights.has(homeId)
-    || homeUpdatePending(findWorkspaceById.get(homeId) as Record<string, unknown> | undefined, now)) {
+  if (!wake?.done || !homeStateLive(homeId) || !checked || checked.at < wake.wokenAt || checked.image !== flyWorkerImage) {
     return false;
   }
-  const projects = new Map((homeStates.get(homeId)?.projects ?? []).map((project) => [project.workspaceId, project]));
-  return allHomeRepos(homeId).every((repo) => {
-    const project = projects.get(repo.id);
-    return project !== undefined && (project.dashboard === "running" || project.dashboard === "failed")
-      && (project.agents ?? []).every((agent) => SETTLED_AGENT.has(String(agent.status)));
-  });
-}
-
-// The digest a wake was for is stored. A home with routines or monitors stays
-// up as usual: they run only while it is awake, and only it knows of them.
-async function finishDigestWake(homeId: string, quiet: boolean): Promise<void> {
-  const wake = digestWakes.get(homeId);
-  if (!wake) {
-    return;
-  }
-  const listed = quiet ? await askHome(homeId, "monitors", { action: "list" }) as JsonRecord | null : null;
-  if (Array.isArray(listed?.monitors) && listed.monitors.length === 0) {
-    wake.done = true;
-  } else {
-    noteHomeUsed(homeId);
-  }
+  const projects = homeStates.get(homeId)?.projects ?? [];
+  // A paused or waiting agent may carry on by itself.
+  return allHomeRepos(homeId).every((repo) => projects.some((project) => project.workspaceId === repo.id
+    && ["running", "failed"].includes(project.dashboard ?? "")
+    && (project.agents ?? []).every((agent) => ["done", "merged", "review", "failed", "stopped"].includes(String(agent.status)))));
 }
 
 function accountTimeZone(accountId: string): string {
@@ -6806,8 +6782,7 @@ async function fetchDigestProjects(home: Workspace, since: number, until: number
   });
 }
 
-/** Stores the day's digest. `quiet`: every project answered, and no agent did anything. */
-async function generateDigest(accountId: string, home: Workspace, day: string, now = Date.now()): Promise<{ quiet: boolean } | null> {
+async function generateDigest(accountId: string, home: Workspace, day: string, now = Date.now()): Promise<Digest | null> {
   if (digestInflight.has(accountId)) {
     return null;
   }
@@ -6816,8 +6791,7 @@ async function generateDigest(accountId: string, home: Workspace, day: string, n
     const previous = latestDigest.get(accountId) as DigestRow | undefined;
     const { since, until } = digestWindow(now, previous ? Number(previous.until_ms) : null);
     const timeZone = accountTimeZone(accountId);
-    const raw = await fetchDigestProjects(home, since, until);
-    const digest = composeDigest(raw, { day, timeZone, since, until, generatedAt: now });
+    const digest = composeDigest(await fetchDigestProjects(home, since, until), { day, timeZone, since, until, generatedAt: now });
     insertDigest.run({
       id: `dg_${randomBytes(9).toString("base64url")}`,
       accountId,
@@ -6831,8 +6805,7 @@ async function generateDigest(accountId: string, home: Workspace, day: string, n
     pruneDigests.run(accountId, zonedClock(now - 60 * 24 * 3600_000, timeZone).day);
     schedulePersistDatabase();
     console.log(`[digest] ${accountId} ${day}: ${digest.headline}`);
-    const answered = new Set(raw.map((project) => project.workspaceId));
-    return { quiet: digest.totals.agents === 0 && homeRepos(home.id).every((repo) => answered.has(repo.id)) };
+    return digest;
   } finally {
     digestInflight.delete(accountId);
   }
@@ -6875,9 +6848,13 @@ async function sweepDigests(now = Date.now()): Promise<void> {
     }
     if (isOpen(homeControls.get(home.id))) {
       try {
-        const stored = await generateDigest(accountId, home, day, now);
-        if (stored) {
-          await finishDigestWake(home.id, stored.quiet);
+        const digest = await generateDigest(accountId, home, day, now);
+        const wake = digestWakes.get(home.id);
+        if (wake && digest?.totals.agents === 0) {
+          // Routines and monitors run only while the home is awake, and only it
+          // knows of them: with any, it stays up as usual.
+          const listed = await askHome(home.id, "monitors", { action: "list" }) as JsonRecord | null;
+          wake.done = Array.isArray(listed?.monitors) && listed.monitors.length === 0;
         }
       } catch (error) {
         console.log(`[digest] ${accountId} ${day} failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -6889,12 +6866,14 @@ async function sweepDigests(now = Date.now()): Promise<void> {
     const clock = zonedClock(now, timeZone);
     if (clock.hour < 12 && now - (digestWakeAt.get(accountId) ?? 0) > 10 * 60_000) {
       digestWakeAt.set(accountId, now);
-      // Asleep, with nobody else already waking it: the digest is the reason.
+      // The digest is the reason only if the home is asleep and nobody is waking
+      // it or tried to lately (a wake that failed, or that a deploy cut off).
       const current = findHomeRow(accountId);
-      const alone = current?.status === "stopped" && current.hostKind !== "external" && !homeStarts.has(accountId);
+      const alone = current?.status === "stopped" && !homeStarts.has(accountId)
+        && now - Date.parse(current.lastActivityAt ?? "") >= homeIdleMs;
       wakeHomeInBackground(accountId);
       if (alone) {
-        digestWakes.set(home.id, { wokenAt: now, connectedAt: null, done: false });
+        digestWakes.set(home.id, { wokenAt: now, done: false });
       }
     }
   }
@@ -7098,10 +7077,6 @@ function attachHomeControl(homeId: string, ws: WebSocket): void {
     }
   };
   attach();
-  const digestWake = digestWakes.get(homeId);
-  if (digestWake) {
-    digestWake.connectedAt = Date.now();
-  }
   enableSocketLiveness(ws);
   noteHomeReady(homeId);
   markExternalHomeRunning(homeId);

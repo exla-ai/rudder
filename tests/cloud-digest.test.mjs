@@ -302,9 +302,13 @@ serverTest("a home only the digest woke stops once it is stored; one with any ot
     active: { digest: { runs: [{ id: "r1", title: "r1", status: "done", events: [{ at: Date.now(), kind: "started" }] }] } },
     routine: { monitors: [{ id: "routine_1", kind: "routine" }] },
     failing: { digestError: "disk error" },
-    unanswered: { digest: null },
+    // Its owner's own wake failed ten minutes ago; then the digest woke it.
+    recent: { lastActivity: Date.now() - 600_000 },
+    // Its owner opens the app while the stop is on its way to Fly.
+    racing: {},
     behind: { image: "registry.fly.io/workers:old" },
   };
+  const STOPS = ["quiet", "passive", "settled", "racing"];
   const calls = [];
   const sockets = {};
   const digests = [];
@@ -321,7 +325,7 @@ serverTest("a home only the digest woke stops once it is stored; one with any ot
       if (message.method === "digest") {
         digests.push(name);
         if (home.digestError) Object.assign(reply, { result: undefined, error: home.digestError });
-        else reply.result = { projects: home.digest === null ? [] : [{ workspaceId: `repo-${name}`, name, runs: [], ...home.digest }] };
+        else reply.result = { projects: [{ workspaceId: `repo-${name}`, name, runs: [], ...home.digest }] };
       }
       socket.send(JSON.stringify(reply));
     });
@@ -332,13 +336,18 @@ serverTest("a home only the digest woke stops once it is stored; one with any ot
     });
   });
   const publish = (name, agents) => sockets[name].send(JSON.stringify({ type: "state", projects: [{ workspaceId: `repo-${name}`, repo: `a/${name}`, name, dashboard: "running", agents }] }));
-  const fly = http.createServer((req, res) => {
+  const fly = http.createServer(async (req, res) => {
     req.resume();
     const [, name, action = ""] = /\/machines\/m-(\w+)(?:\/(\w+))?$/.exec(req.url) ?? [];
     calls.push({ name, action, method: req.method });
     if (req.method === "POST" && !action && homes[name].awake) {
       res.statusCode = 500; // the idle update of `behind` fails
       return res.end("{}");
+    }
+    if (action === "stop") {
+      homes[name].awake = false;
+      if (name === "racing") await fetch(`http://127.0.0.1:${port}/api/app/state`, { headers: { authorization: "Bearer rdr_racing" } });
+      sockets[name].close();
     }
     if (action === "start") {
       homes[name].awake = true;
@@ -390,7 +399,7 @@ serverTest("a home only the digest woke stops once it is stored; one with any ot
     db.transaction(() => {
       db.prepare("insert into rudder_account_prefs (account_id, time_zone, updated_at) values (?, ?, ?)").run(`acct-${name}`, zoneBeforeNoon(), at);
       db.prepare("insert into rudder_tokens (token_hash, account_id, created_at, last_used_at) values (?, ?, ?, ?)").run(tokenHash(`rdr_${name}`), `acct-${name}`, at, at);
-      row.run(`home-${name}`, `acct-${name}`, "home", "home", `m-${name}`, tokenHash(`rdrw_${name}`), "home", null, null, at, at, at);
+      row.run(`home-${name}`, `acct-${name}`, "home", "home", `m-${name}`, tokenHash(`rdrw_${name}`), "home", null, null, at, at, homes[name].lastActivity ? new Date(homes[name].lastActivity).toISOString() : at);
       row.run(`repo-${name}`, `acct-${name}`, `home:a/${name}`, name, null, tokenHash(`rdrw_${name}`), "home-repo", `https://github.com/a/${name}.git`, `home-${name}`, at, at, at);
     })();
     db.close();
@@ -404,12 +413,13 @@ serverTest("a home only the digest woke stops once it is stored; one with any ot
   assert.equal((await fetch(`${base}/api/app/state?passive=1`, { headers: { authorization: "Bearer rdr_passive" } })).status, 200);
   publish("working", homes.working.later);
 
-  await waitFor(() => ["quiet", "passive", "settled"].every(stopped), 2 * SWEEP + 5000).catch((error) => { throw new Error(`${error.message}\n${JSON.stringify(calls)}\n${log}`); });
+  await waitFor(() => STOPS.every(stopped), 2 * SWEEP + 5000).catch((error) => { throw new Error(`${error.message}\n${JSON.stringify(calls)}\n${log}`); });
   await sleep(SWEEP + 1000);
-  assert.deepEqual(Object.keys(homes).filter(stopped), ["quiet", "passive", "settled"], log);
-  assert.ok(["quiet", "passive", "settled"].every((name) => digestStored(name)), "the digest is stored before the stop");
+  assert.deepEqual(Object.keys(homes).filter(stopped).sort(), STOPS.toSorted(), log);
+  assert.ok(STOPS.every((name) => digestStored(name)), "the digest is stored before the stop");
   assert.equal(digestStored("failing"), false);
   assert.equal(calls.filter((call) => call.name === "quiet" && call.action === "start").length, 1, "a stopped home is not woken again for the same digest");
+  assert.equal(calls.filter((call) => call.name === "racing" && call.action === "start").length, 2, "a home opened during its stop comes straight back");
 
   // The control plane restarts after the digest and before the stop: it cannot
   // know what it missed, so the home waits out the usual idle time.

@@ -119,25 +119,42 @@ test("the inventory shows what holds memory, who owns each process, and how long
   assert.equal(inventory.machine.memAvailableMb, 1333);
   assert.equal(inventory.machine.memoryPressure, 54.43);
   assert.equal(inventory.asleep, 1);
-  assert.deepEqual(inventory.agents.map((agent) => agent.runId), ["run-busy", "run-idle"], "largest first; the asleep one is not listed as live");
+  assert.deepEqual(inventory.agents.map((agent) => agent.runId), ["run-idle"], "only agents the rules may put to sleep");
+  assert.deepEqual(inventory.keptAgents, { count: 1, rssMb: 430 + 1000 }, "the working agent is counted, not listed");
+  assert.equal(inventory.moreAgents, 0);
 
-  const idle = inventory.agents.find((agent) => agent.runId === "run-idle");
+  const [idle] = inventory.agents;
   assert.equal(idle.status, "done");
   assert.equal(idle.idleMinutes, 3 * 24 * 60);
   assert.equal(idle.rssMb, 280 + 90 + 550, "an agent's memory includes the tree under it");
-  const busy = inventory.agents.find((agent) => agent.runId === "run-busy");
-  assert.equal(busy.status, "working");
-  assert.equal(busy.idleMinutes, 1);
 
   const byPid = new Map(inventory.processes.map((proc) => [proc.pid, proc]));
   assert.equal(byPid.get(4121).owner, "libra/run-idle");
   assert.equal(byPid.get(4121).ownerIdleMinutes, 3 * 24 * 60);
-  assert.equal(byPid.get(20680).owner, "rudder/run-busy", "a team member belongs to its lead by session id");
-  assert.equal(byPid.get(20680).agentCli, true);
-  assert.equal(byPid.get(27659).owner, null);
-  for (const pid of [633, 2253, 4499, 32361, 700]) {
-    assert.ok(!byPid.has(pid), `pid ${pid} (supervisor, dashboard, agent CLI or not ours) is not offered as a leftover`);
+  for (const pid of [633, 2253, 4499, 32361, 700, 9392, 20680, 27659]) {
+    assert.ok(!byPid.has(pid), `pid ${pid} (supervisor, dashboard, agent CLI, not ours, young or a working agent's) is not offered as a leftover`);
   }
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("the inventory of a machine full of idle agents fits in one Bash reply", () => {
+  const { paths, addProcess, addRun, root } = fakeMachine();
+  const live = new Set();
+  for (let i = 0; i < 170; i++) {
+    const pid = 10_000 + i * 10;
+    const runId = `independent-sibling-research-task-${String(i).padStart(3, "0")}`;
+    addProcess({ pid, ppid: 1, comm: "agy", cmdline: "agy --dangerously-skip-permissions", ageMin: 600, rssMb: 260 + i });
+    addProcess({ pid: pid + 1, ppid: pid, comm: "node", cmdline: `node /workspace/tools/bin/${"long-server-name-".repeat(12)}`, ageMin: 600, rssMb: 95, cwd: `/workspace/code/big-project/.rudder-workspaces/big-project-0123456789/${runId}` });
+    addRun({ project: "big-project", runId, pid, sessionId: `s-${i}`, lastInputAt: NOW - 200 * MIN, transcriptAt: NOW - 190 * MIN });
+    live.add(pid).add(pid + 1);
+  }
+  const inventory = buildInventory({ paths, alive: (pid) => live.has(pid), now: NOW, selfPid: 999_999 });
+  assert.equal(inventory.agents.length, 40);
+  assert.equal(inventory.agents[0].rssMb, 260 + 169 + 95, "largest first");
+  assert.equal(inventory.moreAgents, 130);
+  assert.equal(inventory.moreProcesses, 150);
+  const chars = JSON.stringify(inventory).length;
+  assert.ok(chars < 25_000, `${chars} characters; Claude Code's Bash cuts output at 30,000`);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -159,7 +176,7 @@ test("only a leftover can be stopped: old, ours, not an agent, not owned by an a
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test("pinned idle agents appear in inventory and keep their child processes", () => {
+test("pinned idle agents are not offered and keep their child processes", () => {
   const { paths, alive, root } = scenario();
   try {
     const recordPath = path.join(paths.codeDir, "libra", ".rudder", "runs", "run-idle", "run.json");
@@ -168,7 +185,7 @@ test("pinned idle agents appear in inventory and keep their child processes", ()
     fs.writeFileSync(recordPath, JSON.stringify(record));
     const opts = { paths, alive, now: NOW, selfPid: 999_999 };
     const inventory = buildInventory(opts);
-    assert.equal(inventory.agents.find((agent) => agent.runId === "run-idle").pinned, true);
+    assert.deepEqual(inventory.agents, []);
     assert.match(stopRefusal(4121, opts), /is pinned/, "an idle pin's child stays alive");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

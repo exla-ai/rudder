@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Shared helper research notes (2026-12-24)
+
+- For parallel research, pass the same fresh `round` name on related `agents_start` calls. Each helper gets instructions to read `agents_notes` before starting, at milestones and before changing direction, and to share scoped findings and dead ends with evidence paths.
+- The parent and those helpers can call `agents_notes` with `round` and an optional one-line `note` (600 characters). Pass `next_after` back as `after` to read new entries, 16 at a time. Notes stay under `.rudder/helper-notes` as peer data. They never wake an agent or replace a final reply.
+
 Helper concurrency (2026-12-24)
 
 - A parent can start more than four live helpers through `agents_start`. Helpers still cannot start nested helpers. Provider quotas, machine capacity and the separate plan scheduler still apply.

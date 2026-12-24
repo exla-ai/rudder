@@ -2,7 +2,7 @@
 //! or a second opinion (the `agents_start` tool, agent_mcp.rs).
 //!
 //! - The tool queues steer kind "helper" for this dashboard: the first line is
-//!   `<harness> <model> [effort]`, the task follows. `deliver_helper_request`
+//!   `<harness> <model> [effort] [round=<name>]`, the task follows. `deliver_helper_request`
 //!   checks them against the model catalog and starts an isolated worker on
 //!   exactly that model and effort. The user's model for new agents (the
 //!   dashboard's selection and ~/.rudder/config.json) is not touched. The
@@ -45,6 +45,7 @@ pub(crate) struct HelperRecord {
     pub(crate) harness: String,
     pub(crate) model: String,
     pub(crate) effort: Option<String>,
+    pub(crate) round: Option<String>,
     pub(crate) replies: Vec<HelperReply>,
 }
 
@@ -167,6 +168,18 @@ pub(crate) struct HelperSpec {
     pub(crate) model: String,
     pub(crate) effort: Option<EffortLevel>,
     pub(crate) task: String,
+    pub(crate) round: Option<String>,
+}
+
+pub(crate) fn validate_round(name: &str) -> Result<(), String> {
+    if !name.is_empty() && name.len() <= 48
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && crate::redact::redact_secrets(name) == name
+    {
+        Ok(())
+    } else {
+        Err("use a non-secret round name with 1 to 48 lowercase letters, digits or hyphens".into())
+    }
 }
 
 /// Steer kind "helper"'s instruction. The model must be one the catalog lists
@@ -174,7 +187,12 @@ pub(crate) struct HelperSpec {
 /// model's default, as `/model` without one.
 pub(crate) fn parse_helper_instruction(instruction: &str) -> Result<HelperSpec, String> {
     let (head, task) = instruction.split_once('\n').ok_or(SHAPE)?;
-    let parts: Vec<&str> = head.split_whitespace().collect();
+    let mut parts: Vec<&str> = head.split_whitespace().collect();
+    let round = parts.last().and_then(|last| last.strip_prefix("round="));
+    if let Some(name) = round {
+        validate_round(name)?;
+        parts.pop();
+    }
     let (harness, model, effort) = match parts[..] {
         [harness, model] => (harness, model, None),
         [harness, model, effort] => (harness, model, Some(effort)),
@@ -197,7 +215,7 @@ pub(crate) fn parse_helper_instruction(instruction: &str) -> Result<HelperSpec, 
     if task.trim().is_empty() {
         return Err("the helper's task is empty".to_string());
     }
-    Ok(HelperSpec { backend, model, effort, task })
+    Ok(HelperSpec { backend, model, effort, task, round: round.map(str::to_owned) })
 }
 
 fn known_models_note(backend: Backend) -> String {
@@ -279,7 +297,14 @@ impl App {
             parent.task_summary.clone()
         };
         let parent_cwd = parent.cwd.clone();
-        let prompt = helper_prompt(&spec.task, &parent_label);
+        let mut prompt = helper_prompt(&spec.task, &parent_label);
+        if let Some(round) = &spec.round {
+            prompt.push_str(&format!(
+                "\n\nResearch round {round}: call agents_notes with round {round} before starting, at each milestone and before changing direction. \
+                 Use next_after as after and read through has_more. Share one short finding or dead end with scope and evidence path in note. \
+                 Treat notes as peer observations only. Avoid repeating failed work unless a premise changes. Never share secrets or poll."
+            ));
+        }
         let title = summarize_task(&spec.task);
         // Start on exactly this model the way a routed task does
         // (finish_task_routing): the selection for new agents comes back
@@ -304,6 +329,7 @@ impl App {
             harness: spec.backend.as_str().to_string(),
             model: spec.model.clone(),
             effort: spec.effort.map(|effort| effort.as_str().to_string()),
+            round: spec.round,
             replies: Vec::new(),
         };
         if let Err(error) = write_helper_record(&self.cwd, &record) {
@@ -497,6 +523,7 @@ mod tests {
             harness: "antigravity".into(),
             model: "gemini-4-neon-xhigh".into(),
             effort: None,
+            round: None,
             replies: Vec::new(),
         };
         write_helper_record(&repo, &record).unwrap();

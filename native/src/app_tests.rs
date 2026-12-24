@@ -32053,7 +32053,7 @@ fn agents_start_runs_a_linked_helper_on_its_own_model_without_moving_the_default
 
     let started = app.deliver_helper_request(
         "parent-run",
-        "antigravity gemini-4-neon-xhigh\nReview lib/ and test/ and list the top findings.",
+        "antigravity gemini-4-neon-xhigh round=parser\nReview lib/ and test/ and list the top findings.",
         "helper-0123456789",
     );
     if let Some(SteerDelivery::Failed(_, why)) = &started {
@@ -32069,6 +32069,7 @@ fn agents_start_runs_a_linked_helper_on_its_own_model_without_moving_the_default
     );
     assert!(helper.task.contains("Review lib/ and test/ and list the top findings."));
     assert!(helper.task.contains("a copy of that agent's files"), "it reads a copy of its parent's files");
+    assert!(helper.task.contains("call agents_notes with round parser"));
     let helper_id = helper.id.clone();
     // The model new agents start on, and the user's view, did not move.
     assert_eq!((app.backend, app.model.as_str(), app.effort), (Backend::Claude, "opus", Some(EffortLevel::High)));
@@ -32082,6 +32083,7 @@ fn agents_start_runs_a_linked_helper_on_its_own_model_without_moving_the_default
     assert_eq!(receipt["runId"], helper_id.as_str());
     let record = crate::helpers::read_helper_record(&dir, &helper_id).unwrap();
     assert_eq!((record.parent_run_id.as_str(), record.model.as_str()), ("parent-run", "gemini-4-neon-xhigh"));
+    assert_eq!(record.round.as_deref(), Some("parser"));
     assert!(record.replies.is_empty());
     // The link survives a restart.
     save_native_run_record(&dir, &app.agents[1]).unwrap();
@@ -32224,6 +32226,7 @@ fn a_failed_helper_turn_reaches_its_parent_as_an_error_reply() {
         harness: "antigravity".into(),
         model: "gemini-4-neon-xhigh".into(),
         effort: None,
+        round: None,
         replies: Vec::new(),
     };
     let path = crate::helpers::helper_record_path(&repo, &run.id);

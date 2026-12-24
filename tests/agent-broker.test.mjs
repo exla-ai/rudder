@@ -92,7 +92,7 @@ test("real broker MCP preserves tools, authenticated channels, explicit ack hole
   assert.equal(initA.result.capabilities.experimental, undefined); assert.deepEqual(initB.result.capabilities.experimental["claude/channel"], {});
   const definitions = await a.request("tools/list").promise;
   assert.deepEqual(definitions.result.tools.map((tool) => tool.name).sort(), [
-    "agents_ack", "agents_ask", "agents_await", "agents_find", "agents_inbox", "agents_interrupt",
+    "agents_ack", "agents_ask", "agents_await", "agents_find", "agents_inbox", "agents_interrupt", "agents_notes",
     "agents_reply", "agents_result", "agents_resume", "agents_send", "agents_start", "agents_status",
     "agents_steer", "agents_topics", "artifact_list", "artifact_publish", "monitor_create",
     "monitor_delete", "monitor_list", "notify_send",

@@ -28,6 +28,15 @@ export interface ToolCacheOptions {
    * (SCCACHE_BASEDIRS) and crates compiled in one workspace hit in another.
    */
   workspace?: string;
+  /**
+   * Also read and write compiled crates in Cloud's remote cache. Only burst
+   * builders do: a new one starts with an empty disk. A home keeps its disk
+   * cache, and nothing else can use what it uploads, because sccache keys hold
+   * absolute paths and a builder's differ. On one home the remote tier had 2
+   * hits in 31,000 lookups, each miss held its compile up by about 120 ms, and
+   * it uploaded 24.7 GB.
+   */
+  remoteSccache?: boolean;
   /** Override tool detection (tests). */
   hasTool?: (name: string) => boolean;
 }
@@ -108,7 +117,7 @@ export function toolCacheEnv(role: ToolCacheRole, options: ToolCacheOptions = {}
   const remoteBase = (env.RUDDER_REMOTE_CACHE_URL ?? "").trim().replace(/\/+$/, "");
   const remoteToken = (env.RUDDER_REMOTE_CACHE_TOKEN ?? "").trim();
   if (env.RUDDER_REMOTE_CACHE !== "0" && remoteBase && remoteToken) {
-    if (out.SCCACHE_DIR) {
+    if (options.remoteSccache && out.SCCACHE_DIR) {
       out.SCCACHE_MULTILEVEL_CHAIN = "disk,webdav";
       out.SCCACHE_WEBDAV_ENDPOINT = `${remoteBase}/sccache`;
       out.SCCACHE_WEBDAV_TOKEN = remoteToken;

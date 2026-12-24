@@ -180,7 +180,7 @@ test("a Codex agent launch carries the tool cache into its shell policy", (t) =>
   }
 });
 
-test("remote cache env configures sccache multilevel webdav and Turborepo when proxy url and token are set", (t) => {
+test("remote cache env gives builders remote sccache, and everyone Turborepo, when proxy url and token are set", (t) => {
   const root = tempDir(t);
   const env = {
     HOME: path.join(root, "home"),
@@ -189,20 +189,26 @@ test("remote cache env configures sccache multilevel webdav and Turborepo when p
     RUDDER_REMOTE_CACHE_TOKEN: "  rdrc_test_token  ",
     RUDDER_BURST_SOCKET: "/run/rudder/burst.sock",
   };
+  const burst = toolCacheEnv("builder", { root, env, hasTool: () => true, remoteSccache: true });
+  assert.equal(burst.SCCACHE_MULTILEVEL_CHAIN, "disk,webdav");
+  assert.equal(burst.SCCACHE_WEBDAV_ENDPOINT, "http://127.0.0.1:41234/sccache");
+  assert.equal(burst.SCCACHE_WEBDAV_TOKEN, "rdrc_test_token");
+  assert.equal(burst.SCCACHE_WEBDAV_RW_MODE, "READ_WRITE");
+  assert.equal(burst.SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY, "ignore");
+  // Agents and the home's own warm builds compile against the disk cache.
   for (const role of ["agent", "builder"]) {
-    const out = toolCacheEnv(role, { root, env, hasTool: () => true });
-    assert.equal(out.SCCACHE_MULTILEVEL_CHAIN, "disk,webdav");
-    assert.equal(out.SCCACHE_WEBDAV_ENDPOINT, "http://127.0.0.1:41234/sccache");
-    assert.equal(out.SCCACHE_WEBDAV_TOKEN, "rdrc_test_token");
-    assert.equal(out.SCCACHE_WEBDAV_RW_MODE, "READ_WRITE");
-    assert.equal(out.SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY, "ignore");
+    const home = toolCacheEnv(role, { root, env, hasTool: () => true });
+    assert.equal(home.RUSTC_WRAPPER, "sccache");
+    assert.deepEqual(Object.keys(home).filter((key) => /WEBDAV|MULTILEVEL/.test(key)), []);
+  }
+  for (const out of [burst, toolCacheEnv("agent", { root, env, hasTool: () => true })]) {
     assert.equal(out.TURBO_API, "http://127.0.0.1:41234/turbo");
     assert.equal(out.TURBO_TOKEN, "rdrc_test_token");
     assert.equal(out.TURBO_TEAM, "rudder");
   }
 
   // Without sccache installed, only Turborepo remote vars are set.
-  const noSccache = toolCacheEnv("agent", { root, env, hasTool: (name) => name !== "sccache" });
+  const noSccache = toolCacheEnv("builder", { root, env, hasTool: (name) => name !== "sccache", remoteSccache: true });
   assert.equal(noSccache.SCCACHE_MULTILEVEL_CHAIN, undefined);
   assert.equal(noSccache.SCCACHE_WEBDAV_ENDPOINT, undefined);
   assert.equal(noSccache.TURBO_API, "http://127.0.0.1:41234/turbo");
@@ -222,10 +228,9 @@ test("remote cache env configures sccache multilevel webdav and Turborepo when p
     assert.equal(out.TURBO_TEAM, undefined);
   }
 
-  // Codex shell policy picks up every remote cache variable automatically.
+  // Codex shell policy picks up the remote cache variables automatically.
   const codexArgs = codexShellEnvConfigArgs(toolCacheEnv("agent", { root, env, hasTool: () => true }));
   assert.ok(codexArgs.includes('shell_environment_policy.set.RUDDER_BURST_SOCKET="/run/rudder/burst.sock"'));
-  assert.ok(codexArgs.includes('shell_environment_policy.set.SCCACHE_WEBDAV_ENDPOINT="http://127.0.0.1:41234/sccache"'));
   assert.ok(codexArgs.includes('shell_environment_policy.set.TURBO_API="http://127.0.0.1:41234/turbo"'));
 });
 

@@ -329,7 +329,7 @@ async function ensureToolchains(home, toolsDir, env) {
 export async function useToolCache(env, root, modulePath = "/opt/rudder/dist/tool-cache.js") {
   try {
     const { toolCacheEnv, pruneToolCache } = await import(modulePath);
-    const cache = toolCacheEnv("builder", { root, env });
+    const cache = toolCacheEnv("builder", { root, env, remoteSccache: true });
     if (env.RUSTC_WRAPPER !== undefined) delete cache.RUSTC_WRAPPER;
     Object.assign(env, cache);
     pruneToolCache(root);

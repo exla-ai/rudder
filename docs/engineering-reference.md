@@ -1443,6 +1443,9 @@ brain lives in the cloud, and the phone is a first-class client.
   (sccache keys hold absolute target paths), so crates compiled in one
   workspace hit in another. Incremental compiles (a crate's own debug build)
   are never cached; dependencies and release builds are.
+  Only burst builders add Cloud's remote sccache tier (`remoteSccache`): their
+  paths differ from the home's, so neither can use the other's entries, and a
+  home keeps its disk cache.
 - **`/sync cloud` also shows the agents.** After syncing it lists the cloud's agents for
   the repo (needs you / working / done, from the home's last state) and the laptop's
   still-running movable agents; `/sync move` hands those over through the same

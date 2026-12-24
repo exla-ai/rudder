@@ -905,6 +905,13 @@ const server = http.createServer({ noDelay: true }, async (req, res) => {
       res.end();
       return;
     }
+    // CLI sign-in links only work with a live device code, so a crawler that
+    // follows them gets 400s.
+    if (req.method === "GET" && url.pathname === "/robots.txt") {
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end("User-agent: *\nDisallow: /cli/\n");
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/cli/login") {
       renderLoginPage(url, res);
       return;
@@ -2311,14 +2318,15 @@ function renderLoginPage(url: URL, res: ServerResponse): void {
   const deviceCode = url.searchParams.get("device_code") || "";
   const providers = configuredProviders();
   const buttons: string[] = [];
-  if (providers.google) {
+  // Without a device code there is no login to finish, so no provider link works.
+  if (deviceCode && providers.google) {
     buttons.push(providerButton(
       `/cli/oauth/google/start?device_code=${encodeURIComponent(deviceCode)}`,
       "Continue with Google",
       GOOGLE_ICON_SVG,
     ));
   }
-  if (providers.github) {
+  if (deviceCode && providers.github) {
     buttons.push(providerButton(
       `/cli/oauth/github/start?device_code=${encodeURIComponent(deviceCode)}`,
       "Continue with GitHub",
@@ -2333,8 +2341,8 @@ function renderLoginPage(url: URL, res: ServerResponse): void {
     : `<div class="device">
         Run <code>rudder login</code> from the CLI to start a login session.
       </div>`;
-  const noProviders = buttons.length === 0
-    ? `<p class="empty">No OAuth providers are configured yet.${deviceCode ? " Use the GitHub device code option below." : ""}</p>`
+  const noProviders = deviceCode && buttons.length === 0
+    ? `<p class="empty">No OAuth providers are configured yet. Use the GitHub device code option below.</p>`
     : "";
   const body = `
     <section class="hero">

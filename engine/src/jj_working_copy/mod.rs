@@ -85,10 +85,6 @@ mod tests;
 
 const STATE_FILE: &str = "overlay_state.json";
 const LOCK_FILE: &str = "overlay.lock";
-/// Ends the name of a warm snapshot's link when `<tree-key>` is taken by a bare
-/// tree. Forks made on the bare tree mount it by that name, maybe right now, so
-/// it is never moved or replaced; the pruner drops it once no fork names it.
-const WARM_SUFFIX: &str = ".warm";
 
 /// Paths the namespace helper mounts:
 /// `mount -t overlay overlay -o <options()> <merged>`.
@@ -177,9 +173,6 @@ struct State {
     /// `reset`, which records a new tree without touching files.
     lower_tree_ids: Vec<String>,
     lower_conflict_labels: Vec<String>,
-    /// The lower is the entry beside a bare tree (see [`WARM_SUFFIX`]).
-    #[serde(default)]
-    warm_lower: bool,
 }
 
 fn tree_to_ids(tree: &MergedTree) -> (Vec<String>, Vec<String>) {
@@ -238,9 +231,8 @@ fn read_state(state_path: &Path) -> anyhow::Result<State> {
 }
 
 fn mount_from_state(state_path: &Path, state: &State) -> OverlayMount {
-    let suffix = if state.warm_lower { WARM_SUFFIX } else { "" };
     OverlayMount {
-        lower: state.lowers_root.join(state.lower_tree_ids.join("-") + suffix),
+        lower: state.lowers_root.join(state.lower_tree_ids.join("-")),
         upper: state_path.join("upper"),
         work: state_path.join("work"),
         merged: state.working_copy_path.clone(),
@@ -252,15 +244,18 @@ pub fn read_mount(state_path: &Path) -> anyhow::Result<OverlayMount> {
     Ok(mount_from_state(state_path, &read_state(state_path)?))
 }
 
-/// Links an existing directory holding `tree` (for example a warm snapshot with
-/// dependencies installed) into `lowers_root`, so check-out of that tree reuses
-/// it instead of materializing a copy. Keeps an existing link. The link is
-/// `<tree-key>`, or `<tree-key>.warm` when [`ensure_lower`] wrote a bare tree there.
+/// Points `<root>/<tree-key>` at an existing directory holding `tree` (for
+/// example a warm snapshot with dependencies installed), so check-out of that
+/// tree reuses it instead of materializing a copy, and returns that root for
+/// the fork to use. Keeps an existing link. The root is `lowers_root`, unless
+/// [`ensure_lower`] wrote a bare tree there: forks may have that tree mounted,
+/// so it stays, and the link goes in `<dir>.links`, removed with the snapshot.
 pub fn link_lower(lowers_root: &Path, tree: &MergedTree, dir: &Path) -> anyhow::Result<PathBuf> {
-    fs::create_dir_all(lowers_root)?;
-    let key = tree_key(tree);
-    for name in [key.clone(), key + WARM_SUFFIX] {
-        let link = lowers_root.join(name);
+    let mut beside = dir.as_os_str().to_owned();
+    beside.push(".links");
+    for root in [lowers_root.to_owned(), PathBuf::from(beside)] {
+        fs::create_dir_all(&root)?;
+        let link = root.join(tree_key(tree));
         if !link.is_dir() {
             let _ = fs::remove_file(&link);
             match std::os::unix::fs::symlink(dir, &link) {
@@ -270,19 +265,15 @@ pub fn link_lower(lowers_root: &Path, tree: &MergedTree, dir: &Path) -> anyhow::
             }
         }
         if link.is_symlink() {
-            return Ok(link);
+            return Ok(root);
         }
     }
-    anyhow::bail!("no lower link for {} in {}", dir.display(), lowers_root.display())
+    anyhow::bail!("bare trees hold every link name for {}", dir.display())
 }
 
 /// Writes `tree` into `lowers_root/<tree-key>` once; later forks reuse it.
-/// A warm link beside it wins. Returns the directory and whether it is that link.
+/// Returns the directory and whether it had to be written.
 pub async fn ensure_lower(lowers_root: &Path, tree: &MergedTree) -> anyhow::Result<(PathBuf, bool)> {
-    let warm = lowers_root.join(tree_key(tree) + WARM_SUFFIX);
-    if warm.is_dir() {
-        return Ok((warm, true));
-    }
     let dir = lowers_root.join(tree_key(tree));
     if dir.is_dir() {
         // Lowers written before the mount point existed get it now.
@@ -317,7 +308,7 @@ pub async fn ensure_lower(lowers_root: &Path, tree: &MergedTree) -> anyhow::Resu
         return Err(err);
     }
     match fs::rename(&tmp, &dir) {
-        Ok(()) => Ok((dir, false)),
+        Ok(()) => Ok((dir, true)),
         // Another fork materialized the same tree concurrently.
         Err(_) if dir.is_dir() => {
             let _ = fs::remove_dir_all(&tmp);
@@ -544,7 +535,7 @@ impl WorkingCopyFactory for OverlayWorkingCopyFactory {
                 .clone()
                 .unwrap_or_else(|| state_path.join("lowers"));
             let tree = store.empty_merged_tree();
-            let (_, warm_lower) = pollster::block_on(ensure_lower(&lowers_root, &tree))?;
+            pollster::block_on(ensure_lower(&lowers_root, &tree))?;
             fs::create_dir_all(&state_path)?;
             reset_dir(&state_path.join("upper"))?;
             reset_dir(&state_path.join("work"))?;
@@ -556,7 +547,6 @@ impl WorkingCopyFactory for OverlayWorkingCopyFactory {
                 lowers_root,
                 lower_tree_ids: tree_ids.clone(),
                 lower_conflict_labels: conflict_labels.clone(),
-                warm_lower,
                 tree_ids,
                 conflict_labels,
             };
@@ -832,12 +822,11 @@ impl LockedOverlayWorkingCopy {
             }
         }
         drop(diff);
-        let (_, warm_lower) = ensure_lower(&self.wc.state.lowers_root, &new_tree).await?;
+        ensure_lower(&self.wc.state.lowers_root, &new_tree).await?;
         reset_dir(&self.wc.state_path.join("upper"))?;
         reset_dir(&self.wc.state_path.join("work"))?;
         self.set_tree(new_tree.clone());
         self.set_lower_tree(new_tree);
-        self.wc.state.warm_lower = warm_lower;
         write_state(&self.wc.state_path, &self.wc.state)?;
         Ok(stats)
     }

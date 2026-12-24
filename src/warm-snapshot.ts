@@ -604,6 +604,7 @@ async function removeSnapshotFiles(repoRoot: string, key: string, dir: string): 
   }
   await removeWorkDir(`${dir}.work`);
   await removeTree(dir);
+  await removeTree(`${dir}.links`);
   for (const side of [`${dir}.lowerdir`, `${dir}.index`]) await fsp.rm(side, { force: true });
 }
 

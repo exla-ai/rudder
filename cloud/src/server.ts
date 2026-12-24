@@ -7208,6 +7208,36 @@ async function homeRpc(homeId: string, method: string, params: JsonRecord, timeo
   }
 }
 
+// A new task or channel message, which the home takes once per requestId
+// (worker/thread-decisions.mjs, delivery-queue.mjs, steer-inbox.mjs). When the
+// control socket drops before the answer, wait for the home to reconnect and
+// ask again with the same id. Not for `send`: it can answer an open question
+// or move the chat to another harness, and neither is keyed by the id.
+async function startOnHome(home: Workspace, method: "threadMessage" | "task", params: JsonRecord): Promise<Json> {
+  try {
+    return await homeRpc(home.id, method, params);
+  } catch (error) {
+    if (!(error instanceof HomeRpcEffectUnknownError)) throw error;
+    const unconfirmed = Object.assign(
+      new Error("Your cloud machine did not confirm this message. Check the project before sending it again."),
+      { status: error.status },
+    );
+    if (error.reason === "timeout" || !params.requestId) throw unconfirmed;
+    let answer: Json;
+    try {
+      await homeWithControl(home.accountId);
+      answer = await homeRpc(home.id, method, params);
+    } catch (retryError) {
+      console.log(`[home] ${home.id} ${method} unconfirmed after a dropped connection: ${retryError instanceof Error ? retryError.message : String(retryError)}`);
+      throw unconfirmed;
+    }
+    // A home that restarted refuses while its dashboard comes up, which says
+    // nothing about the first attempt.
+    if (stringField(answer, "code") === "dashboard_unavailable") throw unconfirmed;
+    return answer;
+  }
+}
+
 // The page a transcript request names (worker/transcripts.mjs readTranscript):
 // its newest messages, or the messages before a cursor or from one on.
 function transcriptPageParams(url: URL): JsonRecord {
@@ -8946,7 +8976,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     if (!text || !requestId || (mode !== "auto" && mode !== "new" && mode !== "general")) {
       throw badRequest("A thread message requires text, a routing mode, and a request ID.");
     }
-    const result = await homeRpc(home.id, "threadMessage", { workspaceId: repo.id, text, mode, requestId, ...appliedSetup(body, mode) });
+    const result = await startOnHome(home, "threadMessage", { workspaceId: repo.id, text, mode, requestId, ...appliedSetup(body, mode) });
     const route = result as { status: string; code?: string; decision: { kind: string; reason: string } };
     const props = { platform: requestPlatform(req), via: "thread_router", route_reason: route.decision.reason };
     if (route.status === "refused") {
@@ -8967,7 +8997,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     if (!text) {
       throw badRequest("text is required");
     }
-    const started = await homeRpc(home.id, "task", { workspaceId: repo.id, text, ...retryId(body), ...appliedSetup(body) });
+    const started = await startOnHome(home, "task", { workspaceId: repo.id, text, ...retryId(body), ...appliedSetup(body) });
     // A slash command goes to the dashboard; anything else starts an agent.
     if (!text.startsWith("/")) {
       const files = typeof body === "object" && body !== null && !Array.isArray(body) && typeof body.files === "number" ? body.files : 0;

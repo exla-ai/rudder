@@ -194,7 +194,14 @@ export function SpendDashboardCard() {
     const foot = h(`<div class="sp-footnote"></div>`);
     setText(foot, report.pricingNote || "");
 
-    bodyEl.replaceChildren(kpis, chartCard, acctCard, modelCard, foot);
+    // A harness whose usage could not be read is missing from every number below.
+    const missing = (report.unread || []).map(({ provider, error: why }) => {
+      const note = h(`<div class="card sp-unread" role="alert"></div>`);
+      setText(note, `${HARNESS_LABEL[provider]} usage could not be read, so these numbers leave it out. ${why}`);
+      return note;
+    });
+
+    bodyEl.replaceChildren(...missing, kpis, chartCard, acctCard, modelCard, foot);
   }
 
   function renderDailyChart(days) {

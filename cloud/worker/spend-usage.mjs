@@ -328,24 +328,22 @@ async function parseOpencodeDb(dbPath, sinceMs) {
   } catch {
     return [];
   }
-  try {
-    const query = `SELECT session_id, time_created, json_extract(data, '$.modelID'), json_extract(data, '$.tokens.input'), json_extract(data, '$.tokens.output'), json_extract(data, '$.tokens.cache.read'), json_extract(data, '$.tokens.cache.write') FROM message WHERE time_created >= ${Math.floor(sinceMs)} AND json_extract(data, '$.role') = 'assistant';`;
-    const { stdout } = await execFileAsync("sqlite3", ["-readonly", "-json", dbPath, query], { timeout: 4000, maxBuffer: 16 * 1024 * 1024 });
-    const rows = JSON.parse(stdout || "[]");
-    return rows.map((r) => ({
-      ts: new Date(Number(r.time_created || 0)).toISOString(),
-      provider: "opencode",
-      model: String(r["json_extract(data, '$.modelID')"] || "opencode"),
-      cwd: "",
-      sessionId: String(r.session_id || "opencode"),
-      input: num(Number(r["json_extract(data, '$.tokens.input')"])),
-      output: num(Number(r["json_extract(data, '$.tokens.output')"])),
-      cacheWrite: num(Number(r["json_extract(data, '$.tokens.cache.write')"])),
-      cacheRead: num(Number(r["json_extract(data, '$.tokens.cache.read')"])),
-    })).filter((e) => e.input > 0 || e.output > 0 || e.cacheRead > 0);
-  } catch {
-    return [];
-  }
+  // The rows are spread across the whole database: milliseconds from memory,
+  // over 4 seconds from a cold, busy disk.
+  const query = `SELECT session_id, time_created, json_extract(data, '$.modelID'), json_extract(data, '$.tokens.input'), json_extract(data, '$.tokens.output'), json_extract(data, '$.tokens.cache.read'), json_extract(data, '$.tokens.cache.write') FROM message WHERE time_created >= ${Math.floor(sinceMs)} AND json_extract(data, '$.role') = 'assistant';`;
+  const { stdout } = await execFileAsync("sqlite3", ["-readonly", "-json", dbPath, query], { timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
+  const rows = JSON.parse(stdout || "[]");
+  return rows.map((r) => ({
+    ts: new Date(Number(r.time_created || 0)).toISOString(),
+    provider: "opencode",
+    model: String(r["json_extract(data, '$.modelID')"] || "opencode"),
+    cwd: "",
+    sessionId: String(r.session_id || "opencode"),
+    input: num(Number(r["json_extract(data, '$.tokens.input')"])),
+    output: num(Number(r["json_extract(data, '$.tokens.output')"])),
+    cacheWrite: num(Number(r["json_extract(data, '$.tokens.cache.write')"])),
+    cacheRead: num(Number(r["json_extract(data, '$.tokens.cache.read')"])),
+  })).filter((e) => e.input > 0 || e.output > 0 || e.cacheRead > 0);
 }
 
 /** Map sessionId -> { account, projectName } from every open project's `.rudder/runs`. */
@@ -456,9 +454,11 @@ export async function buildSpendReport({
     await saveParsed(cacheFile, parsed).catch((error) => console.error(`spend: could not keep the parsed logs: ${error.message}`));
   }
 
-  for (const ev of await parseOpencodeDb(ocDb, sinceMs)) {
-    const t = new Date(ev.ts).getTime();
-    if (!Number.isNaN(t) && t >= sinceMs) events.push(ev);
+  const unread = [];
+  try {
+    events.push(...(await parseOpencodeDb(ocDb, sinceMs)).filter((ev) => new Date(ev.ts).getTime() >= sinceMs));
+  } catch (error) {
+    unread.push({ provider: "opencode", error: error.killed ? "The database took over 60 seconds to answer." : String(error.stderr || error.message).trim().slice(0, 300) });
   }
 
   const days = new Map();
@@ -582,6 +582,7 @@ export async function buildSpendReport({
     since: since.toISOString(),
     generatedAt: now.toISOString(),
     scannedFiles,
+    unread,
     subscriptionsMonthlyUsd,
     total,
     byHarness,

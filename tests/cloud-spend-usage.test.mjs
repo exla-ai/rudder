@@ -102,6 +102,14 @@ test("buildSpendReport aggregates Claude multi-account, Codex, and Antigravity t
     assert.deepEqual(await buildSpendReport(options), report);
     fs.writeFileSync(cacheFile, fs.readFileSync(cacheFile, "utf8").replace("100000", "900000"));
     assert.deepEqual(await buildSpendReport(options), report);
+
+    // A harness that cannot be read is named, not counted as zero.
+    assert.deepEqual(report.unread, []);
+    const opencodeDbPath = path.join(root, "opencode.db");
+    fs.writeFileSync(opencodeDbPath, "not a database, though long enough to be read as one ".repeat(20));
+    const partial = await buildSpendReport({ ...options, opencodeDbPath });
+    assert.equal(partial.unread[0].provider, "opencode");
+    assert.deepEqual(partial.total, report.total);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

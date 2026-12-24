@@ -1106,6 +1106,13 @@ function signalRepaint(pid) {
   }
 }
 
+function startProject(project) {
+  project.started = project.start();
+  // Requests wait on `started`, which would count as handling its error. This
+  // branch has no handler, so a start that throws still stops the home.
+  void project.started.then();
+}
+
 function reconcileProjects(descriptors) {
   const wanted = new Map(descriptors.map((descriptor) => [descriptor.workspaceId, descriptor]));
   for (const [id, project] of projects) {
@@ -1125,13 +1132,13 @@ function reconcileProjects(descriptors) {
       // A project that failed to clone gets another try when the list arrives again.
       if (existing.status === "failed" && !existing.term) {
         existing.status = "starting";
-        existing.started = existing.start();
+        startProject(existing);
       }
       continue;
     }
     const project = new Project(descriptor);
     projects.set(descriptor.workspaceId, project);
-    project.started = project.start();
+    startProject(project);
   }
   vibeprint.resume([...projects.values()]);
 }

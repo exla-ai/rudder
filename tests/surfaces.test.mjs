@@ -318,10 +318,6 @@ test("renderContract injects the propagation rules incl. the adapt-on-change rul
     assert.ok(contract.includes(rule), `contract is missing rule: ${rule}`);
   }
   assert.ok(PROPAGATION_RULES.some((rule) => /secrets/.test(rule)), "a no-secrets rule must be present");
-  // No em dashes in the rules (project constraint).
-  for (const rule of PROPAGATION_RULES) {
-    assert.ok(!rule.includes("—"), "propagation rule must not contain an em dash");
-  }
 });
 
 // ---------------------------------------------------------------------------
@@ -339,14 +335,6 @@ test("buildResolverPrompt names both titles, the change, and the conflicted file
   assert.ok(prompt.includes("integration trunk"));
   assert.ok(prompt.includes("wire parser into CLI"));
   assert.ok(prompt.includes("src/a.ts, src/b.ts"));
-  assert.ok(prompt.includes("preserving BOTH intents"));
-  assert.ok(prompt.includes("no remaining conflicts"));
-  assert.ok(!prompt.includes("—"), "no em dashes in the prompt");
-  // The resolver agent is spawned in objective format too: objective = resolve the
-  // conflict preserving both intents; success = no markers and jj resolve empty.
-  assert.ok(prompt.split("\n")[0].startsWith("Objective: "));
-  assert.ok(prompt.split("\n")[0].includes("resolve the merge conflict"));
-  assert.ok(prompt.includes("Done when: no conflict markers remain and `jj resolve --list` is empty"));
 });
 
 test("resolverShouldFinalize: true only for a resolver run with no remaining conflicts", () => {

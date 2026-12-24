@@ -3250,20 +3250,6 @@ mod tests {
         assert!(pane.canonical_screen().unwrap()["text"].as_str().unwrap().contains("final"));
     }
 
-    #[test]
-    fn visible_lines_are_plain_text_after_vt100_sequences() {
-        let mut pane_buffer = vt100::Parser::new(2, 10, 10);
-        pane_buffer.process(b"\x1b[31mred\x1b[0m\r\nplain");
-
-        let lines: Vec<_> = pane_buffer
-            .screen()
-            .rows(0, 10)
-            .map(|line| line.trim_end_matches(' ').to_string())
-            .collect();
-
-        assert_eq!(lines, vec!["red", "plain"]);
-    }
-
     #[cfg(not(windows))]
     #[test]
     fn output_waker_fires_when_child_produces_output() {

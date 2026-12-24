@@ -241,6 +241,8 @@ test("dd deletes a running /main row instead of dead-ending", { timeout: 60_000 
   await session.press("1");
   await session.press("d");
   await session.waitForText("press d again to stop it and delete", { timeout: 20_000 });
+  // Presses under 100 ms apart are one burst, which never confirms.
+  await new Promise((done) => setTimeout(done, 200));
   await session.press("d");
 
   // A POSITIVE post-state, not waitForGone: an absence assertion can match a
@@ -290,9 +292,11 @@ test("a hammered dd burst deletes at most the row you saw confirmed", { timeout:
 
   // The notice has rendered — the user has seen it. ONE fresh press now
   // confirms, deleting exactly the named row; the other survives.
+  await new Promise((done) => setTimeout(done, 200));
   await session.press("d");
   await session.waitFor(
-    (screen) => !screen.includes("beta") && screen.includes("alpha"),
+    // The footer names beta too: deleted "beta victim".
+    (screen) => !screen.includes("│ beta") && screen.includes("│ alpha"),
     { timeout: 20_000, stablePolls: 3, label: "exactly one row deleted" },
   );
 });

@@ -41,7 +41,8 @@ use rudder_native::pty_terminal::{
 /// thread signalling that fresh child output is ready to drain, or the steer
 /// inbox watch (steer_watch.rs) saying a request may have arrived.
 enum LoopSignal {
-    Term(Event),
+    /// The event and when it was read off the terminal.
+    Term(Event, Instant),
     PtyOutput,
     SteerInbox,
 }
@@ -408,34 +409,15 @@ const CONFLICT_RESOLVER_IDLE: Duration = Duration::from_secs(5 * 60);
 /// row writes its record on the UI thread, so a wave of ready nodes is spread
 /// over passes; this paces a launch and does not limit how many run.
 const LAUNCHES_PER_PASS: usize = 8;
+/// Keys closer together than this are one burst: a held key, or presses
+/// buffered while the machine was busy. A deliberate double tap is slower.
+const KEY_BURST_GAP: Duration = Duration::from_millis(100);
 /// Braille spinner frames for the orchestrator "planning" phase (and, as a nice
 /// touch, running agents' status badge).
 pub(crate) const SPINNER_FRAMES: [&str; 10] = [
     "\u{280B}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283C}", "\u{2834}", "\u{2826}", "\u{2827}",
     "\u{2807}", "\u{280F}",
 ];
-#[cfg_attr(not(test), allow(dead_code))]
-const AGENT_PANE_HINTS: &[&str] = &[
-    "j/k move",
-    // ⌥v/⌥b share this line rather than taking one of their own: the hint
-    // list is as long as the agents pane can afford, and an extra row costs
-    // every user a row of agents forever.
-    "⌥j/k scroll · ⌥v/b msg",
-    "⌥h full screen",
-    "⌥[/] agents",
-    "Enter focus",
-    "r rename",
-    "⌥d diff · ⌥g god's view",
-    "g nest",
-    "m merge",
-    "o web ui",
-    "x stop",
-    "b branch",
-    "dd delete",
-    "cc clear merged",
-    "P model",
-];
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FocusPane {
     Agents,
@@ -1016,7 +998,16 @@ struct App {
     /// arm+confirm pairs: each pair deleted the next row (selection advances
     /// after a delete), so hammering dd during a slow delete serially wiped
     /// every workspace on the board. Field report 2026-08-14.
+    /// A frame counts here only once a key arrives after a pause
+    /// (`KEY_BURST_GAP`): on a busy machine a frame is drawn in the middle of
+    /// a burst, and the next buffered `d` is not an answer to it.
     frames_drawn: u64,
+    /// A frame was drawn that no key has followed yet.
+    frame_unanswered: bool,
+    last_key_at: Option<Instant>,
+    /// When the event being handled was read. Handling can lag far behind on
+    /// a busy machine, which would stretch a burst into separate presses.
+    input_at: Instant,
     /// The next frame repaints every cell (in place, no clear). Set by a
     /// SIGWINCH: `rudder cloud` asks for one when it reconnects, because the
     /// relay's replay is only the tail of what was drawn.
@@ -2736,6 +2727,9 @@ impl App {
             closed_list: None,
             delete_pending: None,
             frames_drawn: 0,
+            frame_unanswered: false,
+            last_key_at: None,
+            input_at: Instant::now(),
             repaint_all: false,
             delete_armed_frame: 0,
             bg_notice_tx: bg_notices.0,
@@ -3777,6 +3771,13 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> bool {
+        let at = self.input_at;
+        let burst = self.last_key_at.is_some_and(|last| at.duration_since(last) < KEY_BURST_GAP);
+        self.last_key_at = Some(at);
+        if self.frame_unanswered && !burst {
+            self.frames_drawn = self.frames_drawn.wrapping_add(1);
+            self.frame_unanswered = false;
+        }
         let quit = self.dispatch_key(key);
         self.reconcile_full_screen();
         quit
@@ -22182,7 +22183,7 @@ fn run_app_loop(mut terminal: Option<&mut Tui>, mut ownership: EngineOwnership) 
             .spawn(move || loop {
                 match event::read() {
                     Ok(ev) => {
-                        if term_tx.send(LoopSignal::Term(ev)).is_err() {
+                        if term_tx.send(LoopSignal::Term(ev, Instant::now())).is_err() {
                             break;
                         }
                     }
@@ -22274,7 +22275,7 @@ fn run_app_loop(mut terminal: Option<&mut Tui>, mut ownership: EngineOwnership) 
                     drawn?;
                     // The frame counter gates destructive confirms (dd): a confirm
                     // only counts after the confirmation notice has actually rendered.
-                    app.frames_drawn = app.frames_drawn.wrapping_add(1);
+                    app.frame_unanswered = true;
                     let scroll_events = app.consume_scroll_draw_stats();
                     let draw_duration = draw_started.elapsed();
                     app.record_perf_duration("terminal_draw", draw_duration);
@@ -22305,7 +22306,8 @@ fn run_app_loop(mut terminal: Option<&mut Tui>, mut ownership: EngineOwnership) 
             }
             let active_us_before_block = frame_started.elapsed().as_micros() as u64;
             match signal_rx.recv_timeout(poll_timeout) {
-                Ok(LoopSignal::Term(ev)) => {
+                Ok(LoopSignal::Term(ev, at)) => {
+                    app.input_at = at;
                     last_input_at = Some(Instant::now());
                     if handle_event(&mut app, ev) {
                         break;
@@ -22360,7 +22362,8 @@ fn drain_ready_events(
     let mut drained_events = 0_usize;
     while drained_events < max_events {
         match signal_rx.try_recv() {
-            Ok(LoopSignal::Term(ev)) => {
+            Ok(LoopSignal::Term(ev, at)) => {
+                app.input_at = at;
                 *last_input_at = Some(Instant::now());
                 if handle_event(app, ev) {
                     app.perf.log(

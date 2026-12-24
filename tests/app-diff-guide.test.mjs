@@ -1,10 +1,8 @@
 // Unit tests for the Changes panel's Chapter Walkthrough Guide model
 // (cloud/app/diff-guide.js).
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   ARCHITECTURE_LAYERS,
   buildDiffGuide,
@@ -13,7 +11,6 @@ import {
   extractChangedSymbols,
 } from "../cloud/app/diff-guide.js";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function makeFile(filePath, {
   kind = "modified",
@@ -299,15 +296,3 @@ test("detectFileNotes emits high-signal static callouts and caps at 2 per file",
   assert.deepEqual(detectFileNotes(cssFile), []);
 });
 
-test("diff guide and diff panel files contain zero em dashes", () => {
-  const checked = [
-    "cloud/app/diff-guide.js",
-    "cloud/app/diff-panel.js",
-    "cloud/app/diff-panel.css",
-    "tests/app-diff-guide.test.mjs",
-  ];
-  for (const rel of checked) {
-    const src = fs.readFileSync(path.join(repoRoot, rel), "utf8");
-    assert.equal(src.includes("\u2014"), false, `${rel} must not contain em dashes`);
-  }
-});

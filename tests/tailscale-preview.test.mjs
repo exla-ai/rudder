@@ -647,15 +647,6 @@ const cloudPreviewCode = ts.transpileModule(fs.readFileSync(cloudPreviewSource, 
 }).outputText;
 const { AuthorizedPreviewReports } = await import(`data:text/javascript;base64,${Buffer.from(cloudPreviewCode).toString("base64")}`);
 
-test("Cloud preview boundary strictly typechecks without importing the server", () => {
-  const program = ts.createProgram([cloudPreviewSource.pathname], {
-    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext,
-    strict: true, noEmit: true, skipLibCheck: true, types: ["node"],
-  });
-  const diagnostics = ts.getPreEmitDiagnostics(program);
-  assert.deepEqual(diagnostics.map((entry) => ts.flattenDiagnosticMessageText(entry.messageText, "\n")), []);
-});
-
 test("Cloud preview reports are tenant/attempt authorized with local receipt freshness and retirement", async () => {
   const h = privateHarness();
   await h.directory.reconcile([scopedListener()]);

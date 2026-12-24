@@ -684,8 +684,9 @@ tasks and plan nodes) and `spawn_forked_conversation` (`b`, `/handoff`) push the
 row at once with no workspace, session or PTY, record a `PendingLaunch` in
 `App::pending_launches`, and hand a `WorkspacePrepJob` (`__launch-node`, plus
 a hard link of the Claude transcript for a fork, which only reads it) to a
-thread. `WORKSPACE_PREP_LOCK` keeps
-those one at a time. `poll_agents` drains `WorkspacePrepOutcome` and
+thread. Launches prepare side by side; `src/repo-lock.ts` lets one of
+them write to the jj repo at a time, because concurrent writes leave workspaces stale or on
+a sibling operation. `poll_agents` drains `WorkspacePrepOutcome` and
 `finish_task_launch` / `finish_fork_launch` fill in the workspace, build the
 command and spawn the PTY. While a row is pending it renders as "preparing
 workspace", keeps no run record, buffers keys typed into its pane for the
@@ -2523,8 +2524,8 @@ only one, which is why one-plan sessions behave exactly as before. A fresh `/pla
 RECYCLES a spent plan slot (no queue, no gate, no live workers) rather than stacking,
 so repeated single-plan use still shows exactly one orchestrator row.
 
-Deliberately still global: the `activity_log`, the parallelism cap (`max_parallel()`
-is a machine limit, not a per-plan one), `node_review_enabled`, and the `RUDDER.md`
+Deliberately still global: the `activity_log`, the memory check before a plan
+launch (`machine_room.rs`; a machine limit, not a per-plan one), `node_review_enabled`, and the `RUDDER.md`
 control channel — there is one per repo, so the INTERACTIVE orchestrator's file
 channel (`maybe_capture_orchestrator_plan`, `maybe_recapture_orchestrator_plan`,
 `scan_orchestrator_markers`) resolves to the live interactive conductor's plan and
@@ -2584,10 +2585,9 @@ only when **three gates** all pass: (1) **approval** — nothing launches while
 `awaiting_approval`; (2) **readiness** — `next_node_to_launch` picks the first node
 whose every hard dep is `merged` (`PlannedNode::is_ready`; a dep absent from the plan
 counts satisfied, so dangling deps never deadlock; soft deps never gate); (3)
-**parallelism** — `running_plan_agents()` is under `max_parallel()` (config
-`orchestrator.maxParallel`, default 1000). At most `MAX_LAUNCH_PER_TICK = 2` start per
-pass (each launch synchronously shells a jj-workspace setup, so launches are spread to
-keep the UI responsive); readiness is recomputed before each pick. `next_node_to_launch`
+**memory** (`room_for_plan_agent`): a tenth of the machine stays free after 1 GB for
+this agent and each one started in the last minute; a plan with nothing running always
+starts. No setting limits how many run. `LAUNCHES_PER_PASS = 8` only paces them; readiness is recomputed before each pick. `next_node_to_launch`
 is a **pure decision** and rejects any id already present in the durable launch ledger or
 an agent row, which is why scheduling is deterministic and unit-testable without spawning
 PTYs. A merge flips a node to `Merged`, which satisfies
@@ -3052,7 +3052,8 @@ editing files directly. The rules:
 ### 14.8 Caps
 `MAX_PLAN_TASKS = 100` (per-plan parse cap AND the auto-expand backstop; overflow is
 surfaced, never silently truncated). `MAX_FOLLOWUP_DEPTH = 3`. Concurrency:
-`max_parallel()` (config `orchestrator.maxParallel`, default 1000), `MAX_LAUNCH_PER_TICK`.
+memory only (`machine_room.rs`), paced by `LAUNCHES_PER_PASS`. A helper whose answer its
+parent has is put to sleep after two quiet minutes (`park_answered_helpers`).
 
 ### 14.9 Status
 Built and shipped: cap=100; the `rudder done` completion report over three channels
@@ -3246,7 +3247,7 @@ between them; wheel routes to whichever half is under the pointer.
 
 ### 14.10.6 Parallel isolated agents across tasks
 Parallel attempts or multi-part work run as ordinary isolated workers coordinated from `All agents` or decomposed through `/plan`:
-- `/plan` decomposes a goal into a task DAG (`PlanState` in `plan-queue.json`), presents it for approval, and launches ready workers up to `orchestrator.maxParallel`, each in its own jj workspace.
+- `/plan` decomposes a goal into a task DAG (`PlanState` in `plan-queue.json`), presents it for approval, and launches ready workers while the machine has memory, each in its own jj workspace.
 - Separate tasks or variations started from the dashboard or `All agents` each get their own isolated workspace. A background jj diff checks for changes at the end of the turn. Only confirmed manual changes prompt review or merge with `m`.
 
 ### 14.10 Product decisions (the durable "why")

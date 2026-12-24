@@ -53,6 +53,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { withRepoWriteLock } from "./repo-lock.js";
 import { defaultBranch, runCommand, rudderJjPath } from "./util.js";
 import { workspacePath } from "./state.js";
 import { toolCacheEnv } from "./tool-cache.js";
@@ -316,9 +317,6 @@ g() {
 g read-tree "$S"
 g read-tree --reset -u --no-sparse-checkout "$S" "$B"
 `;
-
-/** A fork moves its files, then its change, onto the base (the launch makes a full checkout if this fails). */
-const MOVE_TO_BASE = `${CHECKOUT_DIFF}jj rebase -r @ -d "$B"\n`;
 
 // Runs "$@" as the real user in a private user+mount namespace where the
 // fixed build path $B shows the snapshot being built:
@@ -1012,8 +1010,7 @@ function lockAlive(lock: string): boolean {
 /**
  * Creates `targetPath` as a fork of the warm snapshot nearest its base: an
  * overlay fork on Linux, an APFS clone on macOS. A launch never builds; it
- * starts the detached builder and uses only snapshots ready now. Waiting
- * here holds the dashboard's workspace lock for every launch in the repo.
+ * starts the detached builder and uses only snapshots ready now.
  * Returns a reason (after cleaning up) when there is no snapshot
  * or the fork cannot be made here; the caller then makes a full jj checkout.
  */
@@ -1065,7 +1062,7 @@ export async function createForkWorkspace(params: {
     await removeForkState(params.targetPath);
     return { reason: `warm snapshot ${snapshot.key} was pruned` };
   }
-  const added = await runCommand(
+  const added = await withRepoWriteLock(params.repoRoot, () => runCommand(
     "jj",
     [
       "--config", WORKING_COPY_CHANGE_SUMMARY,
@@ -1074,7 +1071,7 @@ export async function createForkWorkspace(params: {
       "-m", params.description ?? "",
     ],
     { cwd: params.repoRoot, allowFailure: true },
-  );
+  ));
   if (added.code !== 0) {
     await removeForkState(params.targetPath);
     await fsp.rm(params.targetPath, { recursive: true, force: true });
@@ -1102,10 +1099,13 @@ export async function createForkWorkspace(params: {
       // deletions itself), then move @ onto the base. The tree is then
       // identical, so the working copy keeps the warm lower.
       const index = path.join(state, "move-index");
-      const moved = await runCommand(path.join(state, "enter"), ["sh", "-ec", MOVE_TO_BASE, "sh", gitDir, index, snapshot.commit, move], {
-        cwd: params.targetPath, allowFailure: true,
-      });
+      const enter = path.join(state, "enter");
+      const inFork = { cwd: params.targetPath, allowFailure: true };
+      let moved = await runCommand(enter, ["sh", "-ec", CHECKOUT_DIFF, "sh", gitDir, index, snapshot.commit, move], inFork);
       await fsp.rm(index, { force: true });
+      if (moved.code === 0) {
+        moved = await withRepoWriteLock(params.repoRoot, () => runCommand(enter, ["jj", "rebase", "-r", "@", "-d", move], inFork));
+      }
       if (moved.code !== 0) throw new Error(`could not move fork to ${move.slice(0, 12)}: ${moved.stderr.trim()}`);
     }
     return { snapshot, changeId };
@@ -1140,14 +1140,14 @@ async function createCloneWorkspace(
   revision: string,
 ): Promise<{ snapshot: WarmSnapshot; changeId: string } | { reason: string }> {
   if (fs.existsSync(params.targetPath)) return { reason: `${params.targetPath} already exists` };
-  const added = await runCommand(
+  const added = await withRepoWriteLock(params.repoRoot, () => runCommand(
     "jj",
     [
       "rudder-clone-add", params.targetPath, "--name", params.workspaceName, "-r", revision,
       "--snapshot", snapshot.dir, "-m", params.description ?? "",
     ],
     { cwd: params.repoRoot, allowFailure: true },
-  );
+  ));
   if (added.code === 0) {
     // rudder-clone-add commits without a working-copy summary, so ask for the change.
     const change = await runCommand("jj", ["log", "--no-graph", "--ignore-working-copy", "-r", "@", "-T", "change_id"], { cwd: params.targetPath });
@@ -1168,7 +1168,8 @@ async function createCloneWorkspace(
  * user's checkout, which could fail for its own reasons.
  */
 export async function forgetJjWorkspace(repoRoot: string, name: string, keptPath: string): Promise<void> {
-  const forgot = await runCommand("jj", ["--ignore-working-copy", "workspace", "forget", name], { cwd: repoRoot, allowFailure: true });
+  const forgot = await withRepoWriteLock(repoRoot, () =>
+    runCommand("jj", ["--ignore-working-copy", "workspace", "forget", name], { cwd: repoRoot, allowFailure: true }));
   if (forgot.code !== 0) {
     throw new Error(`jj workspace forget ${name} failed, kept ${keptPath}: ${forgot.stderr.trim() || forgot.stdout.trim()}`);
   }

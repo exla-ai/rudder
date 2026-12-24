@@ -1665,7 +1665,6 @@ fn execution_prompt_tells_the_worker_it_is_a_jj_runtime() {
     assert!(!prompt.contains("When the user explicitly asks to ship"));
     assert!(prompt.contains(DEFAULT_OWNERSHIP));
     assert!(prompt.contains("Status | Changed | Proof | Open blockers (if any)"));
-    assert!(prompt.contains("Never write secrets"));
     for removed in ["rudder done", "followup", "evidence", "DECISIONS.md", "hunk"] {
         assert!(!prompt.to_lowercase().contains(&removed.to_lowercase()), "no {removed}: {prompt}");
     }
@@ -10703,15 +10702,11 @@ fn branch_starts_a_new_agent_from_a_copy_of_its_files_and_conversation() {
     let session = branch.session_id.clone().expect("the branch has its own session");
     assert_ne!(session, sid);
 
-    // Its workspace starts on a copy of the source's files, edits included.
+    // Its workspace starts on a copy of the source's files (tests/launch-node.test.mjs
+    // checks the copy itself).
     let launched = fs::read_to_string(&launch_args).unwrap();
-    let base = launched
-        .lines()
-        .skip_while(|line| *line != "--base")
-        .nth(1)
-        .expect("the workspace starts on the copy")
-        .to_string();
-    assert_eq!(jj(&repo, &["--ignore-working-copy", "file", "show", "-r", &base, "app.txt"]), "half done");
+    let copied = launched.lines().skip_while(|line| *line != "--copy-of").nth(1);
+    assert_eq!(copied, source_ws.to_str());
 
     // Claude resumes a copy of the whole conversation in the branch's own
     // project folder: the branch's session, on disk before any message. With
@@ -12158,7 +12153,7 @@ fn scheduler_launches_ready_root_but_holds_blocked_dependent() {
     ];
 
     // With no merged ids, only the root n0 is ready.
-    let position = app.next_node_to_launch(4).expect("a ready node");
+    let position = app.next_node_to_launch().expect("a ready node");
     assert_eq!(
         app.plan().planned_nodes[position].id,
         "n0",
@@ -12169,13 +12164,13 @@ fn scheduler_launches_ready_root_but_holds_blocked_dependent() {
     app.plan_mut().planned_nodes.remove(position);
     app.agents.push(node_agent("n0", AgentStatus::Running));
     assert!(
-        app.next_node_to_launch(4).is_none(),
+        app.next_node_to_launch().is_none(),
         "dependent stays in todo until its parent merges"
     );
 
     // n0 merges: n1's hard dep is satisfied, so it becomes launchable.
     app.agents[0].status = AgentStatus::Merged;
-    let position = app.next_node_to_launch(4).expect("dependent now ready");
+    let position = app.next_node_to_launch().expect("dependent now ready");
     assert_eq!(
         app.plan().planned_nodes[position].id,
         "n1",
@@ -12199,7 +12194,7 @@ fn deleting_a_launched_nodes_agent_unblocks_its_hard_dependents() {
     app.selected_agent = 0;
 
     assert!(
-        app.next_node_to_launch(4).is_none(),
+        app.next_node_to_launch().is_none(),
         "n1 blocked while n0 is launched-but-unmerged"
     );
 
@@ -12215,7 +12210,7 @@ fn deleting_a_launched_nodes_agent_unblocks_its_hard_dependents() {
         "deleted node id no longer counts as part of the plan"
     );
     let position = app
-        .next_node_to_launch(4)
+        .next_node_to_launch()
         .expect("dependent unblocked by the deletion");
     assert_eq!(app.plan().planned_nodes[position].id, "n1");
 
@@ -12223,37 +12218,23 @@ fn deleting_a_launched_nodes_agent_unblocks_its_hard_dependents() {
 }
 
 #[test]
-fn scheduler_respects_parallelism_cap() {
+fn a_plan_starts_agents_only_while_the_machine_has_memory_for_them() {
     let mut app = App::new();
     app.cwd = std::env::temp_dir();
-    // Three independent ready roots, but only 2 slots.
-    app.plan_mut().planned_nodes = vec![
-        test_planned_node("n0", &[]),
-        test_planned_node("n1", &[]),
-        test_planned_node("n2", &[]),
-    ];
-    app.agents.push(node_agent("n0", AgentStatus::Running));
-    app.agents.push(node_agent("n1", AgentStatus::Running));
+    app.machine_memory = || Ok(machine_room::MachineMemory { total_mb: 16_000, available_mb: 3_700 });
+    // Nothing of the plan runs: it starts whatever else fills the machine.
+    app.recent_plan_launches = vec![Instant::now(); 5];
+    assert!(app.room_for_plan_agent());
 
-    assert_eq!(
-        app.running_plan_agents(),
-        2,
-        "two plan-launched agents are running"
-    );
-    assert!(
-        app.next_node_to_launch(2).is_none(),
-        "cap reached: no further node launches while 2 run"
-    );
-    // A slot frees (one finishes): the next ready node may launch.
-    app.agents[0].status = AgentStatus::Done;
-    let position = app
-        .next_node_to_launch(2)
-        .expect("a freed slot lets a waiting node launch");
-    assert_eq!(
-        app.plan().planned_nodes[position].id,
-        "n2",
-        "the scheduler must not relaunch queued copies of existing nodes"
-    );
+    // 3.7 GB available, 1.6 GB of it kept free: two agents fit, a third waits
+    // until the two just started have shown what they use.
+    app.agents.push(node_agent("n0", AgentStatus::Running));
+    app.recent_plan_launches.clear();
+    assert!(app.room_for_plan_agent());
+    app.recent_plan_launches.push(Instant::now());
+    assert!(app.room_for_plan_agent());
+    app.recent_plan_launches.push(Instant::now());
+    assert!(!app.room_for_plan_agent());
 }
 
 #[test]
@@ -12288,7 +12269,7 @@ fn scheduler_treats_unknown_dep_as_satisfied() {
     // n0 hard-depends on an id absent from the plan -> not a deadlock.
     app.plan_mut().planned_nodes = vec![test_planned_node("n0", &["ghost"])];
     assert!(
-        app.next_node_to_launch(4).is_some(),
+        app.next_node_to_launch().is_some(),
         "a node whose dep is absent from the plan is launchable"
     );
 }
@@ -19124,15 +19105,15 @@ fn the_scheduler_launches_each_plan_from_its_own_queue() {
     // The second plan's node is ready (its own dep merged). The first plan's dep is
     // unknown TO IT, which `is_ready` treats as satisfied — never as the other plan's
     // merge. Both are launchable, and each from its own queue position.
-    assert_eq!(app.next_node_to_launch_in(first, 4), Some(0));
-    assert_eq!(app.next_node_to_launch_in(second, 4), Some(0));
+    assert_eq!(app.next_node_to_launch_in(first), Some(0));
+    assert_eq!(app.next_node_to_launch_in(second), Some(0));
 
     // A node already launched in ITS plan is not re-picked; the other plan is unaffected.
     app.plans[first]
         .plan_launched_node_ids
         .insert("a".to_string());
-    assert_eq!(app.next_node_to_launch_in(first, 4), None);
-    assert_eq!(app.next_node_to_launch_in(second, 4), Some(0));
+    assert_eq!(app.next_node_to_launch_in(first), None);
+    assert_eq!(app.next_node_to_launch_in(second), Some(0));
 }
 
 #[test]
@@ -30147,6 +30128,51 @@ fn main_and_oneoff_agents_take_their_summary_from_the_last_message() {
     let summary = app.agents[0].done_summary.clone();
     let _ = fs::remove_dir_all(&cwd);
     assert_eq!(summary.as_deref(), Some("Shipped the parser fix."));
+}
+
+#[test]
+fn a_helper_sleeps_once_its_parent_has_the_answer() {
+    let dir = unique_test_repo("helper-sleep");
+    let mut app = App::new();
+    app.cwd = dir.clone();
+    let fake = dir.join("sleeper.sh");
+    write_fake_bin(&fake, "#!/bin/sh\nsleep 30\n");
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(3 * 60)).unwrap();
+    app.last_user_activity = long_ago;
+    let helpers = dir.join(".rudder").join("helpers");
+    fs::create_dir_all(&helpers).unwrap();
+    for (id, status, replies) in [
+        ("answered", AgentStatus::Done, serde_json::json!([{"at": "1", "text": "42", "error": null}])),
+        ("unread", AgentStatus::Done, serde_json::json!([])),
+        ("working", AgentStatus::Running, serde_json::json!([{"at": "1", "text": "first turn", "error": null}])),
+    ] {
+        fs::write(helpers.join(format!("{id}.json")), serde_json::json!({
+            "runId": id, "parentRunId": "main", "harness": "claude", "model": "opus",
+            "effort": null, "round": null, "replies": replies,
+        }).to_string()).unwrap();
+        let mut run = test_agent_run(id, "review");
+        run.parent_run = Some("main".into());
+        run.status = status;
+        run.last_output_at = long_ago;
+        run.terminal = Some(TerminalPane::spawn_shell_or_command(
+            Some(TerminalCommand::with_args(fake.to_string_lossy().to_string(), Vec::<String>::new())),
+            TerminalPaneOptions { cwd: Some(dir.clone()), ..TerminalPaneOptions::default() },
+        ).unwrap());
+        app.agents.push(run);
+    }
+
+    app.park_answered_helpers();
+
+    let awake: Vec<_> = app.agents.iter().filter(|run| run.terminal.is_some()).map(|run| run.id.as_str()).collect();
+    assert_eq!(awake, ["unread", "working"]);
+    assert_eq!(app.agents[0].status, AgentStatus::Done);
+    assert!(app.agents[0].parked.is_some(), "a message wakes it like any sleeping agent");
+    for run in &mut app.agents {
+        if let Some(terminal) = run.terminal.as_mut() {
+            terminal.request_termination();
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

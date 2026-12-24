@@ -410,6 +410,80 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
   assert.equal((await interruptedRead.json()).transcriptUnavailable, true);
 });
 
+serverTest("a new thread survives a control connection that drops before the answer (issue #57)", async (t) => {
+  const { port, base, dbPath } = await bootServer(t);
+  const now = new Date().toISOString();
+  const db = new Database(dbPath);
+  db.prepare("insert into rudder_tokens (token_hash, account_id, created_at) values (?,?,?)").run(tokenHash("rdr_drop_cli"), "acct-drop", now);
+  const insert = db.prepare(`
+    insert into rudder_workspaces (id, account_id, workspace_key, repo_name, status, worker_token_hash, source_kind, host_kind, repo_url, home_id, created_at, updated_at)
+    values (?, 'acct-drop', ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const hash = tokenHash("rdrw_drop");
+  insert.run("home-drop", "home", "home", hash, "home", "external", null, null, now, now);
+  insert.run("repo-drop", "home:x/drop", "drop", hash, "home-repo", null, "https://github.com/x/drop.git", "home-drop", now, now);
+  db.close();
+
+  const calls = [];
+  let answer;
+  let reconnect;
+  t.after(() => clearTimeout(reconnect));
+  const connect = () => new Promise((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/api/rudder/home/home-drop/control`, { headers: { authorization: "Bearer rdrw_drop" } });
+    t.after(() => socket.terminate());
+    socket.on("open", resolve);
+    socket.on("error", reject);
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      if (message.type !== "rpc") return;
+      calls.push(message);
+      const result = answer(message);
+      if (result) { socket.send(JSON.stringify({ type: "rpc-result", id: message.id, result })); return; }
+      socket.terminate();
+      reconnect = setTimeout(() => void connect(), 300);
+    });
+  });
+  await connect();
+  const post = async (route, body) => {
+    calls.length = 0;
+    const res = await fetch(`${base}/api/app/${route}`, {
+      method: "POST",
+      headers: { authorization: "Bearer rdr_drop_cli", "content-type": "application/json" },
+      body: JSON.stringify({ workspace: "repo-drop", text: "Fix the flaky login test", ...body }),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const requestId = "4c54250d-6d40-4ca9-af22-aeb00b9d9bc4";
+  const started = { ok: true, status: "delivered", run: "r1", decision: { kind: "new", reason: "explicit" } };
+
+  for (const [route, extra] of [["thread-decisions", { mode: "new" }], ["task", {}]]) {
+    answer = () => (calls.length === 1 ? null : started);
+    const sent = await post(route, { requestId, ...extra });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.equal(sent.body.run, "r1");
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].params, calls[0].params, "the same request, so the home takes it once");
+    assert.equal(calls[1].params.requestId, requestId);
+  }
+
+  // Still no answer, or a restarted home whose dashboard is not up: say so once, in plain words.
+  for (const second of [null, { ok: false, status: "refused", code: "dashboard_unavailable", decision: started.decision }]) {
+    answer = () => (calls.length === 1 ? null : second);
+    const lost = await post("thread-decisions", { requestId, mode: "new" });
+    assert.equal(lost.status, 503);
+    assert.match(lost.body.error, /did not confirm this message/);
+    assert.equal(calls.length, 2);
+  }
+
+  // Nothing marks these as repeatable, so they are asked once.
+  answer = () => null;
+  assert.equal((await post("task", {})).status, 503);
+  assert.equal(calls.length, 1);
+  await waitFor(async () => (await fetch(`${base}/api/app/state`, { headers: { authorization: "Bearer rdr_drop_cli" } }).then((r) => r.json())).home.connected);
+  assert.equal((await post("send", { run: "r1", requestId })).status, 503);
+  assert.equal(calls.length, 1);
+});
+
 serverTest("a signed-in laptop pairs a phone with a one-time code", async (t) => {
   const { base, dbPath } = await bootServer(t);
   const cliToken = "rdr_pair_test_cli";

@@ -10,7 +10,7 @@
 //! - The row records the agent that asked (`parent_run`, run.json
 //!   `parentRunId`); the agents list and the app show it as that agent's helper.
 //! - The helper's workspace starts from a copy of the asking agent's files,
-//!   uncommitted edits included (`branch::copy_code`, as a branch's does): an
+//!   uncommitted edits included (`__launch-node --copy-of`, as a branch's does): an
 //!   overlay fork's files exist only inside its own agent's mount namespace,
 //!   so another agent cannot read them at their path. The helper reads the
 //!   copy itself, with its own tools. Nothing is pasted into its prompt, so no

@@ -132,7 +132,7 @@ test("discussion admission has one retained owner and zero implementation nodes"
 test("approval is bound to version and original authority, not route confidence", async () => {
   const graph = emptyGraph(); const input = await admission();
   admitOwnedPlan(graph, input);
-  assert.deepEqual(selectLaunchable(graph, 0, 10), []);
+  assert.deepEqual(selectLaunchable(graph), []);
   approveOwnedPlan(graph, fence());
   assert.deepEqual(readyNodes(graph).map(n => n.id), ["ui", "api"]);
   assert.equal(admitOwnedPlan(graph, input).version, 1);

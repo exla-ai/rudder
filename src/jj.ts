@@ -15,6 +15,7 @@ import {
 } from "./util.js";
 import { ensureProjectRuntimeIgnored, saveRunRecord, workspacePath } from "./state.js";
 import { DECISIONS_HEADER } from "./surfaces.js";
+import { withRepoWriteLock } from "./repo-lock.js";
 import { withIntegrationLock } from "./rudder-md.js";
 import { managedJjInstallError } from "./jj-binary.js";
 import { createForkWorkspace, forgetJjWorkspace, removeForkState, startWarmBuild } from "./warm-snapshot.js";
@@ -63,7 +64,11 @@ export async function ensureColocated(repoRoot: string): Promise<void> {
   if (!hasLocalJjMarker(repoRoot) && !isJjRepo(repoRoot)) {
     const refusal = colocateRefusal(repoRoot);
     if (refusal) throw new Error(refusal);
-    await runCommand("jj", ["git", "init", "--colocate"], { cwd: repoRoot });
+    await withRepoWriteLock(repoRoot, async () => {
+      // Another launch may have made it while this one waited.
+      if (hasLocalJjMarker(repoRoot)) return;
+      await runCommand("jj", ["git", "init", "--colocate"], { cwd: repoRoot });
+    });
   }
   await untrackLegacyRudderState(repoRoot);
 }
@@ -120,7 +125,7 @@ async function untrackLegacyRudderState(repoRoot: string): Promise<void> {
     { cwd: repoRoot, allowFailure: true },
   );
   if (tracked.code !== 0 || !tracked.stdout.trim()) return;
-  await runCommand("jj", ["file", "untrack", ".rudder"], { cwd: repoRoot });
+  await withRepoWriteLock(repoRoot, () => runCommand("jj", ["file", "untrack", ".rudder"], { cwd: repoRoot }));
 }
 
 export function isJjRepo(cwd: string): boolean {
@@ -325,13 +330,36 @@ export async function createNodeWorkspace(params: {
   const baseArgs = ["workspace", "add", targetPath, "--name", workspaceName];
   if (params.atChangeId) baseArgs.push("-r", params.atChangeId);
   baseArgs.push("-m", workspaceDescription(params, "running"));
-  const added = await jjWriteWithStaleRecovery(params.repoRoot, baseArgs);
+  const added = await withRepoWriteLock(params.repoRoot, () => jjWriteWithStaleRecovery(params.repoRoot, baseArgs));
   if (added.code !== 0) {
     throw new Error(
       added.stderr.trim() || added.stdout.trim() || `jj ${baseArgs.join(" ")} failed.`,
     );
   }
   return { workspaceName, path: targetPath, changeId: await currentJjChangeId(targetPath) };
+}
+
+/**
+ * Snapshot `sourceCwd`'s working copy, uncommitted edits included, and
+ * duplicate its working-copy commit for the run `runId`, which starts from the
+ * copy (a branch of an agent, or a helper). Returns the copy's commit id.
+ */
+export async function copyWorkingCopy(repoRoot: string, sourceCwd: string, runId: string): Promise<string> {
+  // Run ids are lowercase words and digits joined by `-`. Have duplicate print
+  // the exact commit it created instead of searching history for it.
+  const description = `rudder-branch ${runId}: the files it branched from`;
+  const tag = "rudder-branch-commit:";
+  const copied = await withRepoWriteLock(repoRoot, () => jjWriteWithStaleRecovery(sourceCwd, [
+    "--color=never",
+    "--config", "ui.quiet=false",
+    "--config", `templates.duplicate_description="\\"${description}\\""`,
+    "--config", `templates.commit_summary="if(description.first_line() == \\"${description}\\", \\"${tag}\\" ++ commit_id, \\"\\")"`,
+    "duplicate", "@",
+  ]));
+  if (copied.code !== 0) throw new Error(`Could not copy its files: ${copied.stderr.trim()}`);
+  const commits = [...copied.stderr.matchAll(new RegExp(`${tag}([0-9a-f]+)`, "g"))].map((match) => match[1]!);
+  if (commits.length !== 1) throw new Error("Could not copy its files: jj did not report one snapshot commit");
+  return commits[0]!;
 }
 
 /** jj working-copy description for a Rudder agent's workspace. */

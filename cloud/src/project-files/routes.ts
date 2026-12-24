@@ -12,8 +12,11 @@ type Dependencies = {
   ownHome(accountId: string): string | null;
   rpc(homeId: string, method: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
 };
+/** The most one file's answer can take (home-control-sessions.ts), held for a
+ * request until its real size is known. */
+const FILE_BYTES = 24 * 1024 * 1024;
 /** Closes the connection of a browser that takes nothing for this long, so it
- * cannot keep its slot. A slow one is safe: at 500 kbit/s the socket still moves
+ * cannot keep its room. A slow one is safe: at 500 kbit/s the socket still moves
  * every 15 s, because the kernel buffers megabytes at a time. */
 const STALLED_MS = 20_000;
 type Binding = { scope: CloudFileScope; accountId: string; homeId: string; workspaceId: string; expires: number };
@@ -33,9 +36,9 @@ export class ProjectFileRoutes {
   #relay: CloudProjectFiles<string>;
   readonly #listing = new RequestSlots(8, 64);
   readonly #lists = new RequestSlots(8, 64);
-  /** Requests that can carry a file's contents. One can take about 80 MB here
-   * until the browser has it, so a 1 GB machine has room for 8. */
-  readonly #contents = new RequestSlots(4, 8);
+  /** Bytes of files on their way to browsers: 4 of the largest for an account
+   * and 11 in all, so a 1 GB machine keeps room for the rest of Cloud. */
+  readonly #contents = new RequestSlots(4 * FILE_BYTES, 11 * FILE_BYTES);
   #setup: AgentSetupRoutes;
   #notes: AgentNotesRoutes;
   #fileRefs: FileRefRoutes;
@@ -84,14 +87,19 @@ export class ProjectFileRoutes {
     if (!file) throw new CloudProjectFileError(400, "Invalid download request");
     return this.#downloads.hold(file);
   }
-  /** Holds a slot until the response is written or its connection closes. A
-   * folder list over the limit is refused; a file waits its turn. */
-  async #admit(res: ServerResponse, accountId: string, list: boolean, signal: AbortSignal): Promise<void> {
-    const release = list ? this.#lists.take(accountId) : await this.#contents.wait(accountId, signal).catch(() => null);
-    if (!release) throw new CloudProjectFileError(429, "Too many project files are open");
-    if (res.closed) return release();
-    res.once("close", release);
+  /** Holds room until the response is written or its connection closes. A folder
+   * list over the limit is refused; a file waits its turn, and the answer tells
+   * it how large it turned out to be. */
+  async #admit(res: ServerResponse, accountId: string, list: boolean, signal: AbortSignal): Promise<((bytes: number) => void) | null> {
+    const hold = list ? this.#lists.take(accountId) : await this.#contents.wait(accountId, FILE_BYTES, signal).catch(() => null);
+    if (!hold) throw new CloudProjectFileError(429, "Too many project files are open");
+    if (res.closed) {
+      hold();
+      return null;
+    }
+    res.once("close", () => hold());
     res.setTimeout(STALLED_MS);
+    return list ? null : hold;
   }
   async handle(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<boolean> {
     const setup = AGENT_SETUP_PATHS.includes(url.pathname);
@@ -109,8 +117,9 @@ export class ProjectFileRoutes {
       const save = req.method === "POST" && url.pathname === "/api/app/project-files";
       if (!setup && !notes && !fileRef && !download && req.method !== "GET" && !save) throw new CloudProjectFileError(405, "Use GET to read project files and POST to save one");
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+      let sized: ((bytes: number) => void) | null = null;
       if (url.pathname === "/api/app/project-files" || url.pathname === "/api/app/agent-setup/files" || fileRef || download) {
-        await this.#admit(res, accountId, req.method === "GET" && !fileRef && url.searchParams.get("operation") === "list", signal);
+        sized = await this.#admit(res, accountId, req.method === "GET" && !fileRef && url.searchParams.get("operation") === "list", signal);
       }
       let result: unknown;
       if (setup) {
@@ -149,7 +158,12 @@ export class ProjectFileRoutes {
       } else {
         result = await this.#relay.query(accountId, url, signal);
       }
-      if (!controller.signal.aborted && !res.destroyed) res.end(JSON.stringify(result));
+      if (!controller.signal.aborted && !res.destroyed) {
+        // As bytes: Node keeps a second copy of a string it has not sent yet.
+        const body = Buffer.from(JSON.stringify(result));
+        sized?.(body.length);
+        res.end(body);
+      }
     } catch (error) {
       if (!controller.signal.aborted && !res.destroyed) {
         // Anything but a route error answers 403, so the browser renews its

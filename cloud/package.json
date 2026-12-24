@@ -55,7 +55,7 @@
     "esbuild": "0.28.0",
     "marked": "12.0.2",
     "tsx": "^4.21.0",
-    "typescript": "^5.8.3"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=20"

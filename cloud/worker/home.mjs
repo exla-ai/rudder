@@ -535,6 +535,7 @@ const machineStats = createMachineStatsCollector({
   home: HOME,
   env: baseChildEnv,
   sccacheStatsFile: path.join(PERSIST_HOME, ".rudder", "sccache-stats.json"),
+  log,
 });
 // Rudder's own skills (rudder-burst and the rest) for every agent on this
 // home, from this image: once per start, where `rudder` did it per dashboard.

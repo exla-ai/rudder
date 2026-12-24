@@ -335,6 +335,16 @@ test("agentWorkspaceMode distinguishes overlay forks (stacked and flat), plain c
 // 3. createMachineStatsCollector.collect(): host, mounts, VFS, warmBytes, toolCache
 // ---------------------------------------------------------------------------
 
+// collect() answers with the last known sizes; poll like the page until the walk is done.
+async function collectMeasured(collector, options) {
+  for (;;) {
+    const stats = await collector.collect(options);
+    if (!stats.toolCache.measuring) return stats;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    options = { ...options, refresh: false };
+  }
+}
+
 test("collect() parses host /proc, mount counts, .warm sizing (skipping build & symlinks), forks, and tool cache", async (t) => {
   const root = makeTempDir(t);
   const home = path.join(root, "home");
@@ -425,7 +435,7 @@ test("collect() parses host /proc, mount counts, .warm sizing (skipping build & 
     recent: [{ tool: "sccache", op: "GET", status: "hit", bytes: 1024, ms: 12, at: nowMs }],
   };
 
-  const stats = await collector.collect({
+  const stats = await collectMeasured(collector, {
     projects: [
       {
         workspaceId: "ws-1",
@@ -756,8 +766,14 @@ test("collect() caches disk walks for cacheTtlMs, honors refresh: true, and prun
 
   const projects = [{ workspaceId: "ws-d", name: "delta", repo: "exla-ai/delta", dir: repoDir }];
 
-  // Initial collect
-  const c1 = await collector.collect({ projects });
+  // The first answer does not wait for the walk, and a second viewer shares it
+  const [first, second] = await Promise.all([collector.collect({ projects }), collector.collect({ projects })]);
+  for (const stats of [first, second]) {
+    assert.equal(stats.toolCache.measuring, true);
+    assert.equal(stats.toolCache.totalBytes, null);
+    assert.equal(stats.vfs.projects[0].warmBytes, null);
+  }
+  const c1 = await collectMeasured(collector, { projects });
   assert.equal(c1.toolCache.totalBytes, 300);
   const initialWarmBytes = c1.vfs.projects[0].warmBytes;
 
@@ -772,14 +788,14 @@ test("collect() caches disk walks for cacheTtlMs, honors refresh: true, and prun
   assert.equal(c2.vfs.projects[0].warmBytes, initialWarmBytes);
 
   // refresh: true bypasses cache
-  const c3 = await collector.collect({ projects, refresh: true });
+  const c3 = await collectMeasured(collector, { projects, refresh: true });
   assert.equal(c3.toolCache.totalBytes, 450);
   assert.equal(c3.vfs.projects[0].warmBytes, initialWarmBytes + 400);
 
   // Add another file and advance clock past TTL -> automatically refreshes
   fs.writeFileSync(path.join(npmDir, "later.tgz"), Buffer.alloc(50));
   clock += 25_000;
-  const c4 = await collector.collect({ projects });
+  const c4 = await collectMeasured(collector, { projects });
   assert.equal(c4.toolCache.totalBytes, 500);
 
   // Prune over-limit npm cache (limit 250, current 500 -> should delete oldest 3 files = 300 bytes, leaving 200 <= 250)
@@ -790,7 +806,7 @@ test("collect() caches disk walks for cacheTtlMs, honors refresh: true, and prun
   assert.equal(pruned.freedBytes, 300);
 
   // Disk-walk cache MUST be busted immediately after prune (even with clock unchanged!)
-  const c5 = await collector.collect({ projects });
+  const c5 = await collectMeasured(collector, { projects });
   assert.equal(c5.toolCache.totalBytes, 200);
   assert.equal(fs.existsSync(path.join(npmDir, "oldest.tgz")), false);
   assert.equal(fs.existsSync(path.join(npmDir, "extra.tgz")), true);
@@ -844,7 +860,7 @@ export async function pruneWarmSnapshots() {
   });
 
   const projects = [{ workspaceId: "ws-m", name: "macproj", repo: "exla-ai/macproj", dir: repoDir }];
-  const before = await collector.collect({ projects });
+  const before = await collectMeasured(collector, { projects });
   assert.equal(before.vfs.activeMode, "apfs-clone");
   assert.ok(before.host.memTotalBytes > 0);
   assert.equal(before.host.pressure.memorySome, null);
@@ -856,7 +872,7 @@ export async function pruneWarmSnapshots() {
   assert.ok(pruned.warmFreedBytes >= 600, `expected >= 600 freed, got ${pruned.warmFreedBytes}`);
   assert.equal(pruned.freedBytes, pruned.toolCacheFreedBytes + pruned.warmFreedBytes);
 
-  const after = await collector.collect({ projects });
+  const after = await collectMeasured(collector, { projects });
   assert.equal(after.vfs.projects[0].warmBytes, warmBefore - pruned.warmFreedBytes);
 });
 

@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
 import { pidAlive } from "./agent-status.mjs";
@@ -21,12 +22,13 @@ import { jjProgram } from "./jj-bin.mjs";
 import { readHostStats } from "./telemetry.mjs";
 
 const MAX_LAYERS = 8;
-const MAX_WALK_DEPTH = 32;
-const MAX_WALK_ENTRIES = 250_000;
-const MAX_UPPER_FILES = 10_000;
 const LOG_TAIL_BYTES = 8192;
 const FAILED_MAX_BYTES = 4096;
-const DAY_MS = 24 * 3600_000;
+const WALK_TIMEOUT_MS = 30 * 60_000;
+// A folder is measured again after 50 times what measuring it took, so an open
+// Machine page keeps the disk busy about 2% of the time.
+const WALK_REST = 50;
+const MAX_WALK_AGE_MS = 60 * 60_000;
 const EMPTY_LOCK_GRACE_MS = 10_000;
 const SCCACHE_TIMEOUT_MS = 2_000;
 const JJ_TIMEOUT_MS = 3_000;
@@ -360,104 +362,8 @@ export function agentWorkspaceMode(workspacePath) {
 }
 
 // ---------------------------------------------------------------------------
-// Safe bounded filesystem walks, log/error parsing, and /proc inspection.
+// Log/error parsing and /proc inspection.
 // ---------------------------------------------------------------------------
-
-function walkDirBytes(rootDir, { skipTopNames = null, maxDepth = MAX_WALK_DEPTH, maxEntries = MAX_WALK_ENTRIES } = {}) {
-  let bytes = 0;
-  let seen = 0;
-  const walk = (dir, depth) => {
-    if (depth > maxDepth || seen >= maxEntries) return;
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (seen >= maxEntries) return;
-      if (depth === 0 && skipTopNames?.has(entry.name)) continue;
-      if (entry.isSymbolicLink()) continue;
-      seen += 1;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full, depth + 1);
-      } else if (entry.isFile()) {
-        try {
-          bytes += fs.lstatSync(full).size;
-        } catch {
-          // Raced or inaccessible.
-        }
-      }
-    }
-  };
-  walk(rootDir, 0);
-  return bytes;
-}
-
-function walkToolCacheDir(dir, nowMs) {
-  let bytes = 0;
-  let fileCount = 0;
-  let recentFiles24h = 0;
-  let lastWriteAt = null;
-  let seen = 0;
-  const cutoff = nowMs - DAY_MS;
-
-  const walk = (current, depth) => {
-    if (depth > MAX_WALK_DEPTH || seen >= MAX_WALK_ENTRIES) return;
-    let entries;
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (seen >= MAX_WALK_ENTRIES) return;
-      if (entry.isSymbolicLink()) continue;
-      seen += 1;
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        walk(full, depth + 1);
-      } else if (entry.isFile()) {
-        try {
-          const st = fs.lstatSync(full);
-          bytes += st.size;
-          fileCount += 1;
-          if (st.mtimeMs >= cutoff) recentFiles24h += 1;
-          const mtime = Math.floor(st.mtimeMs);
-          if (lastWriteAt === null || mtime > lastWriteAt) lastWriteAt = mtime;
-        } catch {
-          // Raced or inaccessible.
-        }
-      }
-    }
-  };
-  walk(dir, 0);
-  return { bytes, fileCount, recentFiles24h, lastWriteAt };
-}
-
-function countUpperFiles(upperDir, cap = MAX_UPPER_FILES) {
-  let count = 0;
-  const walk = (dir, depth) => {
-    if (depth > MAX_WALK_DEPTH || count >= cap) return;
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (count >= cap) return;
-      if (entry.isDirectory()) {
-        walk(path.join(dir, entry.name), depth + 1);
-      } else {
-        count += 1;
-      }
-    }
-  };
-  walk(upperDir, 0);
-  return count;
-}
 
 function readTail(filePath, maxBytes) {
   let fd;
@@ -643,6 +549,11 @@ function resolveToolCacheRoot(home, env) {
 // ---------------------------------------------------------------------------
 // sccache JSON parsing and persistent high-water-mark accumulation.
 // ---------------------------------------------------------------------------
+
+/** The total, or null while any part is still unknown. */
+function sum(parts) {
+  return parts.includes(null) ? null : parts.reduce((total, part) => total + part, 0);
+}
 
 function num(value) {
   const n = Number(value);
@@ -898,6 +809,44 @@ function defaultRemoteCache() {
 }
 
 // ---------------------------------------------------------------------------
+// Folder sizes, measured by disk-walk.mjs in a process of its own.
+// ---------------------------------------------------------------------------
+
+let lastWalk = Promise.resolve();
+
+/** Runs one list of jobs after any earlier one; onResult(job, value, ms) per finished job. Rejects if a job did not finish. */
+export function diskWalk(jobs, onResult = () => {}) {
+  const run = lastWalk.then(() => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, "disk-walk.mjs")], {
+      env: {},
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: WALK_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
+    const stop = () => child.kill("SIGKILL");
+    process.once("exit", stop);
+    let done = 0;
+    let stderr = "";
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      const { index, value, ms } = JSON.parse(line);
+      done += 1;
+      onResult(jobs[index], value, ms);
+    });
+    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-2000); });
+    child.stdin.on("error", () => {}); // It died first; "close" says why.
+    child.stdin.end(JSON.stringify(jobs));
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      process.removeListener("exit", stop);
+      if (done === jobs.length) resolve();
+      else reject(new Error(`disk walk stopped at ${done} of ${jobs.length} folders (${signal ?? `exit ${code}`}) ${stderr.trim()}`.trim()));
+    });
+  }));
+  lastWalk = run.catch(() => {});
+  return run;
+}
+
+// ---------------------------------------------------------------------------
 // Export 3: createMachineStatsCollector(options)
 // ---------------------------------------------------------------------------
 
@@ -912,18 +861,40 @@ export function createMachineStatsCollector({
   env = process.env,
   platform = process.platform,
   now = () => Date.now(),
+  log = () => {},
 } = {}) {
   const resolvedHome = home || env.HOME || os.homedir();
   const statsFile = sccacheStatsFile || path.join(resolvedHome, ".rudder", "sccache-stats.json");
   const limits = { ...toolCacheLimits };
 
   let sccacheInfoPromise = null;
-  let cachedToolCache = null; // { at, root, totalBytes, entries }
-  const cachedWarmBytes = new Map(); // warmDir -> { at, bytes }
+  const sizes = new Map(); // `${kind}:${dir}` -> { kind, dir, value, measuredAt, dueAt, pending }
 
-  function bustDiskWalkCache() {
-    cachedToolCache = null;
-    cachedWarmBytes.clear();
+  // The last known size at once, null before the first; measures in the background.
+  function sizeOf(due, kind, dir, nowMs, refresh) {
+    const key = `${kind}:${dir}`;
+    let size = sizes.get(key);
+    if (!size) sizes.set(key, size = { kind, dir, value: null, measuredAt: null, dueAt: 0, pending: false });
+    if (!size.pending && (refresh || nowMs >= size.dueAt)) due.push(size);
+    return size;
+  }
+
+  function measure(due) {
+    if (due.length === 0) return;
+    const nowMs = now();
+    const started = performance.now();
+    const rest = (ms) => now() + Math.min(MAX_WALK_AGE_MS, Math.max(cacheTtlMs, ms * WALK_REST));
+    const order = ["upper", "warm", "tool"]; // small ones first
+    due.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+    for (const size of due) size.pending = true;
+    diskWalk(due.map(({ kind, dir }) => ({ kind, dir, nowMs })), (job, value, ms) => {
+      Object.assign(sizes.get(`${job.kind}:${job.dir}`), { value, measuredAt: now(), dueAt: rest(ms), pending: false });
+    }).catch((error) => {
+      log(`machine stats: ${error.message}`);
+      for (const size of due) {
+        if (size.pending) Object.assign(size, { dueAt: rest(performance.now() - started), pending: false });
+      }
+    });
   }
 
   function getSccacheInfo() {
@@ -961,43 +932,21 @@ export function createMachineStatsCollector({
     return merge?.code === 0 && id ? id.slice(0, 12) : null;
   }
 
-  function readWarmBytesCached(warmDir, nowMs, refresh) {
-    if (!refresh) {
-      const hit = cachedWarmBytes.get(warmDir);
-      if (hit && nowMs - hit.at < cacheTtlMs) {
-        return hit.bytes;
-      }
-    }
-    const bytes = fs.existsSync(warmDir)
-      ? walkDirBytes(warmDir, { skipTopNames: new Set(["build"]) })
-      : 0;
-    cachedWarmBytes.set(warmDir, { at: nowMs, bytes });
-    return bytes;
-  }
-
-  function collectToolCacheDisk(tcRoot, nowMs, refresh) {
-    if (!refresh && cachedToolCache && cachedToolCache.root === tcRoot && nowMs - cachedToolCache.at < cacheTtlMs) {
-      return { totalBytes: cachedToolCache.totalBytes, entries: cachedToolCache.entries };
-    }
-    const entries = [];
-    let totalBytes = 0;
-    for (const [name, limitBytes] of Object.entries(limits)) {
-      const dir = path.join(tcRoot, name);
-      const stats = fs.existsSync(dir)
-        ? walkToolCacheDir(dir, nowMs)
-        : { bytes: 0, fileCount: 0, recentFiles24h: 0, lastWriteAt: null };
-      totalBytes += stats.bytes;
-      entries.push({
+  function collectToolCacheDisk(due, tcRoot, nowMs, refresh) {
+    const found = Object.entries(limits).map(([name, limitBytes]) => ({ name, limitBytes, size: sizeOf(due, "tool", path.join(tcRoot, name), nowMs, refresh) }));
+    return {
+      totalBytes: sum(found.map(({ size }) => size.value?.bytes ?? null)),
+      measuredAt: found.some(({ size }) => size.measuredAt === null) ? null : Math.min(...found.map(({ size }) => size.measuredAt)),
+      measuring: found.some(({ size }) => size.pending || due.includes(size)),
+      entries: found.map(({ name, limitBytes, size }) => ({
         name,
-        bytes: stats.bytes,
+        bytes: size.value?.bytes ?? null,
         limitBytes,
-        fileCount: stats.fileCount,
-        recentFiles24h: stats.recentFiles24h,
-        lastWriteAt: stats.lastWriteAt,
-      });
-    }
-    cachedToolCache = { at: nowMs, root: tcRoot, totalBytes, entries };
-    return { totalBytes, entries };
+        fileCount: size.value?.fileCount ?? null,
+        recentFiles24h: size.value?.recentFiles24h ?? null,
+        lastWriteAt: size.value?.lastWriteAt ?? null,
+      })),
+    };
   }
 
   function collectHost() {
@@ -1057,7 +1006,7 @@ export function createMachineStatsCollector({
     };
   }
 
-  function collectProjectWorkspaces(wsDir, agents = []) {
+  function collectProjectWorkspaces(due, nowMs, refresh, wsDir, agents = []) {
     const byPath = new Map();
     const byId = new Map();
     for (const agent of Array.isArray(agents) ? agents : []) {
@@ -1087,7 +1036,7 @@ export function createMachineStatsCollector({
         const matched = byPath.get(path.resolve(wsPath)) ?? byId.get(entry.name) ?? null;
         const runId = matched?.id ?? entry.name;
         const active = matched ? ACTIVE_AGENT_STATUSES.has(String(matched.status || "")) : false;
-        const upperFiles = countUpperFiles(path.join(wsPath, ".jj", "working_copy", "upper"));
+        const upperFiles = sizeOf(due, "upper", path.join(wsPath, ".jj", "working_copy", "upper"), nowMs, refresh).value;
         forks.push({
           runId,
           snapshotKey: mode.snapshotKey,
@@ -1188,7 +1137,8 @@ export function createMachineStatsCollector({
     const host = collectHost();
     const { fuseMounts, overlayMounts } = parseProcMounts(procRoot);
     const tcRoot = resolveToolCacheRoot(resolvedHome, env);
-    const toolDisk = collectToolCacheDisk(tcRoot, nowMs, refresh);
+    const due = [];
+    const toolDisk = collectToolCacheDisk(due, tcRoot, nowMs, refresh);
 
     const [sccache, projectStats] = await Promise.all([
       collectSccache(),
@@ -1206,8 +1156,8 @@ export function createMachineStatsCollector({
             latest?.key ??
             (warmState.building.length > 0 ? warmState.building[0] : null) ??
             (warmState.failed.length > 0 ? warmState.failed[0].key : null);
-          const warmBytes = readWarmBytesCached(warmDir, nowMs, refresh);
-          const { forks, plainWorkspaces } = collectProjectWorkspaces(wsDir, project.agents);
+          const warmBytes = sizeOf(due, "warm", warmDir, nowMs, refresh).value;
+          const { forks, plainWorkspaces } = collectProjectWorkspaces(due, nowMs, refresh, wsDir, project.agents);
 
           return {
             workspaceId: project.workspaceId,
@@ -1232,9 +1182,11 @@ export function createMachineStatsCollector({
       ),
     ]);
 
+    measure([...new Set(due)].filter((size) => !size.pending)); // Another viewer may have started one meanwhile.
+
     const totalForks = projectStats.reduce((sum, p) => sum + p.forks.length, 0);
     const totalPlainWorkspaces = projectStats.reduce((sum, p) => sum + p.plainWorkspaces.length, 0);
-    const totalWarmBytes = projectStats.reduce((sum, p) => sum + p.warmBytes, 0);
+    const totalWarmBytes = sum(projectStats.map((p) => p.warmBytes));
     const hasWarmActivity = projectStats.some((p) => p.readyCount > 0 || p.status === "building");
 
     let activeMode = "plain";
@@ -1260,6 +1212,8 @@ export function createMachineStatsCollector({
       toolCache: {
         root: tcRoot,
         totalBytes: toolDisk.totalBytes,
+        measuredAt: toolDisk.measuredAt,
+        measuring: toolDisk.measuring,
         entries: toolDisk.entries,
         sccache,
       },
@@ -1272,9 +1226,6 @@ export function createMachineStatsCollector({
     const tcRoot = resolveToolCacheRoot(resolvedHome, effectiveEnv);
 
     if (!distDir) throw new Error("prune needs distDir, Rudder's dist/ with tool-cache.js");
-    const { pruneToolCache } = await import(pathToFileURL(path.join(distDir, "tool-cache.js")).href);
-    const toolCacheFreedBytes = pruneToolCache(tcRoot, limits);
-
     const projectList = Array.isArray(projects) ? projects : [];
     const warmDirs = projectList
       .filter((project) => project && typeof project.dir === "string" && project.dir)
@@ -1283,13 +1234,16 @@ export function createMachineStatsCollector({
         warmDir: path.join(repoWorkspacesDir(project.dir), ".warm"),
       }));
 
-    const measureWarm = () =>
-      warmDirs.reduce(
-        (sum, entry) => sum + (fs.existsSync(entry.warmDir) ? walkDirBytes(entry.warmDir, { skipTopNames: new Set(["build"]) }) : 0),
-        0,
-      );
+    const measureWarm = async (first = []) => {
+      const values = [];
+      await diskWalk([...first, ...warmDirs.map(({ warmDir }) => ({ kind: "warm", dir: warmDir }))], (job, value) => values.push(value));
+      return values;
+    };
 
-    const warmBefore = measureWarm();
+    const [toolCacheFreedBytes, ...before] = await measureWarm([
+      { kind: "prune", dir: tcRoot, limits, module: path.join(distDir, "tool-cache.js") },
+    ]);
+    const warmBefore = sum(before);
     const distWarmSnapshot = distDir ? path.join(distDir, "warm-snapshot.js") : null;
     if (distWarmSnapshot && fs.existsSync(distWarmSnapshot) && warmDirs.length > 0) {
       const mod = await import(pathToFileURL(distWarmSnapshot).href);
@@ -1297,10 +1251,10 @@ export function createMachineStatsCollector({
         await mod.pruneWarmSnapshots(entry.dir);
       }
     }
-    const warmAfter = measureWarm();
+    const warmAfter = sum(await measureWarm());
     const warmFreedBytes = Math.max(0, warmBefore - warmAfter);
 
-    bustDiskWalkCache();
+    for (const size of sizes.values()) size.dueAt = 0;
 
     return {
       ok: true,

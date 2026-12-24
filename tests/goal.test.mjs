@@ -265,7 +265,6 @@ test("renderContract asks the worker to parallelize, in parity with the native p
     `- ${HELPER_RULE}`,
     `- ${AUTONOMY_RULE}`,
     `- ${VERIFY_STOP_RULE}`,
-    "- Never write secrets into files.",
   ].join("\n");
   assert.ok(Buffer.byteLength(nativeExecutionPrompt) < 1200, `native execution_prompt stays < 1200 bytes (${Buffer.byteLength(nativeExecutionPrompt)})`);
   // The main owner, who the user chats with in the app, is told where they read it.

@@ -70,31 +70,18 @@ function diamond(statuses) {
 // selectLaunchable
 // ---------------------------------------------------------------------------
 
-test("selectLaunchable returns only ready nodes, oldest-first, within capacity", () => {
+test("selectLaunchable returns only ready nodes, oldest-first", () => {
   const g = diamond({ A: "merged" });
-  // B and C are ready (A merged); D is not (B,C unmerged). maxParallel 3, none
-  // running -> both B and C selectable, oldest-first (B created before C).
-  const picked = selectLaunchable(g, 0, 3);
+  // B and C are ready (A merged); D is not (B,C unmerged). Both are
+  // selectable, oldest-first (B created before C).
+  const picked = selectLaunchable(g);
   assert.deepEqual(picked.map((n) => n.id), ["B", "C"]);
-});
-
-test("selectLaunchable respects maxParallel minus runningCount", () => {
-  const g = diamond({ A: "merged" });
-  // One slot left (maxParallel 2, one running) -> only the oldest ready node.
-  const picked = selectLaunchable(g, 1, 2);
-  assert.deepEqual(picked.map((n) => n.id), ["B"]);
-});
-
-test("selectLaunchable returns nothing at capacity", () => {
-  const g = diamond({ A: "merged" });
-  assert.deepEqual(selectLaunchable(g, 3, 3), []);
-  assert.deepEqual(selectLaunchable(g, 5, 3), []);
 });
 
 test("selectLaunchable never returns a node whose hard parents are unmerged", () => {
   // Only A merged: D must never be selectable while B/C are unmerged.
   const g = diamond({ A: "merged", B: "running", C: "running" });
-  const picked = selectLaunchable(g, 0, 5);
+  const picked = selectLaunchable(g);
   assert.equal(picked.find((n) => n.id === "D"), undefined);
 });
 
@@ -102,15 +89,15 @@ test("diamond: D is launchable only after BOTH B and C merge", () => {
   // Stage 1: A merged, B/C running. D not ready.
   let g = diamond({ A: "merged", B: "running", C: "running" });
   assert.equal(readyNodes(g).find((n) => n.id === "D"), undefined);
-  assert.deepEqual(selectLaunchable(g, 2, 3), []);
+  assert.deepEqual(selectLaunchable(g), []);
 
   // Stage 2: B merged, C still running. D still not ready.
   g = diamond({ A: "merged", B: "merged", C: "running" });
-  assert.equal(selectLaunchable(g, 1, 3).find((n) => n.id === "D"), undefined);
+  assert.equal(selectLaunchable(g).find((n) => n.id === "D"), undefined);
 
   // Stage 3: B and C merged. D becomes the only launchable node.
   g = diamond({ A: "merged", B: "merged", C: "merged" });
-  assert.deepEqual(selectLaunchable(g, 0, 3).map((n) => n.id), ["D"]);
+  assert.deepEqual(selectLaunchable(g).map((n) => n.id), ["D"]);
 });
 
 // ---------------------------------------------------------------------------
@@ -291,10 +278,10 @@ test("budget sum + hold: a graph whose tokens exceed maxTokens yields zero launc
   const maxTokens = 800;
   assert.equal(isOverBudget(spent, maxTokens), true);
   // The scheduler holds when over budget: simulate the gate the tick applies.
-  const launchable = isOverBudget(spent, maxTokens) ? [] : selectLaunchable(g, 0, 3);
+  const launchable = isOverBudget(spent, maxTokens) ? [] : selectLaunchable(g);
   assert.deepEqual(launchable, []);
   // Sanity: without the cap, B WOULD be launchable.
-  assert.deepEqual(selectLaunchable(g, 0, 3).map((n) => n.id), ["B"]);
+  assert.deepEqual(selectLaunchable(g).map((n) => n.id), ["B"]);
 });
 
 test("tokensNewer only raises totals, never lowers", () => {

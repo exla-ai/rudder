@@ -87,6 +87,7 @@ mod agent_mcp;
 mod artifacts;
 mod agent_broker;
 mod launch;
+mod machine_room;
 use crate::launch::*;
 mod models;
 use crate::models::*;
@@ -286,6 +287,8 @@ const HOME_BOOT_CONTINUE_PROMPT: &str = "Rudder restarted this machine to update
 /// agent to sleep (`deliver_park_request`). A turn animates its spinner many
 /// times a second, tool calls included, so twenty silent minutes is not work.
 const PARK_MIN_SILENCE: Duration = Duration::from_secs(20 * 60);
+/// The same for a helper whose answer its parent already has.
+const HELPER_PARK_SILENCE: Duration = Duration::from_secs(2 * 60);
 
 /// The dashboard is running on the cloud home machine.
 fn home_runtime_from_env() -> bool {
@@ -369,10 +372,6 @@ const REVIEW_ALL_MODEL: &str = CODEX_DEFAULT_MODEL;
 const REVIEW_ALL_EFFORT: EffortLevel = EffortLevel::High;
 // The alias, so it follows Claude Code to each new Haiku without a release.
 const TASK_SUMMARY_MODEL: &str = "haiku";
-/// Default cap on how many plan-launched agents may run at once. Overridable via
-/// `orchestrator.maxParallel` in ~/.rudder/config.json. This is what makes nodes
-/// visibly wait in Todo and move to In Progress as slots free.
-const DEFAULT_MAX_PARALLEL: usize = 1000;
 /// Polls that shell out to another process start at their base interval and, when
 /// they keep returning the same answer, double up to the cap. Anything that could
 /// plausibly change the answer resets them to base, so responsiveness is preserved
@@ -405,10 +404,10 @@ const MAX_AUTO_RESOLVER_ATTEMPTS: usize = 2;
 const RESOLVER_TURN_SOURCE: &str = "resolver";
 /// A row the user typed into this recently is theirs; its resolver waits.
 const CONFLICT_RESOLVER_IDLE: Duration = Duration::from_secs(5 * 60);
-/// Max plan nodes to launch per scheduler pass. Each launch synchronously sets up
-/// a jj workspace (a brief UI-thread block), so launches are spread across passes
-/// to keep the TUI responsive when a merge unblocks a whole wave of children.
-const MAX_LAUNCH_PER_TICK: usize = 2;
+/// Plan nodes started per scheduler pass (every SCHEDULER_INTERVAL). Starting a
+/// row writes its record on the UI thread, so a wave of ready nodes is spread
+/// over passes; this paces a launch and does not limit how many run.
+const LAUNCHES_PER_PASS: usize = 8;
 /// Braille spinner frames for the orchestrator "planning" phase (and, as a nice
 /// touch, running agents' status badge).
 pub(crate) const SPINNER_FRAMES: [&str; 10] = [
@@ -964,6 +963,9 @@ struct App {
     /// When poll_agents last ran the scheduler and plan passes
     /// (`SCHEDULER_INTERVAL`). None until the first pass.
     scheduler_pass_at: Option<Instant>,
+    /// Plan agents started in the last minute, still growing (machine_room.rs).
+    recent_plan_launches: Vec<Instant>,
+    machine_memory: fn() -> Result<machine_room::MachineMemory, String>,
     /// Animation frame for the orchestrator spinner. Advances at most every 100ms.
     spinner_frame: usize,
     last_spinner_advance: Instant,
@@ -1554,28 +1556,17 @@ struct WorkspacePrepJob {
     files_of: Option<PathBuf>,
 }
 
-/// Several `__launch-node` calls at once would race on one jj repo. The loop
-/// used to run them one at a time, and the background threads still do.
-static WORKSPACE_PREP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 impl WorkspacePrepJob {
     fn run(self, run_id: String) -> WorkspacePrepOutcome {
-        let prepared = {
-            let _serial = WORKSPACE_PREP_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            // A branch's copy of its source's files is a jj operation on the
-            // same repo, so it runs under the same lock.
-            let base = match (&self.branch, &self.files_of) {
-                (Some(source), _) => crate::branch::copy_code(&source.cwd, &run_id).map(Some),
-                (None, Some(cwd)) => crate::branch::copy_code(cwd, &run_id).map(Some),
-                (None, None) => Ok(self.base_change.clone()),
-            };
-            base.and_then(|base| {
-                prepare_jj_workspace_as(&self.cwd, &self.label, base.as_deref(), Some(&run_id))
-                    .map_err(|error| error.to_string())
-            })
+        // Launches prepare side by side: `__launch-node` takes the repo's
+        // write lock (src/repo-lock.ts) around its jj writes only.
+        let start = match (&self.branch, &self.files_of) {
+            (Some(source), _) => WorkspaceStart::CopyOf(&source.cwd),
+            (None, Some(cwd)) => WorkspaceStart::CopyOf(cwd),
+            (None, None) => self.base_change.as_deref().map_or(WorkspaceStart::Trunk, WorkspaceStart::Change),
         };
+        let prepared = prepare_jj_workspace_as(&self.cwd, &self.label, start, &run_id)
+            .map_err(|error| error.to_string());
         let mut branched = None;
         let (workspace, error) = match prepared {
             Ok(workspace) => {
@@ -1596,7 +1587,6 @@ impl WorkspacePrepJob {
             workspace,
             branched,
             error,
-            // Read refs after jj and conversation setup, outside the shared jj lock.
             push_status: git_push_status(&self.cwd),
         }
     }
@@ -2721,6 +2711,8 @@ impl App {
             board_open_rx: None,
             interactive_orchestrator: interactive_orchestrator(),
             scheduler_pass_at: None,
+            recent_plan_launches: Vec::new(),
+            machine_memory: machine_room::machine_memory,
             spinner_frame: 0,
             last_spinner_advance: Instant::now(),
             selected_agent: 0,
@@ -15650,9 +15642,35 @@ impl App {
             // Already asleep (or never had a pane here): nothing to give back.
             return SteerDelivery::Delivered;
         }
-        if let Some(refusal) = self.park_refusal(index) {
+        if let Some(refusal) = self.park_refusal(index, PARK_MIN_SILENCE) {
             return SteerDelivery::Failed(FailCode::Refused, refusal);
         }
+        self.park_agent(index, reason);
+        SteerDelivery::Delivered
+    }
+
+    /// A helper that answered is done until the agent that asked writes to it
+    /// again, which wakes it. Its process and MCP servers held about 600 MB
+    /// each until someone closed the chat: 122 finished ones took a 94 GB
+    /// machine out of memory on 2026-12-24, and the project's dashboard with it.
+    fn park_answered_helpers(&mut self) {
+        for index in 0..self.agents.len() {
+            let run = &self.agents[index];
+            if run.parent_run.is_some()
+                && run.status == AgentStatus::Done
+                && run.terminal.is_some()
+                && !run.background.any()
+                && !run.needs_user_input
+                && self.park_refusal(index, HELPER_PARK_SILENCE).is_none()
+                && crate::helpers::read_helper_record(&self.cwd, &run.id)
+                    .is_ok_and(|record| !record.replies.is_empty())
+            {
+                self.park_agent(index, "answered; a message wakes it");
+            }
+        }
+    }
+
+    fn park_agent(&mut self, index: usize, reason: &str) {
         let cwd = self.cwd.clone();
         let reason = reason.trim().chars().take(240).collect::<String>();
         let note = ParkedNote { at: now_stamp(), reason };
@@ -15685,7 +15703,6 @@ impl App {
         );
         self.push_activity(format!("asleep: {label} ({})", note.reason));
         self.dirty = true;
-        SteerDelivery::Delivered
     }
 
     /// One agent's model, effort and account, from the model control in its
@@ -15951,7 +15968,7 @@ impl App {
     }
 
     /// Why a row must not be put to sleep, or `None` when it may.
-    fn park_refusal(&self, index: usize) -> Option<String> {
+    fn park_refusal(&self, index: usize, min_silence: Duration) -> Option<String> {
         let run = self.agents.get(index)?;
         if run.pinned {
             return Some("pinned agents stay awake".to_string());
@@ -15972,10 +15989,10 @@ impl App {
         if self.run_is_attached(&run.id) {
             return Some("a terminal is attached to it".to_string());
         }
-        if index == self.selected_agent && self.last_user_activity.elapsed() < PARK_MIN_SILENCE {
+        if index == self.selected_agent && self.last_user_activity.elapsed() < min_silence {
             return Some("someone has it open".to_string());
         }
-        if run.last_output_at.elapsed() < PARK_MIN_SILENCE {
+        if run.last_output_at.elapsed() < min_silence {
             return Some(format!(
                 "its pane printed something {}s ago",
                 run.last_output_at.elapsed().as_secs()
@@ -16987,7 +17004,6 @@ impl App {
     }
 
     /// Count of currently-running agents that were launched from a planned node.
-    /// This is the figure the parallelism cap (MAX_PARALLEL) limits.
     fn running_plan_agents(&self) -> usize {
         self.agents
             .iter()
@@ -18151,8 +18167,8 @@ impl App {
     }
 
     /// Dispatch every plan. Plans are independent: each has its own queue, ledgers and
-    /// workspaces, so they are scheduled one after another and share only the global
-    /// parallelism cap, which is a machine limit rather than a plan-level one.
+    /// workspaces, so they are scheduled one after another and share only the
+    /// machine's memory (machine_room.rs).
     fn run_scheduler(&mut self) {
         for plan_index in 0..self.plans.len() {
             self.run_scheduler_for(plan_index);
@@ -18167,22 +18183,22 @@ impl App {
         if self.plans[plan_index].planned_nodes.is_empty() {
             return;
         }
-        let cap = max_parallel();
         let planner_task = self.plans[plan_index].planned_origin.clone();
         let mut launched = 0usize;
 
-        // Launch at most MAX_LAUNCH_PER_TICK nodes per pass. Workspace setup runs
-        // off the UI thread now, but one at a time, so a whole wave of newly-ready
-        // nodes (e.g. when a parent merge unblocks several children) would only
-        // queue up as "preparing workspace" rows behind each other. The periodic
-        // scheduler tick and merge transitions keep calling run_scheduler, so the
-        // remaining nodes launch progressively and the UI stays responsive. The
-        // launch decision is recomputed each iteration so a node launched this pass
-        // (now Running) updates the cap accounting before the next pick.
-        while launched < MAX_LAUNCH_PER_TICK {
-            let Some(position) = self.next_node_to_launch_in(plan_index, cap) else {
+        // Every ready node starts, as long as the machine has memory for one
+        // more agent. The decision is recomputed for each node, so the ones just
+        // started count against that memory before they have used it.
+        let mut short_of_memory = false;
+        while launched < LAUNCHES_PER_PASS {
+            let Some(position) = self.next_node_to_launch_in(plan_index) else {
                 break;
             };
+            if !self.room_for_plan_agent() {
+                short_of_memory = true;
+                break;
+            }
+            self.recent_plan_launches.push(Instant::now());
             let node = self.plans[plan_index].planned_nodes.remove(position);
             // Persist the dequeue and at-most-once launch fact together BEFORE
             // spawning. A crash after the worker record is written can therefore
@@ -18198,7 +18214,13 @@ impl App {
             launched += 1;
         }
 
-        if launched > 0 {
+        if short_of_memory {
+            self.notice = Some(format!(
+                "{} plan task(s) wait for memory: they start as running agents finish",
+                self.plans[plan_index].planned_nodes.len()
+            ));
+            self.dirty = true;
+        } else if launched > 0 {
             let remaining = self.plans[plan_index].planned_nodes.len();
             self.notice = Some(if remaining > 0 {
                 format!("launched {launched} node(s), {remaining} waiting in todo")
@@ -18212,30 +18234,23 @@ impl App {
             // forever with no explanation. When nothing launched this pass, detect those
             // and tell the user how to unblock. notice (not activity_log) so it does not
             // flood; idempotent if it persists across ticks.
-            // Only a genuine deadlock, not a cap wait: if the parallelism cap is saturated,
-            // nothing launched simply because every slot is busy — not because a dependency
-            // failed. Suppress the notice then to avoid a spurious "blocked by FAILED dep".
-            let cap_saturated = self.running_plan_agents() >= max_parallel();
             // ANY terminal non-merged state blocks dependents identically —
             // is_ready only ever satisfies a dep that MERGED. Filtering on
             // Failed alone meant a node the user STOPPED (recorded as
             // "cancelled") deadlocked the rest of the plan in total silence:
             // observed in ~/code/battery, where stopping n1/n2 left n3/n4
             // sitting in Todo for 32 hours with nothing on screen to say why.
-            let failed_ids: Vec<String> = if cap_saturated {
-                Vec::new()
-            } else {
-                self.agents
-                    .iter()
-                    .filter(|run| {
-                        matches!(
-                            run.status,
-                            AgentStatus::Failed | AgentStatus::Stopped | AgentStatus::Orphaned
-                        )
-                    })
-                    .filter_map(|run| run.node_id.clone())
-                    .collect()
-            };
+            let failed_ids: Vec<String> = self
+                .agents
+                .iter()
+                .filter(|run| {
+                    matches!(
+                        run.status,
+                        AgentStatus::Failed | AgentStatus::Stopped | AgentStatus::Orphaned
+                    )
+                })
+                .filter_map(|run| run.node_id.clone())
+                .collect();
             if !failed_ids.is_empty() {
                 let blocked: Vec<&str> = self
                     .plan()
@@ -18264,19 +18279,16 @@ impl App {
         self.persist_plan_queue();
     }
 
-    /// Position in `planned_nodes` of the next node to launch, or `None` when the
-    /// cap is reached or no queued node is ready. Pure decision (no side effects)
-    /// so the scheduler's dep-gating + cap can be tested without spawning PTYs.
+    /// Position in `planned_nodes` of the next node to launch, or `None` when no
+    /// queued node is ready. Pure decision (no side effects) so the scheduler's
+    /// dep-gating can be tested without spawning PTYs.
     /// Convenience wrapper over the plan the UI is acting on.
     #[cfg(test)]
-    fn next_node_to_launch(&self, cap: usize) -> Option<usize> {
-        self.next_node_to_launch_in(self.active_plan_index(), cap)
+    fn next_node_to_launch(&self) -> Option<usize> {
+        self.next_node_to_launch_in(self.active_plan_index())
     }
 
-    fn next_node_to_launch_in(&self, plan_index: usize, cap: usize) -> Option<usize> {
-        if self.running_plan_agents() >= cap {
-            return None;
-        }
+    fn next_node_to_launch_in(&self, plan_index: usize) -> Option<usize> {
         let merged = self.merged_node_ids_in(plan_index);
         let plan_ids = self.known_plan_node_ids_in(plan_index);
         self.plans[plan_index]
@@ -21523,6 +21535,9 @@ What to do\n\
         {
             self.run_scheduler();
         }
+        if scheduler_due {
+            self.park_answered_helpers();
+        }
         // Grow the DAG from finished workers' `rudder done` reports (auto-expand):
         // a finishing agent's recommended follow-ups become new planned nodes,
         // surfaced in the activity log. Autonomous, no confirm.
@@ -21632,12 +21647,7 @@ What to do\n\
         let _ = thread::Builder::new()
             .name("rudder-warm-start".to_string())
             .spawn(move || {
-                // It may colocate jj, as a launch's workspace preparation does.
-                let failed = {
-                    let _serial = WORKSPACE_PREP_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    gitio::start_warm_builder(&cwd)
-                };
-                if let Some(problem) = failed {
+                if let Some(problem) = gitio::start_warm_builder(&cwd) {
                     let _ = notices.send(problem);
                     if let Some(wake) = waker {
                         wake();

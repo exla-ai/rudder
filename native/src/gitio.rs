@@ -1844,21 +1844,6 @@ impl WorkspaceInfo {
     }
 }
 
-/// Isolate a worker in a jj workspace instead of a git worktree. Shells out to
-/// `rudder __launch-node` (the TS shim that owns the jj logic via src/jj.ts) so
-/// the worker runs against a per-node jj workspace whose change id is captured
-/// for merge/sync. The returned WorkspaceInfo carries the workspace path, name,
-/// and jj change id; `branch` stays empty for jj runs. New runs never silently
-/// fall back to git: if the shim is unavailable or fails, this surfaces a clear
-/// error to the caller.
-pub(crate) fn prepare_jj_workspace(cwd: &Path, task: &str) -> Result<WorkspaceInfo> {
-    prepare_jj_workspace_at(cwd, task, None)
-}
-
-/// Like `prepare_jj_workspace`, but when `base_change` is given the new workspace's
-/// working copy is parented on that jj change (via `__launch-node --base`), so the
-/// run starts from another run's current edits instead of the repo's default base.
-/// Used by branch/fork so the forked chat's file state matches its conversation.
 /// Is this change still an ancestor of trunk (or of the working copy)? The
 /// question "did this merge land, and is it STILL landed?" belongs to jj, which
 /// answers it exactly and cheaply. Rudder used to store the answer as a flag at
@@ -1960,33 +1945,37 @@ pub(crate) fn jj_changes_in_trunk(
     out
 }
 
-pub(crate) fn prepare_jj_workspace_at(
-    cwd: &Path,
-    task: &str,
-    base_change: Option<&str>,
-) -> Result<WorkspaceInfo> {
-    prepare_jj_workspace_as(cwd, task, base_change, None)
+/// Where a new workspace's files start.
+#[derive(Clone, Copy)]
+pub(crate) enum WorkspaceStart<'a> {
+    /// The repo's base (src/warm-snapshot.ts `currentBaseCommit`).
+    Trunk,
+    /// This jj change.
+    Change(&'a str),
+    /// A copy of this agent's files, uncommitted edits included
+    /// (src/jj.ts `copyWorkingCopy`).
+    CopyOf(&'a Path),
 }
 
-/// `prepare_jj_workspace_at` for a run id the caller already chose. The
-/// dashboard shows a launch's row before its workspace exists, so the row and
-/// the workspace must agree on the id from the start.
+/// Isolate a worker in its own jj workspace, named for the run id the caller
+/// chose: the dashboard shows a launch's row before its workspace exists, so
+/// both must agree on the id from the start. Shells out to `rudder
+/// __launch-node`, which owns the jj logic (src/jj.ts) and may run several
+/// times at once. A failure is reported, never worked around with plain Git.
 pub(crate) fn prepare_jj_workspace_as(
     cwd: &Path,
     task: &str,
-    base_change: Option<&str>,
-    run_id: Option<&str>,
+    start: WorkspaceStart<'_>,
+    run_id: &str,
 ) -> Result<WorkspaceInfo> {
     let repo = dashboard_root(cwd);
     if !is_git_repo(&repo) {
         let mut info = WorkspaceInfo::current(cwd.to_path_buf());
-        if let Some(id) = run_id {
-            info.id = id.to_string();
-        }
+        info.id = run_id.to_string();
         return Ok(info);
     }
 
-    let id = run_id.map_or_else(|| new_run_id(task), ToString::to_string);
+    let id = run_id.to_string();
     let started = Instant::now();
     let rudder = locate_rudder_cli()
         .context("rudder CLI not found on PATH; cannot create a jj workspace for the run")?;
@@ -1999,8 +1988,14 @@ pub(crate) fn prepare_jj_workspace_as(
         .arg(task)
         .arg("--node")
         .arg(&id);
-    if let Some(base) = base_change.map(str::trim).filter(|base| !base.is_empty()) {
-        launch.arg("--base").arg(base);
+    match start {
+        WorkspaceStart::Trunk => {}
+        WorkspaceStart::Change(change) => {
+            launch.arg("--base").arg(change);
+        }
+        WorkspaceStart::CopyOf(files) => {
+            launch.arg("--copy-of").arg(files);
+        }
     }
     let output = launch
         .current_dir(&repo)

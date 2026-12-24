@@ -16,7 +16,7 @@ pub(crate) fn load_rudder_config() -> Option<serde_json::Value> {
 /// defaults", a single transiently-corrupt file (an external editor mid-save,
 /// a partial write from an older build) would be overwritten on the next
 /// `/model` or another dashboard setting, wiping `backends`,
-/// `orchestrator.maxParallel`, etc. Here we distinguish the two cases: a
+/// `orchestrator.budget`, etc. Here we distinguish the two cases: a
 /// present-but-unparseable file is copied aside to `config.json.corrupt` so the
 /// user can recover it, and only then do we fall back to defaults.
 fn load_config_for_write(path: &Path) -> serde_json::Value {
@@ -451,26 +451,6 @@ fn write_config_atomically(path: &Path, config: &serde_json::Value) -> Result<()
     fs::rename(&temp, path)?;
     set_private_file_mode(path);
     Ok(())
-}
-
-/// Read `orchestrator.maxParallel` from the config, clamped to a sane range.
-/// Falls back to `DEFAULT_MAX_PARALLEL` when unset or out of range.
-pub(crate) fn config_max_parallel(config: &serde_json::Value) -> usize {
-    config
-        .get("orchestrator")
-        .and_then(|orchestrator| orchestrator.get("maxParallel"))
-        .and_then(serde_json::Value::as_u64)
-        .map(|value| value as usize)
-        .filter(|value| (1..=100_000).contains(value))
-        .unwrap_or(DEFAULT_MAX_PARALLEL)
-}
-
-/// The plan-orchestration parallelism cap for this session.
-pub(crate) fn max_parallel() -> usize {
-    load_rudder_config()
-        .as_ref()
-        .map(config_max_parallel)
-        .unwrap_or(DEFAULT_MAX_PARALLEL)
 }
 
 pub(crate) fn save_model_defaults(

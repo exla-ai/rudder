@@ -69,6 +69,15 @@ export function errorRow(e, fallback = "Unable to open these files") {
   return row;
 }
 
+/** An error in place of a file, with a button to open it again. */
+export function retryRow(e, fallback, again) {
+  const row = errorRow(e, fallback);
+  const button = h(`<button type="button" class="btn">Try again</button>`);
+  button.addEventListener("click", again);
+  row.append(h(`<br>`), button);
+  return row;
+}
+
 function note(text, depth, error = false) {
   const row = h(`<div class="fp-note${error ? " fp-error" : ""}"></div>`);
   row.style.setProperty("--depth", depth);
@@ -289,7 +298,7 @@ export function FileView({ onBack = null, onFolder = null, onLink, onEdit, onRea
     } catch (e) {
       if (file !== mine) return;
       statusEl.textContent = "";
-      contentEl.replaceChildren(errorRow(e, "Unable to open this file"));
+      contentEl.replaceChildren(retryRow(e, "Unable to open this file", () => { void open(source, path, { line, col, end, code }); }));
     }
   }
 

@@ -12,6 +12,10 @@ type Dependencies = {
   ownHome(accountId: string): string | null;
   rpc(homeId: string, method: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
 };
+/** Closes the connection of a browser that takes nothing for this long, so it
+ * cannot keep its slot. A slow one is safe: at 500 kbit/s the socket still moves
+ * every 15 s, because the kernel buffers megabytes at a time. */
+const STALLED_MS = 20_000;
 type Binding = { scope: CloudFileScope; accountId: string; homeId: string; workspaceId: string; expires: number };
 const key = (scope: CloudFileScope, accountId: string): string => JSON.stringify([accountId, scope.projectId, scope.workspaceId, scope.attemptId, scope.ownerEpoch]);
 function validScope(value: unknown): value is CloudFileScope {
@@ -85,8 +89,9 @@ export class ProjectFileRoutes {
   async #admit(res: ServerResponse, accountId: string, list: boolean, signal: AbortSignal): Promise<void> {
     const release = list ? this.#lists.take(accountId) : await this.#contents.wait(accountId, signal).catch(() => null);
     if (!release) throw new CloudProjectFileError(429, "Too many project files are open");
-    if (res.closed) release();
-    else res.once("close", release);
+    if (res.closed) return release();
+    res.once("close", release);
+    res.setTimeout(STALLED_MS);
   }
   async handle(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<boolean> {
     const setup = AGENT_SETUP_PATHS.includes(url.pathname);

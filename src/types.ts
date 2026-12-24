@@ -96,7 +96,6 @@ export type RudderConfig = {
     port?: number;
   };
   orchestrator?: {
-    maxParallel: number;
     budget?: {
       maxTokens?: number;
     };

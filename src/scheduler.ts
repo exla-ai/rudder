@@ -49,18 +49,13 @@ import { newRunId, nowIso, writeJson } from "./util.js";
 // ===========================================================================
 
 /**
- * The set of nodes to launch this tick: ready nodes (planned + all hard parents
- * merged) sorted oldest-first, sliced to the remaining parallel capacity.
+ * The set of nodes to launch this tick: every ready node (planned + all hard
+ * parents merged), oldest first.
  */
-export function selectLaunchable(graph: RudderGraph, runningCount: number, maxParallel: number): TaskNode[] {
-  const capacity = Math.max(0, maxParallel - runningCount);
-  if (capacity === 0) {
-    return [];
-  }
+export function selectLaunchable(graph: RudderGraph): TaskNode[] {
   return readyNodes(graph)
     .slice()
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .slice(0, capacity);
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
 /**
@@ -664,7 +659,7 @@ export function withSchedulerLock<T>(repoRoot: string, fn: () => Promise<T>): Pr
 
 /**
  * One scheduler tick. Recompute each scheduled node's status from its run.json,
- * read orchestrator config, hold if at capacity or over budget, else launch the
+ * read orchestrator config, hold if over budget, else launch the
  * selectable ready nodes and deliver undelivered soft diffs. A node that just
  * reached completed (review) integrates automatically.
  *
@@ -678,9 +673,7 @@ export function scheduleTick(repoRoot: string, bus: RudderBus): Promise<void> {
 async function scheduleTickCore(repoRoot: string, bus: RudderBus): Promise<void> {
   assertLegacyWriterAllowed(repoRoot);
   const config = await loadConfig();
-  const orchestrator = config.orchestrator ?? { maxParallel: 1000 };
-  const maxParallel = orchestrator.maxParallel ?? 1000;
-  const budgetTokens = orchestrator.budget?.maxTokens;
+  const budgetTokens = config.orchestrator?.budget?.maxTokens;
 
   // Recompute statuses from run.json and surface review/integration transitions.
   const graph = await readGraph(repoRoot);
@@ -807,15 +800,13 @@ async function scheduleTickCore(repoRoot: string, bus: RudderBus): Promise<void>
   }
 
   const overBudget = isOverBudget(tokensSpent, budgetTokens);
-  if (runningCount >= maxParallel || overBudget) {
+  if (overBudget) {
     bus.publish({
       ts: nowIso(),
       runId: "scheduler",
       type: "schedule.tick",
-      message: overBudget
-        ? `holding: budget exceeded (${tokensSpent}/${budgetTokens} tokens)`
-        : "holding: at parallel capacity",
-      data: { runningCount, maxParallel, tokensSpent, ...(budgetTokens ? { maxTokens: budgetTokens } : {}), overBudget },
+      message: `holding: budget exceeded (${tokensSpent}/${budgetTokens} tokens)`,
+      data: { runningCount, tokensSpent, maxTokens: budgetTokens ?? null, overBudget },
     });
     return;
   }
@@ -828,7 +819,7 @@ async function scheduleTickCore(repoRoot: string, bus: RudderBus): Promise<void>
   }
 
   const latest = await readGraph(repoRoot);
-  const launchable = selectLaunchable(latest, runningCount, maxParallel);
+  const launchable = selectLaunchable(latest);
   for (const node of launchable) {
     await launchNode(repoRoot, latest, node, bus);
   }
@@ -843,7 +834,7 @@ async function scheduleTickCore(repoRoot: string, bus: RudderBus): Promise<void>
     runId: "scheduler",
     type: "schedule.tick",
     message: `tick: launched ${launchable.length}`,
-    data: { runningCount, maxParallel, launched: launchable.length },
+    data: { runningCount, launched: launchable.length },
   });
 
   if (launchable.length) {

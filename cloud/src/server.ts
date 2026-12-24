@@ -9,7 +9,7 @@ import { betterAuth } from "better-auth";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import Database from "better-sqlite3";
 import { toNodeHandler } from "better-auth/node";
-import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, NoSuchKey, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { fromTokenFile } from "@aws-sdk/credential-provider-web-identity";
 import type { Duplex } from "node:stream";
@@ -2116,29 +2116,31 @@ let persistTimer: NodeJS.Timeout | undefined;
 let persistInFlight = false;
 let persistAgain = false;
 
+// S3 holds the only copy of the state, and the first write after boot uploads
+// over it. So only a missing object may start empty: any other failure throws,
+// which exits before the server listens, and Fly restarts it to try again.
 async function restoreDatabaseFromS3(): Promise<void> {
   if (!snapshotBucket || !persistStateToS3) {
     return;
   }
+  let buffer: Buffer;
   try {
     const response = await s3.send(new GetObjectCommand({
       Bucket: snapshotBucket,
       Key: stateKey,
     }));
-    if (!response.Body) {
-      return;
-    }
-    const buffer = await streamToBuffer(response.Body);
-    if (buffer.length === 0) {
-      return;
-    }
-    await fs.writeFile(dbPath, buffer, { mode: 0o600 });
+    buffer = await streamToBuffer(response.Body);
   } catch (error) {
-    const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
-    if (name !== "NoSuchKey" && name !== "NotFound") {
-      console.warn(`rudder cloud state restore skipped: ${error instanceof Error ? error.message : String(error)}`);
+    if (error instanceof NoSuchKey) {
+      console.log(`rudder cloud state: no ${stateKey} in S3, starting with an empty database`);
+      return;
     }
+    throw new Error(`rudder cloud state restore failed, refusing to start: could not read ${stateKey} from S3`, { cause: error });
   }
+  if (buffer.length === 0) {
+    throw new Error(`rudder cloud state restore failed, refusing to start: ${stateKey} in S3 is empty`);
+  }
+  await fs.writeFile(dbPath, buffer, { mode: 0o600 });
 }
 
 function schedulePersistDatabase(): void {
@@ -7206,6 +7208,36 @@ async function homeRpc(homeId: string, method: string, params: JsonRecord, timeo
   }
 }
 
+// A new task or channel message, which the home takes once per requestId
+// (worker/thread-decisions.mjs, delivery-queue.mjs, steer-inbox.mjs). When the
+// control socket drops before the answer, wait for the home to reconnect and
+// ask again with the same id. Not for `send`: it can answer an open question
+// or move the chat to another harness, and neither is keyed by the id.
+async function startOnHome(home: Workspace, method: "threadMessage" | "task", params: JsonRecord): Promise<Json> {
+  try {
+    return await homeRpc(home.id, method, params);
+  } catch (error) {
+    if (!(error instanceof HomeRpcEffectUnknownError)) throw error;
+    const unconfirmed = Object.assign(
+      new Error("Your cloud machine did not confirm this message. Check the project before sending it again."),
+      { status: error.status },
+    );
+    if (error.reason === "timeout" || !params.requestId) throw unconfirmed;
+    let answer: Json;
+    try {
+      await homeWithControl(home.accountId);
+      answer = await homeRpc(home.id, method, params);
+    } catch (retryError) {
+      console.log(`[home] ${home.id} ${method} unconfirmed after a dropped connection: ${retryError instanceof Error ? retryError.message : String(retryError)}`);
+      throw unconfirmed;
+    }
+    // A home that restarted refuses while its dashboard comes up, which says
+    // nothing about the first attempt.
+    if (stringField(answer, "code") === "dashboard_unavailable") throw unconfirmed;
+    return answer;
+  }
+}
+
 // The page a transcript request names (worker/transcripts.mjs readTranscript):
 // its newest messages, or the messages before a cursor or from one on.
 function transcriptPageParams(url: URL): JsonRecord {
@@ -8944,7 +8976,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     if (!text || !requestId || (mode !== "auto" && mode !== "new" && mode !== "general")) {
       throw badRequest("A thread message requires text, a routing mode, and a request ID.");
     }
-    const result = await homeRpc(home.id, "threadMessage", { workspaceId: repo.id, text, mode, requestId, ...appliedSetup(body, mode) });
+    const result = await startOnHome(home, "threadMessage", { workspaceId: repo.id, text, mode, requestId, ...appliedSetup(body, mode) });
     const route = result as { status: string; code?: string; decision: { kind: string; reason: string } };
     const props = { platform: requestPlatform(req), via: "thread_router", route_reason: route.decision.reason };
     if (route.status === "refused") {
@@ -8965,7 +8997,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     if (!text) {
       throw badRequest("text is required");
     }
-    const started = await homeRpc(home.id, "task", { workspaceId: repo.id, text, ...retryId(body), ...appliedSetup(body) });
+    const started = await startOnHome(home, "task", { workspaceId: repo.id, text, ...retryId(body), ...appliedSetup(body) });
     // A slash command goes to the dashboard; anything else starts an agent.
     if (!text.startsWith("/")) {
       const files = typeof body === "object" && body !== null && !Array.isArray(body) && typeof body.files === "number" ? body.files : 0;

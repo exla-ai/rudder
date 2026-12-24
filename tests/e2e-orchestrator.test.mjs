@@ -75,7 +75,7 @@ async function makeWorkspace(t) {
   // `version: 1` is REQUIRED: loadConfig ignores a config without it and silently
   await fsp.writeFile(
     path.join(home, "config.json"),
-    JSON.stringify({ version: 1, defaultBackend: "claude", orchestrator: { maxParallel: 2 } }),
+    JSON.stringify({ version: 1, defaultBackend: "claude" }),
   );
   // Non-empty auth store so `maybeOnboard` short-circuits in the subprocess.
   await fsp.writeFile(

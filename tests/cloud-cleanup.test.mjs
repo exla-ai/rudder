@@ -12,6 +12,7 @@ import * as toolCache from "../dist/tool-cache.js";
 import {
   actionsSince,
   buildInventory,
+  inventoryForModel,
   cleanupPrompt,
   cleanupSummary,
   createCleanupJob,
@@ -784,4 +785,25 @@ test("hourly cleanup job reaps zombies, sweeps workspaces, prunes warm snapshots
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("the model's inventory lists only what it may act on and fits in one command result", () => {
+  // Claude shows a long result as a 2 KB preview. 122 finished helpers made it
+  // 51 KB, every run gave up there, and the machine ran out of memory.
+  const agent = (n, over = {}) => ({ project: "Project", runId: `independent-work-${n}`, title: "x".repeat(80), status: "review", mode: "execute", backend: "antigravity", rssMb: 600, idleMinutes: 90, lastInputMinutesAgo: 90, ...over });
+  const proc = (n, over = {}) => ({ pid: n, command: "y".repeat(160), cwd: "/workspace/code/Project", ageMinutes: 300, rssMb: 200, owner: null, ownerStatus: null, ownerIdleMinutes: null, ...over });
+  const shown = inventoryForModel({
+    machine: {}, asleep: 3, totals: { processes: 700, agentClis: 150 },
+    agents: [
+      agent("pinned", { pinned: true }), agent("working", { status: "working" }), agent("asks", { asks: 1 }), agent("fresh", { idleMinutes: 5 }),
+      agent("written-to", { lastInputMinutesAgo: 10 }), agent("never-written-to", { lastInputMinutesAgo: null }),
+      ...Array.from({ length: 150 }, (_, n) => agent(n)),
+    ],
+    processes: [proc(1, { agentCli: true }), proc(2, { ageMinutes: 5 }), ...Array.from({ length: 28 }, (_, n) => proc(n + 10))],
+  });
+  assert.equal(shown.agents[0].runId, "independent-work-never-written-to");
+  assert.equal(shown.agents.length, 40);
+  assert.equal(shown.totals.idleAgents, 151);
+  assert.equal(shown.processes[0].pid, 10);
+  assert.ok(JSON.stringify(shown).length < 20_000, `${JSON.stringify(shown).length} bytes`);
 });

@@ -51,6 +51,7 @@ import { createOutcomeAdvisor } from "./outcome-decisions.mjs";
 import { advisedTask, readyModels, recommendTask } from "./task-advice.mjs";
 import { decideThreadAsync, isGeneralChat, rememberThreadDecision } from "./thread-decisions.mjs";
 import { cleanupPaths, cleanupSummary, createCleanupJob, readProcesses } from "./cleanup.mjs";
+import { createComputePriority } from "./compute-priority.mjs";
 import { startHomeTelemetry } from "./telemetry.mjs";
 import { startBurstBroker } from "./burst-broker.mjs";
 import { startCacheProxy } from "./cache-proxy.mjs";
@@ -707,6 +708,8 @@ createCleanupJob({
   tailnet: (args) => runTailnetCommand(args, { socket: TS_SOCKET, timeoutMs: 15_000 }),
   ownedLinks: readPreviewPorts,
 }).start();
+// Solvers and long builds agents start yield the CPU to agents and terminals.
+createComputePriority({ log }).start();
 // Build pool leases for `rudder-burst`; the control plane answers 404 until
 // the pool is enabled there.
 startBurstBroker({ socketPath: BURST_SOCKET, cloudUrl, homeId, workerToken, log });

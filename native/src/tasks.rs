@@ -234,7 +234,7 @@ pub(crate) fn execution_prompt_for_policy(
         DEFAULT_OWNERSHIP
     };
     let mut context = format!(
-        "Rudder: you work in your own jj workspace. Rudder integrates it at session end. {ownership}\n{}\n{}\n{}\n{}\n{}\n- Never write secrets into files.",
+        "Rudder: you work in your own jj workspace. Rudder integrates it at session end. {ownership}\n{}\n{}\n{}\n{}\n{}",
         parallel_work_rule!(),
         wait_and_read_rule!(),
         helper_rule!(),

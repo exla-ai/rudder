@@ -264,7 +264,6 @@ export function defaultConfig(): RudderConfig {
       acpx: { model: CODEX_DEFAULT_MODEL },
     },
     board: { port: DEFAULT_BOARD_PORT },
-    orchestrator: { maxParallel: 1000 },
   };
 }
 
@@ -290,10 +289,8 @@ function normalizeConfig(existing: RudderConfig): RudderConfig {
       ...defaults.board,
       ...(existing.board ?? {}),
     },
-    orchestrator: {
-      maxParallel: existing.orchestrator?.maxParallel ?? defaults.orchestrator?.maxParallel ?? 1000,
-      ...(existing.orchestrator?.budget ? { budget: existing.orchestrator.budget } : {}),
-    },
+    // Only the budget: how many agents run at once is not a setting.
+    orchestrator: existing.orchestrator?.budget ? { budget: existing.orchestrator.budget } : {},
   };
   for (const id of ["codex", "acpx"] as const) {
     const backend = normalized.backends[id];

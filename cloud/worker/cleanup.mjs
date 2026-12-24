@@ -161,7 +161,7 @@ function ancestors(processes, pid) {
 }
 
 // The machine's own plumbing: never anything for the cleanup to stop.
-function isInfrastructure(proc) {
+export function isInfrastructure(proc) {
   return proc.pid <= 1
     || /(^|\/)rudder( |$)/.test(proc.cmdline.split(" ").slice(0, 2).join(" "))
     || /^(rudder-native|rudder|tailscaled|tailscale|hallpass|sshd|init|tini)$/.test(proc.comm)
@@ -320,6 +320,25 @@ export function buildInventory({ paths = cleanupPaths(), alive = pidAlive, now =
       processes: processes.size,
       agentClis: [...processes.values()].filter(isAgentCli).length,
     },
+  };
+}
+
+/**
+ * What the model reads: only what it may act on, on one line. Claude shows a
+ * long command result as a 2 KB preview, and the whole inventory of a machine
+ * with 150 agents was 51 KB, so every run stopped there and freed nothing
+ * until the machine ran out of memory (2026-12-24).
+ */
+export function inventoryForModel(inventory) {
+  const agents = inventory.agents.filter((agent) => !agent.pinned && !agent.orchestrator && !agent.asks
+    && agent.status !== "working" && agent.status !== "waiting" && agent.idleMinutes >= 30
+    && !(agent.lastInputMinutesAgo < 60 && agent.lastInputMinutesAgo !== null));
+  const processes = inventory.processes.filter((proc) => !proc.agentCli && proc.ageMinutes >= 60);
+  return {
+    machine: inventory.machine,
+    agents: agents.slice(0, 40).map((agent) => ({ ...agent, title: agent.title.slice(0, 40) })),
+    processes: processes.slice(0, 15).map((proc) => ({ ...proc, command: proc.command.slice(0, 120) })),
+    totals: { ...inventory.totals, awake: inventory.agents.length, asleep: inventory.asleep, idleAgents: agents.length },
   };
 }
 
@@ -1248,7 +1267,7 @@ export function cleanupPrompt({ cli = CLI_PATH, trigger = "hourly" } = {}) {
   return `You are the cleanup job on a Rudder cloud machine: one Linux VM, no swap, that runs every project's coding agents for one person. When its memory runs out it thrashes and every terminal attached to it drops. Your job is to give memory back from things nobody is using, and nothing else.${trigger === "memory" ? " You were started early because memory is short right now." : ""}
 
 Your only tool is this command. Call it exactly like this, one command per call, no pipes or other commands:
-  ${run} inventory                          what is running now (JSON)
+  ${run} inventory                          idle agents, largest first, and old processes (JSON)
   ${run} park <project> <runId> "<reason>"   put an idle agent to sleep
   ${run} stop <pid> "<reason>"               stop a leftover process
 
@@ -1262,7 +1281,7 @@ Stop a process only when it is a leftover: not an agent (agentCli), its owner is
 
 Reasons are shown to the person on the agent's card, so write them for a person: "idle 5 hours", "idle 40 minutes while memory was short".
 
-Do not read files, run any other command, or work around a refusal. Start with inventory. End by running inventory again, then reply with a short plain report: what you put to sleep or stopped and why, available memory before and after, and anything that looked wrong that you left alone. If there was nothing to do, say so in one line.`;
+Do not read files, run any other command, or work around a refusal. Start with inventory. It lists at most 40 idle agents (totals.idleAgents counts them all): when more are left and memory is still short, run it again for the next ones. End by running inventory again, then reply with a short plain report: what you put to sleep or stopped and why, available memory before and after, and anything that looked wrong that you left alone. If there was nothing to do, say so in one line.`;
 }
 
 /**
@@ -1405,7 +1424,7 @@ export function createCleanupJob({
       "--no-session-persistence",
       "--tools", "Bash",
       "--allowedTools", `Bash(node ${CLI_PATH} *)`,
-      "--max-turns", "40",
+      "--max-turns", "80",
     ];
     const workDir = path.join(paths.rudderHome, "cleanup");
     try { fs.mkdirSync(workDir, { recursive: true }); } catch { /* spawn reports it */ }
@@ -1500,7 +1519,7 @@ async function main(argv) {
   const [command, ...rest] = argv;
   let result;
   if (command === "inventory") {
-    result = buildInventory();
+    result = inventoryForModel(buildInventory());
   } else if (command === "park" && rest.length >= 2) {
     result = await parkAgent(rest[0], rest[1], rest.slice(2).join(" "));
   } else if (command === "stop" && /^\d+$/.test(rest[0] ?? "")) {
@@ -1509,7 +1528,7 @@ async function main(argv) {
     process.stderr.write("usage: cleanup.mjs inventory | park <project> <runId> \"<reason>\" | stop <pid> \"<reason>\"\n");
     process.exit(2);
   }
-  process.stdout.write(`${JSON.stringify(result, null, 1)}\n`);
+  process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(CLI_PATH)) {

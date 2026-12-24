@@ -9,7 +9,7 @@
 //!   same parents and files, uncommitted edits included, but is a change of
 //!   its own: the source's later edits rewrite the source's commit, never the
 //!   copy or anything built on it. The branch's workspace starts on the copy
-//!   (`__launch-node --base`).
+//!   (`__launch-node --copy-of`, src/jj.ts `copyWorkingCopy`).
 //! - Claude: every complete line of the session file is copied into the new
 //!   workspace's project folder under a new id, and Claude resumes the copy
 //!   (`--resume <copy>`), as an edited chat does (chat_edit.rs). The copy is
@@ -165,71 +165,6 @@ impl Branched {
 // ---------------------------------------------------------------------------
 // Off the App loop: the copy of the files and the fork of the conversation.
 // ---------------------------------------------------------------------------
-
-/// Run jj in `dir`, catching a stale working copy up once: another
-/// workspace's operation routinely leaves an agent's working copy behind
-/// (as gitio.rs run_jj_with_stale_recovery does). Returns jj's status output
-/// on success or its error message on failure.
-fn jj_in(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let run = || {
-        Command::new(jj_program())
-            .args(args)
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| format!("could not run jj: {error}"))
-    };
-    let mut output = run()?;
-    if !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("stale") {
-        Command::new(jj_program())
-            .args(["workspace", "update-stale"])
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| format!("could not run jj: {error}"))?;
-        output = run()?;
-    }
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stderr).into_owned())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
-}
-
-/// Snapshot `source_cwd`'s working copy and duplicate its working-copy
-/// commit for the branch `run_id`. Returns the copy's commit id.
-pub(crate) fn copy_code(source_cwd: &Path, run_id: &str) -> Result<String, String> {
-    // Run ids are lowercase words and digits joined by `-`. Have duplicate
-    // print the exact commit it created instead of searching history for it.
-    let description = format!("rudder-branch {run_id}: the files it branched from");
-    let description_config = format!(r#"templates.duplicate_description="\"{description}\"""#);
-    let tag = "rudder-branch-commit:";
-    let summary_config = format!(
-        r#"templates.commit_summary="if(description.first_line() == \"{description}\", \"{tag}\" ++ commit_id, \"\")""#
-    );
-    let copied = jj_in(
-        source_cwd,
-        &[
-            "--color=never",
-            "--config",
-            "ui.quiet=false",
-            "--config",
-            &description_config,
-            "--config",
-            &summary_config,
-            "duplicate",
-            "@",
-        ],
-    )
-    .map_err(|error| format!("Could not copy its files: {error}"))?;
-    let mut commits = copied.lines().filter_map(|line| line.split_once(tag).map(|(_, commit)| commit));
-    match (commits.next(), commits.next()) {
-        (Some(commit), None) if !commit.is_empty() && commit.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-            Ok(commit.to_string())
-        }
-        _ => Err("Could not copy its files: jj did not report one snapshot commit".to_string()),
-    }
-}
 
 /// Copy the source's Claude session file into `target_cwd`'s project folder
 /// under a new id. Only complete lines: Claude may be mid-write. Long
@@ -877,60 +812,6 @@ keep the API"#;
         assert_eq!(
             fork_claude(&projects, &source_cwd, "22222222-2222-4222-8222-222222222222", &target_cwd).unwrap_err(),
             NOTHING_TO_BRANCH
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn branch_code_copy_is_a_snapshot_the_source_cannot_move() {
-        let root = temp_dir("jj");
-        let jj = |dir: &Path, args: &[&str]| {
-            let output = Command::new(jj_program())
-                .args(args)
-                .current_dir(dir)
-                .env("JJ_CONFIG", root.join("no-config.toml"))
-                .env("JJ_USER", "Rudder Test")
-                .env("JJ_EMAIL", "test@rudder.invalid")
-                .stdin(Stdio::null())
-                .output()
-                .expect("run jj");
-            assert!(output.status.success(), "jj {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-            String::from_utf8_lossy(&output.stdout).trim().to_string()
-        };
-        let repo = root.join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        jj(&repo, &["git", "init"]);
-        // Capture the commit even when the project normally hides jj status output.
-        jj(&repo, &["config", "set", "--repo", "ui.quiet", "true"]);
-        fs::write(repo.join("app.txt"), "base\n").unwrap();
-        jj(&repo, &["commit", "-m", "base"]);
-        let source = root.join("source");
-        jj(&repo, &["workspace", "add", source.to_str().unwrap(), "--name", "source", "-r", "@-"]);
-        // Edits jj has not seen yet come along.
-        fs::write(source.join("app.txt"), "source edit\n").unwrap();
-        fs::write(source.join("new.txt"), "new file\n").unwrap();
-
-        let commit = copy_code(&source, "try-sqlite-ab12c").unwrap();
-        let show = |rev: &str, file: &str| jj(&repo, &["--ignore-working-copy", "file", "show", "-r", rev, file]);
-        assert_eq!(show(&commit, "app.txt"), "source edit");
-        assert_eq!(show(&commit, "new.txt"), "new file");
-        // A sibling of the source's working copy, not built on it.
-        let parent = |rev: &str| {
-            jj(&repo, &["--ignore-working-copy", "log", "--no-graph", "-r", &format!("{rev}-"), "-T", "commit_id"])
-        };
-        assert_eq!(parent(&commit), parent("source@"));
-
-        // The source keeps working; the copy does not move with it.
-        fs::write(source.join("app.txt"), "later edit\n").unwrap();
-        jj(&source, &["status"]);
-        assert_eq!(show(&commit, "app.txt"), "source edit");
-        // The command identifies its own copy even when history holds the same description.
-        let next_commit = copy_code(&source, "try-sqlite-ab12c").unwrap();
-        assert_ne!(next_commit, commit);
-        assert_eq!(show(&next_commit, "app.txt"), "later edit");
-        assert_eq!(
-            jj(&repo, &["--ignore-working-copy", "log", "--no-graph", "-r", &commit, "-T", "description"]),
-            "rudder-branch try-sqlite-ab12c: the files it branched from"
         );
         let _ = fs::remove_dir_all(&root);
     }

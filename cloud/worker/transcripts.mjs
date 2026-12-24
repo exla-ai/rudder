@@ -3890,21 +3890,12 @@ export function transcriptEtag(etag, receipts) {
 function pollEntry(repoDir, runId, { limit, home, before, after }) {
   const key = JSON.stringify([repoDir, runId, limit, before, after, home]);
   const hit = polls.get(key);
-  if (hit && unchanged(hit)) {
+  if (hit && transcriptUnchanged(hit)) {
     polls.delete(key);
     polls.set(key, hit);
     return hit;
   }
-  const deps = { files: new Map(), recheckAt: Infinity, live: null };
-  reading = deps;
-  let full;
-  try {
-    // The record first: one written while the session is read changes this.
-    dependPath(path.join(repoDir, ".rudder", "runs", runId, "run.json"));
-    full = readTranscript(repoDir, runId, { limit, home, before, after });
-  } finally {
-    reading = null;
-  }
+  const { transcript: full, deps } = readTrackedTranscript(repoDir, runId, { limit, home, before, after });
   // The app finds an edit by its message (chat-edit.js) and edits the text the
   // message shows, so an edit's own copy of the prompt stays here.
   const edits = Array.isArray(full.edits) ? full.edits.map(({ text: _text, ...edit }) => edit) : full.edits;
@@ -3918,7 +3909,21 @@ function pollEntry(repoDir, runId, { limit, home, before, after }) {
   return entry;
 }
 
-function unchanged(entry) {
+/** readTranscript, with what the read depended on (`deps`, for transcriptUnchanged). */
+export function readTrackedTranscript(repoDir, runId, page) {
+  const deps = { files: new Map(), recheckAt: Infinity, live: null };
+  reading = deps;
+  try {
+    // The record first: one written while the session is read changes this.
+    dependPath(path.join(repoDir, ".rudder", "runs", runId, "run.json"));
+    return { transcript: readTranscript(repoDir, runId, page), deps };
+  } finally {
+    reading = null;
+  }
+}
+
+/** Whether everything a tracked read depended on is as it was. */
+export function transcriptUnchanged(entry) {
   if (Date.now() >= entry.recheckAt) {
     return false;
   }

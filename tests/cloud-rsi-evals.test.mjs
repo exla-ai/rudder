@@ -200,6 +200,27 @@ test("parallel searches are graded once their individual results arrive", async 
   append({ step_index: 3, source: "MODEL", type: "GENERIC", status: "DONE", content: result });
   append({ step_index: 4, source: "MODEL", type: "GENERIC", status: "DONE", content: "" });
   assert.deepEqual(await scan(), [["s1.0", true], ["s1.1", true], ["s1.2", false]]);
+
+  // A chat with nothing new is not read again; the next step in it is graded.
+  const reads = t.mock.method(fs, "readSync");
+  assert.equal((await scan()).length, 3);
+  assert.equal(reads.mock.callCount(), 0);
+  reads.mock.restore();
+
+  // A publish whose timer fires while a scan still runs must not stop later scans.
+  const search = (step_index) => {
+    append({ step_index, source: "MODEL", type: "PLANNER_RESPONSE", tool_calls: [{ name: "search_web", args: { query: `q${step_index}` } }] });
+    append({ step_index: step_index + 1, source: "MODEL", type: "GENERIC", status: "DONE", content: result });
+  };
+  mgr.observeProjects([project]);
+  t.mock.timers.tick(5_000);
+  mgr.observeProjects([project]);
+  t.mock.timers.tick(5_000);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(5_000);
+  await new Promise(setImmediate);
+  search(5);
+  assert.equal((await scan()).length, 4);
 });
 
 test("silent failure eval recognizes diagnostic output without alerting on source text", () => {

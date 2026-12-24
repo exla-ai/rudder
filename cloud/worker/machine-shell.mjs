@@ -5,21 +5,48 @@
 // starts a new one. Output goes to Cloud in small batches as `shell-output`
 // control messages. The newest REPLAY_CHARS of it are kept to repaint a
 // terminal that opens later. Nothing typed or shown is logged.
+//
+// Every chat shares that control socket, so only so much output is on its way
+// to Cloud at once: past that the shell is not read, which blocks the program
+// printing. A ping goes out behind every MARK characters, and its pong says
+// they arrived. The window grows while pongs come back quickly and shrinks
+// once they queue, so a fast link stays fast. The shell also waits while Cloud
+// says a terminal is behind (`shell-hold`). cloud/src/shell-relay.ts does the
+// same for each terminal.
 
 const REPLAY_CHARS = 256 * 1024;
 const BATCH_MS = 5;
+const MARK = 64 * 1024;
+const MIN_WINDOW = 256 * 1024;
+const MAX_WINDOW = 4 * 1024 * 1024;
+const QUEUE_MS = 200;
 
 const size = (value, max) => {
   if (!Number.isInteger(value) || value < 2 || value > max) throw new Error("the terminal's size is not valid");
   return value;
 };
 
-/** `spawn` is node-pty's; `send(message)` posts one control message to Cloud. */
-export function createMachineShell({ spawn, cwd, env, send }) {
+/** Characters sent on one control socket, up to its last ping and up to its last pong. */
+const newFlow = () => ({ sent: 0, marked: 0, arrived: 0, window: MIN_WINDOW, best: Infinity });
+
+/** `spawn` is node-pty's; `send(message)` posts one control message to Cloud,
+ * false when the socket is down; `ping(data)` pings Cloud on that socket. */
+export function createMachineShell({ spawn, cwd, env, send, ping }) {
   let term = null;
   let replay = "";
   let pending = "";
   let timer = null;
+  let flow = newFlow();
+  let held = false;
+  let paused = false;
+
+  const balance = () => {
+    const pause = held || flow.sent - flow.arrived > flow.window;
+    if (!term || pause === paused) return;
+    paused = pause;
+    if (pause) term.pause();
+    else term.resume();
+  };
 
   const flush = () => {
     clearTimeout(timer);
@@ -27,13 +54,21 @@ export function createMachineShell({ spawn, cwd, env, send }) {
     if (!pending) return;
     const data = pending;
     pending = "";
-    send({ type: "shell-output", data });
+    if (!send({ type: "shell-output", data })) return;
+    flow.sent += data.length;
+    if (flow.sent - flow.marked >= MARK) {
+      flow.marked = flow.sent;
+      ping(`shell ${flow.sent} ${Math.round(performance.now())}`);
+    }
+    balance();
   };
 
   const start = (cols, rows) => {
     const shell = spawn("/bin/bash", ["-l"], { name: "xterm-256color", cols, rows, cwd, env: { ...env, TERM: "xterm-256color" } });
     term = shell;
     replay = "";
+    paused = false;
+    balance();
     shell.onData((data) => {
       if (term !== shell) return;
       replay = (replay + data).slice(-REPLAY_CHARS);
@@ -62,6 +97,28 @@ export function createMachineShell({ spawn, cwd, env, send }) {
     },
     input(data) {
       if (term && typeof data === "string" && data.length <= 65536) term.write(data);
+    },
+    /** Cloud's answer to a ping. */
+    pong(data) {
+      const mark = /^shell (\d+) (\d+)$/.exec(data);
+      if (!mark) return;
+      const arrived = Number(mark[1]), ms = performance.now() - Number(mark[2]);
+      flow.best = Math.min(flow.best, ms);
+      if (ms > flow.best + QUEUE_MS) flow.window = Math.max(MIN_WINDOW, flow.window - (arrived - flow.arrived));
+      else if (flow.sent - flow.arrived > flow.window / 2) flow.window = Math.min(MAX_WINDOW, flow.window + arrived - flow.arrived);
+      flow.arrived = arrived;
+      balance();
+    },
+    /** Cloud: a terminal is behind (true), or none is any more (false). */
+    hold(on) {
+      held = on;
+      balance();
+    },
+    /** The control socket closed: nothing is on its way, and nobody is behind. */
+    linkDown() {
+      flow = newFlow();
+      held = false;
+      balance();
     },
     resize({ cols, rows }) {
       if (term) term.resize(size(cols, 1000), size(rows, 500));

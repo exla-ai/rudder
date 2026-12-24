@@ -9,11 +9,24 @@
 // { type: "output", data }, { type: "exit" } and { type: "error", message }.
 // The home sends its output as control messages; every terminal the account
 // has open sees the same shell.
+//
+// A terminal with a window of output still on its way holds the shell
+// (`shell-hold`) until it has caught up, so the slowest one sets the pace and
+// none misses anything. The window is sized as worker/machine-shell.mjs says.
+// One that takes nothing for STALL_MS is dropped; the app opens it again.
 import { randomBytes } from "node:crypto";
 import type { WebSocket } from "ws";
 
 const TICKET_MS = 30_000;
 const MAX_INPUT = 65_536;
+const MARK = 64 * 1024;
+const MIN_WINDOW = 256 * 1024;
+const MAX_WINDOW = 4 * 1024 * 1024;
+const QUEUE_MS = 200;
+const STALL_MS = 5_000;
+
+/** Characters sent to one terminal, up to its last ping and up to its last pong. */
+type Viewer = { sent: number; marked: number; arrived: number; window: number; best: number; stall?: NodeJS.Timeout };
 
 export type ShellRelayDeps = {
   /** The account's home with its control socket up, woken if it sleeps. Throws when there is none. */
@@ -26,7 +39,8 @@ export type ShellRelayDeps = {
 export class ShellRelay {
   #deps: ShellRelayDeps;
   #tickets = new Map<string, { accountId: string; expires: number }>();
-  #clients = new Map<string, Set<WebSocket>>();
+  #clients = new Map<string, Map<WebSocket, Viewer>>();
+  #held = new Set<string>();
 
   constructor(deps: ShellRelayDeps) {
     this.#deps = deps;
@@ -62,8 +76,8 @@ export class ShellRelay {
           if (ws.readyState !== 1) return;
           homeId = id;
           let clients = this.#clients.get(id);
-          if (!clients) this.#clients.set(id, clients = new Set());
-          clients.add(ws);
+          if (!clients) this.#clients.set(id, clients = new Map());
+          clients.set(ws, { sent: 0, marked: 0, arrived: 0, window: MIN_WINDOW, best: Infinity });
           say({ type: "ready", replay: opened.replay });
         })().catch((error: unknown) => {
           say({ type: "error", message: error instanceof Error ? error.message : String(error) });
@@ -78,13 +92,43 @@ export class ShellRelay {
         this.#deps.post(homeId, { type: "shell-resize", ...dims(frame) });
       }
     });
+    ws.on("pong", (data) => {
+      const viewer = homeId && this.#clients.get(homeId)?.get(ws);
+      const mark = /^shell (\d+) (\d+)$/.exec(String(data));
+      if (!homeId || !viewer || !mark) return;
+      const arrived = Number(mark[1]), ms = performance.now() - Number(mark[2]);
+      viewer.best = Math.min(viewer.best, ms);
+      if (ms > viewer.best + QUEUE_MS) viewer.window = Math.max(MIN_WINDOW, viewer.window - (arrived - viewer.arrived));
+      else if (viewer.sent - viewer.arrived > viewer.window / 2) viewer.window = Math.min(MAX_WINDOW, viewer.window + arrived - viewer.arrived);
+      viewer.arrived = arrived;
+      clearTimeout(viewer.stall);
+      viewer.stall = undefined;
+      this.#balance(homeId);
+    });
     ws.on("close", () => {
       if (!homeId) return;
       const clients = this.#clients.get(homeId);
+      clearTimeout(clients?.get(ws)?.stall);
       clients?.delete(ws);
+      this.#balance(homeId);
       if (clients && !clients.size) this.#clients.delete(homeId);
     });
     ws.on("error", () => undefined);
+  }
+
+  /** Holds the home's shell while a terminal is behind. */
+  #balance(homeId: string): void {
+    const held = this.#held.has(homeId);
+    let behind = false;
+    for (const [ws, viewer] of this.#clients.get(homeId) ?? []) {
+      if (viewer.sent - viewer.arrived <= viewer.window) continue;
+      behind = true;
+      viewer.stall ??= setTimeout(() => ws.terminate(), STALL_MS);
+    }
+    if (behind === held) return;
+    if (behind) this.#held.add(homeId);
+    else this.#held.delete(homeId);
+    this.#deps.post(homeId, { type: "shell-hold", on: behind });
   }
 
   /** A control message from a home. True when it was the shell's. */
@@ -93,7 +137,16 @@ export class ShellRelay {
       : message.type === "shell-exit" ? { type: "exit" } : null;
     if (!frame) return false;
     const text = JSON.stringify(frame);
-    for (const ws of this.#clients.get(homeId) ?? []) if (ws.readyState === 1) ws.send(text);
+    for (const [ws, viewer] of this.#clients.get(homeId) ?? []) {
+      if (ws.readyState !== 1) continue;
+      ws.send(text);
+      viewer.sent += text.length;
+      if (viewer.sent - viewer.marked >= MARK) {
+        viewer.marked = viewer.sent;
+        ws.ping(`shell ${viewer.sent} ${Math.round(performance.now())}`);
+      }
+    }
+    this.#balance(homeId);
     return true;
   }
 
@@ -101,6 +154,10 @@ export class ShellRelay {
   homeGone(homeId: string): void {
     const clients = this.#clients.get(homeId);
     this.#clients.delete(homeId);
-    for (const ws of clients ?? []) ws.close(4001, "the cloud machine disconnected");
+    this.#held.delete(homeId);
+    for (const [ws, viewer] of clients ?? []) {
+      clearTimeout(viewer.stall);
+      ws.close(4001, "the cloud machine disconnected");
+    }
   }
 }

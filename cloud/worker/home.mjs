@@ -15,6 +15,7 @@
 //      `rudder cloud` in that repo on a laptop attaches to it.
 
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -168,6 +169,10 @@ const STATE_INTERVAL_MS = 1500;
 // it answers (steer). A resumed agent that starts its process first takes
 // the longest.
 const TURN_START_WAIT_MS = 2000;
+// How long a returning project's dashboard waits for its boot fetch: 7 times the
+// slowest seen on a real home, and short enough that a message held for it
+// still answers within Cloud's 20 s.
+const FETCH_WAIT_MS = 10_000;
 // The run records the app is waiting on, published the moment they change
 // (run-watch.mjs).
 const runWatch = createRunWatch(() => void publishState().catch((error) => log(`state: ${error.message}`)));
@@ -808,6 +813,9 @@ class Project {
     this.term = null;
     this.ws = null;
     this.stopped = false;
+    this.fetch = null;
+    // Settles when start() has: the dashboard is up, or the project failed.
+    this.started = null;
     this.restarts = [];
     this.io = createTerminalTransport({
       writeInput: (text) => this.term?.write(text),
@@ -832,6 +840,7 @@ class Project {
       log(`${this.name}: ${this.error}`);
       return;
     }
+    if (this.stopped) return;
     writeDeferredRepoFiles(this.name, this.dir);
     if (this.coordinator) {
       writeCoordinatorFiles(this.dir, {
@@ -858,7 +867,7 @@ class Project {
 
   async ensureClone() {
     if (fs.existsSync(path.join(this.dir, ".git"))) {
-      if (!this.local) shSoft(`git -C ${q(this.dir)} fetch --all -q`);
+      if (!this.local) await this.fetchRemotes();
       return;
     }
     if (this.local) {
@@ -876,6 +885,30 @@ class Project {
     await run(`git clone ${ref}${q(this.descriptor.remote)} ${q(this.dir)}`);
     shSoft(`git -C ${q(this.dir)} config user.email >/dev/null 2>&1 || git -C ${q(this.dir)} config user.email "rudder-cloud@local"`);
     shSoft(`git -C ${q(this.dir)} config user.name >/dev/null 2>&1 || git -C ${q(this.dir)} config user.name "Rudder Cloud"`);
+  }
+
+  // Refresh the remote refs before the dashboard starts, so its first new agents
+  // start from the current branch. Every project fetches at once, and a slow or
+  // dead remote holds back only its own dashboard, for FETCH_WAIT_MS. The fetch
+  // then carries on beside the dashboard, as one an agent runs does.
+  fetchRemotes() {
+    return new Promise((resolve) => {
+      // Its own process group, so stop() also ends git's ssh or https helper.
+      const child = spawn("git", ["-C", this.dir, "fetch", "--all", "-q"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+      this.fetch = child;
+      const timer = setTimeout(() => {
+        log(`${this.name}: git fetch still running after ${FETCH_WAIT_MS / 1000}s; starting with the refs already here`);
+        resolve();
+      }, FETCH_WAIT_MS);
+      const done = (failure) => {
+        clearTimeout(timer);
+        this.fetch = null;
+        if (failure && !this.stopped) log(`${this.name}: git fetch failed (${failure})`);
+        resolve();
+      };
+      child.on("error", (error) => done(error.message));
+      child.on("exit", (code, signal) => done(signal || (code ? `exit ${code}` : null)));
+    });
   }
 
   spawnDashboard() {
@@ -1007,6 +1040,7 @@ class Project {
   stop() {
     this.stopped = true;
     this.io.dispose();
+    if (this.fetch?.pid) process.kill(-this.fetch.pid, "SIGTERM");
     // The whole process group: the dashboard (rudder-native) pauses its live
     // agents on SIGTERM, which turns into resumable rows after a restart.
     try {
@@ -1091,13 +1125,13 @@ function reconcileProjects(descriptors) {
       // A project that failed to clone gets another try when the list arrives again.
       if (existing.status === "failed" && !existing.term) {
         existing.status = "starting";
-        void existing.start();
+        existing.started = existing.start();
       }
       continue;
     }
     const project = new Project(descriptor);
     projects.set(descriptor.workspaceId, project);
-    void project.start();
+    project.started = project.start();
   }
   vibeprint.resume([...projects.values()]);
 }
@@ -1298,6 +1332,7 @@ async function dispatchRpc(method, params) {
       projectFiles?.close(project.dir);
       projects.delete(params.workspaceId);
       if (params.removeClone) {
+        if (project.fetch) await once(project.fetch, "exit");
         fs.rmSync(project.dir, { recursive: true, force: true });
       }
     }
@@ -1629,6 +1664,9 @@ async function dispatchRpc(method, params) {
       env: baseChildEnv,
     });
   }
+  // The reads above answer at once. What follows acts through the dashboard,
+  // so it waits while the project's boot fetch is still running.
+  if (project.status === "starting") await project.started;
   if (method === "send") {
     const runId = String(params.runId || "");
     const text = String(params.text || "");

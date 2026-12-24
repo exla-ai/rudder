@@ -47,7 +47,7 @@ async function fixture(t) {
   }
   function proxy(who, channel = false) {
     const workerHome = path.join(directory, `empty-worker-${who}-${randomUUID()}`);
-    const args = ["fabric", "mcp", "--project", repo, "--run", who, "--identity-file", f[who], "--broker-socket", f[`${who}_socket`], ...(channel ? ["--channel"] : [])];
+    const args = ["fabric", "mcp", "--project", directory, "--run", who, "--identity-file", f[who], "--broker-socket", f[`${who}_socket`], ...(channel ? ["--channel"] : [])];
     assert.ok(!args.includes(f.journal));
     const child = spawn(binary, args, { cwd: repo, env: { ...process.env, RUDDER_HOME: workerHome }, stdio: ["pipe", "pipe", "pipe"] }); children.add(child);
     const messages = [], waiters = new Set(); let next = 0, stderr = "";
@@ -140,6 +140,36 @@ test("broker MCP keeps malformed input, call admission and cancellation bounded"
   const oversized = a.waitFor((message) => message.error?.code === -32600); a.child.stdin.write("x".repeat(1024 * 1024 + 100) + "\n"); await oversized;
   const pending = Array.from({ length: 4 }, () => a.request("tools/call", { name: "agents_await", arguments: { timeout_ms: 30000 } }));
   const rejected = await a.request("tools/call", { name: "agents_await", arguments: { timeout_ms: 30000 } }).promise; assert.equal(rejected.error.code, -32000);
+  // Hold every peer slot and withhold dashboard receipts. The helper burst
+  // must all reach the inbox, and reads and cancellation must still work.
+  const root = path.join(f.directory, ".rudder");
+  const inbox = path.join(root, "steer"), receipts = path.join(root, "steer-receipts");
+  await Promise.all([inbox, receipts, path.join(root, "helpers")].map(dir => fs.mkdir(dir, { recursive: true })));
+  await fs.writeFile(path.join(root, "helpers", "prior.json"), JSON.stringify({
+    runId: "prior", parentRunId: "a", harness: "claude", model: "opus", replies: [{ at: "1", text: "ready" }],
+  }));
+  const launches = Array.from({ length: 12 }, (_, i) => a.request("tools/call", {
+    name: "agents_start", arguments: { harness: "claude", model: "opus", task: "batch-" + i },
+  }));
+  // A result read is ordered after those inbox writes on the same connection.
+  assert.equal((await a.tool("agents_result", { run_id: "prior" })).replies[0].text, "ready");
+  assert.equal((await fs.readdir(inbox)).length, launches.length);
+  const last = launches.pop();
+  a.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: last.id } });
+  assert.match((await last.promise).result.content[0].text, /cancelled; nothing was started/);
+  const files = await fs.readdir(inbox);
+  assert.equal(files.length, launches.length);
+  for (const file of files.reverse()) {
+    const { taskId, requestId, instruction } = JSON.parse(await fs.readFile(path.join(inbox, file), "utf8"));
+    assert.equal(taskId, "a");
+    await fs.unlink(path.join(inbox, file));
+    const receipt = path.join(receipts, requestId + ".json");
+    await fs.writeFile(receipt + ".tmp", JSON.stringify({ requestId, status: "delivered", runId: instruction.split("\n")[1] }));
+    await fs.rename(receipt + ".tmp", receipt);
+  }
+  const replies = await Promise.all(launches.map(r => r.promise));
+  assert.deepEqual(replies.map(r => r.result.structuredContent.run_id), launches.map((_, i) => "batch-" + i));
+  assert.deepEqual(await fs.readdir(receipts), []);
   for (const request of pending) a.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: request.id } });
   for (const reply of await Promise.all(pending.map((request) => request.promise))) { assert.equal(reply.result.isError, true); assert.match(reply.result.content[0].text, /cancelled/); }
   assert.deepEqual((await a.request("ping").promise).result, {});

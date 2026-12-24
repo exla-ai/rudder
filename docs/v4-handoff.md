@@ -3,6 +3,7 @@
 Helper concurrency (2026-12-24)
 
 - A parent can start more than four live helpers through `agents_start`. Helpers still cannot start nested helpers. Provider quotas, machine capacity and the separate plan scheduler still apply.
+- Helper launches and reads share one worker per MCP session. Pending dashboard receipts no longer occupy blocking tool slots, and a full peer broker cannot block helper operations. Pending helper requests have an 8 MiB memory budget.
 
 Shared decisions (2026-12-24)
 

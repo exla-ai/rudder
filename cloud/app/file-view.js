@@ -16,6 +16,10 @@ import { createEditor } from "/app/code-editor.js";
 import { paneFind, selectionIn } from "/app/chat-find.js";
 
 const FILE_POLL_MS = 2000;
+// Folders listed at once while someone waits (Refresh, a link to a file). The
+// background poll lists one at a time: Cloud refuses an account's 9th list in
+// flight, over all its tabs and devices (cloud/src/project-files/relay.ts).
+const WAITED_LISTS = 3;
 const EDIT_BYTES = 1024 * 1024;
 
 const utf8Bytes = (text) => new TextEncoder().encode(text).length;
@@ -84,23 +88,40 @@ export function FileTree({ source, onOpen, current = () => null, label = "Files"
   const expanded = new Set([""]);
   let generation = 0;
   let painted = "";
+  let requests = 0;
+  let waited = null; // the refresh someone is waiting for
+  const answered = new Map(); // path -> number of the request its entries came from
 
   async function load(path) {
+    const request = ++requests;
+    let folder;
     try {
       const value = await source.list(path);
-      folders.set(path, { entries: value.entries, truncated: value.truncated });
+      folder = { entries: value.entries, truncated: value.truncated };
     } catch (e) {
-      folders.set(path, { entries: [], truncated: false, error: e?.message || "Unable to open this folder" });
+      folder = { entries: [], truncated: false, error: e?.message || "Unable to open this folder" };
     }
+    // An answer that comes after a newer request's is out of date.
+    if (request < (answered.get(path) ?? 0)) return;
+    answered.set(path, request);
+    folders.set(path, folder);
   }
 
-  async function refresh() {
+  async function run(atOnce) {
     const mine = ++generation;
-    for (const path of [...expanded]) {
-      await load(path);
-      if (mine !== generation) return;
-    }
-    paint();
+    const paths = [...expanded];
+    // The root goes first, alone: it renews an old workspace binding once for the rest.
+    await load(paths.shift());
+    const next = async () => { while (mine === generation && paths.length) await load(paths.shift()); };
+    await Promise.all(Array.from({ length: atOnce }, next));
+    if (mine === generation) paint();
+  }
+
+  // The poll never restarts a refresh someone is waiting for.
+  const refresh = () => waited ?? run(1);
+  function refreshNow() {
+    const mine = run(WAITED_LISTS).finally(() => { if (waited === mine) waited = null; });
+    return waited = mine;
   }
 
   function paint() {
@@ -149,11 +170,12 @@ export function FileTree({ source, onOpen, current = () => null, label = "Files"
 
   paint();
   return {
-    el, source, refresh, paint,
-    /** Show `path`'s folder open, as when a Markdown link opens a file. */
-    reveal(path) {
+    el, source, refresh, refreshNow, paint,
+    /** Show `path`'s folder open, as when a Markdown link opens a file.
+     * `waiting` is false when no one asked for it (following an agent). */
+    reveal(path, waiting = true) {
       for (let folder = parentOf(path); folder; folder = parentOf(folder)) expanded.add(folder);
-      return refresh();
+      return waiting ? refreshNow() : run(1);
     },
     destroy() { generation++; },
   };

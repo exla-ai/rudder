@@ -154,7 +154,7 @@ export function AgentEditor({ panel, target, source, tree, view, own }) {
     if (view.file?.path !== path) {
       await view.open(source, path, { ...location, code: true });
       if (life.signal.aborted || session.path !== path) return;
-      void tree.reveal(path);
+      void tree.reveal(path, !automatic);
     } else if (location?.line) {
       await view.refresh();
       if (life.signal.aborted || session.path !== path || !session.follow || view.dirty()) return;

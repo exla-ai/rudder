@@ -28,7 +28,9 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
   # A new push to release-check/X.Y.Z replaces the staging in flight and frees
-  # its Offstage credit. A tag run always finishes.
+  # its Offstage slots and credit: GitHub signals only the step's shell, so the
+  # Offstage steps exec node, which cancels its task or sandbox before it exits.
+  # A tag run always finishes.
   cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 env:
@@ -93,7 +95,7 @@ jobs:
         env:
           OFFSTAGE_API_KEY: ${{ secrets.OFFSTAGE_API_KEY }}
           OFFSTAGE_API_URL: https://api.offstage.cloud
-        run: node .offstage/native.mjs
+        run: exec node .offstage/native.mjs
       - name: Stage the pair
         run: node scripts/release.mjs put-darwin
       - name: Offstage logs
@@ -136,7 +138,7 @@ jobs:
           ASC_KEY_P8: ${{ secrets.IOS_ASC_KEY_P8 }}
           MAC_DEVELOPER_ID_P12: ${{ secrets.MAC_DEVELOPER_ID_P12 }}
           MAC_DEVELOPER_ID_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_PASSWORD }}
-        run: node .offstage/mac.mjs
+        run: exec node .offstage/mac.mjs
       - name: Sign the update feed
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}

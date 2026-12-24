@@ -8,6 +8,44 @@ const URGENCY = {
 };
 const byUpdated = (x, y) => (y.a.updatedAt || 0) - (x.a.updatedAt || 0);
 
+function advice(agent) {
+  if (agent.stale || agent.visibility !== "team") return null;
+  return agent.outcomeAdvice;
+}
+
+export function outcomeLabel(agent) {
+  const hint = advice(agent);
+  if (hint?.gap) return "AI suggests checking for unfinished work";
+  return hint?.first ? "AI suggests reviewing this first" : "";
+}
+
+const byPriority = (x, y) => Number(!!advice(y.a)?.first) - Number(!!advice(x.a)?.first) || byUpdated(x, y);
+
+// The inbox is newest first. Annotate just the current turn's newest alert.
+// Never change the original event, its read state or its delivery level.
+export function inboxWithAdvice(items, state) {
+  const chats = new Map();
+  for (const project of state?.projects || []) {
+    for (const agent of project.agents || []) {
+      if (agent.inputAt && outcomeLabel(agent)) {
+        chats.set(`/app/p/${encodeURIComponent(project.workspaceId)}/a/${encodeURIComponent(agent.id)}`, agent);
+      }
+    }
+  }
+  const rows = items.map((item) => {
+    const agent = chats.get(item.url);
+    if (!agent || !["agent-attention", "agent-reply"].includes(item.source)) return { item };
+    chats.delete(item.url);
+    if (item.readAt || item.createdAt < agent.inputAt) return { item };
+    return { item, label: outcomeLabel(agent), first: advice(agent).first };
+  });
+  if (rows.some((row) => row.first)) {
+    const rank = ({ item, first }) => !item.readAt && item.level === "urgent" ? 2 : first ? 1 : 0;
+    rows.sort((a, b) => rank(b) - rank(a));
+  }
+  return rows;
+}
+
 export function classifyFleet(state) {
   const needs = [];
   const review = [];
@@ -34,8 +72,8 @@ export function classifyFleet(state) {
       }
     }
   }
-  needs.sort((x, y) => (x.reason.urgent - y.reason.urgent) || byUpdated(x, y));
-  review.sort(byUpdated);
+  needs.sort((x, y) => (x.reason.urgent - y.reason.urgent) || byPriority(x, y));
+  review.sort(byPriority);
   working.sort(byUpdated);
   finished.sort(byUpdated);
   return { needs, review, working, finished, totalActive: needs.length + working.length, projectCount: projects.length };

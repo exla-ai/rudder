@@ -6,6 +6,7 @@
 
 import { copyText, escapeHtml, h, icon, setText } from "/app/render.js";
 import { api, app, confirmDialog, openExternal, rel, showError, toMs, toast } from "/app/core.js";
+import { inboxWithAdvice } from "./all-agents-state.js";
 import { sendTestNotification, sourceLabel } from "/app/notifications.js";
 
 const BELL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
@@ -318,13 +319,14 @@ export function openMonitorCenter({ store, navigate, tab = "inbox", workspaceId 
   });
 
   function filteredInboxItems() {
+    const rows = inboxWithAdvice(items, st?.state);
     if (inboxFilter === "urgent") {
-      return items.filter((it) => it.level === "urgent" || it.level === "warning");
+      return rows.filter(({ item, first }) => first || item.level === "urgent" || item.level === "warning");
     }
     if (inboxFilter === "monitors") {
-      return items.filter((it) => it.source === "monitor" || it.source === "reminder");
+      return rows.filter(({ item }) => item.source === "monitor" || item.source === "reminder");
     }
-    return items;
+    return rows;
   }
 
   function paintInbox() {
@@ -358,7 +360,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox", workspaceId 
       return;
     }
 
-    for (const item of visible) {
+    for (const { item, label } of visible) {
       const unread = !item.readAt;
       const level = item.level || "info";
       const row = h(`<div class="card mc-item${unread ? " unread" : ""}" data-level="${escapeHtml(level)}">
@@ -369,6 +371,7 @@ export function openMonitorCenter({ store, navigate, tab = "inbox", workspaceId 
             <span class="mc-src-badge" data-source="${escapeHtml(item.source || "agent")}">${escapeHtml(sourceLabel(item.source))}</span>
             <span class="mc-time">${escapeHtml(rel(item.createdAt) || "now")}</span>
           </div>
+          ${label ? `<div class="mc-item-sub">${escapeHtml(label)}</div>` : ""}
           ${item.subtitle ? `<div class="mc-item-sub">${escapeHtml(item.subtitle)}</div>` : ""}
           ${item.body ? `<div class="mc-item-body">${escapeHtml(item.body)}</div>` : ""}
         </div>

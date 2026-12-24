@@ -47,6 +47,8 @@ import { createMachineShell } from "./machine-shell.mjs";
 import { createProjectControl } from "./project-control.mjs";
 import { RUN_WATCH_MS, createRunWatch, runSignature } from "./run-watch.mjs";
 import { queueSteer, readSteerReceipt, waitRunWorking, waitSteerReceipt, withdrawSteer } from "./steer-inbox.mjs";
+import { createOutcomeAdvisor } from "./outcome-decisions.mjs";
+import { advisedTask, readyModels, recommendTask } from "./task-advice.mjs";
 import { decideThreadAsync, isGeneralChat, rememberThreadDecision } from "./thread-decisions.mjs";
 import { cleanupPaths, cleanupSummary, createCleanupJob, readProcesses } from "./cleanup.mjs";
 import { startHomeTelemetry } from "./telemetry.mjs";
@@ -65,6 +67,7 @@ import { createVibeprintHosts } from "./vibeprint-host.mjs";
 import { createHostUpdates, hostInfo, offeredHomeUpdate, readHostUpdateFailure, takeHomeUpdateRequest, writeHomeUpdateStatus } from "./home-host.mjs";
 import { createCoordinatorTools, startCoordinatorBroker, writeCoordinatorFiles } from "./coordinator.mjs";
 import { createMonitorManager } from "./monitors.mjs";
+import { createContextAccess } from "./context-decisions.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
 import { createFlowManager } from "./flow-runner.mjs";
 import { loadAutonomyPolicy, formatPolicyPrompt } from "./autonomy-policy.mjs";
@@ -86,6 +89,8 @@ if (!rudderDist) {
 }
 const fromDist = (file) => pathToFileURL(path.join(rudderDist, file)).href;
 const codexAnswerQueue = createCodexAnswerQueue({ changed: scheduleStateSoon });
+const { decide, decisionText } = await import(fromDist("decisions.js"));
+const { workflowQuestion, deterministicTaskRoute } = await import(fromDist("task-routing.js"));
 const { redactTaskSummarySecrets } = await import(fromDist("task-summary.js"));
 const { modelName } = await import(fromDist("models.js"));
 // Several Claude Code and Codex accounts, each a config dir (src/accounts.ts).
@@ -283,6 +288,10 @@ function observeCompletionTransition(project, agent) {
   const key = `${project.workspaceId}:${agent.id}`;
   const prev = prevAgentStatus.get(key);
   prevAgentStatus.set(key, agent.status);
+  outcomeAdvisor.observe(project.workspaceId, prev, agent, () => {
+    const record = readRunJson(path.join(project.dir, ".rudder", "runs", agent.id, "run.json"));
+    if (record?.visibility !== "private") return record?.taskSummary;
+  });
   if (prev && prev !== "working" && agent.status === "working" && !activeTurnContext.has(key)) {
     captureTurnBaseline(project, agent.id, null);
   }
@@ -455,6 +464,10 @@ const tailscale = createTailscale({
 });
 
 const baseChildEnv = buildChildEnv(vault?.env ?? {});
+const outcomeAdvisor = createOutcomeAdvisor({
+  env: baseChildEnv, decide, decisionText, changed: scheduleStateSoon, log,
+  visibleRuns: (workspaceId) => contextAccess.visibleRuns(workspaceId),
+});
 const accountAvailabilityFile = path.join(PERSIST_HOME, ".rudder", "account-availability.json");
 baseChildEnv.RUDDER_ACCOUNT_AVAILABILITY = accountAvailabilityFile;
 // The Rudder browser (browser.mjs): one Chrome every harness's agents drive
@@ -716,9 +729,17 @@ const memoryService = createMemoryService({
   log,
 });
 void memoryService.start().catch((error) => log(`memory: ${error.message}`));
+const contextAccess = createContextAccess((packet) => {
+  if (controlSocket?.readyState !== WebSocket.OPEN) throw new Error("Connect to Cloud to check chat visibility.");
+  controlSocket.send(JSON.stringify(packet));
+});
 startMemoryBroker({
   socketPath: MEMORY_SOCKET,
-  tools: createMemoryTools({ memory: memoryService, discoverTools: mcpHub.discoverTools, coordinatorTools, projects: () => [...projects.values()] }),
+  tools: createMemoryTools({
+    memory: memoryService, discoverTools: mcpHub.discoverTools, coordinatorTools, projects: () => [...projects.values()],
+    visibleRuns: contextAccess.visibleRuns, decide, redact: decisionText,
+    getApiKey: () => baseChildEnv.RUDDER_DECISION_ASSIST === "1" && baseChildEnv.GEMINI_API_KEY?.trim(),
+  }),
   log,
 });
 // Per-project Agent Flow runner and passive Custom Evals engine.
@@ -1109,6 +1130,10 @@ function connectControl() {
       // The list is re-sent whenever a laptop runs `rudder cloud`, which may
       // have just put a repo's .env files in the vault: pick those up first.
       void projectControl.update(message.repos).catch((error) => log(`project list: ${error.message}`));
+      return;
+    }
+    if (message?.type === "context-access") {
+      contextAccess.receive(message);
       return;
     }
     if (message?.type === "update-available") {
@@ -1665,10 +1690,20 @@ async function dispatchRpc(method, params) {
     // A queued message the app gave up on (its Retry or Remove).
     return await withdrawSteer(project.dir, String(params.requestId || ""));
   }
+  if (method === "recommendTask") {
+    const apiKey = baseChildEnv.GEMINI_API_KEY;
+    if (!apiKey?.trim()) throw new Error("Set GEMINI_API_KEY on this machine to request recommendations.");
+    return recommendTask({
+      apiKey, text: params.text, decide, redact: decisionText, workflowQuestion, deterministicTaskRoute,
+      models: readyModels((await listModels()).harnesses, credentials),
+    });
+  }
+  const advised = (method === "threadMessage" || method === "task") && params.launch
+    ? advisedTask(params, readyModels((await listModels()).harnesses, credentials)) : null;
   if (method === "threadMessage") {
     const decision = await rememberThreadDecision(project.dir, params, () => decideThreadAsync({
       apiKey: baseChildEnv.GEMINI_API_KEY,
-      redact: redactTaskSummarySecrets,
+      decide, redact: decisionText,
       text: params.text,
       mode: params.mode,
       // Explicit new threads only need existing agents for path collisions.
@@ -1676,9 +1711,9 @@ async function dispatchRpc(method, params) {
     }));
     const runId = decision.run;
     const send = () => deliveryQueue.send(project, {
-      kind: runId ? "routed-steer" : decision.reason === "general" ? "general" : "task",
+      kind: advised?.kind ?? (runId ? "routed-steer" : decision.reason === "general" ? "general" : "task"),
       taskId: runId ?? "conductor",
-      instruction: params.text,
+      instruction: advised?.instruction ?? params.text,
       requestId: params.requestId,
       from: "user",
     });
@@ -1694,7 +1729,7 @@ async function dispatchRpc(method, params) {
     return { ...sent, ...(runId && { run: runId }), decision };
   }
   if (method === "task") {
-    return await steer(project, { kind: "task", taskId: "conductor", instruction: String(params.text || ""), requestId: params.requestId });
+    return await steer(project, { kind: advised?.kind ?? "task", taskId: "conductor", instruction: advised?.instruction ?? String(params.text || ""), requestId: params.requestId });
   }
   if (method === "keys") {
     return await steer(project, { kind: "keys", taskId: String(params.runId || ""), instruction: String(params.keys || "") });
@@ -2411,7 +2446,7 @@ async function deliver(project, { kind, taskId, instruction, requestId: asked, f
     }
     // The channel already tracks this receipt and the transcript. Let its
     // composer finish now. The next publish arms runWatch for an idle turn.
-    if (receipt.run && (kind === "task" || kind === "branch" || kind === "general")) {
+    if (receipt.run && (kind === "task" || kind === "advised-task" || kind === "branch" || kind === "general")) {
       await publishLaunch(project, receipt.run);
     } else if (kind === "routed-steer") {
       scheduleStateSoon();
@@ -2528,7 +2563,7 @@ async function publishState() {
   evalsManager.observeProjects(list);
   const httpsState = ports.length ? ports.every((entry) => entry.url.startsWith("https:")) : null;
   const state = { type: "state", projects: list, tailnet: { ...tailscale.snapshot(), https: httpsState }, credentials, logins: logins.snapshot(),
-    host: { ...hostInfo(process.env), threadRouting: baseChildEnv.GEMINI_API_KEY?.trim() ? "auto" : "local" },
+    host: { ...hostInfo(process.env), taskRecommendations: !!baseChildEnv.GEMINI_API_KEY?.trim(), threadRouting: baseChildEnv.GEMINI_API_KEY?.trim() ? "auto" : "local" },
   };
   const json = JSON.stringify(state);
   if (json === lastStateJson) {

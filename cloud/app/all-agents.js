@@ -11,7 +11,7 @@ import { openDiffPanel } from "/app/diff-panel.js";
 import { feedbackButton } from "/app/feedback.js";
 import { openNeedsDeck } from "/app/needs-deck.js";
 import { agentStatus, needsYou } from "./agent-status.js";
-import { classifyFleet } from "./all-agents-state.js";
+import { classifyFleet, outcomeLabel } from "./all-agents-state.js";
 
 export const ALL_PATH = "/app/all";
 export const allAgentPath = (ws, run) => `${ALL_PATH}/${encodeURIComponent(ws)}/${encodeURIComponent(run)}`;
@@ -352,8 +352,9 @@ export function MissionControlDeck({
     badgeEl.className = `mc-badge pill ${item.status.cls}`;
     setText(badgeEl, item.status.label);
     const preview = askOneLiner(item.ask) || item.reason?.detail || oneLine(a.lastMessage || a.summary || "");
-    subEl.hidden = !preview;
-    setText(subEl, preview);
+    const detail = [outcomeLabel(a), preview].filter(Boolean).join(" · ");
+    subEl.hidden = !detail;
+    setText(subEl, detail);
   }
 
   function update() {

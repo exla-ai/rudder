@@ -611,21 +611,28 @@ function modelSheet({ title, use, note = "" }) {
  * A chip that shows the harness and model new agents start on and opens the
  * picker; `compact` leaves the effort out. Returns { el, refresh() }.
  */
-export function modelChip(ws, { compact = false } = {}) {
+export function modelChip(ws, { compact = false, onPicked } = {}) {
   const el = h(CHIP);
   if (compact) el.classList.add("compact");
+  let taskModel = null;
   const refresh = () => {
+    if (taskModel) {
+      paintChip(el, { backend: taskModel.backend, name: taskModel.label });
+      el.title = taskModel.label + " for this task. Choose a project default";
+      el.setAttribute("aria-label", el.title);
+      return;
+    }
     const c = currentChoice(ws);
     const row = c && rowFor(c.backend, c.model);
     paintChip(el, c ? { backend: c.backend, name: row?.label ?? c.name, effort: compact ? null : variantEffort(row, c.model) ?? c.effort } : { backend: null, name: "Choose model" });
     el.setAttribute("aria-label", `Model for new agents: ${choiceLabel(c)}. Change`);
     el.title = `New agents start on ${choiceLabel(c)}`;
   };
-  el.addEventListener("click", () => openModelPicker(ws, { onPicked: refresh }));
+  el.addEventListener("click", () => openModelPicker(ws, { onPicked: onPicked ?? refresh }));
   refresh();
   // The label reads the list; a failed fetch shows when the sheet opens.
   if (!modelsFresh) loadModels().then(refresh).catch(() => {});
-  return { el, refresh };
+  return { el, refresh, forTask(model) { taskModel = model; refresh(); } };
 }
 
 export function openModelPicker(ws, { onPicked } = {}) {

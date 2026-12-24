@@ -11,7 +11,7 @@ import { app, api, coarse, rel, toast, track } from "/app/core.js";
 import { openDiffPanel } from "/app/diff-panel.js";
 import { agentModelLabel } from "/app/model-picker.js";
 import { answeredAsks } from "./agent-status.js";
-import { classifyFleet } from "./all-agents-state.js";
+import { classifyFleet, outcomeLabel } from "./all-agents-state.js";
 import { harnessLogo } from "/app/harness-logos.js";
 
 const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
@@ -37,6 +37,14 @@ export function permissionReview(workspace, run, ask) {
     }
   });
   return el;
+}
+
+function paintAdvice(card, agent) {
+  const el = card.querySelector("[data-outcome-advice]");
+  if (!el) return;
+  const label = outcomeLabel(agent);
+  el.hidden = !label;
+  setText(el, label);
 }
 
 function resolveCtx(ctx) {
@@ -537,6 +545,7 @@ export function openNeedsDeck({ store, navigate, queue } = {}) {
         <span class="pill nd-reason ${reason.cls}"><span class="dot"></span><span class="nd-reason-txt"></span></span>
       </div>
       <h3 class="nd-title"></h3>
+      <div class="ask-desc" data-outcome-advice hidden></div>
       <div class="nd-content"></div>
       <div class="nd-err" role="alert" hidden></div>
       <div class="nd-actions"></div>
@@ -562,6 +571,7 @@ export function openNeedsDeck({ store, navigate, queue } = {}) {
 
     setText(cardBody.querySelector(".nd-title"), a.title || a.task || "Untitled agent");
 
+    paintAdvice(cardBody, a);
     const contentEl = cardBody.querySelector(".nd-content");
     const actionsEl = cardBody.querySelector(".nd-actions");
     const errEl = cardBody.querySelector(".nd-err");
@@ -806,7 +816,9 @@ export function openNeedsDeck({ store, navigate, queue } = {}) {
     setText(counterEl, `${index + 1} of ${items.length}`);
     stepGroup.hidden = items.length <= 1;
     shellEl.dataset.depth = items.length >= 3 ? "2" : items.length === 2 ? "1" : "0";
-    if (nextSig !== activeAskSig) {
+    if (nextSig === activeAskSig) {
+      paintAdvice(stageEl, item.a);
+    } else {
       reviseOpen = false;
       selectedOpt = -1;
       errorMsg = "";

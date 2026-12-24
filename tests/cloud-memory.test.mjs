@@ -25,6 +25,7 @@ import {
   titleMatchesOutcome,
 } from "../cloud/worker/memory.mjs";
 
+import { createContextAccess } from "../cloud/worker/context-decisions.mjs";
 import { createMcpHub } from "../cloud/worker/mcp-hub.mjs";
 import { memoryEvalSummary } from "../scripts/self-rsi-memory-eval.mjs";
 
@@ -272,11 +273,50 @@ test("memory-mcp.mjs stdio proxy exposes native Git-grounded memory + read-only 
     const hub = createMcpHub({ home: tmp, stateDir: tmp, baseEnv: { PATH: "" } });
     await hub.handle({ op: "save", name: "docs", server: { url: "https://mcp.context7.com/mcp", harnesses: ["codex"] } });
     await hub.handle({ op: "save", name: "local", server: { command: "private-binary", harnesses: ["claude"] } });
+    fs.mkdirSync(path.join(tmp, "mac"));
+    fs.writeFileSync(path.join(tmp, "mac", "signing.swift"), "");
+    await memory.save({
+      content: "Signing uses the keychain. Local-only note.", scope: "project", project: "exla-ai/rudder",
+      kind: "landmine", anchors: ["mac/signing.swift"], tags: ["signing"],
+    });
+    const runs = [
+      { id: "run-42", backend: "codex" },
+      ...[1, 2, 3].map((day) => ({
+        id: "check-" + day, taskSummary: "Daily signing review", task: "local-only task",
+        updatedAt: "2026-12-0" + day + "T12:00:00Z", status: "completed",
+      })),
+      { id: "private", taskSummary: "private title" },
+      { id: "helper", taskSummary: "helper title", parentRunId: "run-42" },
+      { id: "other", taskSummary: "Contact person@example.com" },
+      { id: "untitled", task: "unpublished body" },
+    ];
+    let enabled = false;
+    let privateCaller = false;
+    const access = createContextAccess(({ workspaceId, request }) => {
+      assert.equal(workspaceId, "rudder");
+      const visible = runs.filter((r) => r.id !== "private" && !(privateCaller && r.id === "run-42"));
+      access.receive({ request, runs: visible.map((r) => r.id) });
+    });
+    const batches = [];
     const tools = createMemoryTools({
       discoverTools: hub.discoverTools,
       memory,
       coordinatorTools,
-      projects: () => [{ name: "exla-ai/rudder", dir: tmp, status: "running", agents: () => [{ id: "run-42" }] }],
+      projects: () => [{
+        workspaceId: "rudder", name: "exla-ai/rudder", dir: tmp, status: "running",
+        agents: (summarize = (row) => row) => runs.map(summarize),
+      }],
+      visibleRuns: access.visibleRuns,
+      getApiKey: () => enabled ? "fixture" : null,
+      redact: (label, max) => label.replace(/\S+@\S+/g, "[redacted]").slice(0, max),
+      decide: async ({ input, questions }) => {
+        batches.push({ input, questions });
+        if (input.topic === "timeout") throw new Error("Decision timed out");
+        return Object.fromEntries(Object.keys(questions).map((key) => [key, {
+          choice: key === "integration" ? input.integration.find((t) => t.name === "context7").key : input[key][0].key,
+          confidence: key === "chat" ? 0.2 : 0.9,
+        }]));
+      },
     });
     broker = startMemoryBroker({ socketPath, tools, log: () => {} });
     await new Promise((r) => setTimeout(r, 40));
@@ -326,6 +366,34 @@ test("memory-mcp.mjs stdio proxy exposes native Git-grounded memory + read-only 
     ]);
     assert.ok(catalog.some(({ name, about }) => name === "exa" && /search/i.test(about)));
     assert.doesNotMatch(discovery, /private-binary|https?:|command|header|envKeys/i);
+
+    const select = (args) => rpc({ id: 9, method: "tools/call", params: { name: "select_context", arguments: args } });
+    assert.equal((await select({ topic: "signing" })).result.isError, true);
+    enabled = true;
+    assert.ok((await rpc({ id: 10, method: "tools/list" })).result.tools.some((t) => t.name === "select_context"));
+    assert.equal((await select({ topic: "signing", project: "other" })).result.isError, true);
+    await assert.rejects(tools.call("select_context", { topic: "signing" }, { caller: "unknown", cwd: tmp }), /visible project agent/);
+    privateCaller = true;
+    assert.match((await select({ topic: "signing" })).result.content[0].text, /team-visible/);
+    privateCaller = false;
+    assert.equal((await select({ topic: "private title" })).result.isError, true);
+    const direct = async (topic) => JSON.parse((await select({ topic })).result.content[0].text);
+    assert.equal((await direct("context7")).integration.configuredForAgent, true);
+    assert.equal((await direct("mac/signing.swift")).file, "mac/signing.swift");
+    assert.equal((await direct("check-2")).chat.title, "Daily signing review");
+    assert.equal(batches.length, 0);
+    const context = await direct("signing");
+    assert.equal(batches.length, 1);
+    assert.equal(Object.keys(batches[0].questions).length, 5);
+    assert.doesNotMatch(JSON.stringify(batches), /local-only|private|helper title|unpublished body|@example|check-1|https?:/i);
+    assert.equal(context.file, "mac/signing.swift");
+    assert.match(context.memory.content, /Local-only note/);
+    assert.equal(context.integration.name, "context7");
+    assert.equal(context.chat, undefined, "low confidence cannot select a sibling");
+    assert.match(context.routine.suggestion, /Schedule routine/);
+    const timeout = await select({ topic: "timeout" });
+    assert.equal(timeout.result.isError, true);
+    assert.match(timeout.result.content[0].text, /Decision timed out/);
 
     const searched = await rpc({ id: 3, method: "tools/call", params: { name: "memory_search", arguments: { query: "git push credential" } } });
     assert.equal(searched.result.isError, false);

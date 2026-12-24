@@ -189,6 +189,7 @@ const home = () => homeMode === "none" ? null : ({
   activeAgents: projects.reduce((n, p) => n + p.agents.filter((a) => a.status === "working").length, 0),
   lastActivityAt: iso(now() - 2 * MIN),
   tailnet: tailnet(),
+  taskRecommendations: true,
   threadRouting: "auto",
   credentials: homeMode === "running" ? { ...creds, github: githubConnected ? { ok: true, account: "viraatdas", detail: null } : { ok: false, account: null, detail: "no GitHub token in the vault" }, checkedAt: iso(now()) } : null,
   logins,
@@ -207,10 +208,10 @@ const agent = (o) => named({
   lastMessageAt: o.lastMessage ? o.updatedAt ?? T0 - 10 * MIN : null, ...o,
 });
 
-function startMockTask(project, text) {
+function startMockTask(project, text, launch) {
   const id = `run_${Math.random().toString(36).slice(2, 8)}`;
   const title = String(text || "New task").split(/[.\n]/)[0].slice(0, 60);
-  project.agents.unshift(agent({ id, title, task: text, status: "working", backend: "claude", model: "opus", mode: "main", createdAt: now(), updatedAt: now(), fresh: true }));
+  project.agents.unshift(agent({ id, title, task: text, status: "working", backend: launch?.backend ?? "claude", model: launch?.model ?? "opus", mode: "main", createdAt: now(), updatedAt: now(), fresh: true }));
   project.lastActivityAt = iso(now());
   return id;
 }
@@ -2179,6 +2180,9 @@ const server = http.createServer(async (req, res) => {
       }
       return json(res, 200, { home: home() });
     }
+    if (p === "/api/app/recommend-task") {
+      return json(res, 200, { model: { backend: "codex", model: "gpt-6.3-astra", label: "Astra 6.3" }, route: "plan", confidence: 0.91 });
+    }
     if (p === "/api/app/send" || p === "/api/app/thread-decisions") {
       let decision;
       if (p === "/api/app/thread-decisions") {
@@ -2194,17 +2198,16 @@ const server = http.createServer(async (req, res) => {
         try {
           decision = await decideThreadAsync({
             text: body.text, mode: body.mode, threads, apiKey: "mock", redact: (value) => value,
-            fetchImpl: async (_, request) => {
-              const { topics } = JSON.parse(JSON.parse(request.body).input);
+            decide: async ({ input: { topics } }) => {
               const choice = topics.find((topic) => topic.localMatch)?.key || "general";
-              return Response.json({ answers: { destination: { type: "choice", choice, confidence: 1 } } });
+              return { destination: { choice, confidence: 1 } };
             },
           });
         } catch (error) {
           return json(res, 409, { error: error.message });
         }
         if (decision.kind === "new") {
-          const run = startMockTask(project, body.text);
+          const run = startMockTask(project, body.text, body.launch);
           if (decision.reason === "general") project.agents.find((a) => a.id === run).title = "General";
           return json(res, 200, { ok: true, status: "delivered", decision, run });
         }
@@ -2304,7 +2307,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/app/task") {
       const proj = projects.find((x) => x.workspaceId === body.workspace);
       if (!proj) return json(res, 404, { error: "Project not found" });
-      const run = startMockTask(proj, body.text);
+      const run = startMockTask(proj, body.text, body.launch);
       return json(res, 200, { ok: true, status: "delivered", run });
     }
     if (p === "/api/app/action" && body.action === "approve") {

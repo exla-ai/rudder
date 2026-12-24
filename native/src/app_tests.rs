@@ -10824,7 +10824,19 @@ fn a_slow_workspace_is_prepared_off_the_app_loop_behind_a_preparing_row() {
     app.model = default_model_for(Backend::Claude).to_string();
     app.workspace_prep_inline = false;
     let started = Instant::now();
-    app.start_single_run_task("add a health check endpoint");
+    let original = app.model.clone();
+    let inbox = repo.join(".rudder/steer");
+    fs::create_dir_all(&inbox).unwrap();
+    let request = serde_json::json!({
+        "requestId": "recommend-1", "kind": "advised-task", "taskId": "conductor",
+        "instruction": serde_json::json!({
+            "text": "add a health check endpoint", "backend": "claude", "model": "haiku", "route": "execute"
+        }).to_string()
+    });
+    fs::write(inbox.join("recommend-1.json"), request.to_string()).unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(app.model, original);
+    assert_eq!(app.agents[0].model, "haiku");
     assert!(
         started.elapsed() < Duration::from_millis(1500),
         "the launch waited for its workspace"

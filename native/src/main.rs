@@ -7777,7 +7777,7 @@ impl App {
         // New local tasks choose a workflow automatically. Ordinary implementation
         // keeps the existing isolated worker scope; only a clear multi-part task
         // enters the existing approval-gated planner.
-        self.route_fresh_task(input, request_id)
+        self.route_fresh_task(input, request_id, None)
     }
 
     fn check_new_agent_account(&self) -> Result<(), String> {
@@ -7788,7 +7788,42 @@ impl App {
             .map_err(|error| error.to_string())
     }
 
-    fn route_fresh_task(&mut self, input: &str, request_id: Option<&str>) -> Result<TaskSubmission, String> {
+    // A recommendation applies to this request alone. Keep commands, planner
+    // conversations and cloud forwarding on their existing submission path.
+    fn submit_advised_task(&mut self, payload: &str, id: &str) -> Result<TaskSubmission, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Launch {
+            backend: Option<String>,
+            model: Option<String>,
+            route: Option<TaskRoute>,
+            text: String,
+        }
+        let launch: Launch = serde_json::from_str(payload).map_err(|_| "Invalid task recommendation")?;
+        let task = sanitize_steer_instruction(&launch.text);
+        let input = task.trim();
+        if input.is_empty() || input.starts_with(['/', '$']) || self.cloud_mode
+            || self.plan().awaiting_approval || self.planner_awaiting_input()
+        {
+            return Err("Recommendations apply to new tasks only. Clear the suggestion and send again.".into());
+        }
+        let previous = (self.backend, self.model.clone(), self.effort);
+        match (launch.backend, launch.model) {
+            (Some(provider), Some(model)) if !model.is_empty() && !model.starts_with('-')
+                && !model.contains(char::is_whitespace) && !model.contains(char::is_control) => {
+                let backend = provider_backend(&provider).ok_or("Invalid recommended provider")?;
+                crate::agent_model::validate_model_spec(backend, &model, None, None)?;
+                (self.backend, self.model, self.effort) = (backend, model, None);
+            }
+            (None, None) if launch.route.is_some() => {}
+            _ => return Err("Invalid recommended model".into()),
+        }
+        let result = self.route_fresh_task(input, Some(id), launch.route);
+        (self.backend, self.model, self.effort) = previous;
+        result
+    }
+
+    fn route_fresh_task(&mut self, input: &str, request_id: Option<&str>, chosen: Option<TaskRoute>) -> Result<TaskSubmission, String> {
         if let Err(error) = self.check_new_agent_account() {
             if self.task_input.is_empty() {
                 self.replace_task_input(input.to_string());
@@ -7816,8 +7851,17 @@ impl App {
             model: self.model.clone(),
             effort: self.effort,
         };
-        let decision = deterministic_task_route(input);
-        if decision.route == TaskRoute::Discuss || !optional_decisions_routing_enabled() {
+        let mut decision = deterministic_task_route(input);
+        if let Some(route) = chosen {
+            if decision.route != TaskRoute::Discuss && !(decision.route == TaskRoute::Plan && route == TaskRoute::Execute) {
+                decision = TaskRoutingDecision {
+                    route,
+                    source: "recommendation".into(),
+                    reason: "applied by the user for this task".into(),
+                };
+            }
+        }
+        if chosen.is_some() || decision.route == TaskRoute::Discuss || !optional_decisions_routing_enabled() {
             self.finish_task_routing(TaskRoutingOutcome { request, decision });
             return Ok(TaskSubmission::Routed);
         }
@@ -14465,8 +14509,13 @@ impl App {
                         continue;
                     }
                 }
-                "task" if valid_request_id && task_id == "conductor" => {
-                    match self.submit_conductor_task(&sanitize_steer_instruction(&instruction), Some(&request_id)) {
+                "task" | "advised-task" if valid_request_id && task_id == "conductor" => {
+                    let submission = if kind == "advised-task" {
+                        self.submit_advised_task(&instruction, &request_id)
+                    } else {
+                        self.submit_conductor_task(&sanitize_steer_instruction(&instruction), Some(&request_id))
+                    };
+                    match submission {
                         Ok(TaskSubmission::Routed) => {
                             let _ = std::fs::remove_file(&path);
                             continue;

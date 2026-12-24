@@ -324,7 +324,7 @@ pub(crate) fn optional_decisions_routing_enabled() -> bool {
     }
     // Opt-in without a key still traverses the background path so activity can
     // visibly explain the deterministic fallback rather than silently skipping it.
-    env::var("RUDDER_TASK_ROUTING").as_deref() == Ok("decisions")
+    matches!(env::var("RUDDER_TASK_ROUTING").as_deref(), Ok("decisions" | "gemini"))
 }
 
 fn classifier_fallback(mut decision: TaskRoutingDecision, code: &str) -> TaskRoutingDecision {
@@ -339,7 +339,8 @@ pub(crate) fn classify_task_with_cli(cwd: &Path, task: &str) -> TaskRoutingDecis
     if fallback.route == TaskRoute::Discuss || task.len() > 64 * 1024 {
         return fallback;
     }
-    if !env::var("OPENAI_API_KEY").is_ok_and(|value| !value.trim().is_empty()) {
+    let key = if env::var("RUDDER_TASK_ROUTING").as_deref() == Ok("gemini") { "GEMINI_API_KEY" } else { "OPENAI_API_KEY" };
+    if !env::var(key).is_ok_and(|value| !value.trim().is_empty()) {
         return classifier_fallback(fallback, "no-api-key");
     }
     let fallback = classifier_fallback(fallback, "unavailable");

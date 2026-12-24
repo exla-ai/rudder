@@ -48,6 +48,7 @@ import { COMPACTING_HTML, compactHasDetail, compactHtml, paintCompacting, paintC
 import { mountSubagentTray } from "/app/subagent-tray.js";
 import { mountRunningStrip } from "/app/running-strip.js";
 import { applyAgentEdits, branchAgent, closeAgent, editInPlace, isMenuKey, isRenaming, pinAgent, renameAgent, rowMenu, showAgentMenu } from "/app/agent-menu.js";
+import { taskRecommendation } from "/app/task-recommendation.js";
 import { beginLaunch, dismissLaunch, launchedRun } from "/app/launch.js";
 import { chatMessageSizeError } from "/app/chat-message.js";
 import { awaitsReceipt, decodePending, encodePending, isCommand, leavesRecord, seenIdsOf, sendAttempts, sentAfter, settlePending, unanswered, withAttachments } from "/app/pending.js";
@@ -4731,7 +4732,7 @@ function ProjectScreen(ws) {
   const phoneBar = matchMedia("(max-width: 560px)");
   const warmSlot = el.querySelector(".warm-slot");
   const placeWarm = () => { if (phoneBar.matches) warmSlot.appendChild(warmChip.el); else bar.insertBefore(warmChip.el, headModel.el); };
-  const headModel = modelChip(ws, { compact: true });
+  const headModel = modelChip(ws, { compact: true, onPicked: syncModel });
   headModel.el.classList.add("head-model");
   bar.appendChild(headModel.el);
   placeWarm();
@@ -4787,11 +4788,12 @@ function ProjectScreen(ws) {
         return true;
       }
       if (!text) { toast("Say what the agent should do with the files"); return false; }
+      const launch = recommendation.launch;
       const pending = /^[$/]/.test(text) ? null : beginLaunch({
         ws, text, files, label: "New chat", thread: false, draft: launchDraft,
         status: files.length ? "Uploading attachments…" : "Preparing workspace…",
       });
-      const requestId = starts.id([text, ...files.map((f) => `${f.name || f.file?.name}:${f.file?.size || 0}`)].join("\n"));
+      const requestId = starts.id([JSON.stringify(launch), text, ...files.map((f) => `${f.name || f.file?.name}:${f.file?.size || 0}`)].join("\n"));
       try {
         const paths = [];
         for (const [i, f] of files.entries()) {
@@ -4800,7 +4802,7 @@ function ProjectScreen(ws) {
           paths.push(await uploadAttachment(ws, f.file));
         }
         pending?.progress("Preparing workspace…");
-        const res = await api("/api/app/task", { method: "POST", body: { workspace: ws, text: withAttachments(text, paths), requestId, files: files.length } });
+        const res = await api("/api/app/task", { method: "POST", body: { workspace: ws, text: withAttachments(text, paths), requestId, files: files.length, launch } });
         if (pending) {
           const run = await launchedRun(ws, res, () => pending.progress("Waiting for the dashboard…"));
           launchDraft = {};
@@ -4824,9 +4826,14 @@ function ProjectScreen(ws) {
   el.appendChild(composer.el);
   // Above the task box: the model new agents start on.
   const tools = h(`<div class="c-tools"></div>`);
-  const taskModel = modelChip(ws);
-  const syncModel = () => { taskModel.refresh(); headModel.refresh(); };
+  const taskModel = modelChip(ws, { onPicked: syncModel });
+  function syncModel() {
+    recommendation.reset();
+    taskModel.refresh();
+    headModel.refresh();
+  }
   tools.appendChild(taskModel.el);
+  const recommendation = taskRecommendation(ws, composer, taskModel);
   // "New agents here are private" (team.ts): only once you have a team.
   const privBtn = h(`<button type="button" class="tool-chip priv-chip" hidden aria-pressed="false"></button>`);
   let privOverride = null; // what this device just set, until the state agrees
@@ -4838,7 +4845,7 @@ function ProjectScreen(ws) {
     const sig = String(on);
     if (privBtn.dataset.sig === sig) return;
     privBtn.dataset.sig = sig;
-    privBtn.innerHTML = `${icon(on ? "lock" : "users")}<span>${on ? "New agents private" : "Team sees new agents"}</span>`;
+    privBtn.innerHTML = `${icon(on ? "lock" : "users")}<span class="priv-long">${on ? "New agents private" : "Team sees new agents"}</span><span class="priv-short">${on ? "Private" : "Team"}</span>`;
     privBtn.classList.toggle("on", on);
     privBtn.setAttribute("aria-pressed", String(on));
     privBtn.title = on ? "New agents in this project are private. Click to let your team see new ones" : "Your team sees new agents in this project. Click to make new ones private";
@@ -4933,6 +4940,7 @@ function ProjectScreen(ws) {
     }
     composer.el.hidden = false;
     paintPriv(p);
+    recommendation.update(true);
     warmChip.update(p.warm);
     setText(el.querySelector(".title"), p.name || p.repo);
     setText(el.querySelector(".repo"), [p.repo || "Local project", p.ref].filter(Boolean).join(" @ "));

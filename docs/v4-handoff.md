@@ -1,5 +1,10 @@
 # Rudder v4 handoff (2026-11-04)
 
+Shared decisions (2026-12-24)
+
+- Task and thread routing share bounded choice validation and a short in-memory cache. New tasks can apply an available model and workflow for one launch. Local discussion and plan approval constraints still apply.
+- Decision Assist is opt-in with a Gemini key. Cloud confirms team visibility before project context selection and completion advice. These hints never change verification, permissions or notification delivery. See README for configuration and the synthetic routing evaluation.
+
 Agent routines, judgment and verification (2026-12-24)
 
 - Manual requests reach the active model in the user's own words. Planner goals and explicit success criteria remain structured. Exact thread destinations, pending questions and file collisions stay local. Configured homes use Gemini for ambiguous destinations with a redacted message and titles.

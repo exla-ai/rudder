@@ -11,6 +11,7 @@
 //   `git diff --name-only <commit>..HEAD` on read so memories referencing changed
 //   or deleted files are automatically flagged STALE and demoted.
 
+import { CONTEXT_TOOL, selectContext } from "./context-decisions.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -1217,11 +1218,17 @@ function resolveCallerProject(projects, { caller, cwd }) {
   return null;
 }
 
-export function createMemoryTools({ memory, coordinatorTools, projects, discoverTools }) {
+export function createMemoryTools({ memory, coordinatorTools, projects, discoverTools, visibleRuns, decide, getApiKey, redact }) {
   return {
-    list: () => MEMORY_TOOLS,
+    list: () => getApiKey?.() ? [...MEMORY_TOOLS, CONTEXT_TOOL] : MEMORY_TOOLS,
     async call(name, args = {}, context = {}) {
       if (name === "discover_tools") return JSON.stringify(discoverTools());
+      if (name === CONTEXT_TOOL.name) {
+        const project = resolveCallerProject(projects, { cwd: context.cwd });
+        return JSON.stringify(await selectContext({
+          args, caller: context.caller, project, memory, discoverTools, visibleRuns, apiKey: getApiKey?.(), redact, decide,
+        }));
+      }
       if (name === "list_agents" || name === "read_agent") {
         if (!coordinatorTools) throw new Error("Agent directory is not available.");
         return coordinatorTools.call(name, args, context);

@@ -87,11 +87,26 @@ An isolated worker lands in Review and merges back with `m`. Use `/main <task>`
 for an agent working directly in the checkout, including release work, or
 coordinate parallel isolated agents across tasks from `All agents` or `/plan`.
 
-Routing works locally without an API key. To opt into bounded model-assisted
-routing, set `RUDDER_TASK_ROUTING=decisions` and `OPENAI_API_KEY`; a failed or
-slow classifier falls back to local rules. The classifier chooses a workflow;
-your selected agent still writes the plan. `/plan` remains a compatibility
-shortcut. Standalone `/gam` and `/nudge` have been retired; send a follow-up to
+Routing works locally without an API key. For automatic workflow selection,
+set `RUDDER_TASK_ROUTING=gemini` with `GEMINI_API_KEY` or `RUDDER_TASK_ROUTING=decisions`
+with `OPENAI_API_KEY`. An inconclusive or failed classification records the reason
+and retains local routing. The planner still requires approval before starting workers.
+
+With a Gemini key on the home, **Recommend** on a new task or new thread
+lets you send a redacted draft and candidate model labels to Gemini. Attachments
+stay local. Choose **Use for this task** to apply a suggestion once. The same key
+enables semantic thread routing for ambiguous messages in Auto.
+
+Set `RUDDER_DECISION_ASSIST=1` on that home to allow priority and unfinished
+work hints for team-visible chats and the `select_context` agent tool. This sends
+short redacted summaries, topics, tags, file paths or tool labels to Gemini.
+Suggestions cannot approve work, schedule routines or mark checks passed.
+
+After compiling the CLI, run `node scripts/eval-routing.mjs` for the local
+fixture baseline. A `gemini` or `decisions` argument makes live requests against
+the same synthetic tasks and reports match counts, provider calls and latency.
+
+Standalone `/gam` and `/nudge` have been retired; send a follow-up to
 the agent's pane and resume a stopped agent explicitly.
 
 If a task needs shared local context like API tokens, private URLs, account ids,

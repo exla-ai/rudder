@@ -7021,6 +7021,28 @@ function attachHomeControl(homeId: string, ws: WebSocket): void {
     }
     const type = stringField(message, "type");
     if (!session || !homeRpcSessions.isCurrent(session)) return;
+    if (type === "context-access") {
+      const workspaceId = stringField(message, "workspaceId");
+      const request = stringField(message, "request");
+      if (!request || request.length !== 36 || !workspaceId) return;
+      const state = homeStates.get(homeId);
+      const project = state?.via === ws && state.projects.find((p) => p.workspaceId === workspaceId);
+      const runs: string[] = [];
+      try {
+        if (project && Array.isArray(project.agents) && allHomeRepos(homeId).some((repo) => repo.id === workspaceId)) {
+          const settings = visibilityStore.forProject(workspaceId);
+          for (const agent of project.agents) {
+            const id = agent?.id;
+            if (typeof id === "string" && visibilityStore.effective(settings, id) === "team") runs.push(id);
+          }
+        }
+      } catch (error) {
+        console.error("Could not verify context visibility", error);
+        return;
+      }
+      ws.send(JSON.stringify({ type, request, runs }));
+      return;
+    }
     if (type === "launch") {
       // Only amend a snapshot from this socket. A later full state replaces
       // the list outright, including any chats closed since the receipt.
@@ -7149,6 +7171,19 @@ function retryId(body: Json | undefined): { requestId?: string } {
     throw badRequest("requestId must be a UUID");
   }
   return { requestId };
+}
+
+function appliedSetup(body: Json, mode = "new"): JsonRecord {
+  if (!body || typeof body !== "object" || Array.isArray(body) || body.launch === undefined) return {};
+  const launch = body.launch;
+  if (mode !== "new" || !launch || typeof launch !== "object" || Array.isArray(launch)
+      || Object.keys(launch).some(key => !["backend", "model", "route"].includes(key))
+      || (launch.route !== null && !["discuss", "execute", "plan"].includes(stringField(launch, "route") ?? ""))
+      || ((launch.backend !== undefined || launch.model !== undefined)
+        && (!stringField(launch, "backend") || !stringField(launch, "model")))) {
+    throw badRequest("Invalid setup for this task.");
+  }
+  return { launch };
 }
 
 async function homeRpc(homeId: string, method: string, params: JsonRecord, timeoutMs = HOME_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<Json> {
@@ -7573,6 +7608,7 @@ function homeSummary(home: Workspace | null): JsonRecord | null {
     stateLive: homeStateLive(home.id),
     hostKind: home.hostKind ?? "fly",
     hostImage: image,
+    taskRecommendations: state?.host?.taskRecommendations === true,
     threadRouting: state?.host?.threadRouting ?? null,
     // The app's Update now (home-update.js): the Rudder it runs, the one Cloud
     // would move it to (null when it already runs that), and whether an update
@@ -8883,6 +8919,14 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     sendJson(res, 200, await uploadToHome(home.id, repo.id, url.searchParams.get("name") ?? "", req));
     return;
   }
+  if (req.method === "POST" && url.pathname === "/api/app/recommend-task") {
+    const body = await readJsonBody(req);
+    const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
+    const text = appPrompt(body, "text");
+    if (!text || /^\s*[$/]/.test(text)) throw badRequest("Enter a task to get a recommendation.");
+    sendJson(res, 200, await homeRpc(home.id, "recommendTask", { workspaceId: repo.id, text }));
+    return;
+  }
   if (req.method === "POST" && url.pathname === "/api/app/thread-decisions") {
     const body = await readJsonBody(req);
     const { repo } = requireHomeRepo(account.accountId, stringField(body, "workspace") ?? "");
@@ -8892,7 +8936,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     if (!text || !requestId || (mode !== "auto" && mode !== "new" && mode !== "general")) {
       throw badRequest("A thread message requires text, a routing mode, and a request ID.");
     }
-    const result = await homeRpc(home.id, "threadMessage", { workspaceId: repo.id, text, mode, requestId });
+    const result = await homeRpc(home.id, "threadMessage", { workspaceId: repo.id, text, mode, requestId, ...appliedSetup(body, mode) });
     const route = result as { status: string; code?: string; decision: { kind: string; reason: string } };
     const props = { platform: requestPlatform(req), via: "thread_router", route_reason: route.decision.reason };
     if (route.status === "refused") {
@@ -8913,7 +8957,7 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     if (!text) {
       throw badRequest("text is required");
     }
-    const started = await homeRpc(home.id, "task", { workspaceId: repo.id, text, ...retryId(body) });
+    const started = await homeRpc(home.id, "task", { workspaceId: repo.id, text, ...retryId(body), ...appliedSetup(body) });
     // A slash command goes to the dashboard; anything else starts an agent.
     if (!text.startsWith("/")) {
       const files = typeof body === "object" && body !== null && !Array.isArray(body) && typeof body.files === "number" ? body.files : 0;

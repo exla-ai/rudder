@@ -27,6 +27,7 @@ export type ModelOption = {
   efforts: EffortId[];
   /** A CLI alias ("opus") that moves to each new release of its family. */
   alias?: true;
+  outputCostPerMillion?: number;
 };
 
 /** One harness's section of the pickers. */
@@ -1013,6 +1014,7 @@ function pickerRows(harness: Harness, catalog: Record<string, ModelsDevModel>, c
       value: model.id,
       detail: model.description || catalogDetail(catalog[model.id]),
       efforts: efforts(model),
+      outputCostPerMillion: catalog[model.id]?.cost?.output,
     }));
   // "opus" reads "Opus 5.5" and sorts where Opus 5.5 does.
   const aliasRows = aliases

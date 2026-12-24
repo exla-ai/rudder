@@ -1519,6 +1519,7 @@ serverTest("a sleeping home's last state is a memory: live rows read paused, nev
   `);
   insert.run({ id: "home-stale", key: "home", name: "home", machine: "m-stale", hash: tokenHash(workerToken), kind: "home", url: null, home: null, now });
   insert.run({ id: "repo-stale", key: "home:a/b", name: "b", machine: null, hash: tokenHash(workerToken), kind: "home-repo", url: "https://github.com/a/b.git", home: "home-stale", now });
+  db.prepare("insert into rudder_agent_visibility values (?, ?, ?, ?)").run("repo-stale", "rv", "private", Date.now());
   db.close();
   const auth = { authorization: `Bearer ${cliToken}` };
   const agentsNow = async () => (await (await fetch(`${base}/api/app/state`, { headers: auth })).json()).projects[0];
@@ -1540,10 +1541,46 @@ serverTest("a sleeping home's last state is a memory: live rows read paused, nev
   ];
   const preview = { port: 3000, label: "dev", url: "https://rudder-home.tail1.ts.net:3000" };
   const first = await connect();
-  first.send(JSON.stringify({ type: "state", projects: [{ workspaceId: "repo-stale", name: "b", dashboard: "running", agents, ports: [preview] }] }));
+  // Only the control plane knows that rv is private. Exercise a full turn
+  // through its clearance, the worker's advice, and the app's live state.
+  const { createOutcomeAdvisor } = await import("../cloud/worker/outcome-decisions.mjs");
+  const { createContextAccess } = await import("../cloud/worker/context-decisions.mjs");
+  const { decisionText, decide } = await import("../dist/decisions.js");
+  const access = createContextAccess((message) => first.send(JSON.stringify(message)));
+  const inputs = [];
+  const inputAt = Date.now() - 1000;
+  const advisor = createOutcomeAdvisor({
+    env: { RUDDER_DECISION_ASSIST: "1", GEMINI_API_KEY: "fixture" },
+    decisionText, visibleRuns: access.visibleRuns,
+    decide: (request) => decide({ ...request, fetchImpl: async (_url, { body }) => {
+      const input = JSON.parse(JSON.parse(body).input);
+      inputs.push(input);
+      return Response.json({ answers: {
+        priority: { type: "choice", choice: "first", confidence: 0.93 },
+        ...(!input.waiting && { completion: { type: "choice", choice: "gap", confidence: 0.9 } }),
+      } });
+    } }),
+    changed: () => publish("review"), log: assert.fail,
+  });
+  function publish(previous) {
+    const snapshot = agents.map((row) => {
+      if (!["merge", "rv", "q"].includes(row.id)) return row;
+      const agent = { ...row, inputAt, task: "raw task", lastMessage: "raw answer", summary: "Only built the fix for person@example.com" };
+      advisor.observe("repo-stale", previous, agent, () => ({ merge: "Release the fix", q: "Restore service", rv: "Private" })[row.id]);
+      return agent;
+    });
+    first.send(JSON.stringify({ type: "state", projects: [{ workspaceId: "repo-stale", name: "b", dashboard: "running", agents: snapshot, ports: [preview] }] }));
+  }
+  first.on("message", (raw) => {
+    const message = JSON.parse(raw);
+    if (message.type === "context-access") access.receive(message);
+  });
+  first.send(JSON.stringify({ type: "state", projects: [{ workspaceId: "repo-stale", name: "b", dashboard: "running",
+    agents: ["rv", "merge", "q"].map((id) => ({ id, status: "working" })) }] }));
+  publish("working");
   let project = await waitFor(async () => {
     const next = await agentsNow();
-    return next.agents?.length ? next : null;
+    return next.agents?.filter((a) => a.outcomeAdvice).length === 2 ? next : null;
   });
   const byId = (p) => Object.fromEntries(p.agents.map((a) => [a.id, a]));
   let rows = byId(project);
@@ -1553,8 +1590,21 @@ serverTest("a sleeping home's last state is a memory: live rows read paused, nev
   assert.deepEqual([rows.q.needsYou, rows.q.reason], [true, "question"]);
   assert.deepEqual([rows.i.needsYou, rows.i.reason], [true, "interrupted"]);
   assert.deepEqual([rows.rv.needsYou, rows.rv.reason], [false, "review"]);
-  const { classifyFleet } = await import("../cloud/app/all-agents-state.js");
+  assert.deepEqual(inputs.sort((a, b) => a.goal.localeCompare(b.goal)), [
+    { goal: "Release the fix", outcome: "Only built the fix for [redacted]" },
+    { goal: "Restore service", waiting: true },
+  ]);
+  assert.deepEqual(rows.q.outcomeAdvice, { first: true, gap: false });
+  assert.ok(!rows.rv.outcomeAdvice);
+  const { classifyFleet, inboxWithAdvice } = await import("../cloud/app/all-agents-state.js");
   const fleet = classifyFleet({ projects: [project] });
+  assert.equal(fleet.review[0].run, "merge");
+  const notice = { source: "agent-reply", createdAt: Date.now(), url: "/app/p/repo-stale/a/merge", level: "success" };
+  const inbox = inboxWithAdvice([{ source: "monitor" }, notice, { ...notice, createdAt: inputAt - 1 }], { projects: [project] });
+  assert.equal(inbox[0].item, notice);
+  assert.match(inbox[0].label, /unfinished/);
+  assert.equal(inbox[2].label, undefined);
+  assert.equal(notice.level, "success");
   assert.deepEqual(fleet.review.map((item) => item.status.label).sort(), ["Ready to merge", "Review changes"]);
   assert.deepEqual(fleet.needs.map((item) => item.run).sort(), ["cf", "db", "i", "q"]);
   assert.deepEqual([rows.pr.needsYou, rows.pr.reason], [false, null], "an open PR waits on GitHub, not on you");

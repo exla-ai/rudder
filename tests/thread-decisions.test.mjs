@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { redactTaskSummarySecrets } from "../dist/task-summary.js";
+import { decisionText, decide } from "../dist/decisions.js";
 import { decideThreadAsync, rememberThreadDecision } from "../cloud/worker/thread-decisions.mjs";
 
 const now = Date.UTC(2026, 11, 10);
@@ -27,7 +27,7 @@ const matched = { kind: "continue", reason: "matched", run: "apns", title: apns.
 
 const general = { ...apns, id: "lobby", title: "General" };
 const route = (overrides) => decideThreadAsync({
-  text: "Do devices need to enroll again?", now, mode: "auto", redact: redactTaskSummarySecrets, threads: [apns, queue, general],
+  text: "Do devices need to enroll again?", now, mode: "auto", redact: decisionText, decide, threads: [apns, queue, general],
   ...overrides,
 });
 const response = (choice, confidence = 0.92) => Response.json({

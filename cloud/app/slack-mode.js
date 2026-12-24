@@ -12,6 +12,7 @@ import { harnessLogo } from "/app/harness-logos.js";
 import { openSide, closeSide, placeSide } from "/app/side-panel.js";
 import { cleanTitle, renameAgent, requestAgentBranch, rowMenu, TITLE_MAX } from "/app/agent-menu.js";
 import { sendAttempts as branchAttempts } from "/app/pending.js";
+import { taskRecommendation } from "/app/task-recommendation.js";
 import { beginLaunch, launchReceipt, launchedRun } from "/app/launch.js";
 import { chatMessageSizeError } from "/app/chat-message.js";
 import { threadBotChip, agentModelLabel } from "/app/model-picker.js";
@@ -810,7 +811,11 @@ export function SlackChannelScreen({
   </label>`);
   const routeMode = destination.querySelector("select");
   let explicitDestination = false;
-  const taskModel = modelChip(ws);
+  const taskModel = modelChip(ws, { onPicked: syncModel });
+  function syncModel() {
+    recommendation.reset();
+    taskModel.refresh();
+  }
   const routeHint = h('<span class="sl-route-hint"></span>');
   const progress = h('<span class="sl-progress" role="status" aria-atomic="true"></span>');
   tools.append(destination, taskModel.el, routeHint, progress);
@@ -834,6 +839,7 @@ export function SlackChannelScreen({
     destination.hidden = !p;
     if (!p) {
       taskModel.el.hidden = true;
+      recommendation.update(false);
       routeHint.hidden = false;
       setText(routeHint, "Waiting for the channel to load…");
       return;
@@ -857,6 +863,7 @@ export function SlackChannelScreen({
       : local ? "Continues active threads or sends to General"
       : "Active threads first. Gemini uses messages and titles for other matches.");
     taskModel.el.hidden = routeMode.value !== "new";
+    recommendation.update(!taskModel.el.hidden);
 
     composer.textarea.placeholder = label;
     composer.textarea.setAttribute("aria-label", label);
@@ -869,7 +876,7 @@ export function SlackChannelScreen({
     attachments: true,
     onSubmit: async (text, files = []) => {
       if (/^\/model\s*$/i.test(text) && !files.length) {
-        openModelPicker(ws, { onPicked: () => { taskModel.refresh(); } });
+        openModelPicker(ws, { onPicked: syncModel });
         return true;
       }
       if (!text) { toast("Write a message to send", { error: true }); return false; }
@@ -879,7 +886,8 @@ export function SlackChannelScreen({
         return false;
       }
       const mode = routeMode.value;
-      const requestId = starts.id(JSON.stringify([mode, text, ...files.map((f) => [f.name, f.file?.size])]));
+      const launch = mode === "new" ? recommendation.launch : undefined;
+      const requestId = starts.id(JSON.stringify([mode, launch, text, ...files.map((f) => [f.name, f.file?.size])]));
       const pending = mode === "new" && !/^[$/]/.test(text) ? beginLaunch({
         ws, text, files, label: "New thread", thread: true, draft: launchDraft,
         status: files.length ? "Uploading attachments…" : "Preparing workspace…",
@@ -911,7 +919,7 @@ export function SlackChannelScreen({
         pending?.progress("Preparing workspace…");
         submitted = true;
         result = await api("/api/app/thread-decisions", {
-          method: "POST", body: { workspace: ws, text: message, requestId, files: files.length, mode },
+          method: "POST", body: { workspace: ws, text: message, requestId, files: files.length, mode, launch },
         });
         if (result?.status === "refused") {
           starts.settle();
@@ -971,6 +979,7 @@ export function SlackChannelScreen({
       return true;
     },
   });
+  const recommendation = taskRecommendation(ws, composer, taskModel);
   // Only an explicit choice changes the destination. Keep the draft and
   // uploaded files in the same composer and use the normal send path.
   separate.onclick = () => {

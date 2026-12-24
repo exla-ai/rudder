@@ -136,3 +136,49 @@ test("wired internal CLI command runs without jj installation, auth, or network"
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("one Gemini request recommends a ready model and workflow, then rechecks the selected setup at send", async () => {
+  const { decide, decisionText } = await import("../dist/decisions.js");
+  const { workflowQuestion } = await import("../dist/task-routing.js");
+  const { readyModels, recommendTask, advisedTask } = await import("../cloud/worker/task-advice.mjs");
+  const harnesses = ["claude", "codex"].map(id => ({
+    id, label: id, models: [{ value: id + "-one", label: id + " One", outputCostPerMillion: 3, efforts: ["high"] }],
+  }));
+  const account = { id: "private-id", account: "account@example.org", ok: true, default: true };
+  const credentials = { codex: [account], claude: [{ ...account, ok: false }] };
+  const models = readyModels(harnesses, credentials);
+  let calls = 0;
+  const text = "Fix layout for user@example.org\n\nAttached files:\n- private-path";
+  const fetchImpl = async (url, { body }) => {
+    calls++;
+    assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/decisions");
+    assert.doesNotMatch(body, /private-|example.org|claude-one/);
+    const { questions } = JSON.parse(body);
+    assert.match(questions.model.criteria.m0, /codex One.*3 per million/);
+    assert.equal(questions.model.criteria.m1, undefined);
+    const answers = { model: { type: "choice", choice: "m0", confidence: 0.91 } };
+    if (questions.task_route) answers.task_route = { type: "choice", choice: "plan", confidence: 0.88 };
+    return Response.json({ answers });
+  };
+  const request = { text, models, apiKey: "fixture", fetchImpl, decide, redact: decisionText, workflowQuestion, deterministicTaskRoute };
+  const [a, b] = await Promise.all([recommendTask(request), recommendTask(request)]);
+  assert.deepEqual(a, b);
+  assert.equal(calls, 1);
+  assert.equal(a.route, "plan");
+  const launch = { backend: a.model.backend, model: a.model.model, route: a.route };
+  const sent = advisedTask({ launch, text, mode: "new" }, models);
+  assert.equal(sent.kind, "advised-task");
+  assert.deepEqual(JSON.parse(sent.instruction), { ...launch, text });
+  assert.throws(() => advisedTask({ launch, text, mode: "auto" }, models), /new task/);
+  account.ok = false;
+  assert.throws(() => advisedTask({ launch, text }, readyModels(harnesses, credentials)), /no longer available/);
+  assert.equal((await recommendTask({ ...request, text: "Explain the layout" })).route, "discuss");
+  assert.equal(calls, 2);
+  await assert.rejects(recommendTask({ ...request, text: "/approve" }), /plain task/);
+  const result = await classifyTaskRoute("fix the typo", {
+    env: { RUDDER_TASK_ROUTING: "gemini", GEMINI_API_KEY: "fixture" },
+    fetch: async () => Response.json({ answers: { task_route: { type: "choice", choice: "discuss", confidence: 0.94 } } }),
+  });
+  assert.equal(result.route, "discuss");
+  assert.equal(result.source, "decisions");
+});

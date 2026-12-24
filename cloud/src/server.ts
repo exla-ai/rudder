@@ -1651,6 +1651,7 @@ function instanceHasLiveWorker(kind: ChannelKind, id: string): boolean {
 }
 
 function touchWorkspaceActivity(workspaceId: string): void {
+  noteHomeUsed(workspaceId);
   const previous = workspaceActivityWrites.get(workspaceId) ?? 0;
   const nowMs = Date.now();
   if (nowMs - previous < 1_000) {
@@ -1665,6 +1666,7 @@ function touchWorkspaceActivity(workspaceId: string): void {
     const row = findWorkspaceById.get(workspaceId) as Record<string, unknown> | undefined;
     const homeId = row ? optionalString(row.home_id) : undefined;
     if (homeId && homeId !== workspaceId) {
+      noteHomeUsed(homeId);
       updateWorkspaceActivity.run({ id: homeId, lastActivityAt: now, updatedAt: now });
     }
   } catch {
@@ -2088,7 +2090,9 @@ async function sweepIdleWorkspaces(): Promise<void> {
     }
     const last = workspace.lastActivityAt ?? workspace.lastHeartbeatAt ?? workspace.updatedAt;
     const lastMs = Date.parse(last);
-    if (!Number.isFinite(lastMs) || now - lastMs < (isHome ? homeIdleMs : workspaceIdleMs)) {
+    // A home only the morning digest woke has nobody to wait for.
+    const digestOnly = isHome && digestWakeOver(workspace.id);
+    if (!Number.isFinite(lastMs) || (!digestOnly && now - lastMs < (isHome ? homeIdleMs : workspaceIdleMs))) {
       continue;
     }
     try {
@@ -2105,6 +2109,10 @@ async function sweepIdleWorkspaces(): Promise<void> {
       });
       if (isHome) {
         setHomeRepoStatus.run({ homeId: workspace.id, status: "stopped", updatedAt: new Date().toISOString() });
+      }
+      if (digestOnly) {
+        digestWakes.delete(workspace.id);
+        console.log(`[digest] ${workspace.id} stopped: only the digest woke it`);
       }
     } catch {
       // ignore; will retry next sweep
@@ -4601,6 +4609,7 @@ async function destroyWorkspaceVolume(volumeId: string): Promise<void> {
 }
 
 async function mutateWorkspace(workspace: Workspace, action: string): Promise<Workspace> {
+  noteHomeUsed(workspace.id);
   if (workspace.sourceKind === "home-repo") {
     // A repo on the home machine has no machine of its own. Resuming it starts
     // the home machine; stopping it closes just that repo's dashboard.
@@ -5937,6 +5946,9 @@ async function ensureHomeRunning(accountId: string, region?: string | null): Pro
   // A supervisor holding its control socket is proof the machine is up: no
   // need to ask Fly.
   const known = findHomeRow(accountId);
+  if (known) {
+    noteHomeUsed(known.id);
+  }
   if (known && known.status === "running" && isOpen(homeControls.get(known.id))) {
     return known;
   }
@@ -6105,6 +6117,7 @@ type HomeRegionMove = {
 const homeRegionMoves = new Map<string, HomeRegionMove>();
 
 async function moveHomeRegion(home: Workspace, move: HomeRegionMove): Promise<void> {
+  noteHomeUsed(home.id);
   ensureFlyConfigured();
   if ((home.region ?? flyRegion) === move.to) {
     move.state = "done";
@@ -6345,6 +6358,9 @@ function homeBusyAgents(projects: HomeProject[]): number {
 function noteHomeBusy(homeId: string, projects: HomeProject[]): void {
   const busy = homeBusyAgents(projects) > 0;
   homeBusyNow.set(homeId, busy);
+  if (busy) {
+    noteHomeUsed(homeId);
+  }
   if (busy || !homeBusyAt.has(homeId)) {
     homeBusyAt.set(homeId, Date.now());
   }
@@ -6689,6 +6705,59 @@ const upsertAccountTimeZone = database.prepare(`
 const digestInflight = new Set<string>();
 const digestWakeAt = new Map<string, number>();
 
+// Homes that are awake only because the digest woke them, so the idle sweep
+// can stop them without waiting out homeIdleMs. Any use of the home drops its
+// entry (noteHomeUsed: a wake, an RPC, typing, an attached terminal, a busy
+// agent), and the home then stays up as usual. In memory on purpose: a control
+// plane that restarted cannot know what it missed, so its homes wait too.
+type DigestWake = { wokenAt: number; connectedAt: number | null; done: boolean };
+const digestWakes = new Map<string, DigestWake>();
+
+function noteHomeUsed(homeId: string): void {
+  digestWakes.delete(homeId);
+}
+
+// Agents that will not carry on by themselves. Any other status (paused,
+// waiting on a limit, queued) keeps the home up.
+const SETTLED_AGENT = new Set(["done", "merged", "review", "failed", "stopped"]);
+
+/** Whether the digest is stored and was the only reason this home is awake. */
+function digestWakeOver(homeId: string, now = Date.now()): boolean {
+  const wake = digestWakes.get(homeId);
+  // As long after it connected as an idle update waits: by then its dashboards
+  // have reopened their agents, and one that carried on has shown up as busy.
+  if (!wake?.done || !wake.connectedAt || now - wake.connectedAt < HOME_IDLE_UPDATE_MS || !homeStateLive(homeId)) {
+    return false;
+  }
+  // An update still to come (or on its way) goes first.
+  const checked = homeImageChecked.get(homeId);
+  if (!checked || checked.at < wake.wokenAt || checked.image !== flyWorkerImage || homeUpdateFlights.has(homeId)
+    || homeUpdatePending(findWorkspaceById.get(homeId) as Record<string, unknown> | undefined, now)) {
+    return false;
+  }
+  const projects = new Map((homeStates.get(homeId)?.projects ?? []).map((project) => [project.workspaceId, project]));
+  return allHomeRepos(homeId).every((repo) => {
+    const project = projects.get(repo.id);
+    return project !== undefined && (project.dashboard === "running" || project.dashboard === "failed")
+      && (project.agents ?? []).every((agent) => SETTLED_AGENT.has(String(agent.status)));
+  });
+}
+
+// The digest a wake was for is stored. A home with routines or monitors stays
+// up as usual: they run only while it is awake, and only it knows of them.
+async function finishDigestWake(homeId: string, quiet: boolean): Promise<void> {
+  const wake = digestWakes.get(homeId);
+  if (!wake) {
+    return;
+  }
+  const listed = quiet ? await askHome(homeId, "monitors", { action: "list" }) as JsonRecord | null : null;
+  if (Array.isArray(listed?.monitors) && listed.monitors.length === 0) {
+    wake.done = true;
+  } else {
+    noteHomeUsed(homeId);
+  }
+}
+
 function accountTimeZone(accountId: string): string {
   const row = getAccountPrefs.get(accountId) as { time_zone?: string | null } | undefined;
   return validTimeZone(row?.time_zone) ?? validTimeZone(process.env.RUDDER_DIGEST_TIME_ZONE) ?? DEFAULT_DIGEST_TIME_ZONE;
@@ -6727,7 +6796,7 @@ function listDigestPreviews(accountId: string): JsonRecord[] {
 }
 
 async function fetchDigestProjects(home: Workspace, since: number, until: number): Promise<DigestRawProject[]> {
-  const result = await homeRpc(home.id, "digest", { since, until }, 60_000) as JsonRecord | null;
+  const result = await askHome(home.id, "digest", { since, until }, 60_000) as JsonRecord | null;
   const raw = Array.isArray(result?.projects) ? result.projects as unknown as DigestRawProject[] : [];
   // Names come from the control plane's rows, which the phone already shows.
   const rows = new Map(homeRepos(home.id).map((row) => [row.id, row]));
@@ -6737,16 +6806,18 @@ async function fetchDigestProjects(home: Workspace, since: number, until: number
   });
 }
 
-async function generateDigest(accountId: string, home: Workspace, day: string, now = Date.now()): Promise<boolean> {
+/** Stores the day's digest. `quiet`: every project answered, and no agent did anything. */
+async function generateDigest(accountId: string, home: Workspace, day: string, now = Date.now()): Promise<{ quiet: boolean } | null> {
   if (digestInflight.has(accountId)) {
-    return false;
+    return null;
   }
   digestInflight.add(accountId);
   try {
     const previous = latestDigest.get(accountId) as DigestRow | undefined;
     const { since, until } = digestWindow(now, previous ? Number(previous.until_ms) : null);
     const timeZone = accountTimeZone(accountId);
-    const digest = composeDigest(await fetchDigestProjects(home, since, until), { day, timeZone, since, until, generatedAt: now });
+    const raw = await fetchDigestProjects(home, since, until);
+    const digest = composeDigest(raw, { day, timeZone, since, until, generatedAt: now });
     insertDigest.run({
       id: `dg_${randomBytes(9).toString("base64url")}`,
       accountId,
@@ -6760,7 +6831,8 @@ async function generateDigest(accountId: string, home: Workspace, day: string, n
     pruneDigests.run(accountId, zonedClock(now - 60 * 24 * 3600_000, timeZone).day);
     schedulePersistDatabase();
     console.log(`[digest] ${accountId} ${day}: ${digest.headline}`);
-    return true;
+    const answered = new Set(raw.map((project) => project.workspaceId));
+    return { quiet: digest.totals.agents === 0 && homeRepos(home.id).every((repo) => answered.has(repo.id)) };
   } finally {
     digestInflight.delete(accountId);
   }
@@ -6779,10 +6851,11 @@ async function liveDigest(accountId: string): Promise<JsonRecord | null> {
     }
     return null;
   }
+  noteHomeUsed(home.id);
   const previous = latestDigest.get(accountId) as DigestRow | undefined;
   const due = digestDueDay(now, timeZone, previous?.day ?? null);
   if (due) {
-    await generateDigest(accountId, home, due, now).catch(() => false);
+    await generateDigest(accountId, home, due, now).catch(() => null);
   }
   const last = latestDigest.get(accountId) as DigestRow | undefined;
   const { since, until } = digestWindow(now, last ? Number(last.until_ms) : null);
@@ -6801,9 +6874,14 @@ async function sweepDigests(now = Date.now()): Promise<void> {
       continue;
     }
     if (isOpen(homeControls.get(home.id))) {
-      await generateDigest(accountId, home, day, now).catch((error) => {
+      try {
+        const stored = await generateDigest(accountId, home, day, now);
+        if (stored) {
+          await finishDigestWake(home.id, stored.quiet);
+        }
+      } catch (error) {
         console.log(`[digest] ${accountId} ${day} failed: ${error instanceof Error ? error.message : String(error)}`);
-      });
+      }
       continue;
     }
     // Asleep: wake it (every ten minutes at most), but only in the morning
@@ -6811,7 +6889,13 @@ async function sweepDigests(now = Date.now()): Promise<void> {
     const clock = zonedClock(now, timeZone);
     if (clock.hour < 12 && now - (digestWakeAt.get(accountId) ?? 0) > 10 * 60_000) {
       digestWakeAt.set(accountId, now);
+      // Asleep, with nobody else already waking it: the digest is the reason.
+      const current = findHomeRow(accountId);
+      const alone = current?.status === "stopped" && current.hostKind !== "external" && !homeStarts.has(accountId);
       wakeHomeInBackground(accountId);
+      if (alone) {
+        digestWakes.set(home.id, { wokenAt: now, connectedAt: null, done: false });
+      }
     }
   }
 }
@@ -7014,6 +7098,10 @@ function attachHomeControl(homeId: string, ws: WebSocket): void {
     }
   };
   attach();
+  const digestWake = digestWakes.get(homeId);
+  if (digestWake) {
+    digestWake.connectedAt = Date.now();
+  }
   enableSocketLiveness(ws);
   noteHomeReady(homeId);
   markExternalHomeRunning(homeId);
@@ -7195,6 +7283,12 @@ function appliedSetup(body: Json, mode = "new"): JsonRecord {
 }
 
 async function homeRpc(homeId: string, method: string, params: JsonRecord, timeoutMs = HOME_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<Json> {
+  noteHomeUsed(homeId);
+  return await askHome(homeId, method, params, timeoutMs, signal);
+}
+
+/** An RPC that does not count as using the home: only the digest sweep's own. */
+async function askHome(homeId: string, method: string, params: JsonRecord, timeoutMs = HOME_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<Json> {
   const control = homeControls.get(homeId);
   if (!isOpen(control)) {
     throw Object.assign(new Error("the cloud machine is not connected yet; it may still be starting"), { status: 503 });

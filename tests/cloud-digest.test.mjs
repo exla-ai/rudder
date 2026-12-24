@@ -274,3 +274,152 @@ serverTest("the control plane writes the 9:01 digest from the home machine and s
   // Another account sees none of it.
   assert.equal((await fetch(`${base}/api/app/digest?id=${preview.id}`)).status, 401);
 });
+
+// A fixed-offset zone where it is 10:00 to 11:59 now: the digest is due and
+// may still wake a sleeping home.
+function zoneBeforeNoon() {
+  for (let offset = -12; offset <= 14; offset += 1) {
+    const name = offset === 0 ? "Etc/GMT" : `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}`;
+    const { hour, minute } = lib.zonedClock(Date.now(), name);
+    if (hour === 10 || (hour === 11 && minute < 50)) return name;
+  }
+  throw new Error("no zone found");
+}
+
+serverTest("a home only the digest woke stops once it is stored; one with any other reason stays up", async (t) => {
+  const { WebSocket } = await import(path.join(cloudDir, "node_modules", "ws", "wrapper.mjs"));
+  const http = await import("node:http");
+  const Database = createRequire(path.join(cloudDir, "package.json"))("better-sqlite3");
+  const SWEEP = 10_000; // the shortest idle sweep the server takes
+  const agent = (status) => [{ id: "a1", status, asks: [] }];
+  const homes = {
+    quiet: {},
+    passive: {},
+    settled: { agents: agent("done") },
+    opened: {},
+    working: { agents: agent("working"), later: agent("done") },
+    paused: { agents: agent("paused") },
+    active: { digest: { runs: [{ id: "r1", title: "r1", status: "done", events: [{ at: Date.now(), kind: "started" }] }] } },
+    routine: { monitors: [{ id: "routine_1", kind: "routine" }] },
+    failing: { digestError: "disk error" },
+    unanswered: { digest: null },
+    behind: { image: "registry.fly.io/workers:old" },
+  };
+  const calls = [];
+  const sockets = {};
+  const digests = [];
+  let port = 0;
+  const connect = (name) => new Promise((resolve, reject) => {
+    const home = homes[name];
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/api/rudder/home/home-${name}/control`, { headers: { authorization: `Bearer rdrw_${name}` } });
+    sockets[name] = socket;
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      if (message.type !== "rpc") return;
+      const reply = { type: "rpc-result", id: message.id, result: { ok: true } };
+      if (message.method === "monitors") reply.result = { monitors: home.monitors ?? [] };
+      if (message.method === "digest") {
+        digests.push(name);
+        if (home.digestError) Object.assign(reply, { result: undefined, error: home.digestError });
+        else reply.result = { projects: home.digest === null ? [] : [{ workspaceId: `repo-${name}`, name, runs: [], ...home.digest }] };
+      }
+      socket.send(JSON.stringify(reply));
+    });
+    socket.on("error", reject);
+    socket.on("open", () => {
+      publish(name, home.agents ?? []);
+      resolve();
+    });
+  });
+  const publish = (name, agents) => sockets[name].send(JSON.stringify({ type: "state", projects: [{ workspaceId: `repo-${name}`, repo: `a/${name}`, name, dashboard: "running", agents }] }));
+  const fly = http.createServer((req, res) => {
+    req.resume();
+    const [, name, action = ""] = /\/machines\/m-(\w+)(?:\/(\w+))?$/.exec(req.url) ?? [];
+    calls.push({ name, action, method: req.method });
+    if (req.method === "POST" && !action && homes[name].awake) {
+      res.statusCode = 500; // the idle update of `behind` fails
+      return res.end("{}");
+    }
+    if (action === "start") {
+      homes[name].awake = true;
+      void connect(name);
+    }
+    res.end(JSON.stringify(action ? {} : { id: `m-${name}`, state: homes[name].awake ? "started" : "stopped", config: { image: homes[name].image ?? "registry.fly.io/workers:new", env: {} } }));
+  });
+  await new Promise((resolve) => fly.listen(0, "127.0.0.1", resolve));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-digest-wake-"));
+  const dbPath = path.join(dataDir, "state.sqlite");
+  let child;
+  let log = "";
+  const boot = async () => {
+    port = await freePort();
+    const base = `http://127.0.0.1:${port}`;
+    child = spawn(process.execPath, [path.join(cloudDir, "dist", "server.js")], {
+      cwd: cloudDir,
+      env: {
+        ...process.env, PORT: String(port), BETTER_AUTH_URL: base, BETTER_AUTH_SECRET: "test-secret-test-secret",
+        RUDDER_CLOUD_DATA_DIR: dataDir, RUDDER_CLOUD_DB: dbPath, RUDDER_CLOUD_PERSIST_STATE: "0", RUDDER_S3_BUCKET: "fixture", SLACK_BOT_TOKEN: "",
+        FLY_API_TOKEN: "fly-test", FLY_API_HOSTNAME: `http://127.0.0.1:${fly.address().port}`, RUDDER_FLY_APP_NAME: "workers",
+        RUDDER_WORKER_IMAGE: "registry.fly.io/workers:new", RUDDER_HOME_IDLE_UPDATE_MS: "2000", RUDDER_HOME_UPDATE_SWEEP_MS: "1000",
+        RUDDER_WORKSPACE_SWEEP_MS: String(SWEEP), RUDDER_DIGEST_SWEEP_MS: "1000",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout.on("data", (d) => { log += d; });
+    child.stderr.on("data", (d) => { log += d; });
+    await waitFor(async () => (await fetch(`${base}/health`).catch(() => null))?.ok);
+    return base;
+  };
+  t.after(() => {
+    child.kill("SIGKILL");
+    for (const socket of Object.values(sockets)) socket.terminate();
+    fly.closeAllConnections();
+    fly.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const stopped = (name) => calls.some((call) => call.name === name && call.action === "stop");
+  const digestStored = (name) => {
+    const db = new Database(dbPath, { readonly: true });
+    try { return Boolean(db.prepare("select 1 from rudder_digests where account_id = ?").get(`acct-${name}`)); } finally { db.close(); }
+  };
+  const addHome = (name) => {
+    const db = new Database(dbPath);
+    const at = new Date(Date.now() - 24 * H).toISOString();
+    const row = db.prepare(`insert into rudder_workspaces (id, account_id, workspace_key, repo_name, status, machine_id, worker_token_hash,
+      source_kind, repo_url, home_id, created_at, updated_at, last_activity_at) values (?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?, ?)`);
+    db.transaction(() => {
+      db.prepare("insert into rudder_account_prefs (account_id, time_zone, updated_at) values (?, ?, ?)").run(`acct-${name}`, zoneBeforeNoon(), at);
+      db.prepare("insert into rudder_tokens (token_hash, account_id, created_at, last_used_at) values (?, ?, ?, ?)").run(tokenHash(`rdr_${name}`), `acct-${name}`, at, at);
+      row.run(`home-${name}`, `acct-${name}`, "home", "home", `m-${name}`, tokenHash(`rdrw_${name}`), "home", null, null, at, at, at);
+      row.run(`repo-${name}`, `acct-${name}`, `home:a/${name}`, name, null, tokenHash(`rdrw_${name}`), "home-repo", `https://github.com/a/${name}.git`, `home-${name}`, at, at, at);
+    })();
+    db.close();
+  };
+
+  const base = await boot();
+  for (const name of Object.keys(homes)) addHome(name);
+  await waitFor(() => new Set(digests).size === Object.keys(homes).length, 15_000).catch((error) => { throw new Error(`${error.message}\n${log}`); });
+  // A person opens one app; the Mac menu bar's count is nobody opening it.
+  assert.equal((await fetch(`${base}/api/app/state`, { headers: { authorization: "Bearer rdr_opened" } })).status, 200);
+  assert.equal((await fetch(`${base}/api/app/state?passive=1`, { headers: { authorization: "Bearer rdr_passive" } })).status, 200);
+  publish("working", homes.working.later);
+
+  await waitFor(() => ["quiet", "passive", "settled"].every(stopped), 2 * SWEEP + 5000).catch((error) => { throw new Error(`${error.message}\n${JSON.stringify(calls)}\n${log}`); });
+  await sleep(SWEEP + 1000);
+  assert.deepEqual(Object.keys(homes).filter(stopped), ["quiet", "passive", "settled"], log);
+  assert.ok(["quiet", "passive", "settled"].every((name) => digestStored(name)), "the digest is stored before the stop");
+  assert.equal(digestStored("failing"), false);
+  assert.equal(calls.filter((call) => call.name === "quiet" && call.action === "start").length, 1, "a stopped home is not woken again for the same digest");
+
+  // The control plane restarts after the digest and before the stop: it cannot
+  // know what it missed, so the home waits out the usual idle time.
+  homes.restart = {};
+  addHome("restart");
+  await waitFor(() => digestStored("restart"), 10_000);
+  child.kill("SIGKILL");
+  assert.equal(stopped("restart"), false);
+  await boot();
+  await connect("restart");
+  await sleep(2 * SWEEP + 1000);
+  assert.equal(stopped("restart"), false, log);
+});

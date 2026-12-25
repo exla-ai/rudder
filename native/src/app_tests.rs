@@ -13309,6 +13309,7 @@ fn final_gate_discovers_repository_checks_and_persists_result() {
         })
         .unwrap();
     app.poll_final_gate();
+    app.context_writer.flush().unwrap();
     assert_eq!(app.plan().final_gate_status, FinalGateStatus::Passed);
     let queue: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(repo.join(".rudder/plan-queue.json")).unwrap())
@@ -13680,7 +13681,7 @@ fn write_rudder_context_preserves_orchestrator_plan_block() {
     )
     .unwrap();
 
-    write_rudder_context_with_history(&repo, &[], None, &[], &[], &[]).expect("write RUDDER.md");
+    ContextUpdate::new(&repo, &[], None, &[], &[], &[], None, None).write(&Default::default()).expect("write RUDDER.md");
     let text = fs::read_to_string(repo.join("RUDDER.md")).unwrap();
 
     assert!(text.contains("<!-- RUDDER_GENERATED_START -->"));
@@ -13705,8 +13706,19 @@ fn write_rudder_context_mirrors_shared_context_to_workspace() {
         workspace_name: None,
         jj_change_id: None,
     };
-    write_rudder_context_with_history(&repo, &[], Some(&pending), &[], &[], &[])
+    // Rendered first, written last: it must not land on the newer update.
+    let update = |history: &str| {
+        ContextUpdate::new(&repo, &[], Some(&pending), &[history.to_string()], &[], &[], None, None)
+    };
+    let stale = update("stale instruction");
+    ContextUpdate::new(&repo, &[], Some(&pending), &[], &[], &[], None, None)
+        .write(&Default::default())
         .expect("write RUDDER.md");
+
+    stale.write(&Default::default()).unwrap();
+    for folder in [&repo, &workspace] {
+        assert!(!fs::read_to_string(folder.join("RUDDER.md")).unwrap().contains("stale instruction"));
+    }
 
     let root_shared = fs::read_to_string(repo.join("RUDDER_SHARED.md")).unwrap();
     let workspace_shared = fs::read_to_string(workspace.join("RUDDER_SHARED.md")).unwrap();
@@ -13722,6 +13734,13 @@ fn write_rudder_context_mirrors_shared_context_to_workspace() {
     }
     assert!(!repo.join(".gitignore").exists());
 
+    // A workspace deleted while an update waits stays deleted.
+    let late = update("late instruction");
+    fs::remove_dir_all(&workspace).unwrap();
+    late.write(&Default::default()).unwrap();
+    assert!(!workspace.exists());
+    assert!(fs::read_to_string(repo.join("RUDDER.md")).unwrap().contains("late instruction"));
+
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -13735,7 +13754,8 @@ fn write_rudder_context_redacts_secret_values_in_agent_previews() {
     agent.cwd = repo.clone();
     agent.current_prompt = "keep using APIFY_TOKEN=abc1234567 for the ingest".to_string();
 
-    write_rudder_context_with_history(&repo, &[agent], None, &[], &[], &[])
+    ContextUpdate::new(&repo, &[agent], None, &[], &[], &[], None, None)
+        .write(&Default::default())
         .expect("write RUDDER.md");
     let text = fs::read_to_string(repo.join("RUDDER.md")).unwrap();
 
@@ -13784,14 +13804,17 @@ fn write_rudder_context_includes_global_job_snapshot() {
         jj_change_id: None,
     };
 
-    write_rudder_context_with_history(
+    ContextUpdate::new(
         &repo,
         &[running, done, merged],
         Some(&pending),
         &[],
         &[],
         &[],
+        None,
+        None,
     )
+    .write(&Default::default())
     .expect("write RUDDER.md");
     let text = fs::read_to_string(repo.join("RUDDER.md")).unwrap();
 
@@ -13861,7 +13884,8 @@ fn rudder_context_carries_session_memory_for_new_agents() {
         "also cover the timeout path".to_string(),
     ];
 
-    write_rudder_context_with_history(&repo, &[done], None, &history, &[], &[])
+    ContextUpdate::new(&repo, &[done], None, &history, &[], &[], None, None)
+        .write(&Default::default())
         .expect("write RUDDER.md with history");
     let text = fs::read_to_string(repo.join("RUDDER.md")).expect("read RUDDER.md");
 

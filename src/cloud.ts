@@ -3021,15 +3021,10 @@ async function runAttach(
   return await new Promise<AttachResult>((resolve, reject) => {
     const socket = new WebSocket(wsUrl, {
       headers: { authorization: `Bearer ${token}` },
-      // Do NOT negotiate permessage-deflate on the attach client. Keystrokes and
-      // echoes are tiny (uncompressed either way), the remote dashboard writes
-      // cell-diffs, and with deflate enabled every redraw over 1KB pays a zlib
-      // round on BOTH sides — on the relay's event loop that also head-of-line
-      // blocks the keystroke frames queued behind a redraw burst, which is
-      // exactly "typing feels slow while the agent is streaming". Raw frames
-      // are bounded (~100KB worst-case repaint), so the bandwidth cost of
-      // skipping compression is negligible next to the latency it removes.
-      perMessageDeflate: false,
+      // While an agent streams, the dashboard writes 160 KB/s and up. Raw, that
+      // fills a slow link and keys wait seconds behind it; it compresses 9x.
+      // Without context takeover, ws leaves messages under 1 KB (keys) raw.
+      perMessageDeflate: { clientNoContextTakeover: true },
       // A connect into a dead network can otherwise sit for minutes.
       handshakeTimeout: ATTACH_HANDSHAKE_TIMEOUT_MS,
     });

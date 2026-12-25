@@ -518,8 +518,21 @@ fn capabilities_limit_scope_identity_discovery_and_epoch_on_every_agent_operatio
     rebound.recipients.insert("b".into(), 2);
     let rebound_token = f.journal.issue_capability(&f.owner, &rebound, NOW).unwrap();
     f.journal.send_message(&rebound_token, &fresh, NOW).unwrap();
-    f.journal.revoke_capability(&f.owner, &token, NOW).unwrap();
+    // A batch replaces every token, or none of them if one grant is stale.
+    let mut stale = grant("b", 1);
+    stale.recipients.clear();
+    let batch = |last: &CapabilityGrant| {
+        [(rebound.clone(), Some(token.clone())), (last.clone(), Some(rebound_token.clone()))]
+    };
+    assert!(f.journal.replace_capabilities(&f.owner, &batch(&stale), NOW).is_err());
+    f.journal.find_agents(&token, NOW).unwrap();
+    f.journal.find_agents(&rebound_token, NOW).unwrap();
+    stale.run_epoch = 2;
+    for replaced in f.journal.replace_capabilities(&f.owner, &batch(&stale), NOW).unwrap() {
+        f.journal.find_agents(&replaced, NOW).unwrap();
+    }
     assert!(f.journal.find_agents(&token, NOW).is_err());
+    assert!(f.journal.find_agents(&rebound_token, NOW).is_err());
     let mut expiring = grant("a", 1);
     expiring.recipients.insert("b".into(), 2);
     expiring.expires_at_ms = Some(NOW + 1);

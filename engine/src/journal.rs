@@ -440,33 +440,51 @@ impl Journal {
         grant: &CapabilityGrant,
         now_ms: i64,
     ) -> Result<String> {
-        valid_id(&grant.principal)?;
-        ensure!(!grant.operations.is_empty(), "capability has no operations");
-        ensure!(
-            grant.expires_at_ms.is_none_or(|at| at > now_ms),
-            "capability already expired"
-        );
+        Ok(self.replace_capabilities(owner, &[(grant.clone(), None)], now_ms)?.remove(0))
+    }
+
+    /// One durable transaction for a batch, not two per agent. Each new grant
+    /// is issued before the token it replaces is revoked.
+    pub fn replace_capabilities(
+        &mut self,
+        owner: &OwnerFence,
+        replacements: &[(CapabilityGrant, Option<String>)],
+        now_ms: i64,
+    ) -> Result<Vec<String>> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         assert_owner(&tx, owner)?;
-        assert_run(&tx, &owner.project_id, &grant.run_id, grant.run_epoch)?;
-        for (recipient, epoch) in &grant.recipients {
-            assert_run(&tx, &owner.project_id, recipient, *epoch)?;
+        let mut tokens = Vec::with_capacity(replacements.len());
+        for (grant, previous) in replacements {
+            valid_id(&grant.principal)?;
+            ensure!(!grant.operations.is_empty(), "capability has no operations");
+            ensure!(
+                grant.expires_at_ms.is_none_or(|at| at > now_ms),
+                "capability already expired"
+            );
+            assert_run(&tx, &owner.project_id, &grant.run_id, grant.run_epoch)?;
+            for (recipient, epoch) in &grant.recipients {
+                assert_run(&tx, &owner.project_id, recipient, *epoch)?;
+            }
+            let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+            let digest = token_hash(&token);
+            tx.execute("INSERT INTO capabilities(token_hash,project_id,grant_json,revoked,issued_at) VALUES(?1,?2,?3,0,?4)",params![digest,owner.project_id,json(grant)?,now_ms])?;
+            append_event(
+                &tx,
+                &owner.project_id,
+                "capability-issued",
+                &owner.owner_id,
+                &serde_json::json!({"token_hash":digest,"grant":grant}),
+                now_ms,
+            )?;
+            if let Some(previous) = previous {
+                revoke_capability(&tx, owner, previous, now_ms)?;
+            }
+            tokens.push(token);
         }
-        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let digest = token_hash(&token);
-        tx.execute("INSERT INTO capabilities(token_hash,project_id,grant_json,revoked,issued_at) VALUES(?1,?2,?3,0,?4)",params![digest,owner.project_id,json(grant)?,now_ms])?;
-        append_event(
-            &tx,
-            &owner.project_id,
-            "capability-issued",
-            &owner.owner_id,
-            &serde_json::json!({"token_hash":digest,"grant":grant}),
-            now_ms,
-        )?;
         tx.commit()?;
-        Ok(token)
+        Ok(tokens)
     }
 
     pub fn revoke_capability(
@@ -479,21 +497,7 @@ impl Journal {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         assert_owner(&tx, owner)?;
-        ensure!(
-            tx.execute(
-                "UPDATE capabilities SET revoked=1 WHERE project_id=?1 AND token_hash=?2",
-                params![owner.project_id, token_hash(token)]
-            )? == 1,
-            "unknown capability"
-        );
-        append_event(
-            &tx,
-            &owner.project_id,
-            "capability-revoked",
-            &owner.owner_id,
-            &serde_json::json!({"token_hash":token_hash(token)}),
-            now_ms,
-        )?;
+        revoke_capability(&tx, owner, token, now_ms)?;
         tx.commit()?;
         Ok(())
     }
@@ -763,6 +767,25 @@ fn authorize_target(
     );
     assert_run(conn, &auth.project, run, epoch)
 }
+fn revoke_capability(tx: &Transaction<'_>, owner: &OwnerFence, token: &str, now_ms: i64) -> Result<()> {
+    ensure!(
+        tx.execute(
+            "UPDATE capabilities SET revoked=1 WHERE project_id=?1 AND token_hash=?2",
+            params![owner.project_id, token_hash(token)]
+        )? == 1,
+        "unknown capability"
+    );
+    append_event(
+        tx,
+        &owner.project_id,
+        "capability-revoked",
+        &owner.owner_id,
+        &serde_json::json!({"token_hash":token_hash(token)}),
+        now_ms,
+    )?;
+    Ok(())
+}
+
 fn append_event(
     tx: &Transaction<'_>,
     project: &str,

@@ -678,8 +678,9 @@ body.desktop .screen { background: transparent; }
 .stat { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .stat b { color: var(--ink); font-weight: 600; }
 .stat.zero { opacity: 0.55; }
-/* The list as last seen (last-seen.js) knows no statuses: their room, no counts. */
-.last-seen .stat { visibility: hidden; }
+/* The list as last seen (last-seen.js) knows no statuses, and nothing can be
+   changed before the state is here: their room, no counts and no buttons. */
+.last-seen :is(.stat, .p-pin, .p-more) { visibility: hidden; }
 .project .p-time { margin-left: auto; color: var(--faint); }
 .project .p-err { margin-top: 10px; font-size: 13px; color: var(--failed); }
 /* 40px to tap, without making the name row any taller. */

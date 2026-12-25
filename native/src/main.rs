@@ -21801,6 +21801,7 @@ What to do\n\
             return;
         }
         crate::models::prewarm_models_dev_catalog();
+        thread::spawn(codex_has_background_compaction);
         let cwd = self.cwd.clone();
         let notices = self.bg_notice_tx.clone();
         let waker = self.pty_output_waker.clone();

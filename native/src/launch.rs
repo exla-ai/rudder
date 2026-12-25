@@ -253,7 +253,7 @@ pub(crate) fn codex_fork_command(
         "--dangerously-bypass-approvals-and-sandbox".to_string(),
     ];
     push_codex_resume_cwd_current(&mut args);
-    push_codex_worker_config_overrides(&mut args, effort);
+    push_codex_worker_config_overrides(&mut args, model, effort);
     if !model.trim().is_empty() {
         args.push("-m".to_string());
         args.push(live_codex_model(model).to_string());
@@ -276,7 +276,7 @@ pub(crate) fn codex_resume_command(run: &AgentRun, session_id: &str) -> Terminal
             args.push("--enable".to_string());
             args.push("goals".to_string());
             args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
-            push_codex_worker_config_overrides(&mut args, run.effort);
+            push_codex_worker_config_overrides(&mut args, &run.model, run.effort);
         }
         AgentMode::RudderPlan if run.interactive_orchestrator => {
             // A live conductor must be able to update RUDDER.md/RUDDER_SHARED.md.
@@ -640,7 +640,7 @@ pub(crate) fn agent_command_with_orchestrator_mode_for_policy(
             }
             match mode {
                 AgentMode::Execute | AgentMode::ReviewAll | AgentMode::Main | AgentMode::OneOff => {
-                    push_codex_worker_config_overrides(&mut args, effort);
+                    push_codex_worker_config_overrides(&mut args, model, effort);
                 }
                 AgentMode::Plan | AgentMode::RudderPlan => {
                     push_codex_planner_config_overrides(&mut args, effort);
@@ -1124,15 +1124,65 @@ fn push_codex_tool_cache_env(args: &mut Vec<String>) {
     }
 }
 
+/// Codex writes its compaction summary in the background from about 130K tokens,
+/// so the agent keeps working instead of stopping for a minute at the 150K limit
+/// in `CODEX_COMMON_CONFIG`. Codex takes the start as a share of the model's
+/// window: 48% of 272K, 26% of 500K. A failed summary leaves the ordinary
+/// compaction at 150K.
+pub(crate) fn push_codex_background_compaction(args: &mut Vec<String>, window: u64) {
+    const START_TOKENS: u64 = 130_000;
+    let percent = (START_TOKENS * 100).div_ceil(window);
+    args.push("-c".to_string());
+    args.push("features.async_compaction.enabled=true".to_string());
+    args.push("-c".to_string());
+    args.push(format!("features.async_compaction.model_async_compact_threshold_percent={percent}"));
+}
+
+/// Whether the installed Codex is one Rudder has run background compaction on
+/// (0.176 to 0.180). Codex 0.162 and older refuse to start when they are given
+/// the setting, and Codex still calls it under development, so a later release
+/// may too. The dashboard asks at startup, and the answer is kept until the
+/// program file changes, so a launch does not wait for it.
+pub(crate) fn codex_has_background_compaction() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    static MEMO: std::sync::Mutex<Option<((u64, u64, i64), bool)>> = std::sync::Mutex::new(None);
+    let program = codex_program();
+    let Some(file) = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .find_map(|dir| fs::metadata(dir.join(&program)).ok().filter(fs::Metadata::is_file))
+    else {
+        return false;
+    };
+    // npm keeps a package's old modified times, so an update shows only here.
+    let file = (file.dev(), file.ino(), file.ctime());
+    let mut memo = MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, known)) = memo.filter(|(seen, _)| *seen == file) {
+        return known;
+    }
+    let output = Command::new(&program).arg("--version").output().ok();
+    let known = output.is_some_and(|output| {
+        let text = String::from_utf8_lossy(&output.stdout);
+        let version = text.trim().strip_prefix("codex-cli 0.").and_then(|rest| rest.split('.').next());
+        version.and_then(|minor| minor.parse::<u32>().ok()).is_some_and(|minor| (176..=180).contains(&minor))
+    });
+    *memo = Some((file, known));
+    known
+}
+
 /// Implementation, review, and shipping agents match a direct Codex session:
 /// user-installed plugins and Computer Use are available inside the already
 /// unrestricted worker. Explicit true values prevent a stale global setting from
 /// silently removing capabilities Rudder promises to workers.
 pub(crate) fn push_codex_worker_config_overrides(
     args: &mut Vec<String>,
+    model: &str,
     effort: Option<EffortLevel>,
 ) {
     push_codex_common_config_overrides(args, effort);
+    if let Some(window) = crate::models::codex_context_window(live_codex_model(model))
+        .filter(|_| codex_has_background_compaction())
+    {
+        push_codex_background_compaction(args, window);
+    }
     args.push("-c".to_string());
     args.push("features.plugins=true".to_string());
     args.push("-c".to_string());

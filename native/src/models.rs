@@ -462,6 +462,19 @@ pub(crate) fn collect_codex_efforts(data: &serde_json::Value, model: &str) -> Op
     )
 }
 
+/// A Codex model's context window as its cache lists it. None when the cache
+/// does not list the model.
+pub(crate) fn codex_context_window(model: &str) -> Option<u64> {
+    read_codex_models_cache()?
+        .get("models")?
+        .as_array()?
+        .iter()
+        .find(|entry| entry.get("slug").and_then(serde_json::Value::as_str) == Some(model))?
+        .get("context_window")?
+        .as_u64()
+        .filter(|window| *window > 0)
+}
+
 pub(crate) fn collect_claude_code_efforts(data: &serde_json::Value) -> HashMap<String, Vec<EffortLevel>> {
     data.pointer("/anthropic/models")
         .and_then(serde_json::Value::as_object)

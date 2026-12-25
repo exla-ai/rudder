@@ -18714,6 +18714,12 @@ fn forget_jj_workspace_refuses_paths_outside_rudder_workspaces() {
     // In a jj repo, a name jj does not know is already forgotten.
     let init = Command::new(jj_program()).args(["git", "init"]).current_dir(&repo).output().unwrap();
     assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+    // A read-only folder cannot be moved away: its fork state stays with it.
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&ok_path, std::fs::Permissions::from_mode(0o555)).unwrap();
+    forget_jj_workspace(&repo, "rudder-y", &ok_path).expect_err("it cannot be moved");
+    assert!(ok_path.exists() && fork.exists(), "a workspace that stays keeps its fork state");
+    std::fs::set_permissions(&ok_path, std::fs::Permissions::from_mode(0o755)).unwrap();
     forget_jj_workspace(&repo, "rudder-y", &ok_path).unwrap();
     assert!(
         !ok_path.exists(),

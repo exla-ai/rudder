@@ -2401,11 +2401,12 @@ const DELETING_DIR: &str = ".deleting";
 
 /// Moves a workspace and its overlay fork's `<workspace>.fork/` state (see
 /// src/warm-snapshot.ts) into the group's `.deleting/`. A rename takes the same
-/// moment for any number of files, so the App loop can do it.
+/// moment for any number of files, so the App loop can do it. The workspace goes
+/// first: one that cannot be moved keeps its fork state and still works.
 pub(crate) fn set_aside_workspace(workspace: &Path) -> std::io::Result<()> {
     let mut state = workspace.as_os_str().to_owned();
     state.push(".fork");
-    for path in [PathBuf::from(state), workspace.to_path_buf()] {
+    for path in [workspace.to_path_buf(), PathBuf::from(state)] {
         if !path.is_dir() {
             continue;
         }

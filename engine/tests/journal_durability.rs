@@ -537,6 +537,11 @@ fn capabilities_limit_scope_identity_discovery_and_epoch_on_every_agent_operatio
     };
     assert!(to("b", 2) && to("joined-later", 1));
     assert!(!to("b", 1) && !to("joined-later", 2) && !to("outsider", 1));
+    for (epoch, accepted) in [(1, false), (3, false), (2, true)] {
+        let mut request = command(&format!("peers-{epoch}"));
+        request.target_epoch = epoch;
+        assert_eq!(f.journal.accept_command(&peers_token, &request, NOW).is_ok(), accepted);
+    }
     f.journal.advance_run_epoch(&f.owner, "a", 1, NOW).unwrap();
     assert!(f.journal.find_agents(&peers_token, NOW).is_err());
     let mut expiring = grant("a", 2);

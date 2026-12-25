@@ -812,7 +812,7 @@ pub(crate) fn compute_timeline_in(
                 collect_jsonl_files(root, &mut files, 4);
                 let cwd = request.cwd.display().to_string();
                 for file in files {
-                    if file_modified_before(&file, &since_iso) {
+                    if file_modified_before(&file, &since_iso) || !codex_rollout_is_for(&file, &cwd) {
                         continue;
                     }
                     if let Ok(content) = fs::read_to_string(&file) {
@@ -862,13 +862,15 @@ pub(crate) fn compute_timeline_in(
     summary
 }
 
-pub(crate) fn spawn_timeline_job(tx: mpsc::Sender<TimelineJob>, request: TimelineRequest) {
+pub(crate) fn spawn_timeline_job(request: TimelineRequest) -> mpsc::Receiver<TimelineJob> {
+    let (tx, rx) = mpsc::channel();
     let _ = std::thread::Builder::new()
         .name("rudder-timeline".into())
         .spawn(move || {
             let summary = compute_timeline(&request);
             let _ = tx.send(TimelineJob { run_id: request.run_id, summary });
         });
+    rx
 }
 
 pub(crate) fn format_duration_ms(ms: u64) -> String {

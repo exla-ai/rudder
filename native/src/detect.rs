@@ -216,11 +216,12 @@ fn finish_turn(run: &mut AgentRun, announce: bool) {
     if run.status != AgentStatus::Done {
         run.status = AgentStatus::Done;
         run.completed_at = Some(Instant::now());
-        // Capture the run's token usage from the backend's own session log at
-        // the moment the turn completes (interactive PTYs expose no usage
-        // stream). Persisted to run.json as `tokens` by save_native_run_record
-        // so telemetry has a cost signal; without this native runs report zero.
-        refresh_run_token_usage(run);
+        // Capture the run's token usage from the backend's own session log now
+        // the turn is complete (interactive PTYs expose no usage stream).
+        // `poll_token_usage` reads it off the App loop and saves it to run.json
+        // as `tokens`, so telemetry has a cost signal; without this native runs
+        // report zero.
+        run.tokens_due = true;
         // Record where this run's time and tokens went (off the App loop; the
         // thread only writes the run's timeline.jsonl).
         if !cfg!(test) {

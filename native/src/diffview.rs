@@ -361,8 +361,8 @@ pub(crate) struct DiffPanel {
     rx: Receiver<DiffJob>,
     /// Where the selected run's time and tokens went, computed off the loop.
     pub(crate) timeline: Option<(String, crate::timeline::TimelineSummary)>,
-    pub(crate) timeline_tx: Sender<crate::timeline::TimelineJob>,
-    timeline_rx: Receiver<crate::timeline::TimelineJob>,
+    /// The timeline job in flight; the next one waits for it.
+    pub(crate) timeline_rx: Option<Receiver<crate::timeline::TimelineJob>>,
     /// (run, the model Rudder had on it, newest answer seen then).
     model_baseline: Option<(String, String, u64)>,
     /// (revision, width, focused) → rendered lines and the line index of each file.
@@ -372,11 +372,9 @@ pub(crate) struct DiffPanel {
 impl DiffPanel {
     pub(crate) fn new() -> Self {
         let (tx, rx) = channel();
-        let (timeline_tx, timeline_rx) = channel();
         Self {
             timeline: None,
-            timeline_tx,
-            timeline_rx,
+            timeline_rx: None,
             model_baseline: None,
             open: false,
             run_id: None,
@@ -504,13 +502,18 @@ impl DiffPanel {
     /// Pull finished jobs in. True when something on screen changed.
     pub(crate) fn drain(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(job) = self.timeline_rx.try_recv() {
-            let fresh = Some((job.run_id.clone(), job.summary.clone()));
-            if self.run_id.as_deref() == Some(job.run_id.as_str()) && self.timeline != fresh {
-                self.timeline = fresh;
-                self.revision += 1;
-                changed = true;
+        match self.timeline_rx.as_ref().map(Receiver::try_recv) {
+            Some(Ok(job)) => {
+                self.timeline_rx = None;
+                let fresh = Some((job.run_id, job.summary));
+                if self.run_id == fresh.as_ref().map(|(id, _)| id.clone()) && self.timeline != fresh {
+                    self.timeline = fresh;
+                    self.revision += 1;
+                    changed = true;
+                }
             }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => self.timeline_rx = None,
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => {}
         }
         while let Ok(job) = self.rx.try_recv() {
             self.inflight = false;

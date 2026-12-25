@@ -143,6 +143,12 @@ test("Codex cumulative token counters are turned into per-response deltas", asyn
 
 test("the scan buckets by local day, prices at list rates, and maps cwd onto registered projects", async (t) => {
   const root = await tmpdir(t, "scan");
+  const home = process.env.RUDDER_HOME;
+  process.env.RUDDER_HOME = path.join(root, "rudder-home");
+  t.after(() => {
+    if (home === undefined) delete process.env.RUDDER_HOME;
+    else process.env.RUDDER_HOME = home;
+  });
   const claudeRoot = path.join(root, "claude-projects", "-repo");
   const codexRoot = path.join(root, "codex-sessions", "2026", "09", "09");
   await fsp.mkdir(claudeRoot, { recursive: true });
@@ -172,12 +178,13 @@ test("the scan buckets by local day, prices at list rates, and maps cwd onto reg
     ].join("\n"),
   );
 
-  const report = await scanTokenUsage({
+  const scan = () => scanTokenUsage({
     range: "7d",
     claudeProjectsRoot: path.join(root, "claude-projects"),
     codexSessionsRoot: path.join(root, "codex-sessions"),
     projects: [{ slug: "repo", name: "Repo", repoRoot: "/repo" }],
   });
+  const report = await scan();
 
   assert.equal(report.range, "7d");
   assert.equal(report.days.length, 7, "one bucket per day in range, including empty ones");
@@ -204,6 +211,24 @@ test("the scan buckets by local day, prices at list rates, and maps cwd onto reg
   assert.equal(repo.sessions[0].id, "s-a");
   const other = report.projects.find((p) => p.slug === null);
   assert.equal(other.name, "thing", "unregistered cwd falls back to its basename");
+
+  // Later scans read on from where the last one stopped: a half-written line
+  // waits, a repeated message replaces its first copy, and Codex's running
+  // total carries on.
+  const log = path.join(claudeRoot, "a.jsonl");
+  const again = claudeLine({ ts: recent, id: "m4", requestId: "r4", model: "claude-opus-5", cwd: "/repo", session: "s-a", input: 1_000_000, output: 0, cw: 0, cr: 0 });
+  await fsp.appendFile(log, `\n${again}\n${again.slice(0, 40)}`);
+  assert.equal((await scan()).total.calls, 4);
+  await fsp.appendFile(log, `${again.slice(40).replace('1000000', '2000000')}\n`);
+  await fsp.appendFile(path.join(codexRoot, "rollout.jsonl"), `\n${JSON.stringify({
+    type: "event_msg",
+    timestamp: recent,
+    payload: { type: "token_count", info: { total_token_usage: { input_tokens: 1_500_000, cached_input_tokens: 0, output_tokens: 0 } } },
+  })}\n`);
+  const grown = await scan();
+  assert.equal(grown.total.calls, 5);
+  assert.ok(Math.abs(grown.providers.claude.cost - 15.5) < 1e-9, `claude cost ${grown.providers.claude.cost}`);
+  assert.ok(Math.abs(grown.providers.codex.cost - 15) < 1e-9, `codex cost ${grown.providers.codex.cost}`);
 });
 
 test("rangeSince starts at local midnight N-1 days back so a 7d range holds seven calendar days", () => {

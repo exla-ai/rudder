@@ -21,10 +21,10 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
 import { promisify } from "node:util";
 import { ACCOUNT_ENV, listAccounts, MAIN_ACCOUNT, type AgentAccount } from "./accounts.js";
 import { agyBin } from "./models.js";
+import { readJson, rudderHome, writeJson } from "./util.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -216,24 +216,74 @@ async function listJsonl(root: string, depth: number): Promise<string[]> {
 }
 
 // ---------------------------------------------------------------------------
-// Per-file parsing, cached by (mtime, size): the daemon is long-lived and the
-// logs are append-only, so a file is re-read only when it grows.
+// Per-file parsing. Session logs only grow, so each file is read from where the
+// last scan stopped, and what was read is kept in ~/.rudder/usage-scan.json: a
+// new dashboard session reads only what was written since, not every log again.
 // ---------------------------------------------------------------------------
 
-type FileCacheEntry = { mtimeMs: number; size: number; events: UsageEvent[] };
-const fileCache = new Map<string, FileCacheEntry>();
+type LogScan = {
+  mtimeMs: number;
+  size: number;
+  /** Bytes read so far, always up to the end of a complete line. */
+  offset: number;
+  /** Hash of the bytes just before `offset`: a rewritten file starts over. */
+  mark: string;
+  events: UsageEvent[];
+  /** Claude: the newest messages' keys and their place in `events`. */
+  keys: [key: string, index: number][];
+  /** Codex: what the next token count is measured against. */
+  codex: { cwd: string; sessionId: string; model: string; input: number; cached: number; output: number };
+};
 
-async function eachLine(file: string, onLine: (line: string) => void): Promise<void> {
-  const stream = fs.createReadStream(file, { encoding: "utf8" });
-  const rl = readline.createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
-  try {
-    for await (const line of rl) {
-      onLine(line);
+const MARK_BYTES = 256;
+/** A streamed message repeats on the next lines, so only the newest keys are kept between scans. */
+const KEPT_KEYS = 10;
+
+function newScan(file: string): LogScan {
+  return {
+    mtimeMs: 0,
+    size: 0,
+    offset: 0,
+    mark: "",
+    events: [],
+    keys: [],
+    codex: { cwd: "", sessionId: path.basename(file, ".jsonl"), model: "unknown-codex", input: 0, cached: 0, output: 0 },
+  };
+}
+
+/**
+ * Pass each JSON line after `offset` that contains one of `markers` to `onValue`,
+ * and return the offset reached. A last line still being written is left for the
+ * next scan.
+ */
+async function eachValue(file: string, offset: number, markers: string[], onValue: (value: any) => void): Promise<number> {
+  const take = (line: Buffer): boolean => {
+    let value: any;
+    try {
+      value = JSON.parse(line.toString("utf8"));
+    } catch {
+      return false;
     }
-  } finally {
-    rl.close();
-    stream.destroy();
+    onValue(value);
+    return true;
+  };
+  let rest: Buffer[] = [];
+  let reached = offset;
+  for await (const chunk of fs.createReadStream(file, { start: offset, highWaterMark: 1 << 20 }) as AsyncIterable<Buffer>) {
+    let from = 0;
+    for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, from)) {
+      const piece = chunk.subarray(from, end);
+      const line = rest.length ? Buffer.concat([...rest, piece]) : piece;
+      rest = [];
+      if (markers.some((marker) => line.includes(marker))) take(line);
+      reached += line.length + 1;
+      from = end + 1;
+    }
+    if (from < chunk.length) rest.push(chunk.subarray(from));
   }
+  const last = Buffer.concat(rest);
+  if (last.length && take(last)) reached += last.length;
+  return reached;
 }
 
 function num(value: unknown): number {
@@ -245,18 +295,9 @@ function num(value: unknown): number {
  * appear several times (same `message.id` + `requestId`) with growing usage; the
  * last line is the complete one, so later occurrences replace earlier ones.
  */
-export async function parseClaudeLog(file: string): Promise<UsageEvent[]> {
-  const byKey = new Map<string, UsageEvent>();
-  let order = 0;
-  const keyed: { key: string; order: number }[] = [];
-  await eachLine(file, (line) => {
-    if (!line.includes('"assistant"')) return;
-    let value: any;
-    try {
-      value = JSON.parse(line);
-    } catch {
-      return;
-    }
+async function readClaudeLog(file: string, scan: LogScan): Promise<void> {
+  const places = new Map(scan.keys);
+  scan.offset = await eachValue(file, scan.offset, ['"assistant"'], (value) => {
     if (value?.type !== "assistant") return;
     const message = value.message;
     const usage = message?.usage;
@@ -267,7 +308,7 @@ export async function parseClaudeLog(file: string): Promise<UsageEvent[]> {
     if (!ts) return;
     const id = String(message.id ?? "");
     const requestId = String(value.requestId ?? "");
-    const key = id && requestId ? `${id}:${requestId}` : `line:${order}`;
+    const key = id && requestId ? `${id}:${requestId}` : "";
     const event: UsageEvent = {
       ts,
       provider: "claude",
@@ -279,11 +320,15 @@ export async function parseClaudeLog(file: string): Promise<UsageEvent[]> {
       cacheWrite: num(usage.cache_creation_input_tokens),
       cacheRead: num(usage.cache_read_input_tokens),
     };
-    if (!byKey.has(key)) keyed.push({ key, order });
-    byKey.set(key, event);
-    order += 1;
+    const place = key ? places.get(key) : undefined;
+    if (place !== undefined) {
+      scan.events[place] = event;
+      return;
+    }
+    if (key) places.set(key, scan.events.length);
+    scan.events.push(event);
   });
-  return keyed.map(({ key }) => byKey.get(key)!).filter(Boolean);
+  scan.keys = [...places].slice(-KEPT_KEYS);
 }
 
 /**
@@ -292,28 +337,18 @@ export async function parseClaudeLog(file: string): Promise<UsageEvent[]> {
  * to that event's timestamp and the model of the latest `turn_context`.
  * Cached input is a subset of input, so billable input = input − cached.
  */
-export async function parseCodexLog(file: string): Promise<UsageEvent[]> {
-  const events: UsageEvent[] = [];
-  let cwd = "";
-  let sessionId = path.basename(file, ".jsonl");
-  let model = "unknown-codex";
-  let prev = { input: 0, cached: 0, output: 0 };
-  await eachLine(file, (line) => {
-    let value: any;
-    try {
-      value = JSON.parse(line);
-    } catch {
-      return;
-    }
+async function readCodexLog(file: string, scan: LogScan): Promise<void> {
+  const state = scan.codex;
+  scan.offset = await eachValue(file, scan.offset, ['"session_meta"', '"turn_context"', '"token_count"'], (value) => {
     const payload = value?.payload;
     switch (value?.type) {
       case "session_meta":
-        if (typeof payload?.cwd === "string") cwd = payload.cwd;
-        if (typeof payload?.id === "string") sessionId = payload.id;
+        if (typeof payload?.cwd === "string") state.cwd = payload.cwd;
+        if (typeof payload?.id === "string") state.sessionId = payload.id;
         break;
       case "turn_context":
-        if (typeof payload?.model === "string") model = payload.model;
-        if (typeof payload?.cwd === "string" && !cwd) cwd = payload.cwd;
+        if (typeof payload?.model === "string") state.model = payload.model;
+        if (typeof payload?.cwd === "string" && !state.cwd) state.cwd = payload.cwd;
         break;
       case "event_msg": {
         if (payload?.type !== "token_count") return;
@@ -326,18 +361,18 @@ export async function parseCodexLog(file: string): Promise<UsageEvent[]> {
         };
         // A cumulative counter that went backwards is a fresh counter
         // (compaction / resumed thread): count the new total from zero.
-        const base = cur.input < prev.input || cur.output < prev.output ? { input: 0, cached: 0, output: 0 } : prev;
+        const base = cur.input < state.input || cur.output < state.output ? { input: 0, cached: 0, output: 0 } : state;
         const dInput = cur.input - base.input;
         const dCached = cur.cached - base.cached;
         const dOutput = cur.output - base.output;
-        prev = cur;
+        Object.assign(state, cur);
         if (dInput <= 0 && dOutput <= 0) return;
-        events.push({
+        scan.events.push({
           ts: String(value.timestamp ?? ""),
           provider: "codex",
-          model,
-          cwd,
-          sessionId,
+          model: state.model,
+          cwd: state.cwd,
+          sessionId: state.sessionId,
           input: Math.max(0, dInput - Math.max(0, dCached)),
           output: Math.max(0, dOutput),
           cacheWrite: 0,
@@ -349,22 +384,82 @@ export async function parseCodexLog(file: string): Promise<UsageEvent[]> {
         break;
     }
   });
-  return events;
 }
 
-async function cachedEvents(file: string, parse: (f: string) => Promise<UsageEvent[]>): Promise<UsageEvent[]> {
-  let stat: fs.Stats;
-  try {
-    stat = await fsp.stat(file);
-  } catch {
-    return [];
-  }
-  const hit = fileCache.get(file);
-  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.events;
-  const events = await parse(file);
-  fileCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, events });
-  return events;
+export async function parseClaudeLog(file: string): Promise<UsageEvent[]> {
+  const scan = newScan(file);
+  await readClaudeLog(file, scan);
+  return scan.events;
 }
+
+export async function parseCodexLog(file: string): Promise<UsageEvent[]> {
+  const scan = newScan(file);
+  await readCodexLog(file, scan);
+  return scan.events;
+}
+
+async function markBefore(file: string, offset: number): Promise<string> {
+  const handle = await fsp.open(file, "r");
+  try {
+    const length = Math.min(MARK_BYTES, offset);
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, offset - length);
+    return createHash("sha256").update(buffer.subarray(0, bytesRead)).digest("hex").slice(0, 16);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** One file's scan brought up to date, or the saved one when the file has not changed. */
+async function scanLog(file: string, provider: Provider, stat: fs.Stats, saved: LogScan | undefined): Promise<LogScan> {
+  if (saved && saved.mtimeMs === stat.mtimeMs && saved.size === stat.size) return saved;
+  const grown = saved && saved.offset <= stat.size && saved.mark === (await markBefore(file, saved.offset));
+  const scan = grown
+    ? { ...saved, events: [...saved.events], codex: { ...saved.codex } }
+    : newScan(file);
+  await (provider === "claude" ? readClaudeLog : readCodexLog)(file, scan);
+  return { ...scan, mtimeMs: stat.mtimeMs, size: stat.size, mark: await markBefore(file, scan.offset) };
+}
+
+/** On disk an event is a row whose model, cwd and session are places in its file's `names`. */
+type SavedLog = Omit<LogScan, "events"> & { provider: Provider; names: string[]; rows: [string, ...number[]][] };
+/** Each log is one JSON string: writeJson indents every value, which would make the file several times larger. */
+type SavedScans = { files: Record<string, string> };
+
+function usageScanPath(): string {
+  return path.join(rudderHome(), "usage-scan.json");
+}
+
+async function loadScans(): Promise<Map<string, LogScan>> {
+  const saved = await readJson<SavedScans>(usageScanPath());
+  const scans = new Map<string, LogScan>();
+  for (const [file, text] of Object.entries(saved?.files ?? {})) {
+    const { provider, names, rows, ...rest } = JSON.parse(text) as SavedLog;
+    const events = rows.map(([ts, model, cwd, sessionId, input, output, cacheWrite, cacheRead]) => ({
+      ts, provider, model: names[model], cwd: names[cwd], sessionId: names[sessionId], input, output, cacheWrite, cacheRead,
+    }));
+    scans.set(file, { ...rest, events });
+  }
+  return scans;
+}
+
+async function saveScans(scans: Map<string, LogScan>): Promise<void> {
+  const files: SavedScans["files"] = {};
+  for (const [file, { events, ...rest }] of scans) {
+    const places = new Map<string, number>();
+    const place = (name: string): number => {
+      if (!places.has(name)) places.set(name, places.size);
+      return places.get(name)!;
+    };
+    const rows = events.map((e): SavedLog["rows"][number] => [
+      e.ts, place(e.model), place(e.cwd), place(e.sessionId), e.input, e.output, e.cacheWrite, e.cacheRead,
+    ]);
+    const log: SavedLog = { ...rest, provider: events[0]?.provider ?? "claude", names: [...places.keys()], rows };
+    files[file] = JSON.stringify(log);
+  }
+  await writeJson(usageScanPath(), { files }, { mode: 0o600 });
+}
+
+let scans: Promise<Map<string, LogScan>> | undefined;
 
 export type ProjectLookup = { slug: string; name: string; repoRoot: string }[];
 
@@ -446,6 +541,17 @@ export async function scanTokenUsage(opts: {
   for (const file of await listJsonl(claudeRoot, 3)) files.push({ file, provider: "claude" });
   for (const file of await listJsonl(codexRoot, 4)) files.push({ file, provider: "codex" });
 
+  scans ??= loadScans().catch((error) => {
+    scans = undefined;
+    throw error;
+  });
+  const known = await scans;
+  const oldest = rangeSince("90d", now).getTime();
+  let changed = false;
+  for (const [file, scan] of known) {
+    if (scan.mtimeMs < oldest) changed = known.delete(file);
+  }
+
   const events: UsageEvent[] = [];
   let scanned = 0;
   for (const { file, provider } of files) {
@@ -459,13 +565,19 @@ export async function scanTokenUsage(opts: {
     // events in range and are skipped without being read.
     if (stat.mtimeMs < sinceMs) continue;
     scanned += 1;
-    const parsed = await cachedEvents(file, provider === "claude" ? parseClaudeLog : parseCodexLog);
-    for (const event of parsed) {
+    const saved = known.get(file);
+    const scan = await scanLog(file, provider, stat, saved);
+    if (scan !== saved) {
+      known.set(file, scan);
+      changed = true;
+    }
+    for (const event of scan.events) {
       const t = new Date(event.ts).getTime();
       if (Number.isNaN(t) || t < sinceMs) continue;
       events.push(event);
     }
   }
+  if (changed) await saveScans(known);
 
   const days = new Map<string, DayBucket>();
   for (let d = new Date(since); d.getTime() <= now.getTime(); d.setDate(d.getDate() + 1)) {

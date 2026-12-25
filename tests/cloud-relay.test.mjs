@@ -15,6 +15,8 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 
+import { createTerminalTransport } from "../cloud/worker/terminal-transport.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..");
 const cloudDir = path.join(repoRoot, "cloud");
@@ -352,8 +354,78 @@ test("input is injected into the worker and output is read back", async (t) => {
   await waitFor(() => workspaceReceived.some((item) => item.text.includes("promoted-input")));
   assert.ok(workspaceReceived.some((item) => item.text.includes('"cols":140')));
 
-  ws.close();
+  // A home that says it can (`watch` in its hello) sends the dashboard's
+  // output only while someone is attached. An older one is never told to stop.
+  assert.ok(!workspaceReceived.some((item) => item.text.includes('"watched"')));
+  const attachUrl = `ws://127.0.0.1:${port}/api/rudder/workspace/${workspaceId}/attach`;
+  const attach = async () => {
+    const viewer = { ws: new WebSocket(attachUrl, { headers: { authorization: `Bearer ${cliToken}` } }), seen: "" };
+    viewer.ws.on("message", (data, isBinary) => { if (isBinary) viewer.seen += data.toString("latin1"); });
+    await new Promise((resolve, reject) => { viewer.ws.once("open", resolve); viewer.ws.once("error", reject); });
+    return viewer;
+  };
+  let told = [];
+  let home;
+  // The home's own transport, with a dashboard that draws "WHOLE" when asked.
+  const io = createTerminalTransport({ writeInput() {}, requestRepaint: () => setImmediate(() => io.writeOutput("WHOLE")) });
+  const connectHome = async () => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/api/rudder/workspace/${workspaceId}/worker`, {
+      headers: { authorization: `Bearer ${workspaceToken}`, "x-rudder-machine-id": "machine-current" },
+    });
+    socket.on("message", (data, isBinary) => {
+      const payload = isBinary ? null : JSON.parse(data.toString());
+      if (payload?.type !== "watched") return;
+      told.push(payload.watched);
+      io.setWatched(payload.watched);
+    });
+    await new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+    socket.send(JSON.stringify({ type: "hello", watch: true }));
+    io.attach(socket);
+    home = socket;
+  };
   replayClient.close();
+  await connectHome();
+  await waitFor(() => told.length === 1);
+  assert.deepEqual(told, [false], "nobody is attached");
+  io.writeOutput("while nobody looks");
+  await sleep(50);
+
+  const one = await attach();
+  await waitFor(() => one.seen.includes("WHOLE"));
+  assert.ok(!one.seen.includes("while nobody looks"));
+  io.writeOutput("live");
+  await waitFor(() => one.seen.includes("live"));
+  const two = await attach();
+  await waitFor(() => two.seen.includes("live"));
+  one.ws.close();
+  await sleep(100);
+  io.writeOutput("one viewer left");
+  await waitFor(() => two.seen.includes("one viewer left"));
+  assert.deepEqual(told, [false, true], "told only when the first comes and the last leaves");
+
+  // The home stopped sending although someone watches: the next ping that
+  // viewer answers turns it on again.
+  io.setWatched(false);
+  two.seen = "";
+  two.ws.pong();
+  await waitFor(() => two.seen.includes("WHOLE"));
+
+  // The link to the relay drops while someone watches: output carries on.
+  told = [];
+  two.seen = "";
+  io.detach(home);
+  home.terminate();
+  await connectHome();
+  await waitFor(() => two.seen.includes("WHOLE"));
+  io.writeOutput("after the drop");
+  await waitFor(() => two.seen.includes("after the drop"));
+  two.ws.close();
+  await waitFor(() => told.length > 0);
+  assert.deepEqual(told, [false]);
+  io.dispose();
+
+  ws.close();
+  home.close();
   workerWs.close();
 });
 

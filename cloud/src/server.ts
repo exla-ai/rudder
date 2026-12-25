@@ -1310,6 +1310,35 @@ function disposeChannelIfEmpty(kind: ChannelKind, id: string): void {
   }
 }
 
+// A home worker whose hello has `watch` sends its dashboard's output only while
+// someone is attached. The value is what it was last told; a worker that is not
+// in here (a sail, an older home) streams all the time and is never told.
+const toldWatched = new WeakMap<WebSocket, boolean>();
+
+function tellWatched(channel: Channel): void {
+  const worker = channel.worker;
+  const watched = channel.clients.size > 0;
+  if (!isOpen(worker) || !toldWatched.has(worker) || toldWatched.get(worker) === watched) {
+    return;
+  }
+  toldWatched.set(worker, watched);
+  if (!watched) {
+    // The next viewer gets a new whole picture, never these old frames.
+    channel.buffer = [];
+    channel.bufferBytes = 0;
+  }
+  sendSocket(worker, JSON.stringify({ type: "watched", watched }));
+}
+
+function isWatchHello(text: string): boolean {
+  try {
+    const value = JSON.parse(text) as { type?: unknown; watch?: unknown } | null;
+    return value?.type === "hello" && value.watch === true;
+  } catch {
+    return false;
+  }
+}
+
 function attachWorker(kind: ChannelKind, id: string, ws: WebSocket): void {
   const channel = getChannel(kind, id);
   if (channel.worker && channel.worker.readyState === WebSocket.OPEN) {
@@ -1334,6 +1363,10 @@ function attachWorker(kind: ChannelKind, id: string, ws: WebSocket): void {
     if (channel.worker !== ws) {
       return;
     }
+    // Sent before the worker heard that the last viewer left.
+    if (isBinary && toldWatched.get(ws) === false) {
+      return;
+    }
     if (isBinary && data instanceof Buffer) {
       pushBuffer(channel, data);
       for (const client of channel.clients) {
@@ -1343,6 +1376,10 @@ function attachWorker(kind: ChannelKind, id: string, ws: WebSocket): void {
     }
     if (data instanceof Buffer) {
       const text = data.toString("utf8");
+      if (isWatchHello(text)) {
+        toldWatched.set(ws, true);
+        tellWatched(channel);
+      }
       forwardTextToClients(channel, text);
     }
   });
@@ -1401,6 +1438,13 @@ function attachClient(kind: ChannelKind, id: string, ws: WebSocket, clientId?: s
     channel.controller = ws;
   }
   enableSocketLiveness(ws);
+  // Each ping this viewer answers says again that someone is watching, so a
+  // home that stopped sending for any reason starts again within one ping.
+  ws.on("pong", () => {
+    if (channel.clients.has(ws) && channel.worker && toldWatched.get(channel.worker)) {
+      sendSocket(channel.worker, JSON.stringify({ type: "watched", watched: true }));
+    }
+  });
   if (kind === "workspace") {
     touchWorkspaceActivity(id);
   }
@@ -1413,6 +1457,7 @@ function attachClient(kind: ChannelKind, id: string, ws: WebSocket, clientId?: s
   if (channel.bufferBytes > 0) {
     sendSocket(ws, Buffer.concat(channel.buffer, channel.bufferBytes), true);
   }
+  tellWatched(channel);
 
   ws.on("message", (data, isBinary) => {
     if (channel.controller !== ws) {
@@ -1456,6 +1501,7 @@ function attachClient(kind: ChannelKind, id: string, ws: WebSocket, clientId?: s
 
   ws.on("close", () => {
     channel.clients.delete(ws);
+    tellWatched(channel);
     if (channel.controller === ws) {
       // Buffered input and geometry belong to the controller that produced
       // them. Never hand those bytes to a different terminal after promotion.

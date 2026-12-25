@@ -1151,6 +1151,14 @@ brain lives in the cloud, and the phone is a first-class client.
   replay is only the tail of the output. The supervisors also repaint when their
   own socket reconnects, so the relay's fresh replay buffer starts with a whole
   frame.
+- **A dashboard nobody watches sends nothing.** A home's `hello` carries
+  `watch: true`, and the relay then sends it `{type:"watched",watched}` when the
+  first terminal attaches and when the last one leaves, and `true` again at each
+  ping a viewer answers. Unwatched, the home drops
+  the output and the relay empties its replay buffer, so an attach gets one new
+  whole frame instead of up to 256 KB of old ones. A viewer's own `resize` or
+  `repaint` turns output on too. With each whole frame a cloud dashboard sends
+  its tab title and terminal modes again (`CLOUD_VIEWER_MODES`). Sails and older homes stream all the time.
 - **Opening the app wakes the home.** `/api/app/state` starts a sleeping or
   disconnected home in the background (`wakeHomeInBackground`, 60s cooldown after
   a failed wake). Polled reads (transcript, screen) answer `503 {waking:true}`

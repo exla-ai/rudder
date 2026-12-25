@@ -129,7 +129,7 @@ impl Fixture {
 fn assert_actual_exclusive_read_lock(fixture: &Fixture) {
     let conn = Connection::open_with_flags(&fixture.path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     conn.busy_timeout(Duration::ZERO).unwrap();
-    let reader = Journal { conn };
+    let reader = Journal { conn, adopted_completions: None };
     let error = reader.managed_project("startup-project").unwrap_err();
     assert!(startup_sqlite_busy(&error), "expected the actual held SQLite lock: {error:#}");
 }
@@ -150,7 +150,7 @@ fn startup_busy_read_observes_real_sqlite_lock_then_original_release() {
     let mut locker = Some(fixture.take_exclusive());
     let conn = Connection::open_with_flags(&fixture.path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     conn.busy_timeout(Duration::ZERO).unwrap();
-    let reader = Journal { conn };
+    let reader = Journal { conn, adopted_completions: None };
     // Establish real contention before the startup clock. Release happens on
     // THIS thread, after a real busy result, never in the SQLite busy callback.
     assert!(startup_sqlite_busy(&reader.managed_project("startup-project").unwrap_err()));

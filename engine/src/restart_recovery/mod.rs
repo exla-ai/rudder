@@ -3,7 +3,7 @@
 //! acquire fleet ownership nor prove that an external process was fenced.
 use crate::journal::*;
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
@@ -87,7 +87,7 @@ impl Journal {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         assert_owner(&tx, owner)?;
         let ids = {
-            let mut statement = tx.prepare("SELECT c.command_id FROM commands c WHERE c.project_id=?1 AND c.state='completed' AND NOT EXISTS(SELECT 1 FROM events e WHERE e.project_id=c.project_id AND e.kind='command-result-ready' AND json_extract(e.payload_json,'$.command_id')=c.command_id) ORDER BY c.accepted_sequence LIMIT ?2")?;
+            let mut statement = tx.prepare("SELECT c.command_id FROM commands c WHERE c.project_id=?1 AND c.state='completed' AND c.command_id NOT IN(SELECT json_extract(e.payload_json,'$.command_id') FROM events e WHERE e.project_id=?1 AND e.kind='command-result-ready' AND json_extract(e.payload_json,'$.command_id') IS NOT NULL) ORDER BY c.accepted_sequence LIMIT ?2")?;
             let ids = statement
                 .query_map(params![owner.project_id, limit as i64], |row| {
                     row.get::<_, String>(0)
@@ -298,8 +298,9 @@ impl Journal {
     }
 }
 
+/// Acknowledgments only move forward, so the newest one is the cursor.
 fn completion_cursor(conn: &rusqlite::Connection, project: &str, consumer: &str) -> Result<u64> {
-    Ok(conn.query_row("SELECT COALESCE(MAX(CAST(json_extract(payload_json,'$.through') AS INTEGER)),0) FROM events WHERE project_id=?1 AND kind='command-results-acknowledged' AND json_extract(payload_json,'$.consumer')=?2", params![project,consumer], |row| db_u64(row,0))?)
+    Ok(conn.query_row("SELECT CAST(json_extract(payload_json,'$.through') AS INTEGER) FROM events WHERE project_id=?1 AND kind='command-results-acknowledged' AND json_extract(payload_json,'$.consumer')=?2 ORDER BY sequence DESC LIMIT 1", params![project,consumer], |row| db_u64(row,0)).optional()?.unwrap_or(0))
 }
 
 fn require_runtime_observation_census(conn: &rusqlite::Connection, project: &str) -> Result<()> {

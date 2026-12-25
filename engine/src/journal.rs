@@ -118,6 +118,8 @@ pub struct CapabilityIdentity {
 
 pub struct Journal {
     conn: Connection,
+    /// Project whose older completions this handle already put in the outbox.
+    adopted_completions: Option<String>,
 }
 
 impl Journal {
@@ -171,7 +173,7 @@ impl Journal {
         )?;
         let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         ensure!(mode == "wal", "durable journal requires WAL mode");
-        let mut journal = Self { conn };
+        let mut journal = Self { conn, adopted_completions: None };
         schema::initialize(&mut journal.conn)?;
         Ok(journal)
     }

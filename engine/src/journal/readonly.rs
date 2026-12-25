@@ -160,7 +160,7 @@ impl HeldJournalFile {
         let conn = open_existing_connection(&self.database.path, busy_timeout)?;
         self.check_current()?;
         Ok(ReadOnlyJournal {
-            journal: Journal { conn },
+            journal: Journal { conn, adopted_completions: None },
             held: self,
         })
     }
@@ -199,7 +199,7 @@ impl HeldJournalFile {
         validate_existing_schema(&conn)?;
         check_sqlite_file_current(&conn)?;
         self.check_current()?;
-        Ok(Journal { conn })
+        Ok(Journal { conn, adopted_completions: None })
     }
 }
 

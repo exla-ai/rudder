@@ -3,6 +3,7 @@
 // against a fake /proc and a fake ~/code, so it needs no Linux and no model.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -617,7 +618,7 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
 
     const jjCalls = [];
     const jj = (cwd, args) => {
-      jjCalls.push({ cwd, args, stillExists: fs.existsSync(mergedWs) || fs.existsSync(`${mergedWs}.removing`) });
+      jjCalls.push({ cwd, args, stillExists: fs.existsSync(mergedWs) || fs.existsSync(`${mergedWs}.rudder-removing`) });
       // Simulate jj failing for already-forgotten workspace; removal must still proceed.
       if (args.includes("rudder-run-missing")) {
         throw new Error("no such workspace");
@@ -658,13 +659,9 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
       assert.ok(!fs.existsSync(gone), `${path.basename(gone)} removed`);
     }
 
-    // An agent that starts after its workspace was judged keeps it, and one a
-    // killed sweep had set aside is put back before it is judged.
+    // An agent that starts after its workspace was judged keeps it.
     const startedWs = makeWorkspace("run-started", 30 * HOUR);
     makeRun("run-started", "merged", { wsPath: startedWs });
-    const asideWs = makeWorkspace("run-aside", 30 * HOUR);
-    makeRun("run-aside", "paused", { wsPath: asideWs });
-    fs.renameSync(asideWs, `${asideWs}.removing`);
     const second = sweepStaleWorkspaces(paths, {
       maxAgeMs: 24 * HOUR,
       now: NOW,
@@ -673,7 +670,7 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
       beforeChange: () => makeRun("run-started", "running", { pid: 81006, wsPath: startedWs }),
     });
     assert.deepEqual([second.removed, second.errors], [[], []]);
-    assert.ok(fs.existsSync(path.join(startedWs, "src", "index.ts")) && fs.existsSync(asideWs));
+    assert.ok(fs.existsSync(path.join(startedWs, "src", "index.ts")));
 
     assert.throws(() => sweepStaleWorkspaces({}, { now: NOW }));
     assert.throws(() => sweepStaleWorkspaces(paths, { maxAgeMs: -1, now: NOW }));
@@ -734,6 +731,86 @@ test("reapZombieRuns atomically marks stale dead-pid running runs orphaned and s
 
     assert.throws(() => reapZombieRuns({}, { now: NOW }));
     assert.throws(() => reapZombieRuns(paths, { staleMs: -1, now: NOW }));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Runs both sweeps on <volume> and kills itself before change number <killAt>.
+const KILLED_SWEEP = `import fs from "node:fs";
+import path from "node:path";
+const [volume, killAt] = process.argv.slice(1);
+let change = 0;
+const step = (fn) => (...args) => { if (++change === Number(killAt)) process.kill(process.pid, "SIGKILL"); return fn(...args); };
+const unlink = step(fs.unlinkSync), rmdir = step(fs.rmdirSync);
+fs.renameSync = step(fs.renameSync);
+fs.appendFileSync = step(fs.appendFileSync);
+fs.rmSync = function rm(file) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isDirectory()) return unlink(file);
+  for (const name of fs.readdirSync(file)) rm(path.join(file, name));
+  rmdir(file);
+};
+const { sweepScratch, sweepStaleWorkspaces } = await import(${JSON.stringify(new URL("../cloud/worker/cleanup.mjs", import.meta.url).href)});
+const paths = { volume, codeDir: volume + "/code", home: volume + "/home", rudderHome: volume + "/home/.rudder", procRoot: volume + "/proc" };
+const failed = [...sweepScratch({ paths }).failed, ...sweepStaleWorkspaces(paths, { jj: step(() => "") }).errors];
+if (failed.length) throw new Error(JSON.stringify(failed));
+`;
+
+test("a sweep killed at any step leaves each folder whole or gone, and the next one finishes it", async () => {
+  const HOUR = 60 * MIN;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-cleanup-kill-"));
+  const group = "code/app/.rudder-workspaces/g";
+  const doomed = ["scratch/run-gone", "rudder-scratch/task", ".tmpOld", `${group}/run-gone`, `${group}/run-gone.fork`];
+  const kept = ["scratch/run-paused", `${group}/run-paused`, `${group}/run-paused.fork`];
+  const files = ["a.ts", "src/b.ts"];
+  const old = new Date(Date.now() - 30 * 24 * HOUR);
+  const sweep = async (killAt) => {
+    const volume = path.join(root, String(killAt));
+    fs.mkdirSync(path.join(volume, "proc"), { recursive: true });
+    const run = path.join(volume, "code/app/.rudder/runs/run-paused/run.json");
+    fs.mkdirSync(path.dirname(run), { recursive: true });
+    fs.writeFileSync(run, JSON.stringify({ id: "run-paused", status: "paused" }));
+    for (const dir of [...doomed, ...kept]) {
+      for (const file of files) {
+        fs.mkdirSync(path.dirname(path.join(volume, dir, file)), { recursive: true });
+        fs.writeFileSync(path.join(volume, dir, file), "x");
+        fs.utimesSync(path.join(volume, dir, file), old, old);
+      }
+      for (const name of ["src", ""]) fs.utimesSync(path.join(volume, dir, name), old, old);
+    }
+    // Recent, so only its paused run's record is what keeps the scratch.
+    fs.utimesSync(path.join(volume, "scratch/run-paused/a.ts"), new Date(), new Date());
+    const start = (at) => new Promise((resolve) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", KILLED_SWEEP, volume, String(at)], { stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr.on("data", (chunk) => { stderr += chunk; });
+      child.on("close", (code, signal) => resolve({ code, signal, stderr }));
+    });
+    const left = (dir) => files.filter((file) => fs.existsSync(path.join(volume, dir, file))).length;
+
+    const first = await start(killAt);
+    for (const dir of kept) assert.equal(left(dir), files.length, `${dir} whole after a kill at ${killAt}`);
+    for (const dir of doomed) assert.ok(left(dir) === files.length || !fs.existsSync(path.join(volume, dir)), `${dir} whole or gone after a kill at ${killAt}`);
+    const next = await start(0);
+    assert.equal(next.code, 0, next.stderr);
+    for (const dir of kept) assert.equal(left(dir), files.length, `${dir} whole after the next sweep`);
+    assert.deepEqual(fs.readdirSync(path.join(volume, group)).sort(), ["run-paused", "run-paused.fork"], `kill at ${killAt}`);
+    assert.deepEqual([fs.readdirSync(path.join(volume, "scratch")), fs.readdirSync(path.join(volume, "rudder-scratch"))], [["run-paused"], []]);
+    assert.ok(!fs.readdirSync(volume).some((name) => name.startsWith(".tmp")));
+    return first.signal === "SIGKILL";
+  };
+  try {
+    let killed = 0;
+    for (let at = 1, all = true; all; at += 8) {
+      const sweeps = Array.from({ length: 8 }, (_, i) => sweep(at + i));
+      await Promise.allSettled(sweeps);
+      const results = await Promise.all(sweeps);
+      killed += results.filter(Boolean).length;
+      all = results.every(Boolean);
+    }
+    assert.ok(killed > doomed.length * 4, `killed at ${killed} steps`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

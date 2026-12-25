@@ -651,46 +651,16 @@ function removeTree(dir) {
   return bytes;
 }
 
-// Sweeps judge many folders and delete for minutes while agents keep starting,
-// so what they judged may be in use by the time its turn comes. Each folder is
-// first renamed, so nothing can start in it any more, then judged again, and
-// put back if something had.
-const ASIDE = ".removing";
+// Sweeps judge many folders and then delete for minutes while agents keep
+// starting, so each folder is judged again right before it goes. Then one
+// rename takes it from its name, and only the renamed folder is deleted: a
+// sweep killed at any point leaves a folder whole or gone, never half deleted
+// for a chat to open, and the next sweep deletes what is left of it.
+const ASIDE = ".rudder-removing";
 
-/**
- * Delete `dir` if `stillUnused(<where it is now>)`. Returns the bytes freed, or
- * null when it was put back. `prepare` runs between the two.
- */
-function removeUnused(dir, stillUnused, { beforeChange, prepare = () => {} }) {
-  beforeChange();
-  const aside = `${dir}${ASIDE}`;
-  fs.renameSync(dir, aside);
-  try {
-    if (stillUnused(aside)) {
-      prepare();
-      return removeTree(aside);
-    }
-  } catch (error) {
-    if (fs.existsSync(aside)) fs.renameSync(aside, dir);
-    throw error;
-  }
-  fs.renameSync(aside, dir);
-  return null;
-}
-
-/** The names in `dir`, after putting back what a sweep that was killed had set aside. */
-function namesIn(dir) {
-  const names = fs.readdirSync(dir);
-  return names.map((name) => {
-    const original = name.slice(0, -ASIDE.length);
-    if (!name.endsWith(ASIDE) || names.includes(original)) return name;
-    fs.renameSync(path.join(dir, name), path.join(dir, original));
-    return original;
-  });
-}
-
-function isUsed(used, name) {
-  return used.has(name) || used.has(`${name}${ASIDE}`);
+function setAside(dir) {
+  removeTree(`${dir}${ASIDE}`); // From a killed sweep, when the folder was made again since.
+  fs.renameSync(dir, `${dir}${ASIDE}`);
 }
 
 function runJj(cwd, args) {
@@ -808,12 +778,18 @@ export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = D
   const scratchRoot = path.join(volume, "scratch");
   const taskRoot = path.join(volume, "rudder-scratch");
   const result = { removed: [], kept: [], failed: [], freedBytes: 0 };
-  const candidates = []; // { file, reason, stillUnused(file), forget }
+  const candidates = []; // { file, reason, stillUnused, forget }, or { file, reason, leftover } once set aside
+
+  const isLeftover = (file) => {
+    if (!file.endsWith(ASIDE)) return false;
+    candidates.push({ file: file.slice(0, -ASIDE.length), reason: "left by a cleanup that was stopped", leftover: true });
+    return true;
+  };
 
   // Why an agent's scratch may go, or null.
   const agentScratchReason = (name, file, runs, inUse) => {
     const run = runs?.get(name);
-    if (isUsed(inUse, name) || run?.live) return null;
+    if (inUse.has(name) || run?.live) return null;
     if (run && FINISHED_RUN.has(run.status) && run.finishedAt && now - run.finishedAt > 24 * HOUR_MS) return `run ${run.status} over 24 hours ago`;
     if (runs && !run && RUN_ID_RE.test(name) && !touchedSince(file, now - 24 * HOUR_MS)) return "run deleted, untouched for 24 hours";
     return touchedSince(file, now - 7 * 24 * HOUR_MS) ? null : "untouched for 7 days";
@@ -821,27 +797,30 @@ export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = D
   if (isRealDir(scratchRoot)) {
     const runs = readRunStates(paths.codeDir, alive);
     const inUse = scratchInUse(paths.procRoot, scratchRoot);
-    for (const name of namesIn(scratchRoot)) {
+    for (const name of fs.readdirSync(scratchRoot)) {
       const file = path.join(scratchRoot, name);
+      if (isLeftover(file)) continue;
       const reason = agentScratchReason(name, file, runs, inUse);
       if (!reason) continue;
       candidates.push({
         file,
         reason,
-        stillUnused: (at) => agentScratchReason(name, at, readRunStates(paths.codeDir, alive), scratchInUse(paths.procRoot, scratchRoot)) !== null,
+        // Processes last: listing a big folder takes a while.
+        stillUnused: () => agentScratchReason(name, file, readRunStates(paths.codeDir, alive), new Set()) !== null
+          && !scratchInUse(paths.procRoot, scratchRoot).has(name),
       });
     }
   }
 
-  const taskScratchUsed = (name, file, inUse) => isUsed(inUse, name) || touchedSince(file, now - TASK_SCRATCH_IDLE_MS);
   const jjStates = (file) => (isRealDir(file) ? jjWorkspacesIn(file).map((dir) => ({ dir, state: workspaceState(dir, jj) })) : []);
   if (isRealDir(taskRoot)) {
     const taskInUse = scratchInUse(paths.procRoot, taskRoot);
-    for (const name of namesIn(taskRoot)) {
+    for (const name of fs.readdirSync(taskRoot)) {
       const file = path.join(taskRoot, name);
-      if (taskScratchUsed(name, file, taskInUse)) continue;
+      if (isLeftover(file)) continue;
+      if (taskInUse.has(name) || touchedSince(file, now - TASK_SCRATCH_IDLE_MS)) continue;
       try {
-        const workspaces = jjStates(file);
+        let workspaces = jjStates(file);
         const unsaved = workspaces.find((workspace) => workspace.state === "unsaved");
         if (unsaved) {
           result.kept.push({ path: file, reason: `jj workspace ${path.relative(taskRoot, unsaved.dir)} has edits jj has not snapshotted` });
@@ -850,14 +829,14 @@ export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = D
           candidates.push({
             file,
             reason: work ? "task scratch untouched for 3 days; its jj changes stay in the repo" : "task scratch untouched for 3 days",
-            stillUnused: (at) => !taskScratchUsed(name, at, scratchInUse(paths.procRoot, taskRoot)),
-            // Where it was judged: a workspace may name its repo by a path through this folder.
+            stillUnused: () => {
+              if (touchedSince(file, now - TASK_SCRATCH_IDLE_MS)) return false;
+              workspaces = jjStates(file);
+              return !workspaces.some((workspace) => workspace.state === "unsaved")
+                && !scratchInUse(paths.procRoot, taskRoot).has(name);
+            },
             forget: () => {
-              if (taskScratchUsed(name, file, scratchInUse(paths.procRoot, taskRoot))) return false;
-              const states = jjStates(file);
-              if (states.some((workspace) => workspace.state === "unsaved")) return false;
-              for (const { dir, state } of states) if (state !== "forgotten") jj(dir, ["workspace", "forget", "--ignore-working-copy"]);
-              return true;
+              for (const { dir, state } of workspaces) if (state !== "forgotten") jj(dir, ["workspace", "forget", "--ignore-working-copy"]);
             },
           });
         }
@@ -874,21 +853,26 @@ export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = D
   }
   for (const name of topLevel) {
     const file = path.join(volume, name);
-    const stillUnused = (at) => !touchedSince(at, now - 24 * HOUR_MS);
-    if (name.startsWith(".tmp") && isRealDir(file) && stillUnused(file)) {
+    if (!name.startsWith(".tmp") || !isRealDir(file) || isLeftover(file)) continue;
+    const stillUnused = () => !touchedSince(file, now - 24 * HOUR_MS);
+    if (stillUnused()) {
       candidates.push({ file, reason: "temp dir untouched for 24 hours", stillUnused });
     }
   }
-  for (const { file, reason, stillUnused, forget = () => true } of candidates) {
-    let bytes = null;
+  for (const { file, reason, leftover = false, stillUnused, forget = () => {} } of candidates) {
+    let bytes;
     try {
       beforeChange();
-      if (forget()) bytes = removeUnused(file, stillUnused, { beforeChange });
+      if (!leftover) {
+        if (!stillUnused()) continue;
+        forget();
+        setAside(file);
+      }
+      bytes = removeTree(`${file}${ASIDE}`);
     } catch (error) {
       result.failed.push({ path: file, error: error.message });
       continue;
     }
-    if (bytes === null) continue;
     result.removed.push({ path: file, reason, bytes });
     result.freedBytes += bytes;
     log(paths, { action: "scratch", kind: scratchKind(volume, file), path: file, reason, bytes });
@@ -948,10 +932,8 @@ function readProjectRuns(projectDir, alive) {
       if (runId !== id) byId.set(runId, entry);
       if (wsPath) {
         byWsPath.set(path.resolve(wsPath), entry);
-        // Its folder may be gone, or set aside by removeUnused.
-        const real = safe(() => path.join(fs.realpathSync(path.dirname(wsPath)), path.basename(wsPath)));
-        const target = safe(() => fs.realpathSync(wsPath));
-        for (const file of [real, target]) if (file) byWsPath.set(file, entry);
+        const real = safe(() => fs.realpathSync(wsPath));
+        if (real) byWsPath.set(real, entry);
       }
       if (wsName) {
         byWsName.set(wsName, entry);
@@ -1016,7 +998,7 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
       ?? runs.byWsName.get(`rudder-${entry}`)
       ?? null;
     const mayRemove = (runs, inUse, entry, run) => runs.runsReadable
-      && !isUsed(inUse, entry) && !isUsed(inUse, `${entry}.fork`) && !runs.unreadableIds.has(entry)
+      && !inUse.has(entry) && !inUse.has(`${entry}.fork`) && !runs.unreadableIds.has(entry)
       && (!run || (!run.live && REMOVABLE_WORKSPACE_STATUSES.has(run.status)));
 
     let groups;
@@ -1036,29 +1018,35 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
 
       let entries;
       try {
-        entries = namesIn(groupDir);
+        entries = fs.readdirSync(groupDir);
       } catch {
         continue;
       }
 
       const readInUse = () => (paths.procRoot ? scratchInUse(paths.procRoot, groupDir) : new Set());
       const inUse = readInUse();
-      for (const entry of entries) {
+      for (const name of entries) {
+        const leftover = name.endsWith(ASIDE);
+        const entry = leftover ? name.slice(0, -ASIDE.length) : name;
         const wsDir = path.join(groupDir, entry);
         // .warm is the project's warm snapshots: pruneWarmPools. Deleting it
         // here (34 times) made the next chat in a quiet project start cold.
-        if (entry.startsWith(".") || !isRealDir(wsDir)) continue;
+        if (name.startsWith(".") || !isRealDir(path.join(groupDir, name))) continue;
 
         // An overlay fork's <workspace>.fork holds its enter script and names
         // the warm snapshot it mounts. It goes with its workspace, or once that
         // is gone: removed alone (100 times) it broke a chat that still had
         // its workspace, and let pruning delete the snapshot under it.
         if (entry.endsWith(".fork")) {
-          const forkUsed = (at, used) => isRealDir(wsDir.slice(0, -".fork".length)) || isUsed(used, entry) || touchedSince(at, cutoff);
-          if (forkUsed(wsDir, inUse)) continue;
+          const forkUnused = (readUsed) => !isRealDir(wsDir.slice(0, -".fork".length)) && !touchedSince(wsDir, cutoff) && !readUsed().has(entry);
+          if (!leftover && !forkUnused(() => inUse)) continue;
           try {
-            const bytes = removeUnused(wsDir, (at) => !forkUsed(at, readInUse()), { beforeChange });
-            if (bytes === null) continue;
+            beforeChange();
+            if (!leftover) {
+              if (!forkUnused(readInUse)) continue;
+              setAside(wsDir);
+            }
+            const bytes = removeTree(`${wsDir}${ASIDE}`);
             result.removed.push(wsDir);
             result.freed.fork += bytes;
             log(paths, { action: "workspace", kind: "fork", project, path: wsDir, reason: "fork files of a removed workspace", bytes });
@@ -1071,7 +1059,7 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
         const resolvedWs = path.resolve(wsDir);
         const realWs = safe(() => fs.realpathSync(wsDir));
         const run = runOf(projectRuns, entry, resolvedWs, realWs);
-        if (!mayRemove(projectRuns, inUse, entry, run) || editedSince(wsDir, cutoff)) {
+        if (!leftover && (!mayRemove(projectRuns, inUse, entry, run) || editedSince(wsDir, cutoff))) {
           result.skipped += 1;
           continue;
         }
@@ -1080,25 +1068,30 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
           || (entry.startsWith("rudder-") ? entry : `rudder-${entry}`);
         try {
           const forkDir = `${wsDir}.fork`;
-          const freed = removeUnused(wsDir, (at) => {
+          const stillUnused = () => {
+            if (editedSince(wsDir, cutoff)) return false;
             const runs = readProjectRuns(projectDir, alive);
-            return mayRemove(runs, readInUse(), entry, runOf(runs, entry, resolvedWs, realWs)) && !editedSince(at, cutoff);
-          }, {
-            beforeChange,
-            prepare: () => {
-              if (!workspaceName || workspaceName === "default") return;
-              try {
-                jj(projectDir, ["--ignore-working-copy", "workspace", "forget", workspaceName]);
-              } catch {
-                // Best-effort: workspace may already be forgotten or not a jj workspace.
-              }
-            },
-          });
-          if (freed === null) {
-            result.skipped += 1;
-            continue;
+            return mayRemove(runs, readInUse(), entry, runOf(runs, entry, resolvedWs, realWs));
+          };
+          let withFork = false; // A leftover's fork files are judged on their own, above.
+          beforeChange();
+          if (!leftover) {
+            if (!stillUnused()) {
+              result.skipped += 1;
+              continue;
+            }
+            withFork = isRealDir(forkDir);
+            setAside(wsDir);
+            if (withFork) setAside(forkDir);
           }
-          const bytes = freed + (isRealDir(forkDir) ? removeTree(forkDir) : 0);
+          if (workspaceName && workspaceName !== "default" && !fs.existsSync(wsDir)) {
+            try {
+              jj(projectDir, ["--ignore-working-copy", "workspace", "forget", workspaceName]);
+            } catch {
+              // Best-effort: workspace may already be forgotten or not a jj workspace.
+            }
+          }
+          const bytes = removeTree(`${wsDir}${ASIDE}`) + (withFork ? removeTree(`${forkDir}${ASIDE}`) : 0);
           result.removed.push(wsDir);
           result.freed.workspace += bytes;
           log(paths, {

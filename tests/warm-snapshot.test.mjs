@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { sweepStaleWorkspaces } from "../cloud/worker/cleanup.mjs";
 import { createNodeWorkspace, forgetWorkspace } from "../dist/jj.js";
 import { buildWarmSnapshot, createForkWorkspace, currentBaseCommit, forkStateDir, inFork, pruneWarmSnapshots, readySnapshots, seedFromPrevious, warmBuildSkipReason, warmCommands, warmDir } from "../dist/warm-snapshot.js";
 import { rudderJjPath } from "../dist/util.js";
@@ -290,7 +291,7 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   assert.equal(want["odd/new\nline.txt"], "file new\nline.txt\n");
   assert.equal(want["gone/a.txt"], undefined);
 
-  const ws = path.join(repo, ".rudder-workspaces", "moved");
+  const ws = path.join(repo, ".rudder-workspaces", "group", "moved");
   const made = await createForkWorkspace({ repoRoot: repo, targetPath: ws, workspaceName: "rudder-moved" });
   forks.push({ workspaceName: "rudder-moved", workspacePath: ws });
   if (/overlay mount unavailable/.test(made.reason ?? "")) {
@@ -305,6 +306,15 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   // On the base with nothing to commit, and still on the warm lower.
   assert.equal(status.stdout, `${base}\ndep\n`);
   assert.deepEqual(manifest(ws, enter, [process.execPath]), want);
+
+  // The hourly cleanup removes a finished fork nobody mounts any more, and the
+  // edits jj had not seen stay in the repo.
+  sh(ws, enter, ["sh", "-ec", "echo edited > new.txt; rm ident.txt"]);
+  const machine = { codeDir: root, rudderHome: path.join(root, "rudder-home") };
+  const swept = sweepStaleWorkspaces(machine, { now: Date.now() + 25 * 3_600_000 });
+  assert.deepEqual([swept.errors, fs.existsSync(ws)], [[], false]);
+  const { change } = JSON.parse(fs.readFileSync(path.join(root, "rudder-home", "cleanup", "actions.jsonl"), "utf8").trim().split("\n").at(-1));
+  assert.equal(sh(repo, "jj", ["--ignore-working-copy", "diff", "--summary", "-r", change]), "D ident.txt\nA new.txt\n");
 });
 
 test("refreshes stack on the previous snapshot, follow the base, compact when deep, and keep what forks use", { skip: process.platform !== "linux" || !rudderJjPath() }, async (t) => {

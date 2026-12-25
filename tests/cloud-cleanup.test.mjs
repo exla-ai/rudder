@@ -601,6 +601,10 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
     fs.mkdirSync(path.dirname(closedRecord), { recursive: true });
     fs.writeFileSync(closedRecord, JSON.stringify({ id: "run-closed", status: "completed", workspace: { enabled: true, path: closedWs } }));
 
+    // Files jj cannot save keep their workspace.
+    const unsavedWs = makeWorkspace("run-unsaved", 30 * HOUR);
+    makeRun("run-unsaved", "cancelled", { wsPath: unsavedWs });
+
     // Warm snapshots and fork files are not workspaces of their own.
     const warmDir = path.join(groupDir, ".warm");
     fs.mkdirSync(path.join(warmDir, "0bdce307cdb2"), { recursive: true });
@@ -626,11 +630,18 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
       return "";
     };
 
+    const saved = [];
+    const save = (dir) => {
+      if (dir === unsavedWs) throw new Error("big.bin is too large");
+      saved.push(path.basename(dir));
+      return "change";
+    };
     const result = sweepStaleWorkspaces(paths, {
       maxAgeMs: 24 * HOUR,
       now: NOW,
       alive: (pid) => pid === 81004 || pid === 81005,
       jj,
+      save,
     });
 
     assert.deepEqual(
@@ -638,7 +649,8 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
       ["gone-ws.fork", "run-cancelled", "run-failed", "run-merged", "run-missing", "run-rudder-only"],
     );
     assert.equal(result.skipped, 9);
-    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.errors, [`${unsavedWs}: kept, its files could not be saved in jj: big.bin is too large`]);
+    assert.deepEqual(saved.sort(), ["run-cancelled", "run-failed", "run-merged", "run-missing", "run-rudder-only"]);
 
     const forgetNames = jjCalls.map((call) => call.args.at(-1)).sort();
     assert.deepEqual(forgetNames, [
@@ -652,14 +664,15 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
     const mergedForget = jjCalls.find((call) => call.args.at(-1) === "rudder-custom-merged");
     assert.equal(mergedForget.stillExists, true, "jj workspace forget runs before rmSync");
 
-    for (const kept of [runningWs, pausedWs, completedWs, liveCompletedWs, recentWs, inUseWs, mappedRunningWs, overlayWs, closedWs, warmDir, pausedFork]) {
+    for (const kept of [runningWs, pausedWs, completedWs, liveCompletedWs, recentWs, inUseWs, mappedRunningWs, overlayWs, closedWs, unsavedWs, warmDir, pausedFork]) {
       assert.ok(fs.existsSync(kept), `${path.basename(kept)} stays`);
     }
     for (const gone of [mergedWs, mergedFork, orphanFork, failedWs, cancelledWs, missingWs, rudderOnlyWs]) {
       assert.ok(!fs.existsSync(gone), `${path.basename(gone)} removed`);
     }
 
-    // An agent that starts after its workspace was judged keeps it.
+    // An agent that starts while its workspace is being saved keeps it.
+    fs.rmSync(unsavedWs, { recursive: true });
     const startedWs = makeWorkspace("run-started", 30 * HOUR);
     makeRun("run-started", "merged", { wsPath: startedWs });
     const second = sweepStaleWorkspaces(paths, {
@@ -667,7 +680,7 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
       now: NOW,
       alive: (pid) => pid === 81004 || pid === 81005 || pid === 81006,
       jj,
-      beforeChange: () => makeRun("run-started", "running", { pid: 81006, wsPath: startedWs }),
+      save: () => makeRun("run-started", "running", { pid: 81006, wsPath: startedWs }) ?? "change",
     });
     assert.deepEqual([second.removed, second.errors], [[], []]);
     assert.ok(fs.existsSync(path.join(startedWs, "src", "index.ts")));
@@ -754,7 +767,7 @@ fs.rmSync = function rm(file) {
 };
 const { sweepScratch, sweepStaleWorkspaces } = await import(${JSON.stringify(new URL("../cloud/worker/cleanup.mjs", import.meta.url).href)});
 const paths = { volume, codeDir: volume + "/code", home: volume + "/home", rudderHome: volume + "/home/.rudder", procRoot: volume + "/proc" };
-const failed = [...sweepScratch({ paths }).failed, ...sweepStaleWorkspaces(paths, { jj: step(() => "") }).errors];
+const failed = [...sweepScratch({ paths }).failed, ...sweepStaleWorkspaces(paths, { jj: step(() => ""), save: () => null }).errors];
 if (failed.length) throw new Error(JSON.stringify(failed));
 `;
 
@@ -838,9 +851,7 @@ test("hourly cleanup job reaps zombies, sweeps workspaces, prunes warm snapshots
     fs.utimesSync(runFile, new Date(nowMs - 4 * HOUR), new Date(nowMs - 4 * HOUR));
 
     fs.mkdirSync(wsDir, { recursive: true });
-    fs.writeFileSync(path.join(wsDir, "note.txt"), "stale");
     const oldDate = new Date(nowMs - 30 * HOUR);
-    fs.utimesSync(path.join(wsDir, "note.txt"), oldDate, oldDate);
     fs.utimesSync(wsDir, oldDate, oldDate);
 
     const spawnImpl = () => {

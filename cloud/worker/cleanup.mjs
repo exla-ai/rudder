@@ -25,7 +25,7 @@
 //   node cleanup.mjs park <project> <runId> "<reason>"  put an idle agent to sleep
 //   node cleanup.mjs stop <pid> "<reason>"              stop a leftover process
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -664,7 +664,53 @@ function setAside(dir) {
 }
 
 function runJj(cwd, args) {
-  return execFileSync(jjProgram(), args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
+  return execFileSync(jjProgram(), args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, killSignal: "SIGKILL" });
+}
+
+/**
+ * Save the files of the workspace at `dir` in its jj change and return the
+ * change id, or null for a folder with no files. Throws when anything jj should
+ * keep is not saved: forgetting and deleting the workspace would lose it.
+ */
+function saveWorkspace(dir) {
+  // `-R .`: without a .jj here jj would snapshot the project's own checkout.
+  const jj = (...args) => {
+    const done = spawnSync(jjProgram(), ["-R", ".", ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, killSignal: "SIGKILL" });
+    if (done.error) throw done.error;
+    return done;
+  };
+  if (!fs.existsSync(path.join(dir, ".jj")) && !sourceFileNewerThan(dir, -Infinity)) return null;
+  const missing = missingLayer(dir);
+  if (missing) throw new Error(`its warm snapshot ${missing} is gone`);
+  let snapshot = jj("util", "snapshot");
+  if (snapshot.status !== 0) {
+    // Its change was rewritten elsewhere. This saves the files beside the
+    // rewritten change, under the same change id, before moving to that one.
+    jj("workspace", "update-stale");
+    snapshot = jj("util", "snapshot");
+  }
+  if (snapshot.status !== 0) throw new Error(snapshot.stderr.trim());
+  // jj leaves out new files over its size limit and still exits 0.
+  if (snapshot.stderr.includes("Refused to snapshot")) throw new Error(snapshot.stderr.split("\nHint:")[0].replace(/\s+/g, " ").trim());
+  // In a workspace the repo has forgotten, a snapshot saves nothing and exits 0.
+  const change = jj("log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "change_id");
+  if (change.status !== 0) throw new Error(change.stderr.trim());
+  return change.stdout.trim();
+}
+
+/**
+ * A layer under an overlay fork that no longer exists, or null (see lower_layers
+ * in engine/src/jj_working_copy). Its .gitignore files go with it, so a
+ * snapshot would record ignored files, secrets included.
+ */
+function missingLayer(dir) {
+  const state = path.join(dir, ".jj", "working_copy");
+  if (!fs.existsSync(path.join(state, "upper"))) return null;
+  const lower = fs.readFileSync(path.join(state, "lower"), "utf8");
+  if (!fs.existsSync(lower)) return lower;
+  const stack = `${fs.realpathSync(lower)}.lowerdir`;
+  const layers = fs.existsSync(stack) ? fs.readFileSync(stack, "utf8").split(/[:\n]/).filter(Boolean) : [];
+  return layers.find((layer) => !fs.existsSync(layer)) ?? null;
 }
 
 /** jj workspaces (`.jj/repo` is a file naming the repo) at `dir` or up to two levels under it. */
@@ -952,8 +998,9 @@ function readProjectRuns(projectDir, alive) {
  * cancelled, with the fork files next to each. Never removes a workspace of a
  * chat the dashboard lists or can reopen (running, paused, completed, closed),
  * of a live run, used by a process, or with a file edited within `maxAgeMs`
- * (editedSince). Runs `jj workspace forget <name>` best-effort before removing
- * the directory.
+ * (editedSince). Saves its files in jj first (saveWorkspace), so `jj log` still
+ * has the work, and keeps the workspace when that fails. Then runs `jj workspace
+ * forget <name>` best-effort and removes the directory.
  */
 export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
   if (!paths || typeof paths.codeDir !== "string" || !paths.codeDir.trim()) {
@@ -964,6 +1011,7 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
     now = Date.now(),
     alive = pidAlive,
     jj = runJj,
+    save = saveWorkspace,
     log = appendAction,
     beforeChange = () => {},
   } = opts;
@@ -1073,10 +1121,19 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
             const runs = readProjectRuns(projectDir, alive);
             return mayRemove(runs, readInUse(), entry, runOf(runs, entry, resolvedWs, realWs));
           };
+          let change;
           let withFork = false; // A leftover's fork files are judged on their own, above.
           beforeChange();
           if (!leftover) {
-            if (!stillUnused()) {
+            // Judged again after the save: an agent may have started meanwhile.
+            if (stillUnused()) {
+              try {
+                change = save(wsDir);
+              } catch (error) {
+                throw new Error(`kept, its files could not be saved in jj: ${error.message}`);
+              }
+            }
+            if (change === undefined || !stillUnused()) {
               result.skipped += 1;
               continue;
             }
@@ -1100,6 +1157,7 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
             project,
             path: wsDir,
             workspaceName,
+            change,
             runId: run?.id ?? entry,
             reason: run ? `run ${run.status}, stale workspace` : "run missing, stale workspace",
             bytes,
@@ -1462,6 +1520,7 @@ export function createCleanupJob({
         if (workspaces.removed.length || workspaces.errors.length) {
           log(`cleanup: workspaces removed ${workspaces.removed.length}${workspaces.errors.length ? ` (${workspaces.errors.length} errors)` : ""}`);
         }
+        for (const error of workspaces.errors) log(`cleanup: workspace ${error}`);
       },
       tool_cache(value) {
         toolCacheFreedBytes = value;

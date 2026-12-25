@@ -311,9 +311,12 @@ export async function loadWorkspaceDiff(projectDir, { runId = "", scope = "", et
       return diffPlainGitCheckout(projectDir, scope, env);
     })();
     inflightDiffs.set(inflightKey, resolvedPromise);
-    resolvedPromise.finally(() => {
+    const done = () => {
       if (inflightDiffs.get(inflightKey) === resolvedPromise) inflightDiffs.delete(inflightKey);
-    });
+    };
+    // Not finally(): its promise would reject too, with nobody to handle it, and
+    // end the home process. The callers below get the error.
+    resolvedPromise.then(done, done);
   }
   const resolved = await resolvedPromise;
 

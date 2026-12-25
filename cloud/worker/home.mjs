@@ -375,6 +375,10 @@ let credentials = null;
 let credentialsRunning = false;
 let credentialsAgain = false;
 let credentialsRevision = 0;
+const MISSING_CLI_RETRY_MS = 60_000;
+const MISSING_CLI_WINDOW_MS = 10 * 60_000;
+let missingCliRetry = null;
+let missingCliSince = null;
 let vaultRefreshedAt = 0;
 // The vault as last applied, as JSON: a re-sent repo list re-checks the logins
 // only when it brought different secrets.
@@ -3084,6 +3088,8 @@ async function checkCredentials() {
   }
   credentialsRunning = true;
   credentialsAgain = false;
+  // This check replaces a pending retry, so there is never more than one.
+  clearTimeout(missingCliRetry);
   const revision = credentialsRevision;
   try {
     const env = { ...baseChildEnv };
@@ -3108,12 +3114,13 @@ async function checkCredentials() {
     const codex = applyAccountChecks(configured.codex, credentials?.codex ?? [], checkedCodex);
     credentials = { github, claude, codex, opencode, antigravity, aws, checkedAt: new Date().toISOString() };
     // A CLI missing at boot is usually mid-update (entrypoint.sh), not absent:
-    // look again shortly instead of reporting a broken login for 30 minutes.
-    if ([github, ...claude, ...codex, ...opencode, ...antigravity, aws].some((check) => /ENOENT/.test(check.detail || ""))) {
-      setTimeout(() => void checkCredentials(), 60_000).unref();
-    } else if ([...opencode].some((check) => !check.ok && check.signedIn && /credit|payment|quota|402/i.test(check.detail || ""))) {
-      // Credit or billing failures clear quickly once topped up; recheck sooner than 30m.
-      setTimeout(() => void checkCredentials(), 2 * 60_000).unref();
+    // look again each minute instead of reporting a broken login for 30. After
+    // ten minutes it is not installed, and the 30-minute check is enough: every
+    // check makes real model requests on each account.
+    const cliMissing = [github, ...claude, ...codex, ...opencode, ...antigravity, aws].some((check) => /ENOENT/.test(check.detail || ""));
+    missingCliSince = cliMissing ? missingCliSince ?? Date.now() : null;
+    if (cliMissing && Date.now() - missingCliSince < MISSING_CLI_WINDOW_MS) {
+      missingCliRetry = setTimeout(() => void checkCredentials(), MISSING_CLI_RETRY_MS).unref();
     }
     await publishAccountAvailability();
     void refreshModelLimits().catch((error) => log(`model limits: ${error.code || error.name}`));

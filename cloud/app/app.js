@@ -4394,6 +4394,7 @@ const DASH = {
 };
 // A local project is created, not cloned.
 const dashOf = (p) => (p.dashboard === "cloning" && !p.repo ? DASH.starting : DASH[p.dashboard]);
+const projectSource = (p) => [p.repo || "Local project", p.ref].filter(Boolean).join(" @ ");
 function updateProjectCard(el, p) {
   el.href = isSlackMode() ? channelPath(p.workspaceId) : projectPath(p.workspaceId);
   const agents = p.agents || [];
@@ -4403,7 +4404,7 @@ function updateProjectCard(el, p) {
   const r = agents.filter(canMergeChanges).length;
   const unread = isSlackMode() ? agents.filter((a) => threadUnread(p.workspaceId, a.id)).length : 0;
   setText(el.querySelector(".p-name"), (p.name || p.repo || "Project") + (unread ? ` · ${unread} unread` : ""));
-  setText(el.querySelector(".p-repo"), [p.repo || "Local project", p.ref].filter(Boolean).join(" @ "));
+  setText(el.querySelector(".p-repo"), projectSource(p));
   for (const [sel, v] of [[".st-w", w], [".st-n", n], [".st-r", r], [".st-d", d]]) {
     const s = el.querySelector(sel);
     setText(s.querySelector("b"), String(v));
@@ -4946,7 +4947,9 @@ function ProjectScreen(ws) {
     const s = store.state;
     const p = findProject(ws);
     if (!s) {
-      setText(el.querySelector(".title"), " ");
+      const seen = store.lastSeen?.projects.find((x) => x.workspaceId === ws);
+      setText(el.querySelector(".title"), seen?.name || seen?.repo || " ");
+      if (seen) setText(el.querySelector(".repo"), projectSource(seen));
       if (!groupsEl.firstElementChild && !emptySlot.firstElementChild) {
         emptySlot.innerHTML = `<div class="section"><div class="sk sk-line" style="width:30%"></div></div><div class="sk sk-card" style="height:84px"></div><div class="sk sk-card" style="height:84px"></div><div class="sk sk-card" style="height:84px;opacity:.6"></div>`;
       }
@@ -4968,7 +4971,7 @@ function ProjectScreen(ws) {
     recommendation.update(true);
     warmChip.update(p.warm);
     setText(el.querySelector(".title"), p.name || p.repo);
-    setText(el.querySelector(".repo"), [p.repo || "Local project", p.ref].filter(Boolean).join(" @ "));
+    setText(el.querySelector(".repo"), projectSource(p));
 
     // Dashboard status banner
     const dash = dashOf(p);
@@ -7349,8 +7352,6 @@ const checkBuild = createBuildCheck({
   reload: () => location.reload(),
   holds: unsavedFileEdits,
 });
-// The saved copy of the shell checks itself when it opens (sw.js).
-addEventListener("rudder-new-build", (e) => { if (unsavedFileEdits()) e.preventDefault(); });
 let lastWindowFocusRefreshAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { lastWindowFocusRefreshAt = Date.now(); refreshState(); void checkBuild(); }

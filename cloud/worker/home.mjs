@@ -590,7 +590,7 @@ const logins = createLoginRunner({
       // A new sign-in can change what its CLI lists (agy lists models only
       // when signed in): the next request reads the lists again.
       models = null;
-      void credentialsAfterLogin(provider, session.account);
+      void credentialsAfterLogin(provider, session.account).catch((error) => log(`credential check: ${error.message}`));
       void adoptFirstBackend(provider).catch((error) => log(`default agent: ${error.message}`));
     } else if (session.endedAt && freshAccounts.delete(fresh)) {
       // An added account that never signed in is not an account.
@@ -1196,7 +1196,7 @@ function connectControl() {
     hostFailureReported = null;
     log("control connected");
     monitors.flushEvents();
-    void publishState();
+    void publishState().catch((error) => log(`state: ${error.message}`));
   });
   socket.on("message", (data) => {
     if (socket !== controlSocket) return;

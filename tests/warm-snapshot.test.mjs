@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { sweepStaleWorkspaces } from "../cloud/worker/cleanup.mjs";
-import { createNodeWorkspace, forgetWorkspace } from "../dist/jj.js";
+import { createNodeWorkspace, forgetWorkspace, jjStatus } from "../dist/jj.js";
 import { buildWarmSnapshot, createForkWorkspace, currentBaseCommit, forkStateDir, inFork, pruneWarmSnapshots, readySnapshots, seedFromPrevious, warmBuildSkipReason, warmCommands, warmDir } from "../dist/warm-snapshot.js";
 import { rudderJjPath } from "../dist/util.js";
 
@@ -534,6 +534,46 @@ test("a refresh reinstalls only when a dependency file changed", { skip: process
 });
 
 const hasTool = (name) => spawnSync("sh", ["-c", `command -v ${name}`], { stdio: "ignore" }).status === 0;
+test("a stale fork is updated in its own mount and keeps its unsaved and ignored files", { skip: process.platform !== "linux" || !rudderJjPath() }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-stale-fork-"));
+  const repo = path.join(root, "repo");
+  const ws = path.join(repo, ".rudder-workspaces", "stale");
+  t.after(async () => {
+    await forgetWorkspace({ repoRoot: repo, workspaceName: "stale", workspacePath: ws }).catch(() => undefined);
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  fs.mkdirSync(repo);
+  sh(repo, "git", ["init", "-q", "-b", "main"]);
+  const write = (name, text) => fs.writeFileSync(path.join(repo, name), text);
+  write(".gitignore", "build/\n.rudder-workspaces/\n");
+  write("rudder.toml", '[warm]\ncommands = ["true"]\n');
+  write("agent.txt", "base\n");
+  write("main.txt", "base\n");
+  sh(repo, "git", ["add", "-A"]);
+  sh(repo, "git", ["-c", "user.name=t", "-c", "user.email=t@invalid.example", "commit", "-qm", "base"]);
+  sh(repo, rudderJjPath(), ["git", "init", "--colocate"]);
+  await buildWarmSnapshot(repo, await currentBaseCommit(repo));
+  const made = await createForkWorkspace({ repoRoot: repo, targetPath: ws, workspaceName: "stale" });
+  if (/overlay mount unavailable/.test(made.reason ?? "")) {
+    t.skip("rootless OverlayFS unavailable here");
+    return;
+  }
+  assert.equal(made.reason, undefined);
+  const inside = (script) => execFileSync(`${ws}.fork/enter`, ["sh", "-ec", script], { cwd: ws, env, encoding: "utf8" });
+  inside("echo saved >agent.txt; jj st >/dev/null; echo newest >agent.txt; mkdir build; echo output >build/out");
+  write("main.txt", "moved\n");
+  sh(repo, rudderJjPath(), ["commit", "-m", "main moves"]);
+  sh(repo, rudderJjPath(), ["rebase", "-s", '"stale"@', "-d", "@-"]);
+
+  // When the mount cannot be entered, nothing in the fork is touched.
+  fs.renameSync(`${ws}.fork/enter`, `${ws}.fork/enter.away`);
+  assert.throws(() => sh(ws, rudderJjPath(), ["rudder-update-stale"]), /not mounted here/);
+  fs.renameSync(`${ws}.fork/enter.away`, `${ws}.fork/enter`);
+  // Read from outside the fork, as the dashboard and the merge do.
+  assert.deepEqual(await jjStatus(ws), ["M agent.txt"]);
+  assert.equal(inside("cat agent.txt main.txt build/out"), "newest\nmoved\noutput\n");
+});
+
 test("Rust compiles through sccache in a warm build and a fork while a server runs outside them", {
   skip: process.platform !== "linux" || !rudderJjPath() || !hasTool("sccache") || !hasTool("rustc"),
 }, async (t) => {

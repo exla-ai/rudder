@@ -105,7 +105,13 @@ test("the token report view shows loading and error states rather than a blank s
 test("the token report view renders a report produced by the real scanner, including an empty one", async (t) => {
   const { TokenReportView } = await loadViews(t);
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rudder-usage-empty-"));
-  t.after(() => fsp.rm(dir, { recursive: true, force: true }).catch(() => {}));
+  const home = process.env.RUDDER_HOME;
+  process.env.RUDDER_HOME = dir;
+  t.after(async () => {
+    if (home === undefined) delete process.env.RUDDER_HOME;
+    else process.env.RUDDER_HOME = home;
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  });
   const report = await scanTokenUsage({
     range: "90d",
     claudeProjectsRoot: path.join(dir, "claude"),

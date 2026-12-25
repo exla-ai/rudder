@@ -67,6 +67,10 @@ mkdir -p "$tools/jj"
 ln -sf "$PWD/target/release/rudder-jj" "$tools/jj/jj"
 PATH="$tools/jj:$PATH" RUDDER_JJ_BIN="$PWD/target/release/rudder-jj" \
   node --test --test-name-pattern='^macOS:' tests/warm-snapshot.test.mjs
+phase "Testing stale workspaces on macOS"
+PATH="$tools/jj:$PATH" RUDDER_JJ_BIN="$PWD/target/release/rudder-jj" \
+  node --test tests/jj-merge-history.test.mjs tests/jj-workspaces.test.mjs tests/jj-binary.test.mjs \
+    tests/cloud-diff.test.mjs tests/harness-handoff.test.mjs tests/launch-node.test.mjs tests/verifier-efficiency.test.mjs
 phase "Packing"
 for name in rudder-native rudder-jj; do
   binary="target/release/$name"

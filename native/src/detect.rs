@@ -228,7 +228,7 @@ fn finish_turn(run: &mut AgentRun, announce: bool) {
             let mut request = crate::timeline::TimelineRequest::for_run(&run.cwd, run);
             std::thread::spawn(move || {
                 request.repo_root = dashboard_root(&request.cwd);
-                let _ = crate::timeline::compute_timeline(&request);
+                let _ = crate::timeline::compute_timeline(&request, &mut Default::default());
             });
             // A helper's answer goes to the agent that started it.
             if announce {

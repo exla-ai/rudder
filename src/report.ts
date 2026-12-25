@@ -5,6 +5,7 @@ import {
   readJson,
   nowIso,
   slugPrefix,
+  toMillis,
 } from "./util.js";
 
 /**
@@ -75,6 +76,12 @@ export interface ReportSummary {
 const RUDDER_DIR = ".rudder";
 const RUNS_DIR = "runs";
 
+/** A run's date as ISO, the form the report sorts, filters and prints. */
+function isoDate(value: string): string {
+  const ms = toMillis(value);
+  return ms === null ? value : new Date(ms).toISOString();
+}
+
 /**
  * Load all run records from .rudder/runs/
  */
@@ -92,6 +99,8 @@ export async function loadAllRuns(repoRoot: string): Promise<RunRecord[]> {
       const run = await readJson<RunRecord>(runJsonPath);
 
       if (run) {
+        run.createdAt = isoDate(run.createdAt);
+        run.updatedAt = isoDate(run.updatedAt);
         runs.push(run);
       }
     }

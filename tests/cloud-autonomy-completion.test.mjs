@@ -17,6 +17,7 @@ import {
 import {
   evaluateCompletionGate,
   extractTurnCommandReceipts,
+  inspectLimits,
   inspectWorkspaceDefault,
   matchGlob,
   resetCompletionGate,
@@ -740,6 +741,37 @@ test("completion-gate: versionField matches package.json version, baselineTreeHa
   }
 });
 
+test("completion-gate: a hung jj is killed and the next inspection of that repo runs", async () => {
+  const dir = makeTempDir("hung-jj");
+  const realLimit = inspectLimits.commandMs;
+  const realJj = process.env.RUDDER_JJ_BIN;
+  try {
+    // Two workspaces of one repo; jj hangs in the first.
+    const repo = path.join(dir, "hung", ".jj", "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    fs.mkdirSync(path.join(dir, "next", ".jj"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "next", ".jj", "repo"), repo);
+    const jj = path.join(dir, "jj");
+    fs.writeFileSync(jj, `#!/bin/sh
+case "$PWD" in */hung) echo $$ > "${dir}/pid"; trap "" TERM; exec sleep 600;; esac
+[ "$1" = diff ] || echo abc123
+`, { mode: 0o755 });
+    process.env.RUDDER_JJ_BIN = jj;
+    inspectLimits.commandMs = 1000;
+
+    const hung = assert.rejects(inspectWorkspaceDefault(path.join(dir, "hung")), /jj diff did not finish in 1 s/);
+    const next = await inspectWorkspaceDefault(path.join(dir, "next"));
+    await hung;
+    assert.equal(next.headCommit, "abc123");
+    assert.throws(() => process.kill(Number(fs.readFileSync(path.join(dir, "pid"), "utf8")), 0), { code: "ESRCH" });
+  } finally {
+    inspectLimits.commandMs = realLimit;
+    if (realJj === undefined) delete process.env.RUDDER_JJ_BIN;
+    else process.env.RUDDER_JJ_BIN = realJj;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("completion-gate: default git workspace inspection detects dirty edits, ignores .rudder/runs, and tracks treeHash", async () => {
   const dir = makeTempDir("gate-git-real");
   try {
@@ -752,7 +784,7 @@ test("completion-gate: default git workspace inspection detects dirty edits, ign
     git(dir, ["add", "."]);
     git(dir, ["commit", "-m", "initial"]);
 
-    const cleanWs = inspectWorkspaceDefault(dir);
+    const cleanWs = await inspectWorkspaceDefault(dir);
     assert.deepEqual(cleanWs.dirtyFiles, []);
     assert.ok(cleanWs.headCommit && cleanWs.headCommit.length >= 40);
     assert.ok(cleanWs.treeHash);
@@ -760,7 +792,7 @@ test("completion-gate: default git workspace inspection detects dirty edits, ign
 
     // Edit file -> dirtyFiles includes src/index.js and treeHash changes
     fs.writeFileSync(path.join(dir, "src", "index.js"), "export const v = 2;\n", "utf8");
-    const dirtyWs1 = inspectWorkspaceDefault(dir);
+    const dirtyWs1 = await inspectWorkspaceDefault(dir);
     assert.deepEqual(dirtyWs1.dirtyFiles, ["src/index.js"]);
     assert.notEqual(dirtyWs1.treeHash, cleanWs.treeHash);
 
@@ -786,7 +818,7 @@ test("completion-gate: default git workspace inspection detects dirty edits, ign
     assert.equal(gate1.action, "continue");
     assert.deepEqual(gate1.verified.dirtyFiles, ["src/index.js"]);
 
-    const dirtyWsAfterGateWrite = inspectWorkspaceDefault(dir);
+    const dirtyWsAfterGateWrite = await inspectWorkspaceDefault(dir);
     assert.deepEqual(dirtyWsAfterGateWrite.dirtyFiles, ["src/index.js"]);
     assert.equal(dirtyWsAfterGateWrite.treeHash, dirtyWs1.treeHash);
 
@@ -802,7 +834,7 @@ test("completion-gate: default git workspace inspection detects dirty edits, ign
     assert.equal(gate2.action, "allow_stop");
 
     // Also verify default workspace inspection works on this real colocated jj workspace
-    const jjWs = inspectWorkspaceDefault(repoRoot);
+    const jjWs = await inspectWorkspaceDefault(repoRoot);
     assert.ok(jjWs.headCommit && jjWs.headCommit.length >= 16);
     assert.ok(jjWs.treeHash);
     assert.equal(Array.isArray(jjWs.dirtyFiles), true);

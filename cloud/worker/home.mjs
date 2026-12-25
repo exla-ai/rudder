@@ -239,22 +239,21 @@ const modelReconnect = createModelReconnect({
 
 const prevAgentStatus = new Map(); // `${workspaceId}:${runId}` -> status
 const completionGateInFlight = new Set(); // `${workspaceId}:${runId}`
-const activeTurnContext = new Map(); // `${workspaceId}:${runId}` -> { text, startedAt, baselineTreeHash }
+const activeTurnContext = new Map(); // `${workspaceId}:${runId}` -> { text, startedAt, baseline }
 
-function captureTurnBaseline(project, runId, text) {
+function captureTurnBaseline(project, runId, text, startedAt = Date.now()) {
   const key = `${project.workspaceId}:${runId}`;
   const record = /^[A-Za-z0-9._-]+$/.test(runId)
     ? readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json"))
     : null;
   const workspaceDir = record?.workspace?.path || project.dir;
-  let baselineTreeHash = null;
-  try {
-    baselineTreeHash = inspectWorkspaceDefault(workspaceDir)?.treeHash ?? null;
-  } catch {}
   activeTurnContext.set(key, {
     text: typeof text === "string" && text.trim() ? text.trim() : null,
-    startedAt: Date.now(),
-    baselineTreeHash,
+    startedAt,
+    // The tree hash as the turn began, or null when it can't be told: the
+    // agent already has the message, and an edit it made before the inspection
+    // read the file must not count as there from the start.
+    baseline: inspectWorkspaceDefault(workspaceDir).then((ws) => (ws.lastEditAt >= startedAt ? null : ws.treeHash), () => null),
   });
 }
 
@@ -331,7 +330,7 @@ function observeCompletionTransition(project, agent) {
         task: latestPrompt,
         policy,
         commandReceipts,
-        baselineTreeHash: turnCtx?.baselineTreeHash ?? null,
+        baselineTreeHash: turnCtx ? await turnCtx.baseline : null,
         // A newly scheduled agent can finish before a baseline was observed.
         workspaceChanged: record.workspace?.enabled ? record.workspace.hasChanges : null,
       });
@@ -348,7 +347,9 @@ function observeCompletionTransition(project, agent) {
           } : {}),
         });
       }
-      if (gate.action === "continue" && gate.prompt && project.term) {
+      // A message sent during the inspection has started the next turn, which
+      // gets its own gate: this one must not steer it.
+      if (gate.action === "continue" && gate.prompt && project.term && prevAgentStatus.get(key) !== "working") {
         log(`completion-gate ${agent.id}: continuing (${gate.missing.join("; ")})`);
         await deliveryQueue.send(project, {
           kind: "steer",
@@ -1762,12 +1763,13 @@ async function dispatchRpc(method, params) {
     // A message the dashboard refused is an answer about the message, not a
     // failed call: the app keeps it on its bubble, with the receipt's `code`
     // (menu_open, permission_prompt, ...) saying what it waited on.
+    const startedAt = Date.now();
     const sent = await deliveryQueue.send(project, { kind, taskId: runId, instruction: text, requestId: params.requestId, from: "user" });
     if (sent.status === "failed") return { ok: false, status: "refused", error: sent.error, code: sent.code };
     // A new request: a used-up model it ran out on before may carry on again,
     // and the completion gate starts fresh for this user turn.
     usageFallback.userSent(project.dir, runId);
-    captureTurnBaseline(project, runId, text);
+    captureTurnBaseline(project, runId, text, startedAt);
     try { resetCompletionGate(project.dir, runId); } catch {}
     return sent;
   }
@@ -1802,13 +1804,14 @@ async function dispatchRpc(method, params) {
       requestId: params.requestId,
       from: "user",
     });
+    const startedAt = Date.now();
     const sent = runId
       ? await selfRsiActions.observeRpc("send", { ...params, runId }, send, "thread_router")
       : await send();
     if (sent.status === "failed") return { ...sent, status: "refused", decision };
     if (runId && sent.status === "delivered") {
       usageFallback.userSent(project.dir, runId);
-      captureTurnBaseline(project, runId, params.text);
+      captureTurnBaseline(project, runId, params.text, startedAt);
       try { resetCompletionGate(project.dir, runId); } catch {}
     }
     return { ...sent, ...(runId && { run: runId }), decision };

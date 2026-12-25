@@ -1090,11 +1090,13 @@ document.addEventListener("click", (e) => {
 });
 
 // Your own chat whose row the mouse rests on or presses is read then, so it is
-// there when the click opens it (AgentScreen, which still reads it itself).
-// Not from a sleeping machine, which a read would wake.
+// there when the click opens it. The chat takes that read over and asks only
+// whether anything changed since (AgentScreen showRested). Not from a sleeping
+// machine, which a read would wake.
 const REST_MS = 65;
 const RESTED_MS = 10_000;
-let rested = null; // the last one: { key, at, chat: a promise, null when it failed }
+const RESTED_WAIT_MS = 1000;
+let rested = null; // the last one: { key, at, stop, read: a promise of { t, etag }, null when it failed }
 let restingOn = null;
 let restTimer = null;
 function readChatOf(row) {
@@ -1102,7 +1104,15 @@ function readChatOf(row) {
   if (route.name !== "agent" || !store.state?.home?.connected) return;
   const key = `${route.ws}|${route.run}`;
   if (store.transcripts.has(key) || (rested?.key === key && Date.now() - rested.at < RESTED_MS)) return;
-  rested = { key, at: Date.now(), chat: api(transcriptPath(route.ws, route.run)).catch(() => null) };
+  rested?.stop.abort();
+  const stop = new AbortController();
+  rested = { key, at: Date.now(), stop, read: livePoll(transcriptPath(route.ws, route.run), { signal: stop.signal }).then(({ data, etag }) => ({ t: data, etag }), () => null) };
+}
+function takeRested(key) {
+  if (rested?.key !== key || Date.now() - rested.at >= RESTED_MS) return null;
+  const taken = rested;
+  rested = null;
+  return taken;
 }
 document.addEventListener("pointerover", (e) => {
   const row = e.pointerType === "mouse" && e.target instanceof Element ? e.target.closest("a[data-link]") : null;
@@ -6398,6 +6408,22 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   // The chat as the server last sent it and its ETag: a poll that finds it
   // unchanged is a 304 with no body (worker/transcripts.mjs transcriptPoll).
   let tag = { t: null, etag: null };
+  let early = null; // the copy showRested drew, until the chat's own first read
+  // The read begun before the click (readChatOf), drawn first when it is there
+  // in time: the chat's own read then only asks what changed since.
+  async function showRested() {
+    const taken = ro || allAgents ? null : takeRested(key);
+    if (!taken) return;
+    const got = await Promise.race([taken.read, new Promise((done) => setTimeout(done, RESTED_WAIT_MS, null))]);
+    if (!got) { taken.stop.abort(); return; }
+    if (destroyed || store.transcripts.has(key)) return;
+    tag = got;
+    early = got.t;
+    store.transcripts.set(key, got.t);
+    syncEditor(ws, run);
+    reconcilePending(got.t);
+    paint();
+  }
   async function loadTranscript({ replace = false } = {}) {
     if (destroyed || closedNow || (inflight && !replace)) return;
     // A message receipt, edit, or explicit refresh needs a snapshot taken
@@ -6419,6 +6445,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       for (const id of editAction.queued()) page.append("pending", id);
       const query = page.toString();
       const have = store.transcripts.get(key);
+      // One edited elsewhere since the early copy is no reset to report.
+      const fromEarly = have && have === early;
+      early = null;
       const { data: t, etag } = await livePoll(transcriptUrl(query ? `&${query}` : ""), { etag: have && have === tag.t ? tag.etag : null, signal: controller.signal });
       if (controller.signal.aborted) return;
       // Asked for before the first earlier page pinned it: the next poll asks again.
@@ -6435,7 +6464,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       tag = { t, etag };
       // An edit started a new conversation: the pages loaded above were the old one's.
       if (pin && t.conversation !== store.earlier.get(key).conversation) store.earlier.delete(key);
-      if (have?.conversation && t.conversation && have.conversation !== t.conversation) {
+      if (!fromEarly && have?.conversation && t.conversation && have.conversation !== t.conversation) {
         const hadEdit = (store.pending.get(key) || []).some((p) => p.editTarget || p.editRequest);
         const prevCount = (have.messages || []).length;
         const nextCount = (t.messages || []).length;
@@ -7177,6 +7206,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     // A teammate's agent: its title and status come from the team view.
     if (ro) loadTeamFor(member).then(() => { if (!destroyed) paint(); });
     try {
+      await showRested();
       await loadTranscript();
     } finally {
       ticking = false;
@@ -7245,13 +7275,6 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   window.addEventListener("focus", onWinFocus);
   const stopMarkdownReady = onMarkdownReady(() => { if (el.isConnected) paint(); });
   tick();
-  if (!ro && rested?.key === key && Date.now() - rested.at < RESTED_MS) {
-    void rested.chat.then((t) => {
-      if (!t || destroyed || store.transcripts.has(key)) return;
-      store.transcripts.set(key, t);
-      paint();
-    });
-  }
 
   return {
     el,

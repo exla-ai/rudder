@@ -352,6 +352,11 @@ fn load_task_history(cwd: &Path) -> Vec<String> {
 const HANDOFF_PICKER_LIMIT: usize = 8;
 const MOUSE_DEBUG_ENV: &str = "RUDDER_MOUSE_DEBUG";
 const RUDDER_MOUSE_ENABLE_SEQUENCES: &[u8] = b"\x1b[?1003l\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+/// What setup_terminal turned on, for a terminal that attached after it: the
+/// alternate screen, bar cursor, bracketed paste, focus reports and keyboard
+/// flags. The flags are set (`CSI = 5 ; 1 u`), not pushed, so sending them
+/// again never grows the terminal's stack.
+const CLOUD_VIEWER_MODES: &[u8] = b"\x1b[?1049h\x1b[6 q\x1b[?2004h\x1b[?1004h\x1b[=5;1u";
 const RUDDER_MOUSE_DISABLE_SEQUENCES: &[u8] = b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 /// Every exit gives the shell a plain keyboard, whatever pushed what meanwhile:
 /// pop the whole kitty flag stack and zero it, modifyOtherKeys and focus
@@ -1081,6 +1086,9 @@ struct App {
     /// Backoff for `ensure_session_ids_recorded`: a row whose backend never wrote
     /// a session (it died at launch) must not make the dashboard rescan forever.
     session_id_attempts: HashMap<String, u32>,
+    /// Codex helpers in the middle of a turn at the last poll (helpers.rs
+    /// `report_unreported_helper_ends`).
+    working_helpers: HashMap<String, crate::helpers::WorkingHelper>,
     session_id_last_try: HashMap<String, Instant>,
     /// The Codex session lookup running on a thread: (run id, session id).
     codex_session_lookup_rx: Option<mpsc::Receiver<Vec<(String, String)>>>,
@@ -1904,7 +1912,8 @@ struct AgentRun {
     reconcile_planner: bool,
     /// The dashboard shut down while this agent was mid-turn. The home-boot
     /// reopen resumes it with one "continue" turn instead of no turn, then
-    /// clears it. Persisted as `resumeTurn` only while true.
+    /// clears it. On a Codex helper stopped, failed or closed: the same turn was
+    /// cut off, and the next start tells the agent that asked. Persisted as `resumeTurn` only while true.
     resume_turn: bool,
     /// Live planner stream parser for a RudderPlan run: turns the backend's JSON
     /// event stream into a conversation transcript + the reconstructed assistant
@@ -2120,6 +2129,9 @@ enum SteerDelivery {
     /// Typed into the agent or given to it at launch: the pending delivery
     /// (delivery.rs) that answers once the agent's transcript records it.
     Awaiting(u64),
+    /// The run named here is setting its own workspace up again to take the
+    /// message: answered when it starts or fails.
+    Preparing(String),
     Failed(FailCode, String),
 }
 
@@ -2585,6 +2597,11 @@ impl App {
         } else {
             restore_persisted_state(&cwd)
         };
+        let working_helpers = if cfg!(test) {
+            HashMap::new()
+        } else {
+            crate::helpers::restored_working_helpers(&cwd, &agents)
+        };
         let closed_agents = if cfg!(test) {
             Vec::new()
         } else {
@@ -2768,6 +2785,7 @@ impl App {
             rows_missing_workspace: HashSet::new(),
             last_reconcile: None,
             session_id_attempts: HashMap::new(),
+            working_helpers,
             session_id_last_try: HashMap::new(),
             codex_session_lookup_rx: None,
             worker_selection: None,
@@ -5495,6 +5513,7 @@ impl App {
                         }
                         if run.status == AgentStatus::Done
                             && result.new_turn
+                            && !self.working_helpers.get(&run.id).is_some_and(|helper| helper.cut_off())
                             && run.completed_at.is_none_or(|at| at < result.read_at)
                         {
                             run.status = AgentStatus::Running;
@@ -9186,20 +9205,23 @@ impl App {
         single_run: bool,
         typed: &[u8],
     ) {
-        let workspace_failed = outcome.error.is_some();
         let workspace = match (outcome.workspace, outcome.error) {
             (Some(workspace), None) => workspace,
             (_, error) => {
-                // New runs are jj-isolated; never silently fall back to git.
-                // Surface the failure and run in the current checkout so the user
-                // sees the error rather than a half-broken merge later.
-                self.notice = Some(format!(
-                    "jj workspace failed: {}",
-                    error.unwrap_or_default()
-                ));
-                let mut workspace = WorkspaceInfo::current(self.cwd.clone());
-                workspace.id = outcome.run_id;
-                workspace
+                // Never start in the user's checkout instead: they asked for an
+                // isolated agent and would not see that it edits their files.
+                let run = &mut self.agents[index];
+                let mut reason = format!("its own workspace could not be set up: {}", error.unwrap_or_default());
+                if run.parent_run.is_none() {
+                    reason.push_str(". Send it a message to try again");
+                }
+                run.status = AgentStatus::Failed;
+                run.last_error = Some(reason.clone());
+                let _ = save_native_run_record(&self.cwd, run);
+                crate::helpers::spawn_helper_failure(run, &reason);
+                self.notice = Some(format!("the agent did not start, {reason}"));
+                self.release_focus_after_failed_start(index);
+                return;
             }
         };
         let (backend, model, effort, account, goal_prompt, session_id) = {
@@ -9264,18 +9286,64 @@ impl App {
                 self.notice = Some(
                     "isolated worker running; it merges automatically when done".to_string(),
                 );
-            } else if !workspace_failed {
+            } else {
                 // Name the CONSEQUENCE and the fix. The old wording stated a
                 // fact ("no merge step outside a git repo") that read as
                 // incidental, so a whole session could run unisolated in the
                 // user's files without them realising nothing could ever be
                 // merged or undone (field report: job-nikita).
                 self.notice = Some(
-                    "no git repo here: this worker edits your checkout directly, with no isolation and nothing to merge · run `git init` for isolated workspaces"
-                        .to_string(),
+                    if is_git_repo(&self.cwd) {
+                        "Rudder does not manage this folder: this worker edits it directly, with no isolation and nothing to merge · open Rudder inside one project for isolated workspaces"
+                    } else {
+                        "no git repo here: this worker edits your checkout directly, with no isolation and nothing to merge · run `git init` for isolated workspaces"
+                    }
+                    .to_string(),
                 );
             }
         }
+    }
+
+    /// Why row `index` must not start as it is: its workspace was never made,
+    /// so its folder is still the user's checkout. A folder with no Git repo
+    /// has no workspaces, and its agents do run there.
+    fn missing_workspace_refusal(&self, index: usize) -> Option<String> {
+        let run = self.agents.get(index)?;
+        let never_started = run.mode == AgentMode::Execute
+            && run.status == AgentStatus::Failed
+            && run.workspace_path.is_none()
+            && run.session_id.is_none();
+        (never_started && is_git_repo(&self.cwd)).then(|| {
+            let reason = run.last_error.as_deref().unwrap_or("its own workspace was never set up");
+            format!("This agent never started, {reason}. Start a new agent instead.")
+        })
+    }
+
+    /// A message for a row whose workspace could not be made: set it up again
+    /// and start the agent on its task with the message added. Failing again
+    /// keeps both on the row for the next try.
+    fn retry_missing_workspace(&mut self, index: usize, message: &str) -> SteerDelivery {
+        let run = &mut self.agents[index];
+        if !run.task.ends_with(message) {
+            run.task = format!("{}\n\n{message}", run.task);
+        }
+        // Recorded while still failed: a restart in the middle of this must
+        // not find a running agent whose folder is the checkout.
+        self.record_user_turn(index, message, "user");
+        let run = &mut self.agents[index];
+        run.status = AgentStatus::Running;
+        run.last_error = None;
+        let (run_id, label, single_run) = (run.id.clone(), run.task_summary.clone(), run.node_id.is_none());
+        let job = WorkspacePrepJob {
+            cwd: self.cwd.clone(),
+            label,
+            base_change: None,
+            stage_claude_session: None,
+            branch: None,
+            files_of: None,
+        };
+        self.begin_workspace_prep(run_id.clone(), PendingLaunchKind::Task { single_run, request: None }, job);
+        SteerDelivery::Preparing(run_id)
     }
 
     // A refresh on the submission alone races workspace preparation and can
@@ -14868,6 +14936,13 @@ impl App {
             SteerDelivery::Failed(code, error) => {
                 let _ = self.write_steer_receipt(request_id, Err((code, &error)));
             }
+            SteerDelivery::Preparing(run_id) => {
+                if let Some(PendingLaunch { kind: PendingLaunchKind::Task { request, .. }, .. }) = self.pending_launches.get_mut(&run_id) {
+                    *request = Some(TaskRequest { id: request_id.to_string(), scheduled: false });
+                } else if let Some(index) = self.agents.iter().position(|run| run.id == run_id) {
+                    self.answer_task_launch(request_id, index);
+                }
+            }
             SteerDelivery::Awaiting(id) => {
                 match self.pending_deliveries.iter_mut().find(|pending| pending.id == id) {
                     Some(pending) => pending.request_id = Some(request_id.to_string()),
@@ -15374,6 +15449,13 @@ impl App {
         };
         if self.pending_interrupt_sends.iter().any(|pending| pending.run_id == self.agents[index].id) {
             return SteerDelivery::Failed(FailCode::Refused, "This chat is already interrupting to send a message.".to_owned());
+        }
+        if let Some(refusal) = self.missing_workspace_refusal(index) {
+            // A helper's parent was told it failed and starts another.
+            if self.agents[index].parent_run.is_some() || instruction.starts_with('/') {
+                return SteerDelivery::Failed(FailCode::Refused, refusal);
+            }
+            return self.retry_missing_workspace(index, &instruction);
         }
         if opencode_prompt && self.agents[index].backend != Backend::Opencode {
             return SteerDelivery::Failed(FailCode::Refused, "the agent is no longer running OpenCode".to_string());
@@ -19470,6 +19552,9 @@ impl App {
         new_goal: &str,
         target: Option<(Backend, String, Option<EffortLevel>)>,
     ) -> Option<SteerDelivery> {
+        if target.is_none() && self.agents.get(index)?.parent_run.is_none() && self.missing_workspace_refusal(index).is_some() {
+            return Some(self.retry_missing_workspace(index, new_goal));
+        }
         let resting = resting_status(self.agents.get(index)?.status);
         self.restart_agent_at(index, Some(new_goal), target)
             .then(|| self.take_or_record(index, new_goal, true, "regoal", Some(resting)))
@@ -19484,6 +19569,10 @@ impl App {
         new_goal: Option<&str>,
         target: Option<(Backend, String, Option<EffortLevel>)>,
     ) -> bool {
+        if let Some(refusal) = self.missing_workspace_refusal(index) {
+            self.notice = Some(refusal);
+            return false;
+        }
         let cwd_default = self.cwd.clone();
         let retargeted = target.is_some();
         if let Some((backend, model, effort)) = target {
@@ -20756,6 +20845,7 @@ What to do\n\
 
         self.collect_untouched_agents();
         self.collect_codex_session_lookup();
+        self.report_unreported_helper_ends();
         if self.last_workspace_gc.elapsed() >= Duration::from_secs(60) {
             self.gc_merged_workspaces();
             self.gc_orphan_workspaces();
@@ -22326,12 +22416,17 @@ fn run_app_loop(mut terminal: Option<&mut Tui>, mut ownership: EngineOwnership) 
                     let draw_started = Instant::now();
                     let mut render_build_us = 0_u64;
                     app.begin_view_frame(LOCAL_VIEW);
-                    if std::mem::take(&mut app.repaint_all) {
+                    let repaint_all = std::mem::take(&mut app.repaint_all);
+                    if repaint_all {
                         force_full_repaint(terminal);
                     }
                     // Synchronized output (view.rs): the terminal swaps the frame in
                     // whole instead of painting it as the bytes arrive.
                     let _ = terminal.backend_mut().write_all(SYNC_BEGIN.as_bytes());
+                    if repaint_all && is_cloud_workspace_session() {
+                        let _ = terminal.backend_mut().write_all(CLOUD_VIEWER_MODES);
+                        let _ = terminal.backend_mut().write_all(RUDDER_MOUSE_ENABLE_SEQUENCES);
+                    }
                     let drawn = terminal
                         .draw(|frame| {
                             let render_started = Instant::now();
@@ -23143,8 +23238,9 @@ fn handle_event(app: &mut App, event: Event) -> bool {
         }
         Event::Resize(_, _) => {
             // A real size change repaints anyway; a SIGWINCH with the same
-            // size is a request for the whole picture again.
+            // size is a request for the whole picture again, tab title included.
             app.repaint_all = true;
+            app.last_tab_emoji = None;
             app.mark_dirty();
             false
         }

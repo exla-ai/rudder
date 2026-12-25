@@ -60,6 +60,13 @@ phase "Building macOS native pair"
 node scripts/build-native.mjs
 phase "Waiting for the board host access preflight"
 wait "$board"
+phase "Testing workspace clones on macOS"
+# The Linux checks skip these, so this is their only run. The tests call `jj` too.
+npx tsc -p tsconfig.json
+mkdir -p "$tools/jj"
+ln -sf "$PWD/target/release/rudder-jj" "$tools/jj/jj"
+PATH="$tools/jj:$PATH" RUDDER_JJ_BIN="$PWD/target/release/rudder-jj" \
+  node --test --test-name-pattern='^macOS:' tests/warm-snapshot.test.mjs
 phase "Packing"
 for name in rudder-native rudder-jj; do
   binary="target/release/$name"

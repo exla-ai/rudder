@@ -10809,6 +10809,43 @@ fn a_slow_workspace_is_prepared_off_the_app_loop_behind_a_preparing_row() {
         assert_eq!((app.selected_agent, app.focus), (0, FocusPane::Agents));
         assert!(app.plan().awaiting_approval);
     }
+
+    app.plan_mut().awaiting_approval = false;
+    // A task whose workspace cannot be made does not start in the user's
+    // checkout, not even when a message follows.
+    let receipt = |id: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(repo.join(format!(".rudder/steer-receipts/{id}.json"))).unwrap()).unwrap()
+    };
+    write_fake_bin(&fake_cli, "#!/bin/sh\necho '[rudder] full checkout' >&2\necho 'rudder: disk is full' >&2\nexit 1\n");
+    fs::write(inbox.join("failed-task-1.json"), serde_json::json!({
+        "requestId": "failed-task-1", "kind": "advised-task", "taskId": "conductor",
+        "instruction": serde_json::json!({
+            "text": "fix the login page", "backend": "claude", "model": "haiku", "route": "execute"
+        }).to_string()
+    }).to_string()).unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(receipt("failed-task-1")["status"], "failed");
+    assert_eq!(receipt("failed-task-1")["error"], "its own workspace could not be set up: disk is full. Send it a message to try again");
+    let index = app.agents.len() - 1;
+    assert_eq!(app.agents[index].status, AgentStatus::Failed);
+    let mut steer = |id: &str, text: &str| {
+        fs::write(inbox.join(format!("{id}.json")), serde_json::json!({
+            "requestId": id, "taskId": app.agents[index].id, "instruction": text
+        }).to_string()).unwrap();
+        app.poll_steer_inbox();
+        (app.agents[index].status, app.agents[index].terminal.is_some())
+    };
+    // A message sets the workspace up again, and says so when that fails too.
+    assert_eq!(steer("failed-steer-1", "try again"), (AgentStatus::Failed, false));
+    assert_eq!(receipt("failed-steer-1")["status"], "failed");
+    write_fake_bin(&fake_cli, &format!(
+        "#!/bin/sh\necho '{{\"path\":\"{ws}\",\"workspaceName\":\"retried\",\"jjChangeId\":\"xxxx\"}}'\n",
+        ws = scheduled.display()
+    ));
+    assert_eq!(steer("failed-steer-2", "try again"), (AgentStatus::Running, true));
+    assert_eq!(receipt("failed-steer-2")["status"], "delivered");
+    assert_eq!(app.agents[index].task, "fix the login page\n\ntry again");
+    assert_eq!(app.agents[index].workspace_path.as_deref(), Some(scheduled.as_path()));
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -26206,7 +26243,7 @@ fn a_phone_message_is_refused_with_a_reason_when_the_pane_has_a_menu_open() {
 
     match result {
         SteerDelivery::Failed(_, reason) => assert!(reason.contains("menu is open"), "{reason}"),
-        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) => panic!("the message was typed into the menu"),
+        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) | SteerDelivery::Preparing(_) => panic!("the message was typed into the menu"),
     }
     assert_eq!(app.agents[0].turns.len(), 1, "no phantom turn was recorded");
     app.agents[0].terminal = None;
@@ -30228,7 +30265,7 @@ fn chat_harness_switch_moves_the_row_to_the_new_harness_with_the_handoff() {
     // must belong to the harness named, and the handoff is required.
     let refused = |app: &mut App, spec: &str| match app.deliver_harness_request("chat-run", spec) {
         SteerDelivery::Failed(_, reason) => reason,
-        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) => panic!("{spec} moved the chat"),
+        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) | SteerDelivery::Preparing(_) => panic!("{spec} moved the chat"),
     };
     assert!(refused(&mut app, &format!("claude sonnet auto main\n{handoff}")).contains("already runs on claude"));
     assert!(refused(&mut app, &format!("codex opus auto main\n{handoff}")).contains("claude model"));
@@ -31429,6 +31466,105 @@ fn a_failed_helper_turn_reaches_its_parent_as_an_error_reply() {
         Some("the helper's turn failed: Individual quota reached. Resets in 3h36m1s.")
     );
     let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_on() {
+    let _env = env_guard();
+    let repo = unique_test_repo("helper-silent-stop");
+    std::env::set_var("RUDDER_HOME", repo.join("home"));
+    std::env::set_var("CODEX_HOME", repo.join("codex"));
+    // What the closed helper answered before; its next turn never started.
+    let (thread, answer) = ("01a1ee6a-3b51-76e1-a874-79be9920f608", "The first answer.");
+    let sessions = repo.join("codex/sessions/2026/12/25");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join(format!("rollout-2026-12-25T00-00-00-{thread}.jsonl")), format!(
+        "{}\n{}\n",
+        serde_json::json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "one"}}),
+        serde_json::json!({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "one", "last_agent_message": answer}}),
+    )).unwrap();
+    let mut app = App::new();
+    app.cwd = repo.clone();
+    app.agents.clear();
+    // Both sit silent at a menu; only the first one's turn is over.
+    let (at_menu, mid_turn) = ("01a1ee6a-3b51-76e1-a874-79be9920f609", "01a1ee6a-3b51-76e1-a874-79be9920f60a");
+    let started = serde_json::json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "one"}});
+    let refused = serde_json::json!({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "one", "last_agent_message": null, "error": {"message": "usage limit"}}});
+    fs::write(sessions.join(format!("rollout-2026-12-25T00-00-01-{at_menu}.jsonl")), format!("{started}\n{refused}\n")).unwrap();
+    fs::write(sessions.join(format!("rollout-2026-12-25T00-00-02-{mid_turn}.jsonl")), format!("{started}\n")).unwrap();
+    let ids = ["stopped", "continued", "to-claude", "at-menu", "mid-turn", "closed", "reopened"];
+    for id in ids {
+        let mut run = test_agent_run(id, "review lib/");
+        run.cwd = repo.clone();
+        run.backend = Backend::Codex;
+        run.status = AgentStatus::Running;
+        run.parent_run = Some("main".into());
+        run.session_id = match id {
+            "closed" => Some(thread.to_string()),
+            "at-menu" => Some(at_menu.to_string()),
+            "mid-turn" => Some(mid_turn.to_string()),
+            _ => None,
+        };
+        run.needs_user_input = matches!(id, "at-menu" | "mid-turn");
+        app.agents.push(run);
+        let record = crate::helpers::helper_record_path(&repo, id);
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let answered = serde_json::json!({"at": "1", "text": answer, "error": null, "refusal": null, "turn": "one"});
+        fs::write(&record, serde_json::json!({
+            "runId": id, "parentRunId": "main", "harness": "codex", "model": "gpt-6-luna",
+            "replies": if id == "closed" { vec![answered] } else { Vec::new() },
+        }).to_string()).unwrap();
+    }
+    app.report_unreported_helper_ends();
+    app.agents[0].status = AgentStatus::Stopped;
+    app.agents[1].status = AgentStatus::Stopped;
+    app.agents[2].backend = Backend::Claude;
+    let reopened = app.agents.pop().unwrap();
+    app.close_agent_now(5).unwrap();
+    for run in &mut app.agents[3..5] {
+        run.last_output_at = Instant::now().checked_sub(IDLE_WITHOUT_SIGNAL).unwrap();
+    }
+    app.report_unreported_helper_ends();
+    app.agents[1].status = AgentStatus::Running;
+    app.agents.push(reopened);
+    app.report_unreported_helper_ends();
+    // A minute later.
+    for helper in app.working_helpers.values_mut() {
+        helper.age_for_test();
+    }
+    app.report_unreported_helper_ends();
+    app.report_unreported_helper_ends();
+
+    let replies = |id: &str| crate::helpers::read_helper_record(&repo, id).unwrap().replies;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while (replies("stopped").is_empty() || replies("at-menu").is_empty() || replies("closed").len() < 2) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    // The dashboard restarts: a stop it had not reported yet is still known.
+    app.working_helpers = crate::helpers::restored_working_helpers(&repo, &app.agents);
+    assert_eq!(app.working_helpers.len(), 2);
+    app.report_unreported_helper_ends();
+    app.working_helpers.values_mut().for_each(|helper| helper.age_for_test());
+    app.report_unreported_helper_ends();
+    // Reported: a later boot must not take the flag for a turn to continue.
+    while app.agents[0].resume_turn && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+        app.report_unreported_helper_ends();
+    }
+    assert!(!app.agents[0].resume_turn);
+    assert!(!app.working_helpers.contains_key("stopped"));
+    // The closed one is told apart by the last turn it answered: nothing new is sent.
+    thread::sleep(Duration::from_secs(1));
+    let told: Vec<_> = replies("closed").into_iter().map(|reply| reply.text).collect();
+    assert_eq!(told, [Some(answer.to_string()), None]);
+    let said: Vec<Vec<String>> = ids.iter().map(|id| replies(id).into_iter().filter_map(|reply| reply.error).collect()).collect();
+    let _ = fs::remove_dir_all(&repo);
+    assert_eq!(said[0], ["the user stopped the helper before its turn ended"]);
+    assert_eq!(said[3], ["the helper's turn failed: usage limit"]);
+    assert_eq!(said[5], ["the user closed the helper before its turn ended"]);
+    for carried_on in [1, 2, 4, 6] {
+        assert!(said[carried_on].is_empty(), "{}: {:?}", ids[carried_on], said[carried_on]);
+    }
 }
 
 #[test]

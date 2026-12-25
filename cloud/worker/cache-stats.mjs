@@ -14,17 +14,16 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
 import { pidAlive } from "./agent-status.mjs";
+import { runInBackground } from "./background-process.mjs";
 import { jjProgram } from "./jj-bin.mjs";
 import { readHostStats } from "./telemetry.mjs";
 
 const MAX_LAYERS = 8;
 const LOG_TAIL_BYTES = 8192;
 const FAILED_MAX_BYTES = 4096;
-const WALK_TIMEOUT_MS = 30 * 60_000;
 // A folder is measured again after 50 times what measuring it took, so an open
 // Machine page keeps the disk busy about 2% of the time.
 const WALK_REST = 50;
@@ -812,38 +811,9 @@ function defaultRemoteCache() {
 // Folder sizes, measured by disk-walk.mjs in a process of its own.
 // ---------------------------------------------------------------------------
 
-let lastWalk = Promise.resolve();
-
-/** Runs one list of jobs after any earlier one; onResult(job, value, ms) per finished job. Rejects if a job did not finish. */
-export function diskWalk(jobs, onResult = () => {}) {
-  const run = lastWalk.then(() => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(import.meta.dirname, "disk-walk.mjs")], {
-      env: {},
-      stdio: ["pipe", "pipe", "pipe"],
-      timeout: WALK_TIMEOUT_MS,
-      killSignal: "SIGKILL",
-    });
-    const stop = () => child.kill("SIGKILL");
-    process.once("exit", stop);
-    let done = 0;
-    let stderr = "";
-    createInterface({ input: child.stdout }).on("line", (line) => {
-      const { index, value, ms } = JSON.parse(line);
-      done += 1;
-      onResult(jobs[index], value, ms);
-    });
-    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-2000); });
-    child.stdin.on("error", () => {}); // It died first; "close" says why.
-    child.stdin.end(JSON.stringify(jobs));
-    child.on("error", reject);
-    child.on("close", (code, signal) => {
-      process.removeListener("exit", stop);
-      if (done === jobs.length) resolve();
-      else reject(new Error(`disk walk stopped at ${done} of ${jobs.length} folders (${signal ?? `exit ${code}`}) ${stderr.trim()}`.trim()));
-    });
-  }));
-  lastWalk = run.catch(() => {});
-  return run;
+/** onResult(job, value, ms) per measured folder. Rejects if the walk did not finish. */
+function diskWalk(jobs, onResult) {
+  return runInBackground("disk-walk.mjs", jobs, ({ index, value, ms }) => onResult(jobs[index], value, ms));
 }
 
 // ---------------------------------------------------------------------------

@@ -81,7 +81,7 @@ in order.
    `rudder improve`.
 5. **jj storage on the engine content store.** jj commits and trees live in
    Rudder's store; a snapshot is a commit. Git only at the edges. Written as a
-   `jj-lib` backend plugin, not a fork; jj stays on 0.40.0 unless an API needs
+   `jj-lib` backend plugin, not a fork; jj stays on 0.41.0 unless an API needs
    newer.
 6. **jj working copy on the VFS.** An agent's workspace is a copy-on-write
    fork; jj asks the VFS what changed instead of scanning (`vfs.rs`,

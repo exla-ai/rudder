@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { sweepStaleWorkspaces } from "../cloud/worker/cleanup.mjs";
 import { createNodeWorkspace, forgetWorkspace } from "../dist/jj.js";
 import { buildWarmSnapshot, createForkWorkspace, currentBaseCommit, forkStateDir, inFork, pruneWarmSnapshots, readySnapshots, seedFromPrevious, warmBuildSkipReason, warmCommands, warmDir } from "../dist/warm-snapshot.js";
 import { rudderJjPath } from "../dist/util.js";
@@ -177,7 +178,8 @@ test("ten agents fork the warm snapshot in seconds without copying files", { ski
   assert.match(edit.stdout, /dep/);
 
   // rudder-overlay snapshot reads only the upper layer: exactly the changed paths.
-  const changed = inFork(2, "echo x > src/f7.txt; rm src/f8.txt; echo y > added.txt; echo z > node_modules/dep/extra.js");
+  // A repo the agent clones stays out, and `git init` in src drops none of its files.
+  const changed = inFork(2, "echo x > src/f7.txt; rm src/f8.txt; echo y > added.txt; echo z > node_modules/dep/extra.js; git init -q lib; echo l > lib/l.txt; git init -q src");
   assert.equal(changed.status, 0, changed.stderr);
   const snapStarted = Date.now();
   const summary = sh(forks[2].workspacePath, rudderJjPath(), ["diff", "--summary"]);
@@ -189,6 +191,20 @@ test("ten agents fork the warm snapshot in seconds without copying files", { ski
   assert.match(other.stdout, /^1\nabsent\ndep\n/);
   assert.match(other.stdout, new RegExp(`\\n${process.getuid()}\\n`));
   assert.match(other.stdout, /The working copy has no changes/);
+
+  // A side question or a check enters the fork while its agent runs: both work
+  // in one mount, so the agent can still change any file and nothing is lost.
+  const agent = spawn(enter(3), ["sh", "-ec", `echo up; read go; echo a >> src/f1.txt; rm src/f2.txt; mv src/f3.txt moved.txt; ${enter(3)} cat side.txt; ls src | wc -l`], { cwd: forks[3].workspacePath, env, stdio: ["pipe", "pipe", "inherit"] });
+  let said = "";
+  await new Promise((resolve) => agent.stdout.on("data", (data) => { said += data; resolve(); }));
+  const side = inFork(3, "echo b >> src/f1.txt; echo side > side.txt; rm src/f4.txt");
+  assert.equal(side.status, 0, side.stderr);
+  agent.stdin.end("go\n");
+  assert.equal(await new Promise((resolve) => agent.on("close", resolve)), 0, "the agent's changes work after the second entry");
+  assert.equal(said, `up\nside\n${FILES - 3}\n`);
+  assert.equal(inFork(3, "cat src/f1.txt").stdout, "1\nb\na\n");
+  assert.deepEqual(sh(forks[3].workspacePath, rudderJjPath(), ["diff", "--summary"]).trim().split("\n").sort(),
+    ["A side.txt", "D src/f2.txt", "D src/f4.txt", "M src/f1.txt", "R {src/f3.txt => moved.txt}"]);
 
   // The fork's commit is in the main repo and lands there.
   const landed = sh(repo, "jj", ["file", "show", "-r", "description(substring:agentwork)", "new.txt"]);
@@ -249,10 +265,15 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   put("rudder.toml", '[warm]\ncommands = ["mkdir -p node_modules/dep && echo dep > node_modules/dep/index.js && echo built > dir2file/out.log"]\n');
   sh(repo, "git", ["init", "-q"]);
   sh(repo, "git", ["add", "."]);
+  const submodule = (digit) => sh(repo, "git", ["update-index", "--add", "--cacheinfo", `160000,${digit.repeat(40)},vendored`]);
+  submodule("1");
   sh(repo, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
   sh(repo, "jj", ["git", "init", "--colocate"]);
   const snapshot = await buildWarmSnapshot(repo, await currentBaseCommit(repo));
   assert.ok(snapshot, "warm snapshot built");
+
+  submodule("2");
+  sh(repo, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "bump the submodule"]);
 
   // Main moves on: deletions, file/directory and file/symlink swaps, mode-only
   // changes, odd names, and attributes that would convert files on checkout.
@@ -273,13 +294,17 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   for (const name of ["with space.txt", 'quote"d.txt', "single'q.txt", "new\nline.txt", "-dash.txt", "back\\slash.txt", "ünï 文.txt", "$x*?.txt"]) put(`odd/${name}`, `${name}\n`);
   put(".gitattributes", "*.txt text eol=crlf ident\n");
   put("ident.txt", "$Id$\n");
+  // Files jj would not start tracking on its own: ignored, and over its 1 MiB limit.
+  put("kept.log", "tracked\n");
+  put("large.bin", "x".repeat(1_100_000));
+  sh(repo, "jj", ["--config", "snapshot.max-new-file-size=2000000", "file", "track", "--include-ignored", "kept.log", "large.bin"]);
   sh(repo, "jj", ["commit", "-m", "main moved"]);
   const base = await currentBaseCommit(repo);
   assert.notEqual(base, snapshot.commit);
 
   // The main checkout holds the base as jj wrote it.
   const manifest = (cwd, command, args = []) => {
-    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8" });
+    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8", maxBuffer: 4_000_000 });
     assert.equal(ran.status, 0, ran.stderr);
     return JSON.parse(ran.stdout);
   };
@@ -290,7 +315,7 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   assert.equal(want["odd/new\nline.txt"], "file new\nline.txt\n");
   assert.equal(want["gone/a.txt"], undefined);
 
-  const ws = path.join(repo, ".rudder-workspaces", "moved");
+  const ws = path.join(repo, ".rudder-workspaces", "group", "moved");
   const made = await createForkWorkspace({ repoRoot: repo, targetPath: ws, workspaceName: "rudder-moved" });
   forks.push({ workspaceName: "rudder-moved", workspacePath: ws });
   if (/overlay mount unavailable/.test(made.reason ?? "")) {
@@ -305,6 +330,54 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   // On the base with nothing to commit, and still on the warm lower.
   assert.equal(status.stdout, `${base}\ndep\n`);
   assert.deepEqual(manifest(ws, enter, [process.execPath]), want);
+
+  // Deleted files do not come back when their folder becomes a repo of its
+  // own, and a file replaced by a pipe is gone, as in jj.
+  const later = spawnSync(enter, ["sh", "-ec", "mkdir bin/node_modules; echo i > bin/node_modules/i; rm bin/*.sh; jj commit --quiet -m gone; git init -q bin; rm src/f1.txt; mkfifo src/f1.txt; jj diff --summary"], { cwd: ws, env, encoding: "utf8" });
+  assert.equal(later.status, 0, later.stderr);
+  assert.equal(later.stdout, "D src/f1.txt\n");
+  sh(ws, enter, ["sh", "-ec", "rm -rf bin/.git src/f1.txt; jj restore --quiet src/f1.txt"]);
+
+  // The hourly cleanup removes a finished fork nobody mounts any more, and the
+  // edits jj had not seen are in the commit it logs. A workspace jj refuses to
+  // snapshot keeps every file as it is.
+  sh(ws, enter, ["sh", "-ec", "echo edited > new.txt; rm ident.txt"]);
+  const refused = (name) => {
+    const dir = path.join(path.dirname(ws), name);
+    sh(repo, "jj", ["workspace", "add", dir, "--name", `rudder-${name}`, "-m", name]);
+    fs.writeFileSync(path.join(dir, "new.txt"), "unsaved\n");
+    fs.writeFileSync(path.join(dir, "src", "f2.txt"), "unsaved\n");
+    fs.rmSync(path.join(dir, "ident.txt"));
+    return { dir, files: manifest(dir, process.execPath) };
+  };
+  const machine = { codeDir: root, rudderHome: path.join(root, "rudder-home") };
+  const sweep = () => sweepStaleWorkspaces(machine, { now: Date.now() + 25 * 3_600_000 });
+  const keptAsIs = ({ dir, files }, errors, why) => {
+    assert.ok(errors.some((error) => error.startsWith(`${dir}: kept`) && why.test(error)), errors.join("\n"));
+    assert.deepEqual(manifest(dir, process.execPath), files);
+  };
+
+  const stale = refused("stale");
+  sh(repo, "jj", ["--ignore-working-copy", "rebase", "-r", '"rudder-stale"@', "-d", "root()"]);
+  const swept = sweep();
+  assert.deepEqual([swept.removed, swept.errors.length], [[ws], 1]);
+  keptAsIs(stale, swept.errors, /working copy is stale/);
+  const { commit } = JSON.parse(fs.readFileSync(path.join(root, "rudder-home", "cleanup", "actions.jsonl"), "utf8").trim().split("\n").at(-1));
+  assert.equal(sh(repo, "jj", ["--ignore-working-copy", "show", "--summary", "-T", "", commit]), "D ident.txt\nA new.txt\n");
+
+  // jj skips a folder that is a repo of its own, commits and files, and exits 0.
+  const nested = refused("nested");
+  sh(nested.dir, "git", ["init", "-q", "tool"]);
+  fs.writeFileSync(path.join(nested.dir, "tool", "only-copy.txt"), "unsaved\n");
+  nested.files = manifest(nested.dir, process.execPath);
+
+  const stuck = refused("stuck");
+  sh(repo, "jj", ["--ignore-working-copy", "op", "abandon", "..@-"]);
+  const again = sweep();
+  assert.deepEqual([again.removed, again.errors.length], [[], 3]);
+  keptAsIs(nested, again.errors, /tool\/\.git is a repo of its own/);
+  keptAsIs(stuck, again.errors, /sibling/);
+  keptAsIs(stale, again.errors, /./);
 });
 
 test("refreshes stack on the previous snapshot, follow the base, compact when deep, and keep what forks use", { skip: process.platform !== "linux" || !rudderJjPath() }, async (t) => {
@@ -338,7 +411,7 @@ test("refreshes stack on the previous snapshot, follow the base, compact when de
     sh(repo, "jj", ["commit", "-m", `move ${n}`]);
   };
   const manifest = (cwd, command, args = []) => {
-    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8" });
+    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8", maxBuffer: 4_000_000 });
     assert.equal(ran.status, 0, ran.stderr);
     return JSON.parse(ran.stdout);
   };
@@ -525,7 +598,13 @@ test("Rust compiles through sccache in a warm build and a fork while a server ru
 // macOS: forks are APFS clones of the warm snapshot (rudder-jj rudder-clone-add).
 const onMac = { skip: process.platform !== "darwin" || !rudderJjPath() };
 const BIG = 32 * 1024 * 1024;
-const freeBytes = (dir) => { const s = fs.statfsSync(dir); return s.bavail * s.bsize; };
+/** Where a file's first byte is on the disk (macOS fcntl F_LOG2PHYS). */
+const diskOffset = (file) => sh(path.dirname(file), "python3", ["-c", `
+import fcntl, os, struct, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+os.fsync(fd)
+print(struct.unpack("=Iqq", fcntl.fcntl(fd, 49, bytes(20)))[2])
+`, file]).trim();
 const jjOut = (cwd, args) => sh(cwd, "jj", args);
 const workspaceNames = (repo) => jjOut(repo, ["workspace", "list", "-T", 'name ++ "\\n"']).trim().split("\n");
 
@@ -563,14 +642,14 @@ test("macOS: an agent workspace is a clean APFS clone of the warm snapshot", onM
   // Heavy dependencies: a clone must not copy them.
   fs.writeFileSync(path.join(snapshot.dir, "node_modules", "big.bin"), Buffer.alloc(BIG, 7));
 
-  let ws;
-  let used = Infinity;
-  for (let i = 0; i < 3 && used >= BIG / 2; i += 1) {
-    const before = freeBytes(repo);
-    ws = await fork(`clone${i}`);
-    used = Math.min(used, before - freeBytes(repo));
-  }
-  assert.ok(used < BIG / 2, `a fork used ${used} bytes of disk; its files must be clones`);
+  const ws = await fork("clone");
+  // A clone sits at the same place on the disk as its original, a copy does not.
+  const big = path.join(snapshot.dir, "node_modules", "big.bin");
+  const copy = path.join(repo, "node_modules-copy.bin");
+  fs.writeFileSync(copy, Buffer.alloc(BIG, 7));
+  assert.equal(diskOffset(path.join(ws.path, "node_modules", "big.bin")), diskOffset(big), "a fork's files must be clones");
+  assert.notEqual(diskOffset(copy), diskOffset(big));
+  fs.rmSync(copy);
 
   // An ordinary jj workspace: no overlay state, nothing to enter, no .git.
   assert.equal(fs.existsSync(`${ws.path}.fork`), false);

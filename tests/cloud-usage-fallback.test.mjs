@@ -107,6 +107,8 @@ test("multi-account Claude fallback switches accounts and restores prioritized m
 
   // 3. Once main's 5-hour window resets, Rudder automatically restores the prioritized model/account.
   mainBlocked = "";
+  // A switch back the dashboard already holds for the next turn is not sent again.
+  assert.equal(nextStep(settledBlocked.entry, { backend: "claude", model: "claude-opus-5-5", effort: "high", account: "acct2", pendingModelSwitch: "claude-opus-5-5 high main" }, null, true, refusal).kind, "none");
   const restored = nextStep(settledBlocked.entry, { backend: "claude", model: "claude-opus-5-5", effort: "high", account: "acct2" }, null, true, refusal);
   assert.equal(restored.kind, "restore");
   assert.deepEqual(restored.to, opus);

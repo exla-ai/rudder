@@ -86,7 +86,7 @@ test("an agent's jj change and conversation move to the home clone without pushi
     const workspace = path.join(laptop, ".rudder-workspaces", "repo-abc123", "fix-thing-deadbeef");
     await fsp.mkdir(path.dirname(workspace), { recursive: true });
     sh(laptop, "jj", ["workspace", "add", workspace, "--name", "rudder-fixthing", "-r", "@-"]);
-    sh(workspace, "jj", ["describe", "-m", "rudder: fix thing [running]"]);
+    sh(workspace, "jj", ["describe", "-m", "rudder: fix thing"]);
     await fsp.writeFile(path.join(workspace, "agent.txt"), "agent work in progress\n");
 
     const sessionId = "11111111-2222-3333-4444-555555555555";

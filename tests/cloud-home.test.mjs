@@ -1421,6 +1421,195 @@ serverTest("a home on an old image is updated in place once its agents are idle,
   ]);
 });
 
+// Fly prepares a machine's disk again on every config update, before it can
+// start. A wake sends one only for a new image.
+serverTest("waking a home on the current image starts it without updating the machine", async (t) => {
+  const image = "registry.fly.io/workers:7.0.0";
+  const calls = [];
+  let state = "stopped";
+  const fly = (await import("node:http")).createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    if (req.method === "POST") {
+      const start = req.url.endsWith("/start");
+      calls.push(start ? "start" : "update");
+      if (start) state = "started";
+    }
+    res.end(JSON.stringify({ id: "m-same", state, config: { image, mounts: [{ volume: "vol_1", path: "/workspace" }] } }));
+  });
+  await new Promise((resolve) => fly.listen(0, "127.0.0.1", resolve));
+  t.after(() => { fly.closeAllConnections(); fly.close(); });
+  const { base, dbPath, log } = await bootServer(t, {
+    FLY_API_TOKEN: "fly-fixture-only",
+    FLY_API_HOSTNAME: `http://127.0.0.1:${fly.address().port}`,
+    RUDDER_FLY_APP_NAME: "workers",
+    RUDDER_WORKER_IMAGE: image,
+    RUDDER_S3_BUCKET: "fixture",
+    RUDDER_DIGEST: "0",
+  });
+  const now = new Date().toISOString();
+  const db = new Database(dbPath);
+  t.after(() => db.close());
+  db.prepare("insert into rudder_tokens (token_hash, account_id, email, created_at, last_used_at) values (?,?,?,?,?)")
+    .run(tokenHash("rdr_same_image"), "acct-same", "same@example.com", now, now);
+  db.prepare(`insert into rudder_workspaces (id, account_id, workspace_key, repo_name, status, machine_id,
+    worker_token_hash, source_kind, created_at, updated_at, last_activity_at)
+    values ('home-same', 'acct-same', 'home', 'home', 'stopped', 'm-same', ?, 'home', ?, ?, ?)`)
+    .run(tokenHash("rdrw_same_image"), now, now, now);
+  const status = () => db.prepare("select status from rudder_workspaces where id = 'home-same'").get().status;
+
+  await fetch(`${base}/api/app/wake`, { method: "POST", headers: { authorization: "Bearer rdr_same_image", "content-type": "application/json" }, body: "{}" });
+  await waitFor(() => status() === "running");
+  assert.deepEqual(calls, ["start"], log());
+});
+
+// After a release Cloud gives sleeping homes the new image one at a time. That
+// waits until one home has booted the image, must never start a machine or change
+// anything but its image, and a home that Fly refused, that is opened meanwhile,
+// or whose disk Fly never finished, wakes as it did before.
+serverTest("a sleeping home gets a new image without starting, and its wake only starts it", async (t) => {
+  const old = "registry.fly.io/workers:7.0.0";
+  const image = "registry.fly.io/workers:7.0.1";
+  const config = (name) => ({ image: name === "current" ? image : old, env: { SECRET: name }, guest: { cpus: 2 }, mounts: [{ volume: `vol_${name}`, path: "/workspace" }] });
+  const names = ["asleep", "refused", "half", "opened", "current", "stopping", "awake", "external"];
+  const machines = Object.fromEntries(names.map((name) => [name, { state: { awake: "started", stopping: "stopping" }[name] ?? "stopped", config: config(name), calls: [] }]));
+  let releaseOpened;
+  const openedAnswer = new Promise((resolve) => { releaseOpened = resolve; });
+  let updating = 0;
+  let mostUpdating = 0;
+  const fly = (await import("node:http")).createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const [, name, start] = /\/machines\/m-(\w+)(\/start)?$/.exec(req.url);
+    const machine = machines[name];
+    if (start) {
+      machine.calls.push("start");
+      if (name === "half" && machine.calls.length === 2) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: "machine disk is not ready" }));
+        return;
+      }
+      machine.state = "started";
+    } else if (req.method === "POST") {
+      const body = JSON.parse(raw);
+      machine.calls.push(body);
+      mostUpdating = Math.max(mostUpdating, updating += 1);
+      if (name === "opened") await openedAnswer;
+      updating -= 1;
+      if (name === "refused" && machine.calls.length === 1) {
+        res.statusCode = 429;
+        res.end(JSON.stringify({ error: "rate limit exceeded" }));
+        return;
+      }
+      machine.config = body.config;
+    }
+    res.end(JSON.stringify({ id: `m-${name}`, state: machine.state, config: machine.config }));
+  });
+  await new Promise((resolve) => fly.listen(0, "127.0.0.1", resolve));
+  t.after(() => { fly.closeAllConnections(); fly.close(); });
+  const { port, base, dbPath, log } = await bootServer(t, {
+    FLY_API_TOKEN: "fly-fixture-only",
+    FLY_API_HOSTNAME: `http://127.0.0.1:${fly.address().port}`,
+    RUDDER_FLY_APP_NAME: "workers",
+    RUDDER_WORKER_IMAGE: image,
+    RUDDER_S3_BUCKET: "fixture",
+    RUDDER_DIGEST: "0",
+    RUDDER_HOME_UPDATE_SWEEP_MS: "1000",
+  });
+  const now = new Date().toISOString();
+  const db = new Database(dbPath);
+  t.after(() => db.close());
+  db.transaction(() => {
+    for (const name of names) {
+      db.prepare("insert into rudder_tokens (token_hash, account_id, created_at, last_used_at) values (?,?,?,?)")
+        .run(tokenHash(`rdr_${name}`), `acct-${name}`, now, now);
+      db.prepare(`insert into rudder_workspaces (id, account_id, workspace_key, repo_name, status, machine_id,
+        worker_token_hash, source_kind, host_kind, created_at, updated_at, last_activity_at)
+        values (?, ?, 'home', 'home', ?, ?, ?, 'home', ?, ?, ?, ?)`)
+        .run(`home-${name}`, `acct-${name}`, name === "awake" ? "running" : "stopped", `m-${name}`, tokenHash(`rdrw_${name}`), name === "external" ? "external" : "fly", now, now, now);
+    }
+  })();
+  const wake = (name) => fetch(`${base}/api/app/wake`, { method: "POST", headers: { authorization: `Bearer rdr_${name}`, "content-type": "application/json" }, body: "{}" });
+  const status = (name) => db.prepare("select status from rudder_workspaces where id = ?").get(`home-${name}`).status;
+  const update = (name) => ({ config: { ...config(name), image } });
+
+  const connect = async (name, kind, booted) => {
+    const control = new WebSocket(`ws://127.0.0.1:${port}/api/rudder/home/home-${name}/control`, { headers: { authorization: `Bearer rdrw_${name}` } });
+    t.after(() => control.terminate());
+    await new Promise((resolve, reject) => control.once("open", resolve).once("error", reject));
+    return () => control.send(JSON.stringify({ type: "state", host: { kind, image: booted }, projects: [{ workspaceId: "r", agents: [{ id: "a", status: "working" }] }] }));
+  };
+  // The old image, or the new one on somebody's own host, proves nothing.
+  (await connect("external", "external", image))();
+  (await connect("awake", "fly", old))();
+  await sleep(2500);
+  assert.deepEqual(names.flatMap((name) => machines[name].calls), [], log());
+  (await connect("awake", "fly", `${image}@sha256:${"0".repeat(64)}`))();
+
+  // Opened while Fly is still answering its preparation: one update, then the start.
+  await waitFor(() => machines.opened.calls.length === 1);
+  void wake("opened");
+  await sleep(300);
+  assert.deepEqual(machines.opened.calls, [update("opened")]);
+  releaseOpened();
+  await waitFor(() => status("opened") === "running");
+  assert.deepEqual(machines.opened.calls, [update("opened"), "start"], log());
+
+  machines.stopping.state = "stopped";
+  await waitFor(() => machines.asleep.calls.length && machines.refused.calls.length && machines.half.calls.length && machines.stopping.calls.length, { timeout: 15_000 });
+  await sleep(2500);
+  assert.deepEqual(Object.fromEntries(names.map((name) => [name, machines[name].calls])), {
+    asleep: [update("asleep")], refused: [update("refused")], half: [update("half")], opened: [update("opened"), "start"],
+    current: [], stopping: [update("stopping")], awake: [], external: [],
+  }, "each once, and no machine started or touched without need");
+  assert.equal(mostUpdating, 1);
+  assert.equal(status("asleep"), "stopped");
+  assert.match(log(), /home-refused asleep; could not give it .*rate limit exceeded/);
+
+  await wake("asleep");
+  await wake("refused");
+  await wake("half");
+  await waitFor(() => ["asleep", "refused", "half"].every((name) => status(name) === "running"));
+  assert.deepEqual(machines.asleep.calls, [update("asleep"), "start"]);
+  assert.deepEqual(machines.refused.calls, [update("refused"), update("refused"), "start"]);
+  assert.deepEqual(machines.half.calls, [update("half"), "start", update("half"), "start"]);
+});
+
+serverTest("admin cleanup never deletes the disk of a home whose machine is gone", async (t) => {
+  const deleted = [];
+  const fly = (await import("node:http")).createServer((req, res) => {
+    if (req.method === "DELETE") deleted.push(req.url);
+    res.statusCode = req.method === "GET" ? 404 : 200;
+    res.end("{}");
+  });
+  await new Promise((resolve) => fly.listen(0, "127.0.0.1", resolve));
+  t.after(() => { fly.closeAllConnections(); fly.close(); });
+  const { base, dbPath, log } = await bootServer(t, {
+    FLY_API_TOKEN: "fly-fixture-only",
+    FLY_API_HOSTNAME: `http://127.0.0.1:${fly.address().port}`,
+    RUDDER_FLY_APP_NAME: "workers",
+    RUDDER_WORKER_IMAGE: "registry.fly.io/workers:1.0.0",
+    RUDDER_ADMIN_TOKEN: "admin-fixture-only",
+    RUDDER_S3_BUCKET: "fixture",
+  });
+  const now = new Date().toISOString();
+  const db = new Database(dbPath);
+  t.after(() => db.close());
+  for (const kind of ["home", "repo"]) {
+    db.prepare(`insert into rudder_workspaces (id, account_id, workspace_key, repo_name, status, machine_id, volume_id,
+      worker_token_hash, source_kind, created_at, updated_at) values (?, 'acct', ?, ?, 'stopped', ?, ?, ?, ?, ?, ?)`)
+      .run(`w-${kind}`, kind, kind, `m-${kind}`, `vol_${kind}`, tokenHash(kind), kind, now, now);
+  }
+  const res = await fetch(`${base}/api/admin/workspace/gc`, { method: "POST", headers: { authorization: "Bearer admin-fixture-only" } });
+  const body = await res.json();
+  assert.equal(res.status, 200, log());
+  assert.deepEqual(body.errors, []);
+  assert.deepEqual(body.reclaimedWorkspaces.map((w) => w.id).sort(), ["w-home", "w-repo"]);
+  assert.deepEqual(body.reclaimedVolumes, [{ id: "w-repo", volumeId: "vol_repo" }]);
+  assert.equal(deleted.length, 1);
+  assert.match(deleted[0], /\/volumes\/vol_repo$/);
+  assert.deepEqual(db.prepare("select machine_id as machine, volume_id as volume from rudder_workspaces where id = 'w-home'").get(), { machine: null, volume: "vol_home" });
+});
+
 serverTest("a home whose Fly host is full answers 503 in plain words, then wakes once there is room", async (t) => {
   let full = true;
   let state = "stopped";

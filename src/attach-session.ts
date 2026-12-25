@@ -45,7 +45,8 @@ export type SessionOptions = {
 export const KITTY_KEYBOARD_PUSH = "\x1b[>5u";
 export const KITTY_KEYBOARD_POP = "\x1b[<u";
 const ALT_SCREEN_ON = "\x1b[?1049h";
-const ALT_SCREEN_OFF = "\x1b[?1049l\x1b[?25h";
+// The dashboard's bar cursor goes too.
+const ALT_SCREEN_OFF = "\x1b[?1049l\x1b[?25h\x1b[0 q";
 const MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 const MOUSE_OFF = "\x1b[?1006l\x1b[?1015l\x1b[?1005l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 // Leaving must give the shell a plain keyboard whatever the cloud stream did

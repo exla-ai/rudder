@@ -1,5 +1,6 @@
 #![cfg(feature = "jj")]
 mod common;
+use pollster::FutureExt as _;
 use anyhow::{Result, bail, ensure};
 use async_trait::async_trait;
 use common::*;
@@ -195,7 +196,7 @@ fn registered_production_wc_observes_only_injected_view_and_reset_invalidates_cu
         // A real source file on disk is intentionally invisible to this fake
         // provider, proving the production adapter does not scan LocalWC.
         std::fs::write(dir.path().join("must-not-scan"), "disk bytes").unwrap();
-        let mut locked = workspace.working_copy().start_mutation().unwrap();
+        let mut locked = workspace.working_copy().start_mutation().block_on().unwrap();
         let (tree, _) = locked.snapshot(&options()).await.unwrap();
         assert_eq!(
             tree.tree_ids().as_resolved(),
@@ -214,7 +215,7 @@ fn registered_production_wc_observes_only_injected_view_and_reset_invalidates_cu
         assert!(view.previous_cursor_absent.load(Ordering::SeqCst));
         let updated = locked.finish(repo.op_id().clone()).await.unwrap();
         view.revoked.store(true, Ordering::SeqCst);
-        assert!(updated.start_mutation().is_err());
+        assert!(updated.start_mutation().block_on().is_err());
     });
 }
 
@@ -225,7 +226,7 @@ fn unsupported_checkout_is_definite_but_started_transport_failure_remains_uncert
         let view = Arc::new(TestView::default());
         let (workspace, repo) = setup(dir.path(), view.clone()).await;
         let changed = changed_commit(&repo).await;
-        let mut locked = workspace.working_copy().start_mutation().unwrap();
+        let mut locked = workspace.working_copy().start_mutation().block_on().unwrap();
         assert!(locked.check_out(&changed).await.is_err());
         assert!(
             pending_mutation(&dir.path().join(".jj/working_copy"))
@@ -236,7 +237,7 @@ fn unsupported_checkout_is_definite_but_started_transport_failure_remains_uncert
         drop(locked);
         view.checkout_enabled.store(true, Ordering::SeqCst);
         view.fail_after_start.store(true, Ordering::SeqCst);
-        let mut locked = workspace.working_copy().start_mutation().unwrap();
+        let mut locked = workspace.working_copy().start_mutation().block_on().unwrap();
         assert!(locked.check_out(&changed).await.is_err());
         let pending = pending_mutation(&dir.path().join(".jj/working_copy"))
             .unwrap()
@@ -249,7 +250,7 @@ fn unsupported_checkout_is_definite_but_started_transport_failure_remains_uncert
             locked.finish(repo.op_id().clone()).await.is_err(),
             "finish may not erase an uncertain external start"
         );
-        assert!(workspace.working_copy().start_mutation().is_err());
+        assert!(workspace.working_copy().start_mutation().block_on().is_err());
         assert_eq!(
             view.checkout_count.load(Ordering::SeqCst),
             1,
@@ -266,7 +267,7 @@ fn successful_checkout_clears_pending_only_with_durable_finish() {
         view.checkout_enabled.store(true, Ordering::SeqCst);
         let (workspace, repo) = setup(dir.path(), view).await;
         let changed = changed_commit(&repo).await;
-        let mut locked = workspace.working_copy().start_mutation().unwrap();
+        let mut locked = workspace.working_copy().start_mutation().block_on().unwrap();
         locked.check_out(&changed).await.unwrap();
         assert!(
             pending_mutation(&dir.path().join(".jj/working_copy"))
@@ -293,7 +294,7 @@ fn metadata_reset_cannot_turn_an_unobserved_same_tree_checkout_into_success() {
         let view = Arc::new(TestView::default());
         let (workspace, repo) = setup(dir.path(), view.clone()).await;
         let changed = changed_commit(&repo).await;
-        let mut locked = workspace.working_copy().start_mutation().unwrap();
+        let mut locked = workspace.working_copy().start_mutation().block_on().unwrap();
         locked.reset(&changed).await.unwrap();
         let error = locked.check_out(&changed).await.unwrap_err();
         assert!(error.to_string().contains("snapshot"));
@@ -314,7 +315,7 @@ fn a_checkout_result_without_owned_source_proof_keeps_its_uncertain_nonce() {
         view.checkout_enabled.store(true, Ordering::SeqCst);
         let (workspace, repo) = setup(dir.path(), view.clone()).await;
         let changed = changed_commit(&repo).await;
-        let mut locked = workspace.working_copy().start_mutation().unwrap();
+        let mut locked = workspace.working_copy().start_mutation().block_on().unwrap();
         view.reject_observation.store(true, Ordering::SeqCst);
         assert!(locked.check_out(&changed).await.is_err());
         assert!(

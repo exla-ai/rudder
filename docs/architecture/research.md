@@ -187,7 +187,7 @@ without making their digest formats or validity conditions identical.
 ## 4. Source control and native macOS
 
 jj 0.46.0 (October 7, 2026) adds colocated child workspaces using Git worktrees
-and raises Git's minimum to 2.42. Rudder pins 0.40.0 today. Both expose working-
+and raises Git's minimum to 2.42. Rudder pins 0.41.0 today. Both expose working-
 copy factories, permitting an extension experiment before maintaining a fork.
 Stock jj must register a custom factory to read that working-copy type.
 [Release](https://github.com/jj-vcs/jj/releases/tag/v0.46.0),

@@ -56,7 +56,7 @@ reference, plan or task history for a small change.
 - jj is the history authority, colocated with Git. Use `jj status`/`jj diff` in
   workspaces. Keep crash recovery paths, but put scratch in `$RUDDER_SCRATCH`
   (or the system temp dir), never at the top of `/workspace`; Rudder deletes
-  agent scratch after the work finishes. The shipped jj pin is 0.40.0;
+  agent scratch after the work finishes. The shipped jj pin is 0.41.0;
   newer colocated workspaces need newer Git. Do not casually change the pin or
   use raw Git history mutations inside managed workers.
 - TS JSON writes use `writeJson`/`updateJson`. Engine commands use transactional

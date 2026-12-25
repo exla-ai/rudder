@@ -101,7 +101,7 @@ test("searching chats finds what the user and the agents said, with the chat's o
   }
 });
 
-test("a chat gives its five newest matches, and the time budget leaves the rest out", async () => {
+test("a chat gives its five newest matches as its file changes, and the time budget leaves the rest out", async () => {
   const { root, home, projects } = fixtures();
   try {
     const claudeFile = fs.readdirSync(path.join(home, ".claude", "projects"), { recursive: true }).find((f) => f.endsWith(".jsonl"));
@@ -111,7 +111,22 @@ test("a chat gives its five newest matches, and the time budget leaves the rest 
     const { results } = await searchChats(projects, { home, query: "kestrels" });
     assert.deepEqual(results.map((r) => r.messageId), ["n7:0", "n6:0", "n5:0", "n4:0", "n3:0"]);
     const late = await searchChats(projects, { home, query: "kestrels", budgetMs: -1 });
-    assert.deepEqual(late, { results: [], partial: true });
+    assert.deepEqual(late, { results: [], partial: true, more: false });
+
+    // The words are kept between searches: a later one sees what the file has gained, lost and changed.
+    const ids = async (query) => (await searchChats(projects, { home, query })).results.map((r) => r.messageId);
+    const more = jsonl([{ ...extra[0], uuid: "more", timestamp: at(40) }]);
+    fs.appendFileSync(file, more.slice(0, 50));
+    assert.deepEqual(await ids("kestrels"), ["n7:0", "n6:0", "n5:0", "n4:0", "n3:0"], "half a line says nothing yet");
+    fs.appendFileSync(file, more.slice(50));
+    assert.deepEqual(await ids("kestrels"), ["more:0", "n7:0", "n6:0", "n5:0", "n4:0"]);
+    const whole = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, whole.replace("note 7 about kestrels", "note 7 about sparrows"));
+    assert.deepEqual(await ids("kestrels"), ["more:0", "n6:0", "n5:0", "n4:0", "n3:0"]);
+    fs.writeFileSync(file, jsonl(extra.slice(0, 2)));
+    assert.deepEqual(await ids("kestrels"), ["n1:0", "n0:0"]);
+    fs.rmSync(path.join(projects[0].dir, ".rudder", "runs", "run-claude"), { recursive: true });
+    assert.deepEqual(await ids("kestrels"), []);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

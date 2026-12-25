@@ -4,10 +4,11 @@
 // an agent run to stop, and enforces a hard anti-Termination-Lag circuit breaker
 // persisted at <repoDir>/.rudder/runs/<runId>/completion-gate.json.
 
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import {
   classifyTaskMode,
@@ -16,9 +17,11 @@ import {
 } from "./autonomy-policy.mjs";
 import { jjProgram } from "./jj-bin.mjs";
 
+const execFileAsync = promisify(execFile);
 const RUN_ID_RE = /^[A-Za-z0-9._-]{1,256}$/;
 const MAX_HISTORY_ENTRIES = 20;
 const MAX_HASH_FILE_BYTES = 2 * 1024 * 1024;
+export const inspectLimits = { commandMs: 120_000 };
 const CROSS_MODEL_FILE_THRESHOLD = 12;
 const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
 const MAX_CONTINUATIONS_CAP = 3;
@@ -176,26 +179,39 @@ function readGateState(filePath) {
 }
 
 // ---------------------------------------------------------------------------
-// Default workspace inspection (jj and git via execFileSync)
+// Default workspace inspection (jj and git). Asynchronous: it can take a second
+// on a big or busy repo, and the worker answers every chat on one thread.
 
-function execQuiet(bin, args, cwd) {
-  return execFileSync(bin, args, {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    maxBuffer: 8 * 1024 * 1024,
-  });
+class InspectionTimeout extends Error {}
+
+/** A command that hangs is killed and ends the whole inspection, so the next
+ * one waiting on the repo gets its turn. */
+async function execQuiet(bin, args, cwd) {
+  try {
+    const { stdout } = await execFileAsync(bin, args, {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: inspectLimits.commandMs,
+      killSignal: "SIGKILL",
+    });
+    return stdout;
+  } catch (error) {
+    if (!error.killed || error.code) throw error; // a code here says why it was killed: too much output
+    throw new InspectionTimeout(`Cannot inspect workspace "${cwd}": ${path.basename(bin)} ${args.find((arg) => !arg.startsWith("-"))} did not finish in ${inspectLimits.commandMs / 1000} s`);
+  }
 }
 
-function tryExec(bin, args, cwd) {
+async function tryExec(bin, args, cwd) {
   try {
-    return execQuiet(bin, args, cwd);
-  } catch {
+    return await execQuiet(bin, args, cwd);
+  } catch (error) {
+    if (error instanceof InspectionTimeout) throw error;
     return null;
   }
 }
 
-function computeTreeHashAndMtime(baseTree, dirtyFiles, workspaceDir, commitTimestampMs = null) {
+async function computeTreeHashAndMtime(baseTree, dirtyFiles, workspaceDir, commitTimestampMs = null) {
   let lastEditAt = Number.isFinite(commitTimestampMs) ? commitTimestampMs : null;
   if (dirtyFiles.length === 0) {
     return {
@@ -214,7 +230,7 @@ function computeTreeHashAndMtime(baseTree, dirtyFiles, workspaceDir, commitTimes
     const abs = path.join(workspaceDir, relPath);
     let stat;
     try {
-      stat = fs.lstatSync(abs);
+      stat = await fs.promises.lstat(abs);
     } catch {
       hash.update("__MISSING__\0");
       continue;
@@ -225,11 +241,11 @@ function computeTreeHashAndMtime(baseTree, dirtyFiles, workspaceDir, commitTimes
     }
 
     if (stat.isSymbolicLink()) {
-      hash.update(`__LINK__:${fs.readlinkSync(abs)}\0`);
-    } else if (stat.isDirectory()) {
+      hash.update(`__LINK__:${await fs.promises.readlink(abs)}\0`);
+    } else if (!stat.isFile()) { // a directory, or a pipe that would never finish reading
       hash.update("__DIR__\0");
     } else if (stat.size <= MAX_HASH_FILE_BYTES) {
-      hash.update(fs.readFileSync(abs));
+      hash.update(await fs.promises.readFile(abs));
       hash.update("\0");
     } else {
       hash.update(`__LARGE__:${stat.size}:${Math.floor(stat.mtimeMs)}\0`);
@@ -264,25 +280,27 @@ function parseGitPorcelainPaths(output) {
   return uniqueCleanPaths(paths);
 }
 
-function inspectGitWorkspace(workspaceDir) {
-  const porcelain = execQuiet("git", ["status", "--porcelain=v1", "-uall"], workspaceDir);
+async function inspectGitWorkspace(workspaceDir) {
+  // No optional locks: a killed status would leave index.lock behind, and a
+  // running one would fail the agent's own commit.
+  const porcelain = await execQuiet("git", ["--no-optional-locks", "status", "--porcelain=v1", "-uall"], workspaceDir);
   const dirtyFiles = parseGitPorcelainPaths(porcelain);
 
-  const headRaw = tryExec("git", ["rev-parse", "--verify", "HEAD"], workspaceDir);
+  const headRaw = await tryExec("git", ["rev-parse", "--verify", "HEAD"], workspaceDir);
   const headCommit = headRaw ? headRaw.trim() : null;
   const baseTreeRaw = headCommit
-    ? tryExec("git", ["rev-parse", "--verify", "HEAD^{tree}"], workspaceDir)
+    ? await tryExec("git", ["rev-parse", "--verify", "HEAD^{tree}"], workspaceDir)
     : null;
   const baseTree = baseTreeRaw ? baseTreeRaw.trim() : null;
 
   const commitSecRaw = headCommit
-    ? tryExec("git", ["show", "-s", "--format=%ct", "HEAD"], workspaceDir)
+    ? await tryExec("git", ["show", "-s", "--format=%ct", "HEAD"], workspaceDir)
     : null;
   const commitSec = commitSecRaw ? Number(commitSecRaw.trim()) : NaN;
   const commitTimestampMs = Number.isFinite(commitSec) ? commitSec * 1000 : null;
 
   let unpushedCommits = 0;
-  const unpushedRaw = tryExec("git", ["rev-list", "--count", "@{u}..HEAD"], workspaceDir);
+  const unpushedRaw = await tryExec("git", ["rev-list", "--count", "@{u}..HEAD"], workspaceDir);
   if (unpushedRaw !== null) {
     const parsedCount = Number(unpushedRaw.trim());
     if (Number.isInteger(parsedCount) && parsedCount >= 0) {
@@ -292,12 +310,12 @@ function inspectGitWorkspace(workspaceDir) {
 
   const touched = [...dirtyFiles];
   if (unpushedCommits > 0) {
-    const diffOut = tryExec("git", ["diff", "--name-only", "@{u}..HEAD"], workspaceDir);
+    const diffOut = await tryExec("git", ["diff", "--name-only", "@{u}..HEAD"], workspaceDir);
     if (diffOut) {
       touched.push(...diffOut.split("\n"));
     }
   } else if (dirtyFiles.length === 0 && headCommit) {
-    const headFiles = tryExec(
+    const headFiles = await tryExec(
       "git",
       ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "HEAD"],
       workspaceDir,
@@ -307,7 +325,7 @@ function inspectGitWorkspace(workspaceDir) {
     }
   }
 
-  const { treeHash, lastEditAt } = computeTreeHashAndMtime(
+  const { treeHash, lastEditAt } = await computeTreeHashAndMtime(
     baseTree,
     dirtyFiles,
     workspaceDir,
@@ -324,19 +342,19 @@ function inspectGitWorkspace(workspaceDir) {
   };
 }
 
-function inspectJjWorkspace(workspaceDir) {
+async function inspectJjWorkspace(workspaceDir, listCommitted) {
   const jj = jjProgram();
-  const dirtyRaw = execQuiet(jj, ["diff", "--name-only", "-r", "@"], workspaceDir);
+  const dirtyRaw = await execQuiet(jj, ["diff", "--name-only", "-r", "@"], workspaceDir);
   const dirtyFiles = uniqueCleanPaths(dirtyRaw.split("\n"));
 
-  const parentCommitRaw = tryExec(
+  const parentCommitRaw = await tryExec(
     jj,
     ["log", "-r", "@-", "--no-graph", "-T", 'if(root, "", commit_id)'],
     workspaceDir,
   );
   const parentCommit = parentCommitRaw ? parentCommitRaw.trim() || null : null;
 
-  const currentCommitRaw = tryExec(
+  const currentCommitRaw = await tryExec(
     jj,
     ["log", "-r", "@", "--no-graph", "-T", "commit_id"],
     workspaceDir,
@@ -346,14 +364,14 @@ function inspectJjWorkspace(workspaceDir) {
   const headCommit = dirtyFiles.length === 0 ? parentCommit : currentCommit;
 
   let unpushedCommits = 0;
-  const hasRemotesRaw = tryExec(
+  const hasRemotesRaw = await tryExec(
     jj,
     ["log", "-r", "remote_bookmarks()", "--no-graph", "-T", 'commit_id ++ "\\n"'],
     workspaceDir,
   );
   const hasRemotes = Boolean(hasRemotesRaw && hasRemotesRaw.trim());
   if (hasRemotes && parentCommit) {
-    const unpushedRaw = tryExec(
+    const unpushedRaw = await tryExec(
       jj,
       ["log", "-r", "mutable() & ancestors(@-) & ~::remote_bookmarks()", "--no-graph", "-T", 'commit_id ++ "\\n"'],
       workspaceDir,
@@ -364,8 +382,8 @@ function inspectJjWorkspace(workspaceDir) {
   }
 
   const touched = [...dirtyFiles];
-  if (unpushedCommits > 0) {
-    const unpushedDiff = tryExec(
+  if (listCommitted && unpushedCommits > 0) {
+    const unpushedDiff = await tryExec(
       jj,
       ["diff", "--name-only", "-r", "mutable() & ancestors(@-) & ~::remote_bookmarks()"],
       workspaceDir,
@@ -373,14 +391,14 @@ function inspectJjWorkspace(workspaceDir) {
     if (unpushedDiff) {
       touched.push(...unpushedDiff.split("\n"));
     }
-  } else if (dirtyFiles.length === 0 && parentCommit) {
-    const parentDiff = tryExec(jj, ["diff", "--name-only", "-r", "@-"], workspaceDir);
+  } else if (listCommitted && dirtyFiles.length === 0 && parentCommit) {
+    const parentDiff = await tryExec(jj, ["diff", "--name-only", "-r", "@-"], workspaceDir);
     if (parentDiff) {
       touched.push(...parentDiff.split("\n"));
     }
   }
 
-  const { treeHash, lastEditAt } = computeTreeHashAndMtime(
+  const { treeHash, lastEditAt } = await computeTreeHashAndMtime(
     parentCommit || "root",
     dirtyFiles,
     workspaceDir,
@@ -397,16 +415,41 @@ function inspectJjWorkspace(workspaceDir) {
   };
 }
 
-export function inspectWorkspaceDefault(workspaceDir) {
+const inspections = new Map(); // jj repo -> its last inspection
+
+/** One at a time in a repo: `jj diff` first records the working copy, and
+ * workspaces of one repo share its operation log. `listCommitted: false` leaves
+ * committed files out of touchedFiles: jj takes 12 s to list 100,000. */
+export async function inspectWorkspaceDefault(workspaceDir, { listCommitted = true } = {}) {
   const dir = validateRepoDir(workspaceDir);
-  if (fs.existsSync(path.join(dir, ".jj"))) {
-    return inspectJjWorkspace(dir);
+  const repo = jjRepo(dir) ?? dir;
+  const turn = (inspections.get(repo) ?? Promise.resolve()).then(() => inspectWorkspace(dir, listCommitted));
+  const done = turn.catch(() => {});
+  inspections.set(repo, done);
+  try {
+    return await turn;
+  } finally {
+    if (inspections.get(repo) === done) inspections.delete(repo);
   }
-  if (tryExec("git", ["rev-parse", "--show-toplevel"], dir) !== null) {
+}
+
+/** The repo a workspace belongs to: a directory in the first workspace, a file naming it in the others. */
+function jjRepo(dir) {
+  const repo = path.join(dir, ".jj", "repo");
+  const stat = fs.statSync(repo, { throwIfNoEntry: false });
+  if (!stat) return null;
+  return fs.realpathSync(stat.isFile() ? path.resolve(path.join(dir, ".jj"), fs.readFileSync(repo, "utf8").trim()) : repo);
+}
+
+async function inspectWorkspace(dir, listCommitted) {
+  if (fs.existsSync(path.join(dir, ".jj"))) {
+    return inspectJjWorkspace(dir, listCommitted);
+  }
+  if (await tryExec("git", ["rev-parse", "--show-toplevel"], dir) !== null) {
     return inspectGitWorkspace(dir);
   }
-  if (tryExec(jjProgram(), ["root"], dir) !== null) {
-    return inspectJjWorkspace(dir);
+  if (await tryExec(jjProgram(), ["root"], dir) !== null) {
+    return inspectJjWorkspace(dir, listCommitted);
   }
   throw new Error(`Cannot inspect workspace "${dir}": not a git or jj repository`);
 }

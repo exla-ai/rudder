@@ -172,6 +172,32 @@ test("an Apple identity token signs the iPhone app in, and only a real one", { t
     ["apple", "google"],
   );
 
+  // A browser session: every answer that sets or clears its HttpOnly cookie
+  // does the same to the readable `rudder_viewer`, which differs per session.
+  const cookies = (res) => Object.fromEntries(res.headers.getSetCookie().map((line) => [line.split("=")[0], { value: line.split(";")[0].split("=")[1], line }]));
+  const browser = (pathname, body, cookie = "") => fetch(`${base}/api/auth/${pathname}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: base, cookie },
+    body: JSON.stringify(body),
+  });
+  const viewers = [];
+  for (const [nonce, claims] of [["web-1", {}], ["web-2", {}], ["web-3", { sub: "005678.kit", email: "kit@example.com" }]]) {
+    const res = await browser("sign-in/social", { provider: "apple", idToken: { token: identityToken(nonce, claims), nonce } });
+    assert.equal(res.status, 200, log);
+    const { "better-auth.session_token": session, rudder_viewer: viewer } = cookies(res);
+    assert.match(session.line, /HttpOnly/);
+    assert.match(viewer.value, /^[0-9a-f]{32}$/);
+    assert.doesNotMatch(viewer.line, /HttpOnly/);
+    assert.equal(/Max-Age=\d+/.exec(viewer.line)[0], /Max-Age=\d+/.exec(session.line)[0]);
+    viewers.push({ viewer: viewer.value, cookie: session.line.split(";")[0] });
+  }
+  assert.equal(new Set(viewers.map((v) => v.viewer)).size, 3);
+  assert.equal(cookies(await browser("sign-in/social", { provider: "apple", idToken: { token: "no", nonce: "no" } })).rudder_viewer, undefined);
+  assert.equal((await fetch(`${base}/api/app/state`, { headers: { cookie: `rudder_viewer=${viewers[0].viewer}` } })).status, 401, "it signs in nobody");
+  const out = cookies(await browser("sign-out", {}, viewers[0].cookie));
+  assert.match(out["better-auth.session_token"].line, /Max-Age=0/);
+  assert.match(out.rudder_viewer.line, /^rudder_viewer=;.*Max-Age=0/);
+
   // Everything else is refused with one answer and no token.
   const tokensBefore = db.prepare("select count(*) as n from rudder_tokens").get().n;
   const seconds = Math.floor(Date.now() / 1000);

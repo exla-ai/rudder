@@ -410,6 +410,24 @@ pub(crate) struct WorkingHelper {
     closed: Option<HelperReplyJob>,
     /// Since when it is stopped, failed, paused or gone from the dashboard.
     stopped_at: Option<Instant>,
+    /// The report being written. Its row's `resume_turn` is cleared after it, so
+    /// a dashboard that goes away in between still reports it.
+    sending: Option<thread::JoinHandle<()>>,
+    /// The asking agent was told, or there was nothing to tell.
+    reported: bool,
+}
+
+impl WorkingHelper {
+    /// A closed helper that was reopened and has nothing left to report.
+    pub(crate) fn reopened() -> Self {
+        Self { stopped_at: Some(Instant::now()), reported: true, ..Self::default() }
+    }
+
+    /// Its last turn was cut off, and none has started since. Codex never wrote
+    /// an end for that turn, so its rollout still reads as working.
+    pub(crate) fn cut_off(&self) -> bool {
+        self.stopped_at.is_some()
+    }
 }
 
 /// Helpers that stopped in the middle of a turn when the dashboard went away
@@ -419,7 +437,7 @@ pub(crate) fn restored_working_helpers(repo: &Path, agents: &[AgentRun]) -> Hash
     let cut_off = |run: &AgentRun| run.backend == Backend::Codex && run.parent_run.is_some() && run.resume_turn;
     let stopped = agents
         .iter()
-        .filter(|run| cut_off(run) && matches!(run.status, AgentStatus::Stopped | AgentStatus::Failed))
+        .filter(|run| cut_off(run) && matches!(run.status, AgentStatus::Stopped | AgentStatus::Failed | AgentStatus::Done))
         .map(|run| (run.id.clone(), None));
     let closed = crate::agent_life::closed_helper_runs(repo)
         .into_iter()
@@ -427,7 +445,7 @@ pub(crate) fn restored_working_helpers(repo: &Path, agents: &[AgentRun]) -> Hash
         .map(|run| (run.id.clone(), Some(HelperReplyJob::of(&run))));
     stopped
         .chain(closed)
-        .map(|(id, closed)| (id, WorkingHelper { maybe_told: true, closed, stopped_at: None }))
+        .map(|(id, closed)| (id, WorkingHelper { maybe_told: true, closed, stopped_at: Some(Instant::now()), ..WorkingHelper::default() }))
         .collect()
 }
 
@@ -459,11 +477,32 @@ impl App {
             let idle = run.wait_signal == Some(WaitSignal::Idle);
             if run.status == AgentStatus::Running && !idle {
                 self.working_helpers.insert(run.id.clone(), WorkingHelper::default());
+                if std::mem::take(&mut run.resume_turn) {
+                    let _ = save_native_run_record(&self.cwd, run);
+                }
                 continue;
             }
             let Some(helper) = self.working_helpers.get_mut(&run.id) else {
                 continue;
             };
+            // Done with no turn since it was closed: reopened, not continued.
+            let reopened = run.status == AgentStatus::Done && helper.cut_off();
+            let stopped = reopened || matches!(run.status, AgentStatus::Stopped | AgentStatus::Failed);
+            helper.reported |= helper.sending.as_ref().is_some_and(|sending| sending.is_finished());
+            // Only a helper that is stopped and not reported keeps the flag: on a
+            // paused row it would make the next home boot run a turn.
+            let cut_off = stopped && !helper.reported;
+            if run.status != AgentStatus::Running && run.resume_turn != cut_off {
+                run.resume_turn = cut_off;
+                let _ = save_native_run_record(&self.cwd, run);
+            }
+            if helper.reported {
+                // A reopened one stays known as cut off until it is continued.
+                if !reopened {
+                    self.working_helpers.remove(&run.id);
+                }
+                continue;
+            }
             let why = match run.status {
                 // At its prompt, silent for a minute already: only what Codex
                 // recorded says its turn is over.
@@ -478,7 +517,7 @@ impl App {
                     run.last_error.as_deref().unwrap_or("Rudder recorded no reason")
                 )),
                 AgentStatus::Stopped => Some("the user stopped the helper before its turn ended".to_string()),
-                // Reopened after it was closed, and not continued.
+                AgentStatus::Done if reopened => Some(CLOSED_HELPER.to_string()),
                 AgentStatus::Orphaned => Some(CLOSED_HELPER.to_string()),
                 // Put to sleep or interrupted, unless its process went away.
                 AgentStatus::Paused => run.last_error.as_ref().map(|error| format!("the helper stopped before its turn ended: {error}")),
@@ -487,14 +526,8 @@ impl App {
                     continue;
                 }
             };
-            // Saved, so the next start reports it if this dashboard goes away first.
-            if matches!(run.status, AgentStatus::Stopped | AgentStatus::Failed) && !run.resume_turn {
-                run.resume_turn = true;
-                let _ = save_native_run_record(&self.cwd, run);
-            }
-            if helper.stopped_at.get_or_insert_with(Instant::now).elapsed() >= HELPER_SETTLE {
-                spawn_unreported(HelperReplyJob::of(run), why, helper.maybe_told);
-                self.working_helpers.remove(&run.id);
+            if helper.sending.is_none() && helper.stopped_at.get_or_insert_with(Instant::now).elapsed() >= HELPER_SETTLE {
+                helper.sending = spawn_unreported(HelperReplyJob::of(run), why, helper.maybe_told);
             }
         }
         // Closed or deleted in the middle of a turn.
@@ -506,7 +539,9 @@ impl App {
             let settling = helper.stopped_at.get_or_insert_with(Instant::now).elapsed() < HELPER_SETTLE;
             if !settling {
                 match helper.closed.take() {
-                    Some(job) => spawn_unreported(job, Some(CLOSED_HELPER.to_string()), helper.maybe_told),
+                    Some(job) => {
+                        spawn_unreported(job, Some(CLOSED_HELPER.to_string()), helper.maybe_told);
+                    }
                     None => spawn_helper_error(cwd, run_id, CLOSED_HELPER),
                 }
             }
@@ -525,10 +560,11 @@ impl App {
     }
 }
 
-fn spawn_unreported(job: HelperReplyJob, why: Option<String>, maybe_told: bool) {
-    let _ = thread::Builder::new()
+fn spawn_unreported(job: HelperReplyJob, why: Option<String>, maybe_told: bool) -> Option<thread::JoinHandle<()>> {
+    thread::Builder::new()
         .name("rudder-helper-reply".to_string())
-        .spawn(move || job.run_unreported(why, maybe_told));
+        .spawn(move || job.run_unreported(why, maybe_told))
+        .ok()
 }
 
 /// A helper's turn failed (a usage limit, an API error; the App loop's

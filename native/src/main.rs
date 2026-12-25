@@ -5505,6 +5505,7 @@ impl App {
                         }
                         if run.status == AgentStatus::Done
                             && result.new_turn
+                            && !self.working_helpers.get(&run.id).is_some_and(|helper| helper.cut_off())
                             && run.completed_at.is_none_or(|at| at < result.read_at)
                         {
                             run.status = AgentStatus::Running;

@@ -31481,7 +31481,13 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
     app.report_unreported_helper_ends();
     app.working_helpers.values_mut().for_each(|helper| helper.age_for_test());
     app.report_unreported_helper_ends();
-    thread::sleep(Duration::from_secs(4));
+    // Reported: a later boot must not take the flag for a turn to continue.
+    while app.agents[0].resume_turn && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+        app.report_unreported_helper_ends();
+    }
+    assert!(!app.agents[0].resume_turn);
+    assert!(!app.working_helpers.contains_key("stopped"));
     let said: Vec<Vec<String>> = ids.iter().map(|id| replies(id).into_iter().filter_map(|reply| reply.error).collect()).collect();
     let _ = fs::remove_dir_all(&repo);
     assert_eq!(said[0], ["the user stopped the helper before its turn ended"]);

@@ -971,9 +971,24 @@ impl App {
             .ok_or_else(|| format!("no closed chat {run_id}"))?;
         move_record_back(&self.cwd, run_id)?;
         let closed = self.closed_agents.remove(position);
-        let run = read_recorded_agent(&self.cwd, &native_run_dir(&self.cwd, run_id).join("run.json"))?;
+        let mut run = read_recorded_agent(&self.cwd, &native_run_dir(&self.cwd, run_id).join("run.json"))?;
+        // Closed in the middle of a turn: reopening it does not ask for the rest.
+        run.resume_turn = false;
+        save_native_run_record(&self.cwd, &run).map_err(|error| format!("could not save its record: {error}"))?;
         let session = run.session_id.clone().unwrap_or_default();
         let index = self.resume_recorded_agent(run, session, None)?;
+        // No turn runs, as when the home boot reopens a row. Left Running, the
+        // next boot would take it for one cut off and continue it.
+        let run = &mut self.agents[index];
+        if run.parent_run.is_some() && run.backend == Backend::Codex && !run.plan_may_merge() {
+            run.status = AgentStatus::Done;
+            run.completed_at = Some(Instant::now());
+            run.wait_signal = None;
+            save_native_run_record(&self.cwd, run).map_err(|error| format!("could not save its record: {error}"))?;
+            self.working_helpers
+                .entry(run_id.to_string())
+                .or_insert_with(crate::helpers::WorkingHelper::reopened);
+        }
         self.record_activity(format!("reopened \"{}\"", closed.title));
         Ok((index, closed.title))
     }

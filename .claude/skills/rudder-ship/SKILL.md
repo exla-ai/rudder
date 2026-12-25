@@ -125,7 +125,8 @@ starts over from an empty `.release/`.
 
 Before a release that depends on a new npm dependency version (vibeprint in
 `cloud/worker/package.json`, for example), confirm the registry serves it. The
-worker image runs `npm install` against the registry.
+worker image runs `npm ci` there, so a version change needs its lockfile too:
+`npm install --package-lock-only --prefix cloud/worker`.
 
 ## 3. Cloud: worker image and control plane, before the tag
 

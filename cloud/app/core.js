@@ -134,6 +134,10 @@ export async function pollApi(path, { etag = null, signal, heard } = {}) {
  */
 const QUIET_MS = 12_000;
 const QUIET_MAX_MS = 80_000;
+// Cloud answers a held poll within 28 s, with an error at worst (server.ts). One
+// that has nothing by now was lost with its connection, though the state's own
+// answers, arriving on another, say the link is fine.
+const HELD_LOST_MS = 30_000;
 const livePolls = new Set();
 let quietLimit = null; // until the first answer
 let quietBefore = false; // the last polls were ended for silence too
@@ -202,6 +206,7 @@ export async function livePoll(path, { etag, signal, held = false } = {}) {
     if (first) checkQuiet();
   };
   signal?.addEventListener("abort", () => life.abort());
+  const lost = held && setTimeout(() => { if (!answered) end(true); }, HELD_LOST_MS);
   livePolls.add(end);
   if (livePolls.size === 1) { heardAt = asked; checkQuiet(); }
   try {
@@ -212,6 +217,7 @@ export async function livePoll(path, { etag, signal, held = false } = {}) {
   } catch (err) {
     throw ended || err;
   } finally {
+    clearTimeout(lost);
     livePolls.delete(end);
   }
 }

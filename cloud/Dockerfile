@@ -32,4 +32,6 @@ ENV RUDDER_CLOUD_DATA_DIR=/data
 
 EXPOSE 3000
 
-CMD ["npm", "start"]
+# Not npm start: npm does not pass a stop signal on, and the server saves its
+# state on that signal.
+CMD ["node", "dist/server.js"]

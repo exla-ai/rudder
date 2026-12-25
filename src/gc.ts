@@ -4,7 +4,7 @@ import { findRepoRoot } from "./git.js";
 import { LOG_KEEP_ROTATED, LOG_MAX_BYTES, logsDir } from "./logger.js";
 import { AGENT_WORKSPACES_DIR, LEGACY_AGENT_WORKSPACES_DIR, loadRunRecord, runsDir } from "./state.js";
 import type { RunRecord } from "./types.js";
-import { pathExists, rudderHome } from "./util.js";
+import { pathExists, rudderHome, toMillis } from "./util.js";
 
 type GcCandidate = {
   category: string;
@@ -123,8 +123,9 @@ async function finishedRunCandidates(repoRoot: string | null): Promise<GcCandida
     if (!entry.isDirectory()) continue;
     const run = await loadRunRecord(repoRoot, entry.name);
     if (!run || !canCollectRunRecord(run)) continue;
-    const stamp = Date.parse(run.updatedAt || run.createdAt);
-    if (Number.isFinite(stamp) && Date.now() - stamp < RUN_TTL_MS) continue;
+    // A run whose age is unknown is kept.
+    const stamp = toMillis(run.updatedAt || run.createdAt);
+    if (!stamp || Date.now() - stamp < RUN_TTL_MS) continue;
     if (run.workspace.enabled && run.workspace.path && await pathExists(run.workspace.path)) {
       continue;
     }

@@ -24,6 +24,19 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
+/**
+ * A run record's date in milliseconds, or null when it cannot be read. The
+ * dashboard writes epoch milliseconds as a string, the CLI writes ISO dates.
+ * Same rule as `toMillis` in cloud/worker/utils.mjs.
+ */
+export function toMillis(value: string | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  if (Number.isFinite(number)) return number;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export function isTty(): boolean {
   return Boolean(process.stdin.isTTY && process.stdout.isTTY);
 }

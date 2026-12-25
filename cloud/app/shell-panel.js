@@ -46,10 +46,12 @@ const send = (frame) => { if (ws?.readyState === 1) ws.send(JSON.stringify(frame
 
 async function ensureTerm() {
   if (term) return;
-  making ??= newTerm(hostEl, el, { stdin: true, onLost }).finally(() => { making = null; });
-  ({ term, fit } = await making);
-  term.onData((data) => send({ type: "input", data }));
-  term.onResize(({ cols, rows }) => send({ type: "resize", cols, rows }));
+  making ??= newTerm(hostEl, el, { stdin: true, onLost }).then((made) => {
+    ({ term, fit } = made);
+    term.onData((data) => send({ type: "input", data }));
+    term.onResize(({ cols, rows }) => send({ type: "resize", cols, rows }));
+  }).finally(() => { making = null; });
+  await making;
 }
 
 function onLost(error) {
@@ -84,8 +86,10 @@ async function connect(first) {
   url.searchParams.set("ticket", ticket);
   const socket = new WebSocket(url.href);
   ws = socket;
-  let refused = "";
-  socket.onopen = () => {
+  let refused = "", ready = false;
+  socket.onopen = async () => {
+    try { await ensureTerm(); }
+    catch { return; } // setShell says why
     if (mine !== serial) return;
     fit.fit();
     send({ type: "open", cols: term.cols, rows: term.rows });
@@ -94,6 +98,7 @@ async function connect(first) {
     if (mine !== serial) return;
     const frame = JSON.parse(event.data);
     if (frame.type === "ready") {
+      ready = true;
       term.reset();
       term.write(frame.replay);
       showMessage("");
@@ -107,6 +112,8 @@ async function connect(first) {
     ws = null;
     // The machine said why (it has none, or runs a version without this): that stays up.
     if (refused) showMessage(refused);
+    // A link that worked is tried again at once; only then every RETRY_MS.
+    else if (ready) void connect(false);
     else again();
   };
 }
@@ -122,12 +129,11 @@ export async function setShell(on) {
   if (isOpen()) { if (term && !coarse) term.focus(); return; }
   if (!(await openSide(panel))) return;
   track("feature_used", { feature: "machine_terminal" });
-  showMessage("Starting the terminal");
-  try { await ensureTerm(); }
-  catch (error) { if (isOpen()) showMessage(error.message); return; }
-  if (!isOpen()) return;
-  term.options.theme = termTheme(el);
+  // The socket opens while xterm and its font load.
   void connect(true);
+  try { await ensureTerm(); }
+  catch (error) { if (isOpen()) { disconnect(); showMessage(error.message); } return; }
+  if (isOpen()) term.options.theme = termTheme(el);
 }
 
 function closeShell() {

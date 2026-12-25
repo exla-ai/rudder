@@ -315,7 +315,7 @@ export async function createNodeWorkspace(params: {
       repoRoot: params.repoRoot,
       targetPath,
       workspaceName,
-      description: workspaceDescription(params, "running"),
+      description: workspaceDescription(params),
       ...(params.atChangeId ? { atChangeId: params.atChangeId } : {}),
     });
     if ("snapshot" in fork) {
@@ -329,7 +329,7 @@ export async function createNodeWorkspace(params: {
   // snapshot the entire new workspace again while other launches wait.
   const baseArgs = ["workspace", "add", targetPath, "--name", workspaceName];
   if (params.atChangeId) baseArgs.push("-r", params.atChangeId);
-  baseArgs.push("-m", workspaceDescription(params, "running"));
+  baseArgs.push("-m", workspaceDescription(params));
   const added = await withRepoWriteLock(params.repoRoot, () => jjWriteWithStaleRecovery(params.repoRoot, baseArgs));
   if (added.code !== 0) {
     throw new Error(
@@ -363,13 +363,10 @@ export async function copyWorkingCopy(repoRoot: string, sourceCwd: string, runId
 }
 
 /** jj working-copy description for a Rudder agent's workspace. */
-function workspaceDescription(
-  params: { nodeId?: string; task?: string },
-  status: string,
-): string {
+function workspaceDescription(params: { nodeId?: string; task?: string }): string {
   const label = params.nodeId ? `rudder[${params.nodeId}]` : "rudder";
   const summary = commitSubject(params.task ?? "");
-  return summary ? `${label}: ${summary} [${status}]` : `${label} [${status}]`;
+  return summary ? `${label}: ${summary}` : label;
 }
 
 /**
@@ -494,8 +491,8 @@ async function mergeJjRunIntoCurrentWorkspaceLocked(
   };
   await saveRunRecord(run);
 
-  // The agent's change still carries Rudder's live status ("rudder: <task> [done]");
-  // it lands in main's history under the task's plain subject (a plan node's title).
+  // Whatever the agent's change is called, it lands in main's history under the
+  // task's plain subject (a plan node's title).
   const message = `rudder: ${commitSubject(subject)}`;
   const described = await jjWriteWithStaleRecovery(run.workspace.path, ["describe", "-m", message]);
   if (described.code !== 0) {

@@ -68,7 +68,7 @@ async function finishedAgent(repo, id, task, files) {
   for (const [name, content] of Object.entries(files)) {
     await fsp.writeFile(path.join(workspace.path, name), content);
   }
-  jj(workspace.path, ["describe", "-m", `rudder: ${task} [done]`]);
+  jj(workspace.path, ["describe", "-m", `the agent's own words for ${task}`]);
   const record = await createRunRecord({
     id,
     repoRoot: repo,

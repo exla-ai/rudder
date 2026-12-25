@@ -2307,60 +2307,6 @@ pub(crate) fn jj_identity_problem(cwd: &Path) -> Option<String> {
     identity().unwrap_or_else(|error| Some(format!("could not read jj's author identity: {error}")))
 }
 
-/// A commit subject from free text: its first non-empty line, whitespace
-/// collapsed, cut at a word boundary with an ellipsis past `max_chars` (as
-/// `commitSubject` in src/util.ts). A bare cut left "...add a test for i".
-pub(crate) fn commit_subject(text: &str, max_chars: usize) -> String {
-    let line = text
-        .lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .find(|line| !line.is_empty())
-        .unwrap_or_default();
-    if line.chars().count() <= max_chars {
-        return line;
-    }
-    let head: String = line.chars().take(max_chars.saturating_sub(1)).collect();
-    let cut = match head.rfind(' ') {
-        Some(space) if space > 0 => &head[..space],
-        _ => head.as_str(),
-    };
-    format!("{}\u{2026}", cut.trim_end())
-}
-
-/// Best-effort: set a jj workspace's working-copy change description to reflect
-/// the agent's status, so `jj log` reads like a live coordination board
-/// (`rudder[n3]: fix memory leak [done]`) instead of "(no description set)".
-/// No-op for non-jj runs (the main agent, legacy git worktrees) and on any error
-/// — a description update must never disturb the run.
-pub(crate) fn describe_workspace_status(run: &AgentRun, status: &str) {
-    if run.workspace_name.is_none() {
-        return;
-    }
-    let label = run
-        .node_id
-        .as_deref()
-        .filter(|id| !id.trim().is_empty())
-        .map(|id| format!("rudder[{id}]"))
-        .unwrap_or_else(|| "rudder".to_string());
-    let task = run.task_summary.trim();
-    let task = if task.is_empty() {
-        run.task.trim()
-    } else {
-        task
-    };
-    let summary = commit_subject(task, 72);
-    let message = if summary.is_empty() {
-        format!("{label} [{status}]")
-    } else {
-        format!("{label}: {summary} [{status}]")
-    };
-    let _ = Command::new(jj_program())
-        .args(["describe", "-m", &message])
-        .current_dir(&run.cwd)
-        .stdin(Stdio::null())
-        .output();
-}
-
 /// Tear down a closed/merged jj workspace: forget it from jj's registry AND
 /// remove its on-disk directory (a full working-copy checkout). The interactive
 /// `dd` delete used to run `git worktree remove` here, which fails on a jj
@@ -4570,22 +4516,6 @@ mod recorded_session_ids_tests {
         let moved = session_record(&record, Some("m-fourth"));
         assert_eq!(moved["previousSessionIds"], serde_json::json!(["z-first", "a-second", "b-third"]));
         assert_eq!(moved["nativeSessionId"], "m-fourth");
-    }
-}
-
-#[cfg(test)]
-mod commit_subject_tests {
-    use super::commit_subject;
-
-    #[test]
-    fn commit_subjects_end_on_a_whole_word() {
-        let task = "Fix the flaky login retry and add a test for it so the suite stays green\nmore";
-        assert_eq!(
-            commit_subject(task, 40),
-            "Fix the flaky login retry and add a\u{2026}"
-        );
-        assert_eq!(commit_subject("\n  short   task \nrest", 72), "short task");
-        assert_eq!(commit_subject(&"x".repeat(80), 10), format!("{}\u{2026}", "x".repeat(9)));
     }
 }
 

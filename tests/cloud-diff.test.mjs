@@ -142,7 +142,7 @@ test("loadWorkspaceDiff reads isolated jj workspaces, scopes, ETag 304s, and mer
   const wsDir = path.join(root, "ws-agent");
   sh(repo, rudderJj, ["workspace", "add", "--name", "rudder-agent1", wsDir, "-r", "main"]);
   fs.writeFileSync(path.join(wsDir, "hello.ts"), "export const v = 2;\n");
-  sh(wsDir, rudderJj, ["commit", "-m", "rudder: bump v [running]"]);
+  sh(wsDir, rudderJj, ["commit", "-m", "rudder: bump v"]);
   // Unsnapshotted second edit in working copy
   fs.writeFileSync(path.join(wsDir, "extra.ts"), "export const extra = true;\n");
 

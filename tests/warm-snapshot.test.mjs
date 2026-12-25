@@ -317,6 +317,13 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   assert.equal(status.stdout, `${base}\ndep\n`);
   assert.deepEqual(manifest(ws, enter, [process.execPath]), want);
 
+  // Deleted files do not come back when their folder becomes a repo of its
+  // own, and a file replaced by a pipe is gone, as in jj.
+  const later = spawnSync(enter, ["sh", "-ec", "mkdir bin/node_modules; echo i > bin/node_modules/i; rm bin/*.sh; jj commit --quiet -m gone; git init -q bin; rm src/f1.txt; mkfifo src/f1.txt; jj diff --summary"], { cwd: ws, env, encoding: "utf8" });
+  assert.equal(later.status, 0, later.stderr);
+  assert.equal(later.stdout, "D src/f1.txt\n");
+  sh(ws, enter, ["sh", "-ec", "rm -rf bin/.git src/f1.txt; jj restore --quiet src/f1.txt"]);
+
   // The hourly cleanup removes a finished fork nobody mounts any more, and the
   // edits jj had not seen are in the commit it logs. A workspace jj refuses to
   // snapshot keeps every file as it is.

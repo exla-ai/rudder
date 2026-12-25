@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { jjProgram } from "./jj-bin.mjs";
+import { toMillis } from "./utils.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -393,7 +394,7 @@ function listDiffTargets(projectDir, ensureId) {
     const record = readRunRecord(projectDir, entry.name);
     if (!record || record.parentRunId) continue;
     if (record.mode === "main" && entry.name !== ensureId) continue;
-    const updatedAt = Date.parse(record.updatedAt || record.createdAt || "") || 0;
+    const updatedAt = toMillis(record.updatedAt) ?? toMillis(record.createdAt) ?? 0;
     const title = cleanSubject(record.taskSummary || record.task || record.id) || record.id;
     rows.push({
       id: entry.name,

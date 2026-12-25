@@ -34,7 +34,8 @@ export function shellEcho(term) {
   const screen = term.element.querySelector(".xterm-screen");
   screen.appendChild(layer);
 
-  const atPrompt = () => !blocked && waiting === null && mark > at;
+  // Bash turns bracketed paste on once it reads keys, after anything the prompt itself runs.
+  const atPrompt = () => !blocked && waiting === null && mark > at && term.modes.bracketedPasteMode;
   const rowText = (row, from, to) => term.buffer.active.getLine(row)?.translateToString(false, from, to) ?? "";
 
   function draw() {
@@ -145,11 +146,13 @@ export function shellEcho(term) {
       if (id === waiting) waiting = null;
     },
     /** Before the terminal is repainted for a new socket. */
-    opened(shellKey, time) {
+    opened(shellKey, time, replay) {
       drop();
       // A key the last socket took with it may still arrive.
       blocked = waiting !== null || typeof time !== "number";
-      key = shellKey; at = time; mark = 0; waiting = null; early = "";
+      key = ""; at = time; mark = 0; waiting = null; early = "";
+      term.reset();
+      term.write(replay, () => { key = shellKey; }); // a prompt from before says nothing about now
     },
     closed: drop,
     write(data) {

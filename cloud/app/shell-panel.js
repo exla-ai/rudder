@@ -101,9 +101,7 @@ async function connect(first) {
     const frame = JSON.parse(event.data);
     if (frame.type === "ready") {
       ready = true;
-      echo.opened(frame.key, frame.at);
-      term.reset();
-      echo.write(frame.replay);
+      echo.opened(frame.key, frame.at, frame.replay);
       showMessage("");
       if (!coarse) term.focus();
     } else if (frame.type === "output") echo.write(frame.data);

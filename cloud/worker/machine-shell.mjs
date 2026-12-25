@@ -30,11 +30,14 @@ const QUEUE_MS = 200;
 
 // Bash runs this as the last thing before a prompt, or it says nothing. The
 // time is taken before the check for a waiting line, so a line written by then
-// was either taken by an earlier program or is found here.
+// was either taken by an earlier program or is found here. With a trap set, or
+// a plain letter bound to a command, something could ask for a secret at the
+// prompt without an Enter: it says nothing then either.
 const PROMPT = (key) => `() { { local - at; set +x; } 2>/dev/null
   export -n PROMPT_COMMAND; export -nf __rudder_prompt
   [[ "\${PROMPT_COMMAND[*]}" == *__rudder_prompt && "\${PROMPT_COMMAND[*]}" != *__rudder_prompt*__rudder_prompt ]] || return 0
-  [[ "$(command stty -a 2>/dev/null)" == *" echo "* ]] || return 0
+  at="$(builtin trap -p; builtin bind -sX 2>/dev/null; command stty -a 2>/dev/null)"
+  [[ "$at" == *" echo "* && ! "$at" =~ (^|$'\\n')(trap|'"'[^\\\\]) ]] || return 0
   at=\${EPOCHREALTIME/[^0-9]/}
   builtin read -t 0 || builtin printf '\\e]7737;%s;%s\\a' ${key} "$at"
 }`;
@@ -63,9 +66,14 @@ export function createMachineShell({ spawn, cwd, env, send, ping }) {
   let at = 0; // when the last key that is not plain text reached the terminal; null while one is on its way
 
   /** Tell every terminal once `shell` has taken what was written to it (node-pty queues writes and has no callback). */
-  const entered = (shell, id) => {
+  const entered = (shell, id, since = performance.now()) => {
     if (term !== shell) return;
-    if (shell._writeStream._writeQueue.length) { setImmediate(entered, shell, id); return; }
+    if (shell._writeStream._writeQueue.length) {
+      // A write takes a moment, unless the program there does not read.
+      if (performance.now() - since < 10) setImmediate(entered, shell, id, since);
+      else setTimeout(entered, 50, shell, id, since);
+      return;
+    }
     at = Date.now() + 1;
     send({ type: "shell-entered", id, at });
   };

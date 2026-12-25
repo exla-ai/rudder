@@ -34,7 +34,7 @@ test("a later open repaints what the shell showed, and nothing arrives twice", a
   await sleep(5);
   assert.equal(sent.length, 1);
   made[0]._writeStream._writeQueue.pop();
-  await sleep(5);
+  await sleep(60);
   const { at } = sent.pop();
   assert.ok(at > Date.now() - 1000);
   made[0].data("ls\r\nfile\r\n");

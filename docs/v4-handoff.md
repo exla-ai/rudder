@@ -1180,9 +1180,10 @@ everything (`cloud/app/global-search.js`): agents and projects by name from app
 state, and messages from `GET /api/app/search`, which calls the worker's
 `searchChats` (`cloud/worker/transcript-search.mjs`). It keeps what
 users and assistants said in Claude, Codex and Antigravity session files in
-memory (at most 64 million characters, never on disk). The first search after a
+memory (at most about 96 MB, never on disk). The first search after a
 worker start reads the files, later ones only what they gained: 50 results, 5
-per chat, 4 seconds. An older worker shows the update sheet. In the Mac app, Edit > Find opens the chat's find on a chat,
+per chat, 4 seconds. Out of time it answers `partial`, and with `more` the app
+asks again until every chat was searched. An older worker shows the update sheet. In the Mac app, Edit > Find opens the chat's find on a chat,
 and Edit > Search Everything opens the panel.
 
 The iPhone app carries Rudder's version (`scripts/version.mjs` writes

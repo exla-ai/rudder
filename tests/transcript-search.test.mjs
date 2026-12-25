@@ -111,7 +111,7 @@ test("a chat gives its five newest matches as its file changes, and the time bud
     const { results } = await searchChats(projects, { home, query: "kestrels" });
     assert.deepEqual(results.map((r) => r.messageId), ["n7:0", "n6:0", "n5:0", "n4:0", "n3:0"]);
     const late = await searchChats(projects, { home, query: "kestrels", budgetMs: -1 });
-    assert.deepEqual(late, { results: [], partial: true });
+    assert.deepEqual(late, { results: [], partial: true, more: false });
 
     // The words are kept between searches: a later one sees what the file has gained, lost and changed.
     const ids = async (query) => (await searchChats(projects, { home, query })).results.map((r) => r.messageId);

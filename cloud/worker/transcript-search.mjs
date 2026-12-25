@@ -7,9 +7,9 @@
 // by the chat's own reader, so a message found here has the id the chat gives
 // it (chat-find.js opens the chat at it) and its text as the chat shows it.
 // A later search reads only what a file has gained, and all of a file that
-// was rewritten. Chats are searched newest first until the time runs out;
-// `partial` says the oldest were not reached, and the next search goes on
-// from there. Nothing is written to disk.
+// was rewritten. Chats are searched newest first until the time runs out:
+// `partial` says the oldest were not reached, and `more` that the same search
+// asked again goes on from there. Nothing is written to disk.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -24,8 +24,10 @@ const CHUNK = 1024 * 1024;
 const LONGEST_LINE = 8 * 1024 * 1024;
 // How long a search runs before other work on this machine gets a turn.
 const TURN_MS = 5;
-// Characters kept in memory. Past this the oldest chats are read again by the next search.
-const KEEP_CHARS = 64 * 1024 * 1024;
+// Memory the kept words may take. Past this the oldest chats are not kept, and every search reads them again.
+const KEEP_BYTES = 96 * 1024 * 1024;
+// What a message takes besides its text.
+const MESSAGE_BYTES = 300;
 // A file that grew is the one read before if these bytes at its start and
 // before the new part are the same.
 const EDGE = 1024;
@@ -55,7 +57,7 @@ const reading = new Map();
 /**
  * Messages matching `query` in the chats of `projects` ({ workspaceId, dir }),
  * newest first: `{ results: [{ workspaceId, runId, messageId, role, ts,
- * snippet }], partial }`.
+ * snippet }], partial, more }`.
  */
 export async function searchChats(projects, { home, query, budgetMs = BUDGET_MS }) {
   const words = String(query ?? "").replace(/\s+/g, " ").trim();
@@ -70,18 +72,28 @@ export async function searchChats(projects, { home, query, budgetMs = BUDGET_MS 
   const used = new Set();
   const results = [];
   let partial = false;
+  let dropped = false;
+  const progress = { read: 0 };
   for (const chat of chats) {
     if (turn.over()) await turn.next();
-    const said = Date.now() > deadline ? null : await readChat(chat, home, { deadline, turn, used });
+    const before = progress.read;
+    const said = Date.now() > deadline ? null : await readChat(chat, home, { deadline, turn, used, progress });
+    if (progress.read > before) {
+      dropped = dropOldest() || dropped;
+    }
     if (!said) {
       partial = true;
       break;
     }
     results.push(...matches(chat, said, pattern, needle));
   }
-  forget(chats, used, partial);
+  if (!partial) {
+    for (const file of kept.keys()) {
+      if (!used.has(file)) kept.delete(file); // its chat is gone
+    }
+  }
   results.sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
-  return { results: results.slice(0, RESULTS), partial };
+  return { results: results.slice(0, RESULTS), partial, more: partial && progress.read > 0 && !dropped };
 }
 
 // Asked between pieces of work: once TURN_MS has passed, `over()` is true and
@@ -179,7 +191,7 @@ function wordsPattern(query) {
 // What was said in a chat, oldest file first: `[{ lines, end }]`, or null when
 // the time ran out. A Codex fork shows its parent's history up to `end` first;
 // message ids count bytes across both.
-async function readChat(chat, home, { deadline, turn, used }) {
+async function readChat(chat, home, { deadline, turn, used, progress }) {
   const backend = chat.record.backend || "claude";
   let segments = [{ file: chat.file, end: Infinity }];
   if (backend === "codex") {
@@ -193,7 +205,7 @@ async function readChat(chat, home, { deadline, turn, used }) {
     while (reading.has(file)) {
       await reading.get(file);
     }
-    const read = readSaid(file, { backend, base, deadline, turn, segments: file === chat.file ? segments : undefined });
+    const read = readSaid(file, { backend, base, deadline, turn, progress, segments: file === chat.file ? segments : undefined });
     reading.set(file, read.catch(() => {})); // a second search reads it again and gets the error itself
     let entry;
     try {
@@ -216,7 +228,7 @@ async function readChat(chat, home, { deadline, turn, used }) {
  * `open` the last line while it has no newline, and `whole` is false when the
  * time ran out first.
  */
-async function readSaid(file, { backend, base, deadline, turn, segments }) {
+async function readSaid(file, { backend, base, deadline, turn, progress, segments }) {
   const stat = fs.statSync(file);
   let entry = kept.get(file);
   if (entry?.whole && entry.ino === stat.ino && entry.size === stat.size && entry.mtimeMs === stat.mtimeMs) {
@@ -228,7 +240,7 @@ async function readSaid(file, { backend, base, deadline, turn, segments }) {
       || (stat.size === entry.size && stat.mtimeMs !== entry.mtimeMs)
       || !(await edges(handle, entry.next)).equals(entry.edges);
     if (rewritten) {
-      entry = { lines: [], chars: 0, next: 0, passing: false, segments };
+      entry = { lines: [], bytes: 0, next: 0, passing: false, segments };
       kept.set(file, entry);
     }
     Object.assign(entry, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, open: null, whole: false });
@@ -238,7 +250,7 @@ async function readSaid(file, { backend, base, deadline, turn, segments }) {
     const add = (from, to) => {
       const line = saidIn(buffer.subarray(from, to), entry.next + from, { backend, base });
       if (line) {
-        entry.chars += line.messages.reduce((sum, message) => sum + message.text.length, 0);
+        entry.bytes += line.messages.reduce((sum, { text }) => sum + MESSAGE_BYTES + text.length * (/[^\0-\xff]/.test(text) ? 2 : 1), 0);
       }
       return line;
     };
@@ -268,6 +280,7 @@ async function readSaid(file, { backend, base, deadline, turn, segments }) {
       }
       buffer.copy(buffer, 0, start, filled);
       entry.next += start;
+      progress.read += start;
       filled -= start;
     }
     entry.whole = entry.next + filled >= stat.size;
@@ -306,26 +319,21 @@ function saidIn(bytes, at, { backend, base }) {
   return messages.length ? { at, messages } : null;
 }
 
-// Drops chats that are gone, and the oldest ones past KEEP_CHARS.
-function forget(chats, used, partial) {
-  if (!partial) {
-    for (const file of kept.keys()) {
-      if (!used.has(file)) {
-        kept.delete(file);
-      }
-    }
-  }
-  let chars = 0;
+// Drops the oldest files past KEEP_BYTES. True when it dropped any.
+function dropOldest() {
+  let bytes = 0;
   for (const entry of kept.values()) {
-    chars += entry.chars;
+    bytes += entry.bytes;
   }
-  for (let index = chats.length - 1; index > 0 && chars > KEEP_CHARS; index -= 1) {
-    const entry = kept.get(chats[index].file);
-    if (entry) {
-      chars -= entry.chars;
-      kept.delete(chats[index].file);
-    }
+  if (bytes <= KEEP_BYTES) {
+    return false;
   }
+  for (const [file, entry] of [...kept].sort(([, a], [, b]) => a.mtimeMs - b.mtimeMs)) {
+    if (bytes <= KEEP_BYTES) break;
+    bytes -= entry.bytes;
+    kept.delete(file);
+  }
+  return true;
 }
 
 // The words around the match, cut at spaces.

@@ -2195,10 +2195,16 @@ pub(crate) fn jj_workspace_change_id(cwd: &Path) -> Option<String> {
 /// The repo-relative paths a jj workspace has modified in its working-copy change
 /// (`jj diff --name-only`), excluding Rudder's own coordination files. Cheap; used
 /// to predict cross-agent collisions before they reach a merge. Empty on any error
-/// or non-jj cwd.
+/// or non-jj cwd. This polls running agents, so a stale workspace is read as last
+/// saved instead of updating files under its agent.
 pub(crate) fn jj_touched_files(cwd: &Path) -> Vec<String> {
-    let Some(stdout) = run_jj_with_stale_recovery(cwd, &["diff", "--name-only", "--no-pager"])
-    else {
+    let stdout = match run_jj_read(cwd, &["diff", "--name-only", "--no-pager"]) {
+        Err(stderr) if stderr.contains("stale") => {
+            run_jj_read(cwd, &["--ignore-working-copy", "diff", "--name-only", "--no-pager"])
+        }
+        result => result,
+    };
+    let Ok(stdout) = stdout else {
         return Vec::new();
     };
     stdout
@@ -2232,34 +2238,33 @@ pub(crate) fn jj_diff_text(cwd: &Path, max_chars: usize) -> String {
 /// Run a read-only jj command in `cwd`, recovering ONCE from a stale working
 /// copy. Sibling workspaces snapshotting concurrently routinely leave a worker
 /// workspace stale; without recovery every jj read here returns empty and the
-/// UI silently shows "no changes" for a workspace full of edits. Mirrors the
-/// TS-side recoverStaleWorkspace (src/jj.ts). None on any other failure.
+/// UI silently shows "no changes" for a workspace full of edits. The newest
+/// edits are only on disk, so `--ignore-working-copy` could not show them. Uses
+/// the command of the TS-side recoverStaleWorkspace (src/jj.ts), which keeps
+/// them. None on any other failure.
 fn run_jj_with_stale_recovery(cwd: &Path, args: &[&str]) -> Option<String> {
-    let run = || {
-        Command::new(jj_program())
-            .args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .output()
-    };
-    let output = run().ok()?;
-    if output.status.success() {
-        return Some(String::from_utf8_lossy(&output.stdout).into_owned());
+    match run_jj_read(cwd, args) {
+        Err(stderr) if stderr.contains("stale") => {
+            run_jj_read(cwd, &["rudder-update-stale"]).ok()?;
+            run_jj_read(cwd, args).ok()
+        }
+        result => result.ok(),
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.contains("stale") {
-        return None;
-    }
-    let _ = Command::new(jj_program())
-        .args(["workspace", "update-stale"])
+}
+
+/// jj's stdout, or its stderr when it fails.
+fn run_jj_read(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(jj_program())
+        .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .output();
-    let retry = run().ok()?;
-    if !retry.status.success() {
-        return None;
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
     }
-    Some(String::from_utf8_lossy(&retry.stdout).into_owned())
 }
 
 /// jj authors every commit Rudder makes and reads only its own config, never

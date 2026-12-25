@@ -387,7 +387,7 @@ fn written_since_check_out(upper: &Path, path: &RepoPath) -> anyhow::Result<bool
 /// namespace a fork's enter script makes, false outside it, where the
 /// workspace directory holds only `.jj`. Nothing is mounted at a path that
 /// does not exist yet.
-fn overlay_mounted_at(path: &Path) -> anyhow::Result<bool> {
+pub fn overlay_mounted_at(path: &Path) -> anyhow::Result<bool> {
     let path = match fs::canonicalize(path) {
         Ok(path) => path,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -946,6 +946,9 @@ impl LockedOverlayWorkingCopy {
             match fs::remove_file(&disk) {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                // A folder that is a conflicted file in the new tree: its
+                // files are removed one by one.
+                Err(err) if err.kind() == std::io::ErrorKind::IsADirectory => {}
                 Err(err) => return Err(anyhow::Error::new(err).context(format!("remove {}", disk.display()))),
             }
             // As jj's local working copy does, drop directories this left
@@ -961,10 +964,24 @@ impl LockedOverlayWorkingCopy {
         let store = new_tree.store();
         for (path, value, added) in &written {
             let disk = path.to_fs_path(root)?;
+            // As jj's local working copy does, keep a file the fork made
+            // itself and jj does not track (ignored, or too large).
+            let own = path.to_fs_path(&self.wc.state_path.join("upper"))?;
+            if *added && fs::symlink_metadata(&disk).is_ok_and(|meta| !meta.is_dir()) && fs::symlink_metadata(&own).is_ok() {
+                stats.skipped_files += 1;
+                continue;
+            }
             match fs::symlink_metadata(&disk) {
                 // A directory the new tree has as a file: the removals emptied it.
-                Ok(meta) if meta.is_dir() => fs::remove_dir(&disk)
-                    .with_context(|| format!("replace directory {} with a file", disk.display()))?,
+                Ok(meta) if meta.is_dir() => match fs::remove_dir(&disk) {
+                    Ok(()) => {}
+                    // It still holds untracked files, which stay (as above).
+                    Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                        stats.skipped_files += 1;
+                        continue;
+                    }
+                    Err(err) => return Err(anyhow::Error::new(err).context(format!("replace directory {} with a file", disk.display()))),
+                },
                 Ok(_) => fs::remove_file(&disk).with_context(|| format!("remove {}", disk.display()))?,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => return Err(anyhow::Error::new(err).context(format!("read {}", disk.display()))),

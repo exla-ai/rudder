@@ -311,9 +311,12 @@ export async function loadWorkspaceDiff(projectDir, { runId = "", scope = "", et
       return diffPlainGitCheckout(projectDir, scope, env);
     })();
     inflightDiffs.set(inflightKey, resolvedPromise);
-    resolvedPromise.finally(() => {
+    const done = () => {
       if (inflightDiffs.get(inflightKey) === resolvedPromise) inflightDiffs.delete(inflightKey);
-    });
+    };
+    // Not finally(): its promise would reject too, with nobody to handle it, and
+    // end the home process. The callers below get the error.
+    resolvedPromise.then(done, done);
   }
   const resolved = await resolvedPromise;
 
@@ -420,7 +423,9 @@ async function runJj(cwd, args, env, { ignoreWorkingCopy = false, recoverStale =
   } catch (error) {
     const stderr = String(error?.stderr || error?.message || error);
     if (recoverStale && !ignoreWorkingCopy && stderr.includes("stale")) {
-      await execFileAsync(jj, ["workspace", "update-stale"], { cwd, env, encoding: "utf8", timeout: 15_000 }).catch(() => {});
+      // The newest edits are only on disk, so the workspace has to be updated to
+      // show them. This keeps them; jj's own `workspace update-stale` does not.
+      await runJj(cwd, ["rudder-update-stale"], env, { recoverStale: false });
       const { stdout } = await execFileAsync(jj, fullArgs, { cwd, env, encoding: "utf8", timeout: 30_000, maxBuffer: MAX_BUFFER });
       return stdout;
     }

@@ -1081,6 +1081,9 @@ struct App {
     /// Backoff for `ensure_session_ids_recorded`: a row whose backend never wrote
     /// a session (it died at launch) must not make the dashboard rescan forever.
     session_id_attempts: HashMap<String, u32>,
+    /// Codex helpers in the middle of a turn at the last poll (helpers.rs
+    /// `report_unreported_helper_ends`).
+    working_helpers: HashMap<String, crate::helpers::WorkingHelper>,
     session_id_last_try: HashMap<String, Instant>,
     /// The Codex session lookup running on a thread: (run id, session id).
     codex_session_lookup_rx: Option<mpsc::Receiver<Vec<(String, String)>>>,
@@ -1904,7 +1907,8 @@ struct AgentRun {
     reconcile_planner: bool,
     /// The dashboard shut down while this agent was mid-turn. The home-boot
     /// reopen resumes it with one "continue" turn instead of no turn, then
-    /// clears it. Persisted as `resumeTurn` only while true.
+    /// clears it. On a Codex helper stopped, failed or closed: the same turn was
+    /// cut off, and the next start tells the agent that asked. Persisted as `resumeTurn` only while true.
     resume_turn: bool,
     /// Live planner stream parser for a RudderPlan run: turns the backend's JSON
     /// event stream into a conversation transcript + the reconstructed assistant
@@ -2585,6 +2589,11 @@ impl App {
         } else {
             restore_persisted_state(&cwd)
         };
+        let working_helpers = if cfg!(test) {
+            HashMap::new()
+        } else {
+            crate::helpers::restored_working_helpers(&cwd, &agents)
+        };
         let closed_agents = if cfg!(test) {
             Vec::new()
         } else {
@@ -2768,6 +2777,7 @@ impl App {
             rows_missing_workspace: HashSet::new(),
             last_reconcile: None,
             session_id_attempts: HashMap::new(),
+            working_helpers,
             session_id_last_try: HashMap::new(),
             codex_session_lookup_rx: None,
             worker_selection: None,
@@ -5495,6 +5505,7 @@ impl App {
                         }
                         if run.status == AgentStatus::Done
                             && result.new_turn
+                            && !self.working_helpers.get(&run.id).is_some_and(|helper| helper.cut_off())
                             && run.completed_at.is_none_or(|at| at < result.read_at)
                         {
                             run.status = AgentStatus::Running;
@@ -20756,6 +20767,7 @@ What to do\n\
 
         self.collect_untouched_agents();
         self.collect_codex_session_lookup();
+        self.report_unreported_helper_ends();
         if self.last_workspace_gc.elapsed() >= Duration::from_secs(60) {
             self.gc_merged_workspaces();
             self.gc_orphan_workspaces();

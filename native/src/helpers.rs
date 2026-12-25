@@ -20,6 +20,8 @@
 //!   read off the App loop from its backend's own session record and appended
 //!   to `.rudder/helpers/<run id>.json`. This works for every harness,
 //!   including OpenCode, which has no peer tools.
+//!   A Codex helper that stops without a hook (a usage limit, a stop, a crash)
+//!   reports through `report_unreported_helper_ends`.
 //! - Each new reply wakes the agent that asked: it is queued as a steer for
 //!   that agent (`wake_parent`), so the reply arrives in its chat as a message
 //!   and starts its next turn. The asking agent never waits in a tool call;
@@ -32,6 +34,12 @@ use std::sync::Mutex;
 const SHAPE: &str = "expected <harness> <model> [effort], then the task on the next lines";
 /// How long a finished turn's final message may take to reach its session record.
 const REPLY_WAIT: Duration = Duration::from_secs(30);
+/// The same for a turn no hook reported, whose end is usually written by then.
+const UNREPORTED_WAIT: Duration = Duration::from_secs(3);
+/// How long a Codex helper that stopped, failed or was closed has to carry on
+/// before the agent that asked is told. The usage fallback looks every 4 s.
+const HELPER_SETTLE: Duration = Duration::from_secs(60);
+const CLOSED_HELPER: &str = "the user closed the helper before its turn ended";
 /// The most of one reply a wake carries into the asking agent's chat; past
 /// it the message says how to read the rest.
 const WAKE_REPLY_BYTES: usize = 16_000;
@@ -385,9 +393,178 @@ pub(crate) fn spawn_helper_reply(run: &AgentRun) {
         return;
     }
     let job = HelperReplyJob::of(run);
+    // Codex exited: no hook reported this end.
+    let exited = run.backend == Backend::Codex && run.terminal.as_ref().is_some_and(|terminal| terminal.exit_observed());
     let _ = thread::Builder::new()
         .name("rudder-helper-reply".to_string())
-        .spawn(move || job.run());
+        .spawn(move || if exited { job.run_unreported(Some("the helper exited before its turn ended".to_string()), false) } else { job.run() });
+}
+
+/// A Codex helper in the middle of a turn (`report_unreported_helper_ends`).
+#[derive(Default)]
+pub(crate) struct WorkingHelper {
+    /// What Codex recorded of this turn may have been sent already: the helper
+    /// went idle, or the dashboard restarted.
+    maybe_told: bool,
+    /// Set when its row was closed, which leaves nothing else to read it from.
+    closed: Option<HelperReplyJob>,
+    /// Since when it is stopped, failed, paused or gone from the dashboard.
+    stopped_at: Option<Instant>,
+    /// The report being written. Its row's `resume_turn` is cleared after it, so
+    /// a dashboard that goes away in between still reports it.
+    sending: Option<thread::JoinHandle<()>>,
+    /// The asking agent was told, or there was nothing to tell.
+    reported: bool,
+}
+
+impl WorkingHelper {
+    /// A closed helper that was reopened and has nothing left to report.
+    pub(crate) fn reopened() -> Self {
+        Self { stopped_at: Some(Instant::now()), reported: true, ..Self::default() }
+    }
+
+    /// Its last turn was cut off, and none has started since. Codex never wrote
+    /// an end for that turn, so its rollout still reads as working.
+    pub(crate) fn cut_off(&self) -> bool {
+        self.stopped_at.is_some()
+    }
+}
+
+/// Helpers that stopped in the middle of a turn when the dashboard went away
+/// before it reported them (`resumeTurn` in the record). They wait
+/// `HELPER_SETTLE` again; one that was reported is recognized by its turn.
+pub(crate) fn restored_working_helpers(repo: &Path, agents: &[AgentRun]) -> HashMap<String, WorkingHelper> {
+    let cut_off = |run: &AgentRun| run.backend == Backend::Codex && run.parent_run.is_some() && run.resume_turn;
+    let stopped = agents
+        .iter()
+        .filter(|run| cut_off(run) && matches!(run.status, AgentStatus::Stopped | AgentStatus::Failed | AgentStatus::Done))
+        .map(|run| (run.id.clone(), None));
+    let closed = crate::agent_life::closed_helper_runs(repo)
+        .into_iter()
+        .filter(cut_off)
+        .map(|run| (run.id.clone(), Some(HelperReplyJob::of(&run))));
+    stopped
+        .chain(closed)
+        .map(|(id, closed)| (id, WorkingHelper { maybe_told: true, closed, stopped_at: Some(Instant::now()), ..WorkingHelper::default() }))
+        .collect()
+}
+
+#[cfg(test)]
+impl WorkingHelper {
+    pub(crate) fn age_for_test(&mut self) {
+        self.stopped_at = self.stopped_at.and_then(|at| at.checked_sub(HELPER_SETTLE));
+    }
+}
+
+impl App {
+    /// A Codex helper stopped working and no hook said so. Codex reports no
+    /// failed turn (a usage limit), a stop or a crash fires nothing, and the
+    /// agent that asked would wait for good. Runs every poll; a turn that ended
+    /// as Done has sent its reply already (detect.rs `finish_turn`).
+    ///
+    /// A helper that carries on is not reported: the usage fallback moves it to
+    /// another model or harness, a message continues one that was stopped, and a
+    /// closed one can be reopened. So it must stay stopped for `HELPER_SETTLE`.
+    pub(crate) fn report_unreported_helper_ends(&mut self) {
+        for run in self.agents.iter_mut() {
+            if run.parent_run.is_none() {
+                continue;
+            }
+            if run.backend != Backend::Codex {
+                self.working_helpers.remove(&run.id);
+                continue;
+            }
+            let idle = run.wait_signal == Some(WaitSignal::Idle);
+            if run.status == AgentStatus::Running && !idle {
+                self.working_helpers.insert(run.id.clone(), WorkingHelper::default());
+                if std::mem::take(&mut run.resume_turn) {
+                    let _ = save_native_run_record(&self.cwd, run);
+                }
+                continue;
+            }
+            let Some(helper) = self.working_helpers.get_mut(&run.id) else {
+                continue;
+            };
+            // Done with no turn since it was closed: reopened, not continued.
+            let reopened = run.status == AgentStatus::Done && helper.cut_off();
+            let stopped = reopened || matches!(run.status, AgentStatus::Stopped | AgentStatus::Failed);
+            helper.reported |= helper.sending.as_ref().is_some_and(|sending| sending.is_finished());
+            // Only a helper that is stopped and not reported keeps the flag: on a
+            // paused row it would make the next home boot run a turn.
+            let cut_off = stopped && !helper.reported;
+            if run.status != AgentStatus::Running && run.resume_turn != cut_off {
+                run.resume_turn = cut_off;
+                let _ = save_native_run_record(&self.cwd, run);
+            }
+            if helper.reported {
+                // A reopened one stays known as cut off until it is continued.
+                if !reopened {
+                    self.working_helpers.remove(&run.id);
+                }
+                continue;
+            }
+            let why = match run.status {
+                // At its prompt, silent for a minute already: only what Codex
+                // recorded says its turn is over.
+                AgentStatus::Running => {
+                    if !std::mem::replace(&mut helper.maybe_told, true) {
+                        spawn_unreported(HelperReplyJob::of(run), None, true);
+                    }
+                    continue;
+                }
+                AgentStatus::Failed => Some(format!(
+                    "the helper's turn failed: {}",
+                    run.last_error.as_deref().unwrap_or("Rudder recorded no reason")
+                )),
+                AgentStatus::Stopped => Some("the user stopped the helper before its turn ended".to_string()),
+                AgentStatus::Done if reopened => Some(CLOSED_HELPER.to_string()),
+                AgentStatus::Orphaned => Some(CLOSED_HELPER.to_string()),
+                // Put to sleep or interrupted, unless its process went away.
+                AgentStatus::Paused => run.last_error.as_ref().map(|error| format!("the helper stopped before its turn ended: {error}")),
+                _ => {
+                    self.working_helpers.remove(&run.id);
+                    continue;
+                }
+            };
+            if helper.sending.is_none() && helper.stopped_at.get_or_insert_with(Instant::now).elapsed() >= HELPER_SETTLE {
+                helper.sending = spawn_unreported(HelperReplyJob::of(run), why, helper.maybe_told);
+            }
+        }
+        // Closed or deleted in the middle of a turn.
+        let (agents, cwd) = (&self.agents, &self.cwd);
+        self.working_helpers.retain(|run_id, helper| {
+            if agents.iter().any(|run| run.id == *run_id) {
+                return true;
+            }
+            let settling = helper.stopped_at.get_or_insert_with(Instant::now).elapsed() < HELPER_SETTLE;
+            if !settling {
+                match helper.closed.take() {
+                    Some(job) => {
+                        spawn_unreported(job, Some(CLOSED_HELPER.to_string()), helper.maybe_told);
+                    }
+                    None => spawn_helper_error(cwd, run_id, CLOSED_HELPER),
+                }
+            }
+            settling
+        });
+    }
+
+    /// Call before a row is closed. True when that cuts a helper's turn off.
+    pub(crate) fn closing_cuts_helper_turn(&mut self, index: usize) -> bool {
+        let run = &self.agents[index];
+        let Some(helper) = self.working_helpers.get_mut(&run.id) else {
+            return false;
+        };
+        helper.closed = Some(HelperReplyJob::of(run));
+        true
+    }
+}
+
+fn spawn_unreported(job: HelperReplyJob, why: Option<String>, maybe_told: bool) -> Option<thread::JoinHandle<()>> {
+    thread::Builder::new()
+        .name("rudder-helper-reply".to_string())
+        .spawn(move || job.run_unreported(why, maybe_told))
+        .ok()
 }
 
 /// A helper's turn failed (a usage limit, an API error; the App loop's
@@ -416,14 +593,16 @@ pub(crate) fn spawn_helper_failure(run: &AgentRun, detail: &str) {
 /// The home restarted in the middle of a helper's turn and did not bring the
 /// helper back, so its parent would wait for a reply that is not coming.
 pub(crate) fn spawn_lost_helper(repo: &Path, run_id: &str) {
+    spawn_helper_error(
+        repo,
+        run_id,
+        "Rudder restarted during its turn and could not resume it. Start another helper if you still need the answer.",
+    );
+}
+
+fn spawn_helper_error(repo: &Path, run_id: &str, error: &str) {
     let (repo, run_id) = (repo.to_path_buf(), run_id.to_string());
-    let reply = HelperReply {
-        at: now_stamp(),
-        text: None,
-        error: Some("Rudder restarted during its turn and could not resume it. Start another helper if you still need the answer.".to_string()),
-        refusal: None,
-        turn: None,
-    };
+    let reply = HelperReply { at: now_stamp(), text: None, error: Some(error.to_string()), refusal: None, turn: None };
     let _ = thread::Builder::new()
         .name("rudder-helper-reply".to_string())
         .spawn(move || {
@@ -438,8 +617,6 @@ pub(crate) struct HelperReplyJob {
     pub(crate) session: Option<String>,
     pub(crate) cwd: PathBuf,
     pub(crate) account: Option<String>,
-    /// Its process has exited, so no hook reported this end.
-    pub(crate) exited: bool,
 }
 
 impl HelperReplyJob {
@@ -451,7 +628,6 @@ impl HelperReplyJob {
             session: run.session_id.clone(),
             cwd: run.cwd.clone(),
             account: run.account.clone(),
-            exited: run.terminal.as_ref().is_some_and(|terminal| terminal.exit_observed()),
         }
     }
 
@@ -460,7 +636,7 @@ impl HelperReplyJob {
         // Read once, before waiting: a queued message can start and end another
         // turn meanwhile, and that turn sends its own reply.
         let turn = match self.backend {
-            Backend::Codex if !self.exited => signals::read_codex_turn(&self.run_id),
+            Backend::Codex => signals::read_codex_turn(&self.run_id),
             _ => None,
         };
         let reply = loop {
@@ -477,6 +653,47 @@ impl HelperReplyJob {
             }
         };
         let _ = append_helper_reply(&self.repo, &self.run_id, reply);
+    }
+
+    /// The end of the last turn Codex started, when no hook reported it: how the
+    /// rollout says it ended or, when it does not say, `why`. Without a `why` an
+    /// end that is not recorded is no end, and nothing is sent. `maybe_told`:
+    /// the asking agent may have this turn already; if so, that is all.
+    fn run_unreported(self, why: Option<String>, maybe_told: bool) {
+        let deadline = Instant::now() + UNREPORTED_WAIT;
+        // The newest reply names no turn when Codex had not started the next one.
+        let told = read_helper_record(&self.repo, &self.run_id)
+            .ok()
+            .and_then(|record| record.replies.iter().rev().find_map(|reply| reply.turn.clone()));
+        let reply = loop {
+            let raw = self.codex_rollout().unwrap_or_default();
+            // The last turn may be one the parent already has: the helper
+            // stopped before Codex started the next.
+            let last = codex_turn_events(&raw)
+                .rfind(|event| event["type"] == "task_started")
+                .and_then(|event| event["turn_id"].as_str().map(str::to_string));
+            if maybe_told && told.is_some() && last.as_ref().is_none_or(|last| told.as_ref() == Some(last)) {
+                return;
+            }
+            let turn = last.filter(|turn| told.as_ref() != Some(turn));
+            match (codex_turn_reply(&raw, turn.as_deref()), &why) {
+                (Ok(reply), _) => break reply,
+                (Err(_), _) if Instant::now() < deadline => thread::sleep(Duration::from_millis(500)),
+                (Err(_), None) => return,
+                (Err(_), Some(why)) => break HelperReply { at: now_stamp(), text: None, error: Some(why.clone()), refusal: None, turn },
+            }
+        };
+        let _ = append_helper_reply(&self.repo, &self.run_id, reply);
+    }
+
+    fn codex_rollout(&self) -> Result<String, String> {
+        let session = self.session.as_deref().ok_or("codex has not reported its session")?;
+        let home = match signals::account_env(self.backend, self.account.as_deref()).map_err(|error| error.to_string())? {
+            Some((_, dir)) => dir,
+            None => codex_home()?,
+        };
+        let path = crate::chat_edit::codex_rollout_file(&home.join("sessions"), session)?;
+        fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
     }
 
     fn claude_transcript(&self) -> Result<String, String> {
@@ -502,9 +719,6 @@ impl HelperReplyJob {
                 .ok_or("Antigravity has not reported its conversation")?,
             (None, backend) => return Err(format!("{} has not reported its session", backend.as_str())),
         };
-        let account_dir = signals::account_env(self.backend, self.account.as_deref())
-            .map_err(|error| error.to_string())?
-            .map(|(_, dir)| dir);
         let mut refusal = None;
         let text = match self.backend {
             Backend::Claude => {
@@ -512,16 +726,7 @@ impl HelperReplyJob {
                 refusal = claude_turn_refusal(&raw);
                 parse_transcript_final_text(&raw)
             }
-            Backend::Codex => {
-                let sessions = match account_dir {
-                    Some(dir) => dir,
-                    None => codex_home()?,
-                }
-                .join("sessions");
-                let path = crate::chat_edit::codex_rollout_file(&sessions, &session)?;
-                let raw = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-                return if self.exited { codex_exit_reply(&raw) } else { codex_turn_reply(&raw, turn) };
-            }
+            Backend::Codex => return codex_turn_reply(&self.codex_rollout()?, turn),
             Backend::Opencode => crate::opencode::final_assistant_text(&session),
             Backend::Antigravity => crate::antigravity::final_assistant_text(&session),
         };
@@ -589,21 +794,6 @@ pub(crate) fn codex_turn_reply(raw: &str, turn: Option<&str>) -> Result<HelperRe
         text.is_none().then(|| "the helper's turn ended without a final message".to_string())
     };
     Ok(HelperReply { at: now_stamp(), text, error, refusal: None, turn: Some(turn.to_string()) })
-}
-
-/// The same once Codex has exited: no hook reported that end, so it is the end
-/// of the last turn Codex started, and one not recorded by now never will be.
-fn codex_exit_reply(raw: &str) -> Result<HelperReply, String> {
-    let turn = codex_turn_events(raw)
-        .rfind(|event| event["type"] == "task_started")
-        .and_then(|event| event["turn_id"].as_str().map(str::to_string));
-    Ok(codex_turn_reply(raw, turn.as_deref()).unwrap_or_else(|_| HelperReply {
-        at: now_stamp(),
-        text: None,
-        error: Some("the helper exited before its turn ended".to_string()),
-        refusal: None,
-        turn,
-    }))
 }
 
 #[cfg(test)]
@@ -730,13 +920,6 @@ mod tests {
         let empty = done("b", r#""last_agent_message":null"#);
         assert_eq!(read(&[&one, &empty], "b"), error("the helper's turn ended without a final message"));
         assert!(codex_turn_reply(&one, None).is_err(), "no turn was named");
-        // Codex exited: the last turn it started is the one that ended.
-        let exited = |lines: &[&String]| {
-            let raw = lines.iter().map(|line| line.as_str()).collect::<Vec<_>>().join("\n");
-            codex_exit_reply(&raw).map(|reply| (reply.text, reply.error))
-        };
-        assert_eq!(exited(&[&started("a"), &one, &started("b")]), error("the helper exited before its turn ended"));
-        assert_eq!(exited(&[&started("a"), &one]), text("one"));
         let raw = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/codex-0.170-rollout.jsonl")).unwrap();
         assert_eq!(codex_turn_reply(&raw, Some("01a1ee6a-3b51-76e1-a874-79be9920f608")).unwrap().text.as_deref(), Some("hello"));
     }

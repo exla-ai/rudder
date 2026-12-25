@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { holdPoll, transcriptDetail, transcriptImage, transcriptPoll } from "../cloud/worker/transcripts.mjs";
+import { transcriptDetail, transcriptImage, transcriptPoll } from "../cloud/worker/transcripts.mjs";
 
 const line = (entry) => `${JSON.stringify(entry)}\n`;
 const at = (seconds) => new Date(Date.UTC(2026, 10, 23, 9, 0, seconds)).toISOString();
@@ -88,43 +88,6 @@ test("the chat poll is kept until a file it read or the agent's process changes"
   assert.notEqual(grown.etag, stopped.etag);
   assert.equal(grown.body.messages.at(-1).text, "Built.");
   assert.equal(poll().etag, grown.etag);
-
-  // Held by an app that has this one: a line that shows nothing is no answer,
-  // tool steps wait for each other, and words go at once.
-  const record = JSON.parse(fs.readFileSync(path.join(runDir, "run.json"), "utf8"));
-  fs.writeFileSync(path.join(runDir, "run.json"), JSON.stringify({ ...record, process: { pid: process.pid } }));
-  const working = poll();
-  assert.equal(working.body.status, "working");
-  let checks = 0;
-  const hold = (etag, signal) => holdPoll((kept) => { checks += 1; return { ...transcriptPoll(repo, "run_p", { home, kept }), receipts: [] }; }, etag, signal);
-  const held = hold(working.etag);
-  let answered = false;
-  void held.then(() => { answered = true; });
-  fs.appendFileSync(file, line({ type: "file-history-snapshot", messageId: "a3", snapshot: {} }));
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  assert.equal(answered, false);
-  const step = (uuid, parentUuid) => fs.appendFileSync(file, line({ type: "assistant", uuid, parentUuid, timestamp: at(30), message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: `toolu_${uuid}`, name: "Bash", input: { command: "ls" } }] } }));
-  step("t1", "a3");
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  assert.equal(answered, false);
-  step("t2", "t1");
-  const stepped = await held;
-  assert.deepEqual(stepped.body.messages.slice(-2).map((m) => m.id), ["toolu_t1", "toolu_t2"]);
-  const replied = hold(stepped.etag);
-  fs.appendFileSync(file, line({ type: "assistant", uuid: "a4", parentUuid: "t2", timestamp: at(31), message: { model: "claude-opus-5-5", content: [{ type: "text", text: "Shipped." }] } }));
-  step("t3", "a4");
-  const from = Date.now();
-  assert.equal((await replied).body.messages.at(-2).text, "Shipped.");
-  assert.ok(Date.now() - from < 400, "words did not wait for tool steps");
-
-  // Taken back by an app that left: it ends at once and looks at no more files.
-  const left = new AbortController();
-  const dropped = hold(poll().etag, left.signal);
-  left.abort();
-  await assert.rejects(dropped, { name: "AbortError" });
-  const seen = checks;
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  assert.equal(checks, seen);
 });
 
 test("a reopened chat fetches only the selected tool image, without polling image bytes", (t) => {

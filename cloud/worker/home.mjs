@@ -25,7 +25,7 @@ import { WebSocket } from "ws";
 import pty from "node-pty";
 import { writeTerminalColors } from "./theme.mjs";
 
-import { lastAssistantText, userTask, transcriptFile, recentConversation, transcriptImage, transcriptDetail, transcriptEtag, transcriptPoll, holdPoll } from "./transcripts.mjs";
+import { lastAssistantText, userTask, transcriptFile, recentConversation, transcriptImage, transcriptDetail, transcriptEtag, transcriptPoll } from "./transcripts.mjs";
 import { searchChats } from "./transcript-search.mjs";
 import { loadWorkspaceDiff } from "./diff.mjs";
 import { handoffPrompt, handoffRefusal, workChanges } from "./handoff.mjs";
@@ -1183,7 +1183,6 @@ function reconcileProjects(descriptors) {
 // ---------------------------------------------------------------------------
 
 function connectControl() {
-  const heldPolls = new Map(); // rpc id -> AbortController of a held chat poll
   const url = `${cloudUrl.replace(/^http/, "ws")}/api/rudder/home/${encodeURIComponent(homeId)}/control`;
   const socket = new WebSocket(url, { headers: { authorization: `Bearer ${workerToken}` } });
   socket.on("open", () => {
@@ -1244,19 +1243,10 @@ function connectControl() {
       return;
     }
     if (message?.type === "rpc" && typeof message.id === "string") {
-      // Cloud can take back a held chat poll (holdPoll) when the app that asked is gone.
-      const hold = message.method === "transcript" && message.params?.wait === true ? new AbortController() : null;
-      if (hold) heldPolls.set(message.id, hold);
-      const reply = (answer) => {
-        heldPolls.delete(message.id);
-        if (!hold?.signal.aborted) sendControl({ type: "rpc-result", id: message.id, ...answer }, socket);
-      };
-      void projectControl.rpc(message.method, message.params ?? {}, hold?.signal)
-        .then((result) => reply({ result: result ?? null }))
-        .catch((error) => reply({ error: error?.message || String(error) }));
-      return;
+      void projectControl.rpc(message.method, message.params ?? {})
+        .then((result) => sendControl({ type: "rpc-result", id: message.id, result: result ?? null }, socket))
+        .catch((error) => sendControl({ type: "rpc-result", id: message.id, error: error?.message || String(error) }, socket));
     }
-    if (message?.type === "rpc-cancel") heldPolls.get(message.id)?.abort();
   });
   socket.on("pong", (data) => {
     if (socket === controlSocket) machineShell.pong(String(data));
@@ -1272,10 +1262,7 @@ function connectControl() {
     }
     setTimeout(connectControl, 3000).unref();
   };
-  socket.on("close", (code) => {
-    for (const hold of heldPolls.values()) hold.abort(); // nobody is left to answer
-    retry(code);
-  });
+  socket.on("close", (code) => retry(code));
   socket.on("error", () => {
     try { socket.terminate(); } catch { /* ignore */ }
   });
@@ -1380,8 +1367,8 @@ function transcriptPage(params) {
   };
 }
 
-function handleRpc(method, params, signal) {
-  return selfRsiActions.observeRpc(method, params, () => dispatchRpc(method, params, signal));
+function handleRpc(method, params) {
+  return selfRsiActions.observeRpc(method, params, () => dispatchRpc(method, params));
 }
 
 function observeUsageSwitch(project, method, params, source, dispatch) {
@@ -1389,7 +1376,7 @@ function observeUsageSwitch(project, method, params, source, dispatch) {
     () => dispatch(project, params), source);
 }
 
-async function dispatchRpc(method, params, signal) {
+async function dispatchRpc(method, params) {
   if (method === "shell-open") {
     return machineShell.open(params);
   }
@@ -1690,7 +1677,6 @@ async function dispatchRpc(method, params, signal) {
   if (method === "transcript") {
     // The app's chat poll (transcripts.mjs transcriptPoll). `etag` is the one
     // the app has: when nothing changed the answer is just that, a 304.
-    // `wait` holds the answer until something does, for a while.
     if (params.receiptOnly === true) {
       // Subscribe to the receipt's rename, including in projects with no
       // previous chat. Return before the control socket's 20 s RPC deadline.
@@ -1701,18 +1687,15 @@ async function dispatchRpc(method, params, signal) {
       const { status, error, code, run } = receipt;
       return { receipts: [{ requestId, status, error, code, run }] };
     }
-    const poll = (kept) => {
-      const receipts = [];
-      for (const requestId of Array.isArray(params.pending) ? params.pending.slice(0, 40) : []) {
-        const receipt = readSteerReceipt(project.dir, requestId);
-        if (receipt) receipts.push({ requestId, status: receipt.status, error: receipt.error, code: receipt.code, run: receipt.run });
-      }
-      const { body, etag, read } = transcriptPoll(project.dir, String(params.runId || ""), { ...transcriptPage(params), kept });
-      return { body, receipts, etag: transcriptEtag(etag, receipts), read };
-    };
-    const { body, receipts, etag } = params.wait === true ? await holdPoll(poll, params.etag, signal) : poll(null);
+    const receipts = [];
+    for (const requestId of Array.isArray(params.pending) ? params.pending.slice(0, 40) : []) {
+      const receipt = readSteerReceipt(project.dir, requestId);
+      if (receipt) receipts.push({ requestId, status: receipt.status, error: receipt.error, code: receipt.code, run: receipt.run });
+    }
+    const poll = transcriptPoll(project.dir, String(params.runId || ""), transcriptPage(params));
+    const etag = transcriptEtag(poll.etag, receipts);
     if (params.etag === etag) return { notModified: true, etag };
-    return { ...body, receipts, etag };
+    return { ...poll.body, receipts, etag };
   }
   if (method === "transcriptImage") {
     return transcriptImage(project.dir, String(params.runId || ""), { home: HOME, image: String(params.image || "") });

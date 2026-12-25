@@ -14,8 +14,8 @@ export function createProjectControl({ refresh, reconcile, handleRpc }) {
       applied = applied.then(apply, apply);
       return applied;
     },
-    rpc(method, params, signal) {
-      const dispatch = () => handleRpc(method, params, signal);
+    rpc(method, params) {
+      const dispatch = () => handleRpc(method, params);
       // Machine-wide calls and independent RPCs need not wait on one another.
       return params.workspaceId == null ? dispatch() : applied.then(dispatch);
     },

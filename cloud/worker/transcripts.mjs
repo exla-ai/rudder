@@ -11,7 +11,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { attachToolImages, findToolImage, MAX_RESULT_BYTES } from "./tool-images.mjs";
 import { statOrNull, toMillis } from "./utils.mjs";
 import { statusFields, pidAlive } from "./agent-status.mjs";
@@ -3817,51 +3816,10 @@ const INLINE_OUTPUT = 300;
 const CARD_RESULT_LIMIT = 300;
 const polls = new Map(); // page key -> { files, recheckAt, live, full, body, etag }
 
-/** The newest page (or the page a cursor names) as the poll sends it:
- * `{ body, etag, read }`. `kept` is an earlier answer's `read` of the same page. */
-export function transcriptPoll(repoDir, runId, { limit = 300, home, before = null, after = null, kept = null }) {
-  const entry = kept && transcriptUnchanged(kept) ? kept : pollEntry(repoDir, runId, { limit, home, before, after });
-  return { body: entry.body, etag: entry.etag, read: entry };
-}
-
-const HOLD_MS = 8_000;
-const HOLD_CHECK_MS = 100;
-const TOOL_STEPS_MS = 200;
-
-/**
- * A live chat's poll: `poll(kept)` once its ETag is no longer `etag`, or after
- * HOLD_MS. Words are answered at once. Tool steps come in bursts and each answer
- * is the whole page, so those of 200 ms go together. A check stats the
- * few files the chat was read from, and a session that keeps growing is read
- * again at most a tenth of the time. Aborting `signal` ends it with an error.
- */
-export async function holdPoll(poll, etag, signal) {
-  signal?.throwIfAborted();
-  const until = Date.now() + HOLD_MS;
-  let answer = poll(null);
-  const words = answer.etag === etag ? newestWords(answer.body) : null;
-  let pause = HOLD_CHECK_MS;
-  let changedAt = null;
-  while (Date.now() < until) {
-    if (answer.etag !== etag) {
-      const working = answer.body.status === "working" && !answer.receipts.length;
-      const spoke = words === null ? answer.body.messages.at(-1)?.role !== "tool" : newestWords(answer.body) !== words;
-      if (!working || spoke) break;
-      changedAt ??= Date.now();
-      if (Date.now() - changedAt >= TOOL_STEPS_MS) break;
-    }
-    await sleep(pause, undefined, { signal });
-    const { read } = answer;
-    const at = performance.now();
-    answer = poll(read);
-    pause = answer.read === read ? HOLD_CHECK_MS : Math.min(1000, Math.max(HOLD_CHECK_MS, (performance.now() - at) * 10));
-  }
-  return answer;
-}
-
-function newestWords(body) {
-  const message = body.messages.findLast((m) => m.role !== "tool");
-  return message ? `${message.id}:${message.text?.length}` : "";
+/** The newest page (or the page a cursor names) as the poll sends it: `{ body, etag }`. */
+export function transcriptPoll(repoDir, runId, { limit = 300, home, before = null, after = null }) {
+  const entry = pollEntry(repoDir, runId, { limit, home, before, after });
+  return { body: entry.body, etag: entry.etag };
 }
 
 /**

@@ -467,6 +467,7 @@ impl OverlayWorkingCopy {
     }
 }
 
+#[async_trait(?Send)]
 impl WorkingCopy for OverlayWorkingCopy {
     fn name(&self) -> &str {
         Self::name()
@@ -488,7 +489,7 @@ impl WorkingCopy for OverlayWorkingCopy {
         Ok(ROOT_PATTERNS.as_slice())
     }
 
-    fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
+    async fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
         let lock_path = self.state_path.join(LOCK_FILE);
         let lock = File::options()
             .create(true)
@@ -648,13 +649,16 @@ impl Walk<'_> {
     }
 
     /// `lowers` are this directory in each read-only layer that shows through
-    /// (used for `.gitignore` lookups only).
+    /// (used for `.gitignore` lookups only). `ignored`: an enclosing directory
+    /// is ignored, so everything untracked in here is too (jj matches only the
+    /// exact path).
     async fn dir(
         &mut self,
         upper: &Path,
         dir: &RepoPath,
         lowers: &[PathBuf],
         ignores: Arc<GitIgnoreFile>,
+        ignored: bool,
     ) -> anyhow::Result<()> {
         for entry in fs::read_dir(upper)? {
             let entry = entry?;
@@ -679,10 +683,11 @@ impl Walk<'_> {
                 }
                 let child_lowers = if opaque { Vec::new() } else { child_layers(lowers, name) };
                 let gitignore = ignore_file(&disk, &child_lowers);
-                let child_ignores = ignores.chain_with_file(&path.to_internal_dir_string(), gitignore)?;
-                Box::pin(self.dir(&disk, &path, &child_lowers, child_ignores)).await?;
+                let child_ignores = ignores.chain_with_file(&path, gitignore)?;
+                let child_ignored = ignored || ignores.matches_dir(&path);
+                Box::pin(self.dir(&disk, &path, &child_lowers, child_ignores, child_ignored)).await?;
             } else if file_type.is_file() || file_type.is_symlink() {
-                self.file(&disk, &path, &meta, &ignores).await?;
+                self.file(&disk, &path, &meta, &ignores, ignored).await?;
             }
         }
         Ok(())
@@ -694,6 +699,7 @@ impl Walk<'_> {
         path: &RepoPath,
         meta: &fs::Metadata,
         ignores: &GitIgnoreFile,
+        ignored: bool,
     ) -> anyhow::Result<()> {
         if let Some(progress) = self.options.progress {
             progress(path);
@@ -704,7 +710,7 @@ impl Walk<'_> {
         }
         let tracked = base_value.is_present() && !base_value.is_tree();
         if !tracked && !self.options.force_tracking_matcher.matches(path) {
-            if ignores.matches(path.as_internal_file_string()) {
+            if ignored || ignores.matches_file(path) {
                 return Ok(());
             }
             if !self.options.start_tracking_matcher.matches(path) {
@@ -770,8 +776,8 @@ impl LockedOverlayWorkingCopy {
             stats: SnapshotStats::default(),
         };
         let lowers = lower_layers(&mount.lower);
-        let ignores = options.base_ignores.chain_with_file("", ignore_file(&mount.upper, &lowers))?;
-        walk.dir(&mount.upper, RepoPath::root(), &lowers, ignores).await?;
+        let ignores = options.base_ignores.chain_with_file(RepoPath::root(), ignore_file(&mount.upper, &lowers))?;
+        walk.dir(&mount.upper, RepoPath::root(), &lowers, ignores, false).await?;
         // Conflicted paths have no file on disk: one the agent has not written
         // stays conflicted. A lower leaves it out; a live check-out removed it
         // through the mount, which left a whiteout in the upper.

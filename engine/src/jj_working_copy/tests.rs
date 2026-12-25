@@ -149,7 +149,7 @@ fn run_fork_test(rudder_backend: bool) {
 
     // First fork of tree1 writes the shared lower once.
     let wc = new_wc("a");
-    let mut locked = wc.start_mutation().unwrap();
+    let mut locked = wc.start_mutation().block_on().unwrap();
     locked.check_out(&commit1).block_on().unwrap();
     let wc = locked.finish(repo.op_id().clone()).block_on().unwrap();
     let lower1 = wc.downcast_ref::<OverlayWorkingCopy>().unwrap().mount().lower;
@@ -158,7 +158,7 @@ fn run_fork_test(rudder_backend: bool) {
     // Second fork of the same tree: no file is copied.
     let started = Instant::now();
     let fork = new_wc("b");
-    let mut locked = fork.start_mutation().unwrap();
+    let mut locked = fork.start_mutation().block_on().unwrap();
     let stats = locked.check_out(&commit1).block_on().unwrap();
     let fork = locked.finish(repo.op_id().clone()).block_on().unwrap();
     let elapsed = started.elapsed();
@@ -173,14 +173,15 @@ fn run_fork_test(rudder_backend: bool) {
     // Edit through a real overlay mount.
     let script = "printf after > edit.txt; rm gone.txt; mkdir -p new/dir; printf hi > new/dir/x.txt; \
          chmod +x tool.sh; rm -r src/d7; rm -r swap; printf file > swap; \
-         printf '*.log\\n' > .gitignore; printf noise > debug.log; ln -s keep.txt link";
+         printf '*.log\\ndeps/\\n' > .gitignore; printf noise > debug.log; \
+         mkdir -p deps/pkg/lib; printf dep > deps/pkg/lib/a.js; ln -s keep.txt link";
     if !in_overlay(&mount, script) {
         eprintln!("skipping overlay edits: rootless OverlayFS unavailable here");
         return;
     }
     assert!(count_files(&mount.upper) < 20, "upper holds only the changes");
 
-    let mut locked = fork.start_mutation().unwrap();
+    let mut locked = fork.start_mutation().block_on().unwrap();
     let (tree2, _stats) = snapshot(locked.as_mut());
     let mut expected: BTreeSet<String> = [
         "edit.txt", "gone.txt", "new/dir/x.txt", "tool.sh", "swap", "swap/inner.txt", ".gitignore", "link",
@@ -203,7 +204,7 @@ fn run_fork_test(rudder_backend: bool) {
     // Check out another commit: lower moves, upper resets, no copies.
     let tree3 = tree_with(&store, &[("only.txt".into(), "three\n", false)]);
     let (repo, commit3) = commit(&repo, tree3.clone());
-    let mut locked = fork.start_mutation().unwrap();
+    let mut locked = fork.start_mutation().block_on().unwrap();
     let stats = locked.check_out(&commit3).block_on().unwrap();
     assert_eq!(stats.added_files, 1);
     let (snap3, _) = snapshot(locked.as_mut());

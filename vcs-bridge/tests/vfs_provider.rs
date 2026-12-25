@@ -1,6 +1,7 @@
 #![cfg(feature = "jj")]
 mod common;
 
+use pollster::FutureExt as _;
 use anyhow::{Result, ensure};
 use common::{binding, settings};
 use jj_lib::git_backend::GitBackend;
@@ -237,7 +238,7 @@ fn owning_view_binds_a_real_nonempty_wc_and_snapshots_edits_with_post_commit_pin
                 JjTreeIdentity::from_jj(wc.tree().unwrap()),
                 binding.baseline.tree
             );
-            let mut locked = wc.start_mutation().unwrap();
+            let mut locked = wc.start_mutation().block_on().unwrap();
             view.write(file.ino, 0, b"export const n = 2;\n", false)
                 .unwrap();
             let cursor_before_snapshot = view.dirty_cursor().unwrap();
@@ -332,7 +333,7 @@ fn owning_view_binds_a_real_nonempty_wc_and_snapshots_edits_with_post_commit_pin
                     &settings(),
                 )
                 .unwrap();
-            let mut locked = wc.start_mutation().unwrap();
+            let mut locked = wc.start_mutation().block_on().unwrap();
             let (same_tree, _) = locked.snapshot(&options()).await.unwrap();
             assert_eq!(
                 JjTreeIdentity::from_jj(&same_tree),
@@ -363,7 +364,7 @@ fn owning_view_binds_a_real_nonempty_wc_and_snapshots_edits_with_post_commit_pin
                 .await;
             assert!(error.err().unwrap().to_string().contains("already tracked"));
             let before_unsupported = view.dirty_cursor().unwrap();
-            let mut locked = wc.start_mutation().unwrap();
+            let mut locked = wc.start_mutation().block_on().unwrap();
             assert!(
                 locked
                     .check_out(&baseline)

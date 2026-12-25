@@ -1,6 +1,6 @@
 # Pinned Rudder jj bridge
 
-This separate crate uses **jj-cli/jj-lib =0.40.0** through their public APIs.
+This separate crate uses **jj-cli/jj-lib =0.41.0** through their public APIs.
 It does not replace the installed `jj`, mutate a user's main history, or enable
 a VFS execution profile. Default features exclude jj and its CLI.
 

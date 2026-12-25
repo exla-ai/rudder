@@ -15,14 +15,14 @@ import { commandExists, ensureDir, rudderHome } from "./util.js";
 // Not newer on purpose: from 0.46 `jj workspace add` needs git >= 2.42
 // (`git worktree add --orphan`), and stock macOS and Debian 12 ship git 2.39,
 // so every isolated agent would fail to start on exactly the machines that have
-// nothing installed. 0.40.0 is also what the cloud worker image runs.
-export const MANAGED_JJ_VERSION = "0.40.0";
+// nothing installed. 0.41.0 is also what the cloud worker image runs.
+export const MANAGED_JJ_VERSION = "0.41.0";
 
-// sha256 of each release archive, from github.com/jj-vcs/jj/releases/tag/v0.40.0.
+// sha256 of each release archive, from github.com/jj-vcs/jj/releases/tag/v0.41.0.
 export const MANAGED_JJ_ASSETS: Record<string, { target: string; sha256: string }> = {
-  "darwin-arm64": { target: "aarch64-apple-darwin", sha256: "8a1d713103bb968c771617c9b2c48b0b5982193090ee74dec935bff710af2082" },
-  "linux-x64": { target: "x86_64-unknown-linux-musl", sha256: "5c8979f46873e052f59bdd9535636dca6e6f9f70571b73f6d63c3b92acfaa037" },
-  "linux-arm64": { target: "aarch64-unknown-linux-musl", sha256: "b26f24ff7a34838fbafe8788e6a94a9cdcf51601ef8c9af8fab4fa22c06ddbee" },
+  "darwin-arm64": { target: "aarch64-apple-darwin", sha256: "e84883b4fb42d1e0cb665efae95b44f387603c1280c893f8cbc7bbac7149ea30" },
+  "linux-x64": { target: "x86_64-unknown-linux-musl", sha256: "42181a80d316ac157874c817c9945e104275114fb461d99e06e2312502f08f99" },
+  "linux-arm64": { target: "aarch64-unknown-linux-musl", sha256: "cd75d0f920b2674147a48eac84ee4594f476fc8f98cd7e358b25750a51622d91" },
 };
 
 const DOWNLOAD_TIMEOUT_MS = 120_000;

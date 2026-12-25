@@ -59,7 +59,7 @@ FROM native-${RUDDER_SOURCE} AS native-builder
 FROM dist-${RUDDER_SOURCE} AS dist-source
 
 FROM debian:bookworm-slim AS git-builder
-# Git 2.41 introduced fetch --porcelain, required by pinned jj0.40. Build the
+# Git 2.41 introduced fetch --porcelain, required by pinned jj 0.41. Build the
 # current upstream release against this same Debian ABI; no foreign apt suites.
 ARG GIT_VERSION=2.56.0
 ARG GIT_SHA256=26c56c296b38c0695b26fa95f475f1d01704d2d38e73465ca30b0b2f5dc789d3
@@ -201,7 +201,7 @@ RUN set -eux; \
       arm64) JJ_ARCH=aarch64-unknown-linux-musl ;; \
       *) echo "unsupported TARGETARCH=${TARGETARCH}"; exit 1 ;; \
     esac; \
-    JJ_VERSION=v0.40.0; \
+    JJ_VERSION=v0.41.0; \
     curl -fsSL "https://github.com/jj-vcs/jj/releases/download/${JJ_VERSION}/jj-${JJ_VERSION}-${JJ_ARCH}.tar.gz" -o /tmp/jj.tar.gz; \
     mkdir -p /tmp/jjx; \
     tar -xzf /tmp/jj.tar.gz -C /tmp/jjx; \

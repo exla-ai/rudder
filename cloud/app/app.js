@@ -62,7 +62,7 @@ import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
 import { createBuildCheck } from "/app/build-check.js";
-import { forgetLastSeen, lastSeen, lastSeenLabel, seeing } from "/app/last-seen.js";
+import { forgetLastSeen, keepLastSeen, lastSeen, lastSeenLabel, seeing, seeingChat } from "/app/last-seen.js";
 import { unsavedFileEdits } from "/app/file-view.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
 import { FlowScreen } from "/app/flow-screen.js";
@@ -88,6 +88,8 @@ const store = {
   // The project list this browser last saw (last-seen.js), only until the first
   // state arrives and only drawn by the home screen: never a source of status.
   lastSeen: null,
+  // The last chat opened here, as it was then (last-seen.js), until it loads.
+  lastChat: null,
   stateError: null,
   signedOut: false,
   transcripts: new Map(),   // `${ws}|${run}` -> transcript
@@ -484,6 +486,7 @@ function handleSignedOut() {
   const was = store.signedOut;
   store.signedOut = true;
   store.lastSeen = null;
+  store.lastChat = null;
   forgetLastSeen();
   restorePending(null);
   if (NATIVE && !nativeSignInRequested) { nativeSignInRequested = true; postNative({ type: "signIn" }); }
@@ -6371,6 +6374,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   // The chat as the server last sent it and its ETag: a poll that finds it
   // unchanged is a 304 with no body (worker/transcripts.mjs transcriptPoll).
   let tag = { t: null, etag: null };
+  const lastChat = () => (!ro && !allAgents && store.lastChat?.ws === ws && store.lastChat.run === run ? store.lastChat : null);
   async function loadTranscript({ replace = false } = {}) {
     if (destroyed || closedNow || (inflight && !replace)) return;
     // A message receipt, edit, or explicit refresh needs a snapshot taken
@@ -6382,6 +6386,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     // `after` cursor), so messages that scroll out of its last 300 stay shown.
     const pin = store.earlier.get(key)?.pin ?? null;
     let unchanged = false;
+    const keep = ro || allAgents ? null : seeingChat(ws, run);
     try {
       const page = new URLSearchParams();
       if (pin) page.set("after", pin);
@@ -6398,6 +6403,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       if ((store.earlier.get(key)?.pin ?? null) !== pin) return;
       const hadNotice = !!transcriptNotice;
       transcriptNotice = "";
+      if (screen?.el === el) keep?.(t || have);
       if (!t) {
         // Unchanged. Sent bubbles still settle with time (pending.js).
         lastErr = null;
@@ -6598,7 +6604,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     chatModel?.refresh();
     const a = agentNow();
     const t = store.transcripts.get(key);
-    const title = allAgents ? "All agents" : a?.title || t?.title || "Agent";
+    const title = allAgents ? "All agents" : a?.title || t?.title || lastChat()?.title || "Agent";
     if (!isRenaming(titleEl)) setText(titleEl, title);
     if (!ro && !allAgents) titleEl.setAttribute("aria-label", `${title}. Rename`);
     // Which project the chat belongs to, beside its name.
@@ -6680,7 +6686,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       || agent.stale || needsYou(agent);
     composer.el.classList.toggle("can-interrupt-send", !interruptSendBtn.hidden);
     suggestion?.update({ suggestion: store.transcripts.get(key)?.suggestion, idle: !isRunning(status) && !pendingAsks(agentNow()).length });
-    const t = store.transcripts.get(key) ?? (transcriptNotice ? { messages: [] } : null);
+    const lastSeenChat = store.transcripts.has(key) || transcriptNotice ? null : lastChat();
+    const t = store.transcripts.get(key) ?? (transcriptNotice ? { messages: [] } : lastSeenChat);
     runningStrip.update(t?.messages, { interrupted: freezing });
     if (!t) {
       if (!msgsEl.firstElementChild) {
@@ -6736,6 +6743,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
         items[i] = { kind: "msg", id: m.id, m };
       }
     }
+    if (lastSeenChat) items.push({ kind: "day", id: "last-seen", label: lastSeenLabel(lastSeenChat) });
     // Sent messages, then a compaction under way below them (the /compact
     // you sent stands above its card). The card stands where its marker will
     // (compaction.js), from the size the context meter last read. The marker
@@ -6783,7 +6791,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       if (shift) scroller.scrollTop += shift;
       if (count > lastCount && lastCount > 0) pill.classList.add("show");
     }
-    lastCount = count;
+    lastCount = lastSeenChat ? 0 : count;
     firstPaint = false;
     atBottom = isAtBottom() || follow;
   }
@@ -7576,7 +7584,9 @@ if (pairFromLink && !NATIVE) {
   restoreLastRoute();
 }
 store.lastSeen = lastSeen();
+store.lastChat = store.lastSeen?.chat ?? null;
 mountScreen();
+if (store.lastSeen) keepLastSeen(store.lastSeen);
 refreshState().then(() => {
   pollState();
   approvePendingComputer();

@@ -1081,6 +1081,9 @@ struct App {
     /// Backoff for `ensure_session_ids_recorded`: a row whose backend never wrote
     /// a session (it died at launch) must not make the dashboard rescan forever.
     session_id_attempts: HashMap<String, u32>,
+    /// Codex helpers in the middle of a turn at the last poll (helpers.rs
+    /// `report_unreported_helper_ends`).
+    working_helpers: HashSet<String>,
     session_id_last_try: HashMap<String, Instant>,
     /// The Codex session lookup running on a thread: (run id, session id).
     codex_session_lookup_rx: Option<mpsc::Receiver<Vec<(String, String)>>>,
@@ -2768,6 +2771,7 @@ impl App {
             rows_missing_workspace: HashSet::new(),
             last_reconcile: None,
             session_id_attempts: HashMap::new(),
+            working_helpers: HashSet::new(),
             session_id_last_try: HashMap::new(),
             codex_session_lookup_rx: None,
             worker_selection: None,
@@ -20756,6 +20760,7 @@ What to do\n\
 
         self.collect_untouched_agents();
         self.collect_codex_session_lookup();
+        self.report_unreported_helper_ends();
         if self.last_workspace_gc.elapsed() >= Duration::from_secs(60) {
             self.gc_merged_workspaces();
             self.gc_orphan_workspaces();

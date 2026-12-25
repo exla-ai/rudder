@@ -28,6 +28,19 @@ test("the shell loads one hashed script and stylesheet, and the worker precaches
   assert.doesNotMatch(shell, /theme\.js|modulepreload|<!--/);
   assert.match(shell, /window\.RudderTheme/, "theme.js is inline");
 
+  // A script that did not load reloads the page once, not in a loop.
+  const retry = /<script type="module"[^>]* onerror="([^"]+)"/.exec(shell)[1];
+  const kept = new Map();
+  let reloads = 0;
+  for (let i = 0; i < 3; i += 1) {
+    vm.runInNewContext(`(function () { ${retry} }).call(script)`, {
+      script: { src: scripts[0] },
+      sessionStorage: { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) },
+      location: { reload: () => { reloads += 1; } },
+    });
+  }
+  assert.equal(reloads, 1);
+
   // Only the vendored libraries load lazily, and nothing comes from a CDN.
   const chunks = [...files.keys()].filter((name) => /^assets\/.*\.js$/.test(name)).map((name) => name.replace(/-[A-Z0-9]+\.js$/, ""));
   assert.deepEqual(chunks.sort(), ["assets/app", "assets/highlight.min", "assets/katex", "assets/marked.esm", "assets/purify.es"]);
@@ -95,6 +108,7 @@ test("the saved shell reloads once onto another build, by itself", async () => {
   await ask("navigate");
   assert.deepEqual(headers, { "content-type": "text/html" }, "the length and encoding were the served page's");
   assert.equal(await ask("navigate", "/app/login"), null, "sign-in is Cloud's");
+  assert.equal(await ask("no-cors", "/app/assets/app-ANOTHER1.js"), null, "another build's file is the browser's to fetch");
   assert.ok(kept.has("/app"), "the build being served stays saved");
   served = next;
   assert.deepEqual(await open(), { saved: true, reloads: 1 });

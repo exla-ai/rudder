@@ -71,6 +71,9 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (!(url.pathname === "/app" || url.pathname.startsWith("/app/"))) return;
   if (url.pathname.startsWith("/app/assets/")) {
+    // Another build's file is the browser's to fetch: WebKit cancels what a
+    // worker is fetching when the next one replaces it.
+    if (!PRECACHE.includes(url.pathname)) return;
     event.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
     return;
   }

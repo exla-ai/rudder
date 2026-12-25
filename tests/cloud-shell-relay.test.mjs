@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { setImmediate as tick } from "node:timers/promises";
+import { setImmediate as tick, setTimeout as sleep } from "node:timers/promises";
 
 const { ShellRelay } = await import("../cloud/src/shell-relay.ts");
 
@@ -39,6 +39,7 @@ test("typing reaches the account's home only once its shell is open, and output 
   assert.deepEqual(posted, [["home-of-a", "shell-open", { cols: 80, rows: 24 }]]);
   assert.deepEqual(ws.sent, [{ type: "ready", replay: "$ ", key: "k", at: 0 }]);
   ws.emit("message", JSON.stringify({ type: "input", data: "ls\r", id: 0.5 }));
+  await tick();
   assert.deepEqual(posted[1], ["home-of-a", { type: "shell-input", data: "ls\r", id: 0.5 }]);
   assert.equal(relay.fromHome("home-of-a", { type: "shell-output", data: "file" }), true);
   assert.equal(relay.fromHome("home-of-b", { type: "shell-output", data: "other" }), true);
@@ -48,6 +49,21 @@ test("typing reaches the account's home only once its shell is open, and output 
   assert.equal(relay.fromHome("home-of-a", { type: "shell-entered", id: 0.5, at: 7 }), true);
   assert.deepEqual(ws.sent[2], { type: "entered", id: 0.5, at: 7 });
   assert.equal(ws.sent.length, 3);
+  // Alone, a page may draw keys ahead of the shell. What another device types waits until it has stopped.
+  ws.emit("message", JSON.stringify({ type: "alone", at: 5 }));
+  assert.deepEqual(ws.sent[3], { type: "alone", at: 5 });
+  const other = socket();
+  relay.attach("a", other);
+  other.emit("message", JSON.stringify({ type: "open", cols: 80, rows: 24, page: "other" }));
+  await tick();
+  other.emit("message", JSON.stringify({ type: "input", data: "sudo ls\r", id: 1 }));
+  ws.emit("message", JSON.stringify({ type: "alone", at: 6 }));
+  await sleep(30);
+  assert.equal(ws.sent.length, 5, "it is not told again that it is alone");
+  assert.notEqual(posted.at(-1)[1].data, "sudo ls\r");
+  ws.emit("message", JSON.stringify(ws.sent[4]));
+  await sleep(30);
+  assert.equal(posted.at(-1)[1].data, "sudo ls\r");
   relay.homeGone("home-of-a");
   assert.equal(ws.closed, 4001);
 });

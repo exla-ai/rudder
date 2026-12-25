@@ -8,6 +8,10 @@
 // and { type: "input", data, id }. To the app: { type: "ready", replay, key, at },
 // { type: "output", data }, { type: "entered", id, at }, { type: "exit" } and
 // { type: "error", message }. `key`, `id` and `at` are for app/shell-echo.js.
+// A page draws keys ahead of the shell only while it is told it is alone there:
+// it asks { type: "alone", at } and gets the same back, good for ALONE_MS. When
+// another page opens the shell it is told { type: "alone", at: 0, until } and
+// says that back. What the other one types waits for it, or for the time to run out.
 // The home sends its output as control messages; every terminal the account
 // has open sees the same shell.
 //
@@ -28,9 +32,10 @@ const MIN_WINDOW = 256 * 1024;
 const MAX_WINDOW = 4 * 1024 * 1024;
 const QUEUE_MS = 200;
 const STALL_MS = 10_000;
+const ALONE_MS = 3_000;
 
 /** Characters sent to one terminal (none until its repaint, which `arrived` then waits on), up to its last ping and up to its last pong. */
-type Viewer = { sent: number; marked: number; arrived: number; window: number; best: number; stall?: NodeJS.Timeout };
+type Viewer = { sent: number; marked: number; arrived: number; window: number; best: number; stall?: NodeJS.Timeout; page?: unknown };
 
 export type ShellRelayDeps = {
   /** The account's home with its control socket up, woken if it sleeps. Throws when there is none. */
@@ -46,6 +51,8 @@ export class ShellRelay {
   #clients = new Map<string, Map<WebSocket, Viewer>>();
   #held = new Set<string>();
   #unwatched = new Set<string>();
+  /** The page that was last told it is alone in a home's shell. It outlives its socket: the page may not know that is gone. */
+  #alone = new Map<string, { viewer: Viewer; until: number }>();
 
   constructor(deps: ShellRelayDeps) {
     this.#deps = deps;
@@ -68,6 +75,7 @@ export class ShellRelay {
   attach(accountId: string, ws: WebSocket): void {
     let homeId: string | null = null;
     let opening = false;
+    let turn: Promise<void> = Promise.resolve();
     const viewer: Viewer = { sent: 0, marked: 0, arrived: 0, window: MIN_WINDOW, best: Infinity };
     const say = (frame: Record<string, unknown>) => { if (ws.readyState === 1) ws.send(JSON.stringify(frame)); };
     const dims = (frame: Record<string, unknown>) => ({ cols: Number(frame.cols), rows: Number(frame.rows) });
@@ -83,6 +91,9 @@ export class ShellRelay {
           let clients = this.#clients.get(id);
           if (!clients) this.#clients.set(id, clients = new Map());
           clients.set(ws, viewer);
+          viewer.page = frame.page;
+          for (const other of this.#others(id, viewer)) other.send(JSON.stringify({ type: "alone", at: 0, until: this.#alone.get(id)?.until }));
+          turn = (async () => { while (this.#waits(id, viewer)) await new Promise((done) => setTimeout(done, 10)); })();
           this.#unwatched.delete(id);
           const opened = await this.#deps.rpc(id, "shell-open", dims(frame)) as { replay: string; key?: string; at?: number };
           if (ws.readyState !== 1) return;
@@ -98,7 +109,15 @@ export class ShellRelay {
       }
       if (!homeId || !viewer.sent) return;
       if (frame.type === "input" && typeof frame.data === "string" && frame.data.length <= MAX_INPUT) {
-        this.#deps.post(homeId, { type: "shell-input", data: frame.data, id: frame.id });
+        const home = homeId;
+        void turn.then(() => {
+          if (this.#clients.get(home)?.has(ws)) this.#deps.post(home, { type: "shell-input", data: frame.data, id: frame.id });
+        });
+      } else if (frame.type === "alone" && !frame.at) {
+        if (this.#alone.get(homeId)?.until === frame.until) this.#alone.delete(homeId); // not one given since
+      } else if (frame.type === "alone" && !this.#waits(homeId, viewer) && !this.#others(homeId, viewer).length) {
+        this.#alone.set(homeId, { viewer, until: performance.now() + ALONE_MS });
+        say(frame);
       } else if (frame.type === "resize") {
         this.#deps.post(homeId, { type: "shell-resize", ...dims(frame) });
       }
@@ -117,8 +136,9 @@ export class ShellRelay {
       viewer.stall = undefined;
       this.#balance(homeId);
     });
-    ws.on("close", () => {
+    ws.on("close", (code) => {
       if (!homeId) return;
+      if (code !== 1006 && this.#alone.get(homeId)?.viewer === viewer) this.#alone.delete(homeId); // the page knows
       const clients = this.#clients.get(homeId);
       clearTimeout(viewer.stall);
       clients?.delete(ws);
@@ -126,6 +146,16 @@ export class ShellRelay {
       if (clients && !clients.size) this.#clients.delete(homeId);
     });
     ws.on("error", () => undefined);
+  }
+
+  #others(homeId: string, viewer: Viewer): WebSocket[] {
+    return [...this.#clients.get(homeId) ?? []].filter(([, other]) => other.page !== viewer.page).map(([ws]) => ws);
+  }
+
+  /** Whether another page may still draw keys ahead of the shell. */
+  #waits(homeId: string, viewer: Viewer): boolean {
+    const alone = this.#alone.get(homeId);
+    return !!alone && alone.viewer.page !== viewer.page && alone.until > performance.now();
   }
 
   /** Holds the home's shell while a terminal is behind. */

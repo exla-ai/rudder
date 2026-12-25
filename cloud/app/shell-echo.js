@@ -11,9 +11,16 @@
 // arrow) with the time it reached the terminal. A mark later than the last of
 // them means bash has taken every Enter, and only another one can leave the
 // prompt. After any other key, nothing is drawn until the next Enter's prompt.
+//
+// Another device in the same shell could press that Enter, and this page would
+// hear of it late. So keys are drawn only while Cloud has said, in the last
+// ALONE_MS, that no other page has the shell; until then Cloud holds what
+// another one types (src/shell-relay.ts). After one was here, nothing is drawn
+// until this page's own next Enter.
 const MARK = 7737;
 const SETTLE_MS = 30; // the prompt follows its mark, maybe in another message
 const ECHO_MS = 2000;
+const ALONE_MS = 2500; // less than Cloud's
 
 const plain = (ch) => ch >= " " && ch <= "~";
 
@@ -25,6 +32,7 @@ export function shellEcho(term) {
   let early = "";      // typed since the last Enter and not drawn here
   let line = null;     // { row, x, shown, text, steps }: what the shell shows after the prompt, what was typed, and the texts on the way
   let writes = 0, wroteAt = 0, timer = 0;
+  let alone = 0;       // when this page last asked, and was told, whether it is alone; 0 once another page came
 
   const layer = document.createElement("div");
   layer.className = "tp-echo";
@@ -35,7 +43,8 @@ export function shellEcho(term) {
   screen.appendChild(layer);
 
   // Bash turns bracketed paste on once it reads keys, after anything the prompt itself runs.
-  const atPrompt = () => !blocked && waiting === null && mark > at && term.modes.bracketedPasteMode;
+  const isAlone = () => Date.now() - alone < ALONE_MS;
+  const atPrompt = () => isAlone() && !blocked && waiting === null && mark > at && term.modes.bracketedPasteMode;
   const rowText = (row, from, to) => term.buffer.active.getLine(row)?.translateToString(false, from, to) ?? "";
 
   function draw() {
@@ -126,11 +135,12 @@ export function shellEcho(term) {
     /** Keys on their way to the shell. The id to send with them, when the home has to answer. */
     typed(data) {
       let id;
+      if (!isAlone()) drop();
       for (const ch of data) {
         if (plain(ch)) type(ch);
         else if (ch === "\x7f") erase();
         else {
-          if (ch === "\r") blocked = false;
+          if (ch === "\r") blocked = !alone;
           else if (ch !== "\x03") blocked = true;
           if (ch < " ") waiting = id = Math.random();
           early = "";
@@ -145,17 +155,24 @@ export function shellEcho(term) {
       at = Math.max(at, time);
       if (id === waiting) waiting = null;
     },
+    /** Cloud: no other page has the shell, asked at `time`; or, with 0, one opened it. */
+    alone(time) {
+      alone = time;
+      if (!time) { drop(); blocked = true; }
+    },
     /** Before the terminal is repainted for a new socket. */
     opened(shellKey, time, replay) {
       drop();
       // A key the last socket took with it may still arrive.
       blocked = waiting !== null || typeof time !== "number";
-      key = ""; at = time; mark = 0; waiting = null; early = "";
+      key = ""; alone = 0; at = time; mark = 0; waiting = null; early = "";
       term.reset();
       term.write(replay, () => { key = shellKey; }); // a prompt from before says nothing about now
     },
     closed: drop,
     write(data) {
+      // Something else prints at the prompt, and may ask for a secret there.
+      if (atPrompt() && !writes && !early && !line?.steps.length && performance.now() - wroteAt >= SETTLE_MS) blocked = true;
       writes++;
       term.write(data, () => { writes--; wroteAt = performance.now(); follow(); });
     },

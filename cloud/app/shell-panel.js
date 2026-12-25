@@ -13,6 +13,8 @@ import { newTerm, termTheme } from "/app/xterm-kit.js";
 import { shellEcho } from "/app/shell-echo.js";
 
 const RETRY_MS = 1500;
+const ALONE_MS = 1000;
+const page = crypto.randomUUID();
 
 const el = h(`<section class="tp" aria-label="Terminal">
   <header class="tp-head">
@@ -44,6 +46,9 @@ function showMessage(text) {
 }
 
 const send = (frame) => { if (ws?.readyState === 1) ws.send(JSON.stringify(frame)); };
+
+// Typed keys are drawn at once only while Cloud says no other page has the shell (shell-echo.js).
+setInterval(() => { if (!document.hidden) send({ type: "alone", at: Date.now() }); }, ALONE_MS);
 
 async function ensureTerm() {
   if (term) return;
@@ -94,7 +99,7 @@ async function connect(first) {
     catch { return; } // setShell says why
     if (mine !== serial) return;
     fit.fit();
-    send({ type: "open", cols: term.cols, rows: term.rows });
+    send({ type: "open", cols: term.cols, rows: term.rows, page });
   };
   socket.onmessage = (event) => {
     if (mine !== serial) return;
@@ -102,10 +107,12 @@ async function connect(first) {
     if (frame.type === "ready") {
       ready = true;
       echo.opened(frame.key, frame.at, frame.replay);
+      send({ type: "alone", at: Date.now() });
       showMessage("");
       if (!coarse) term.focus();
     } else if (frame.type === "output") echo.write(frame.data);
     else if (frame.type === "entered") echo.entered(frame.id, frame.at);
+    else if (frame.type === "alone") { echo.alone(frame.at); if (!frame.at) send(frame); }
     else if (frame.type === "exit") closeShell();
     else if (frame.type === "error") refused = frame.message;
   };

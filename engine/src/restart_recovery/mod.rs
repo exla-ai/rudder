@@ -330,7 +330,10 @@ pub(in crate::journal) fn require_runtime_admission(
     run: &str,
     epoch: u64,
 ) -> Result<()> {
-    let closed: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE project_id=?1 AND kind='runtime-drain-started' AND json_extract(payload_json,'$.run_id')=?2 AND json_extract(payload_json,'$.run_epoch')=?3)", params![project,run,sql_u64(epoch)?], |row| row.get(0))?;
+    // Accepting an agent's command passed this check in its own transaction, so
+    // a drain of this attempt can only be later than its newest one. Mailbox
+    // deliveries skip the check and hold no capability.
+    let closed: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE project_id=?1 AND sequence>COALESCE((SELECT accepted_sequence FROM commands WHERE project_id=?1 AND target_run=?2 AND target_epoch=?3 AND capability_hash IS NOT NULL ORDER BY accepted_sequence DESC LIMIT 1),0) AND kind='runtime-drain-started' AND json_extract(payload_json,'$.run_id')=?2 AND json_extract(payload_json,'$.run_epoch')=?3)", params![project,run,sql_u64(epoch)?], |row| row.get(0))?;
     ensure!(!closed, "runtime admission closed for intentional drain");
     Ok(())
 }

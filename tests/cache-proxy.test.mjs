@@ -322,10 +322,14 @@ test("the tool cache pruner evicts LRU files over limit and hourly cleanup repor
     setImmediate(() => child.emit("close", 0));
     return child;
   };
+  const dist = path.join(dir, "dist");
+  fs.mkdirSync(dist);
+  fs.writeFileSync(path.join(dist, "package.json"), '{"type":"module"}');
+  fs.writeFileSync(path.join(dist, "tool-cache.js"), `export * from ${JSON.stringify(new URL("../dist/tool-cache.js", import.meta.url).href)};\n`);
+  fs.writeFileSync(path.join(dist, "warm-snapshot.js"), "export async function pruneWarmSnapshots() {}\n");
   const runs = [];
   const job = createCleanupJob({
-    env: { HOME: home }, paths, spawnImpl, onRun: (r) => runs.push(r), toolCache,
-    warm: { pruneWarmSnapshots: async () => {} },
+    env: { HOME: home }, paths, spawnImpl, onRun: (r) => runs.push(r), toolCacheRoot: cacheRoot, dist,
     tailnet: async () => ({ code: 0, stdout: "{}", stderr: "" }),
     ownedLinks: () => [],
   });

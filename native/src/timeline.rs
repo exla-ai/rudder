@@ -12,6 +12,7 @@
 
 use super::*;
 use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 pub(crate) const TIMELINE_FILE: &str = "timeline.jsonl";
 
@@ -751,6 +752,41 @@ fn last_summary(file: &mut fs::File) -> Option<TimelineSummary> {
     None
 }
 
+/// One session log's own summary, and the file it was read from.
+struct LogFold {
+    len: u64,
+    modified: SystemTime,
+    summary: TimelineSummary,
+}
+
+/// The session logs of the run computed last. The selected row is polled every
+/// few seconds, and its logs can be hundreds of MB that rarely change, so a
+/// log is read again only when its size or modification time moved.
+static LOG_FOLDS: LazyLock<Mutex<(FoldedRun, HashMap<PathBuf, LogFold>)>> = LazyLock::new(Mutex::default);
+
+/// What a log's summary depends on besides the log: run id, creation time, folder.
+type FoldedRun = (String, String, PathBuf);
+
+/// `path`'s own summary: the one in `last` while the file is unchanged, else
+/// `read`'s. Keeps it in `folds` for the next poll. None when it cannot be read.
+fn fold_log(
+    path: &Path,
+    last: &mut HashMap<PathBuf, LogFold>,
+    folds: &mut HashMap<PathBuf, LogFold>,
+    read: impl FnOnce(SystemTime) -> std::io::Result<TimelineSummary>,
+) -> Option<TimelineSummary> {
+    // Stamped before the read: a line written meanwhile is read next time.
+    let meta = fs::metadata(path).ok()?;
+    let (len, modified) = (meta.len(), meta.modified().ok()?);
+    let fold = match last.remove(path).filter(|fold| fold.len == len && fold.modified == modified) {
+        Some(fold) => fold,
+        None => LogFold { len, modified, summary: read(modified).ok()? },
+    };
+    let summary = fold.summary.clone();
+    folds.insert(path.to_path_buf(), fold);
+    Some(summary)
+}
+
 /// Recompute the run's summary from its session log, and append it to the
 /// timeline file when it changed. Runs off the App loop.
 pub(crate) fn compute_timeline(request: &TimelineRequest) -> TimelineSummary {
@@ -779,6 +815,13 @@ pub(crate) fn compute_timeline_in(
     let since_iso = created_at_to_iso(&request.created_at);
     let since_ms = iso_millis(&since_iso).unwrap_or(0);
     let mut summary = TimelineSummary::default();
+    // Not held while the logs are read: a job for another run may be going.
+    let run = (request.run_id.clone(), request.created_at.clone(), request.cwd.clone());
+    let (last_run, mut last) = std::mem::take(&mut *LOG_FOLDS.lock().unwrap());
+    if last_run != run {
+        last.clear();
+    }
+    let mut folds = HashMap::new();
     match request.backend {
         Backend::Claude => {
             if let Some(root) = claude_projects {
@@ -791,16 +834,20 @@ pub(crate) fn compute_timeline_in(
                     if path.extension().is_some_and(|e| e == "jsonl")
                         && !file_modified_before(&path, &since_iso)
                     {
-                        if let Ok(content) = fs::read_to_string(&path) {
-                            let (model, speed) = (summary.model.clone(), summary.speed);
-                            analyze_claude_transcript(&content, since_ms, &mut summary);
+                        let fold = fold_log(&path, &mut last, &mut folds, |_| {
+                            let mut log = TimelineSummary::default();
+                            analyze_claude_transcript(&fs::read_to_string(&path)?, since_ms, &mut log);
+                            Ok(log)
+                        });
+                        if let Some(mut log) = fold {
                             let own = session.as_deref().is_none_or(|id| {
                                 path.file_stem().is_some_and(|stem| stem == id)
                             });
                             if !own {
-                                summary.model = model;
-                                summary.speed = speed;
+                                log.model = None;
+                                log.speed = None;
                             }
+                            merge(&mut summary, &log);
                         }
                     }
                 }
@@ -812,11 +859,19 @@ pub(crate) fn compute_timeline_in(
                 collect_jsonl_files(root, &mut files, 4);
                 let cwd = request.cwd.display().to_string();
                 for file in files {
-                    if file_modified_before(&file, &since_iso) || !codex_rollout_is_for(&file, &cwd) {
+                    if file_modified_before(&file, &since_iso) {
                         continue;
                     }
-                    if let Ok(content) = fs::read_to_string(&file) {
-                        analyze_codex_rollout(&content, &cwd, since_ms, &mut summary);
+                    // Another folder's rollout adds an empty summary.
+                    let fold = fold_log(&file, &mut last, &mut folds, |_| {
+                        let mut log = TimelineSummary::default();
+                        if codex_rollout_is_for(&file, &cwd) {
+                            analyze_codex_rollout(&fs::read_to_string(&file)?, &cwd, since_ms, &mut log);
+                        }
+                        Ok(log)
+                    });
+                    if let Some(log) = fold {
+                        merge(&mut summary, &log);
                     }
                 }
             }
@@ -825,18 +880,20 @@ pub(crate) fn compute_timeline_in(
         Backend::Antigravity => {
             if let Some(session) = request.session_id.as_deref() {
                 if let Some(path) = crate::antigravity::transcript_path(session) {
-                    let mtime_ms = fs::metadata(&path)
-                        .ok()
-                        .and_then(|meta| meta.modified().ok())
-                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                        .map(|dur| dur.as_millis() as u64);
-                    if let Ok(content) = fs::read_to_string(&path) {
-                        analyze_antigravity_transcript(&content, mtime_ms, since_ms, &mut summary);
+                    let fold = fold_log(&path, &mut last, &mut folds, |modified| {
+                        let mtime_ms = modified.duration_since(UNIX_EPOCH).ok().map(|dur| dur.as_millis() as u64);
+                        let mut log = TimelineSummary::default();
+                        analyze_antigravity_transcript(&fs::read_to_string(&path)?, mtime_ms, since_ms, &mut log);
+                        Ok(log)
+                    });
+                    if let Some(log) = fold {
+                        merge(&mut summary, &log);
                     }
                 }
             }
         }
     }
+    *LOG_FOLDS.lock().unwrap() = (run, folds);
     let (start, last) = read_timeline_file(&request.repo_root, &request.run_id);
     summary.start_ms = start;
     let has_data = summary.context.is_some() || summary.model_ms + summary.input + summary.output > 0;
@@ -1087,8 +1144,12 @@ mod tests {
             compute_timeline_in(&request, Some(&projects), None);
         }
         assert_eq!(lines(), 302, "an unchanged summary is not written again");
+        // Unchanged logs are not read again; one that grew is.
+        let mut log = fs::OpenOptions::new().append(true).open(sessions.join("s1.jsonl")).unwrap();
+        writeln!(log, "\n{}", r#"{"type":"assistant","timestamp":"2026-11-04T00:00:09.000Z","message":{"id":"m2","model":"claude-opus-5-5","stop_reason":"end_turn","usage":{"input_tokens":10,"cache_read_input_tokens":90,"cache_creation_input_tokens":0,"output_tokens":70}}}"#).unwrap();
+        assert_eq!(compute_timeline_in(&request, Some(&projects), None).output, 570);
         let (start, last) = read_timeline_file(&dir, "r1");
-        assert_eq!((start, last.map(|s| s.output)), (Some(800), Some(500)));
+        assert_eq!((start, last.map(|s| s.output)), (Some(800), Some(570)));
         fs::remove_dir_all(&dir).unwrap();
     }
 

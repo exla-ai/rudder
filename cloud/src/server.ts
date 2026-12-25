@@ -4358,6 +4358,11 @@ async function warmRestartWorkspaceMachine(params: {
   }
 }
 
+// A tag like `latest` can move to another image; a version or digest cannot.
+const workerImageFixed = /(?::\d+\.\d+\.\d+[\w.-]*|@sha256:[0-9a-f]{64})$/.test(flyWorkerImage);
+// Machines whose last start failed: the next one sends the image again.
+const machinesToRefresh = new Set<string>();
+
 async function refreshWorkspaceMachineImage(machineId: string): Promise<void> {
   const machine = await flyRequest<FlyMachine>(
     `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
@@ -4366,9 +4371,13 @@ async function refreshWorkspaceMachineImage(machineId: string): Promise<void> {
   if (!machine.config) {
     return;
   }
-  // Re-submit even when the configured tag text is unchanged. Fly resolves a
-  // mutable tag such as `latest` when the machine config is updated, not when
-  // an already-created machine is merely started.
+  // Everything else sent below is the machine's own config, so with the same
+  // image this update changes nothing, and Fly takes seconds over it before the
+  // machine can start. A mutable tag such as `latest` is sent every time: Fly
+  // resolves it when the config is updated, not when the machine starts.
+  if (workerImageFixed && machine.config.image === flyWorkerImage && !machinesToRefresh.has(machineId)) {
+    return;
+  }
   await flyRequest<FlyMachine>(
     `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
     {
@@ -4376,6 +4385,7 @@ async function refreshWorkspaceMachineImage(machineId: string): Promise<void> {
       body: { config: { ...machine.config, image: flyWorkerImage } },
     },
   );
+  machinesToRefresh.delete(machineId);
 }
 
 async function startFlyMachine(machineId: string, label: string): Promise<FlyMachine> {
@@ -4412,6 +4422,7 @@ async function startFlyMachine(machineId: string, label: string): Promise<FlyMac
       }
     }
   }
+  machinesToRefresh.add(machineId);
   const message = lastError instanceof Error ? lastError.message : String(lastError);
   if (message === FLY_HOST_FULL) {
     throw lastError;

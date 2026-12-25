@@ -1421,6 +1421,47 @@ serverTest("a home on an old image is updated in place once its agents are idle,
   ]);
 });
 
+// Fly prepares a machine's disk again on every config update, before it can
+// start. A wake sends one only for a new image.
+serverTest("waking a home on the current image starts it without updating the machine", async (t) => {
+  const image = "registry.fly.io/workers:7.0.0";
+  const calls = [];
+  let state = "stopped";
+  const fly = (await import("node:http")).createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    if (req.method === "POST") {
+      const start = req.url.endsWith("/start");
+      calls.push(start ? "start" : "update");
+      if (start) state = "started";
+    }
+    res.end(JSON.stringify({ id: "m-same", state, config: { image, mounts: [{ volume: "vol_1", path: "/workspace" }] } }));
+  });
+  await new Promise((resolve) => fly.listen(0, "127.0.0.1", resolve));
+  t.after(() => { fly.closeAllConnections(); fly.close(); });
+  const { base, dbPath, log } = await bootServer(t, {
+    FLY_API_TOKEN: "fly-fixture-only",
+    FLY_API_HOSTNAME: `http://127.0.0.1:${fly.address().port}`,
+    RUDDER_FLY_APP_NAME: "workers",
+    RUDDER_WORKER_IMAGE: image,
+    RUDDER_S3_BUCKET: "fixture",
+    RUDDER_DIGEST: "0",
+  });
+  const now = new Date().toISOString();
+  const db = new Database(dbPath);
+  t.after(() => db.close());
+  db.prepare("insert into rudder_tokens (token_hash, account_id, email, created_at, last_used_at) values (?,?,?,?,?)")
+    .run(tokenHash("rdr_same_image"), "acct-same", "same@example.com", now, now);
+  db.prepare(`insert into rudder_workspaces (id, account_id, workspace_key, repo_name, status, machine_id,
+    worker_token_hash, source_kind, created_at, updated_at, last_activity_at)
+    values ('home-same', 'acct-same', 'home', 'home', 'stopped', 'm-same', ?, 'home', ?, ?, ?)`)
+    .run(tokenHash("rdrw_same_image"), now, now, now);
+  const status = () => db.prepare("select status from rudder_workspaces where id = 'home-same'").get().status;
+
+  await fetch(`${base}/api/app/wake`, { method: "POST", headers: { authorization: "Bearer rdr_same_image", "content-type": "application/json" }, body: "{}" });
+  await waitFor(() => status() === "running");
+  assert.deepEqual(calls, ["start"], log());
+});
+
 serverTest("a home whose Fly host is full answers 503 in plain words, then wakes once there is room", async (t) => {
   let full = true;
   let state = "stopped";

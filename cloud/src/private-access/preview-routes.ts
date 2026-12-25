@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { RequestSlots } from "../request-slots.js";
 import { AuthorizedPreviewReports, type PreviewReport, type PreviewScope } from "./preview-access.js";
 
 export class PrivatePreviewError extends Error {
@@ -10,18 +11,18 @@ const identifier = (value: unknown): value is string => typeof value === "string
  * process records supply the run scope within that Home, never the browser.
  * All ready URLs are re-observed through that current connection before open. */
 export class PrivatePreviewRoutes {
-  #active = 0;
+  readonly #slots = new RequestSlots(8, 64);
   constructor(readonly dependencies: {
     workspace(actor: string, workspaceId: string): { homeId: string };
     rpc(homeId: string, method: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
   }) {}
-  async #bounded<T>(work: () => Promise<T>): Promise<T> {
-    if (this.#active >= 8) throw new PrivatePreviewError(429,"Too many private previews are open");
-    this.#active++;
-    try { return await work(); } finally { this.#active--; }
+  async #bounded<T>(actor: string, work: () => Promise<T>): Promise<T> {
+    const release = this.#slots.take(actor);
+    if (!release) throw new PrivatePreviewError(429,"Too many private previews are open");
+    try { return await work(); } finally { release(); }
   }
   async list(actor: string, workspaceId: string): Promise<PreviewReport[]> {
-    return this.#bounded(async () => {
+    return this.#bounded(actor, async () => {
       if (!identifier(workspaceId)) throw new PrivatePreviewError(400,"Select a project workspace");
       const { homeId } = this.dependencies.workspace(actor,workspaceId);
       const raw = await this.dependencies.rpc(homeId,"previews",{workspaceId},AbortSignal.timeout(10_000));
@@ -55,7 +56,7 @@ export class PrivatePreviewRoutes {
     return row;
   }
   async register(actor: string, workspaceId: string, request: unknown): Promise<unknown> {
-    return this.#bounded(async () => {
+    return this.#bounded(actor, async () => {
       if (!identifier(workspaceId) || Buffer.byteLength(JSON.stringify(request) ?? "") > 4096) throw new PrivatePreviewError(400,"Invalid preview registration");
       const {homeId} = this.dependencies.workspace(actor,workspaceId);
       const result = await this.dependencies.rpc(homeId,"previewRegister",{workspaceId,request},AbortSignal.timeout(5000));

@@ -342,7 +342,9 @@ Path helpers (`runRecordPath`, `eventsPath`, ...), `loadConfig`/`saveConfig`
 `loadRunRecord`/`listRuns`, and the **background LLM summarizer**
 (`maybeBackgroundLlmSummarize`): fire-and-forget, gated by an in-flight Set and
 the `taskSummaryLlm` flag, upgrades the naive task summary to an LLM-generated
-title and persists it via the atomic path above.
+title and persists it via the atomic path above. A headless run's `__worker`
+starts it once per launch, and opening the dashboard backfills a capped number
+of runs. Loading a record never does.
 
 ---
 
@@ -887,7 +889,8 @@ rudder-cloud/rudder-cloud.sqlite` locally, or restored from S3 at
 `rudder_workspaces` (unique on `account_id + workspace_key`), `rudder_settings` (OAuth
 client ids/secrets), plus the Better Auth tables. **Stateless control plane:** when
 `RUDDER_CLOUD_PERSIST_STATE=1` and `RUDDER_S3_BUCKET` is set, SQLite is restored from S3
-on boot and persisted after each request (debounced), so the Fly app can restart without
+on boot and saved when a row changed (within 750 ms for sign-ins, worker tokens and
+machine ids, otherwise within 15 s of a request), so the Fly app can restart without
 losing sails/workspaces. Deploy config: `cloud/fly.toml` + `cloud/Dockerfile`.
 
 ### 9.6 Runtimes: Fly Machines + BYOC
@@ -1444,6 +1447,9 @@ brain lives in the cloud, and the phone is a first-class client.
   (sccache keys hold absolute target paths), so crates compiled in one
   workspace hit in another. Incremental compiles (a crate's own debug build)
   are never cached; dependencies and release builds are.
+  Only burst builders add Cloud's remote sccache tier (`remoteSccache`): their
+  paths differ from the home's, so neither can use the other's entries, and a
+  home keeps its disk cache.
 - **`/sync cloud` also shows the agents.** After syncing it lists the cloud's agents for
   the repo (needs you / working / done, from the home's last state) and the laptop's
   still-running movable agents; `/sync move` hands those over through the same
@@ -1609,7 +1615,11 @@ brain lives in the cloud, and the phone is a first-class client.
   records: started, your messages, finished, merged, pushed, PR, deployed), groups it
   by project with a timeline, and stores one row per local day in `rudder_digests`
   (about two months kept). A sleeping home is woken for it until noon; after that the
-  app's `GET /api/app/digest?live=1` finishes it. The app leads with the newest digest
+  app's `GET /api/app/digest?live=1` finishes it. When the digest was the only reason
+  the home woke (`digestWakes`: no use since, no agent activity, no routines or
+  monitors, current image), the idle sweep stops it about `RUDDER_HOME_IDLE_UPDATE_MS`
+  after the wake instead of after `RUDDER_HOME_IDLE_MS`; any doubt, including a
+  control plane restart, keeps the usual idle time. The app leads with the newest digest
   (`state.digest`), `/app/digest[/<id>]` shows it by project, and "So far today" is the
   live, unstored window. The iOS shell schedules a repeating 9:01 local notification
   (`DigestReminder.swift`, turned on from the digest screen, `RUDDER_NATIVE.digest`);

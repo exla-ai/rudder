@@ -7,7 +7,8 @@ function fakePty() {
   const made = [];
   const spawn = (file, args, options) => {
     const pty = { file, options, written: [], sizes: [], onData(fn) { pty.data = fn; }, onExit(fn) { pty.exit = fn; },
-      write(d) { pty.written.push(d); }, resize(c, r) { pty.sizes.push([c, r]); } };
+      write(d) { pty.written.push(d); }, resize(c, r) { pty.sizes.push([c, r]); },
+      pause() { pty.paused = true; }, resume() { pty.paused = false; } };
     made.push(pty);
     return pty;
   };
@@ -38,4 +39,25 @@ test("a later open repaints what the shell showed, and nothing arrives twice", a
   assert.deepEqual(shell.open({ cols: 80, rows: 24 }), { replay: "" });
   assert.equal(made.length, 2);
   assert.throws(() => shell.open({ cols: 0, rows: 24 }), /size/);
+});
+
+test("a flood stops the shell until Cloud has it, and a dropped link or a slow terminal never leaves it stopped", async () => {
+  const { made, spawn } = fakePty();
+  const pings = [];
+  const shell = createMachineShell({ spawn, cwd: "/home/x", env: {}, send: () => true, ping: (data) => pings.push(data) });
+  shell.open({ cols: 80, rows: 24 });
+  const flood = async () => { made[0].data("x".repeat(300_000)); await sleep(20); };
+  await flood();
+  assert.equal(made[0].paused, true);
+  shell.pong(pings.pop());
+  assert.equal(made[0].paused, false);
+  await flood();
+  await flood();
+  assert.equal(made[0].paused, true);
+  shell.linkDown();
+  assert.equal(made[0].paused, false);
+  shell.hold(true);
+  assert.equal(made[0].paused, true);
+  shell.hold(false);
+  assert.equal(made[0].paused, false);
 });

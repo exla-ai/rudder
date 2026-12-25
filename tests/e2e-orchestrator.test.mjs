@@ -105,7 +105,19 @@ async function makeWorkspace(t) {
   });
   assert.match(legacyFiles.stdout, /\.rudder\/preexisting\.json/, "fixture starts with legacy tracked state");
 
+  // Titles come from a fake `claude` that logs each call.
+  const bin = path.join(work, "bin");
+  const titleCalls = path.join(work, "title-calls.log");
+  await fsp.mkdir(bin);
+  await fsp.writeFile(
+    path.join(bin, "claude"),
+    `#!/bin/sh\ncat >/dev/null\necho call >> '${titleCalls}'\necho '{"is_error":false,"structured_output":{"title":"Fake model title"}}'\n`,
+    { mode: 0o755 },
+  );
+
   const baseEnv = {
+    PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    ANTHROPIC_API_KEY: "",
     RUDDER_HOME: home,
     RUDDER_DISABLE_UPDATE_CHECK: "1",
     RUDDER_LEGACY_TMUX: "1",
@@ -117,7 +129,7 @@ async function makeWorkspace(t) {
     await fsp.rm(work, { recursive: true, force: true }).catch(() => {});
   });
 
-  return { work, repo, home, baseEnv, graphFile };
+  return { work, repo, home, baseEnv, graphFile, titleCalls };
 }
 
 // Run `rudder plan` with the fake model, then drive `rudder board` until the DAG
@@ -280,6 +292,19 @@ test("e2e: hard-edge DAG serializes, isolates workers, and merges through jj", {
   // The user-facing status surface stays healthy after the run.
   const status = cliSync(["status", "--json"], { cwd: ws.repo, env: ws.baseEnv });
   assert.equal(status.status, 0, `rudder status failed:\n${status.stderr}`);
+
+  // Each worker titled its own run once, and reading an untitled run asks no model.
+  const runFile = (node) => path.join(ws.repo, ".rudder", "runs", node.runId, "run.json");
+  const titled = await poll(async () => {
+    const runs = await Promise.all(nodes.map((node) => readJson(runFile(node))));
+    return runs.every((run) => run.taskSummaryLlm) ? runs : null;
+  }, { timeoutMs: 10_000 });
+  assert.ok(titled?.every((run) => run.taskSummary === "Fake model title"), "workers titled their runs");
+  const { taskSummary, taskSummaryLlm, ...untitled } = titled[0];
+  await fsp.writeFile(runFile(nodes[0]), JSON.stringify(untitled));
+  const listed = cliSync(["ls"], { cwd: ws.repo, env: ws.baseEnv });
+  assert.equal(listed.status, 0, `rudder ls failed:\n${listed.stderr}`);
+  assert.equal((await fsp.readFile(ws.titleCalls, "utf8")).trim().split("\n").length, nodes.length, "one title call per run, none from ls");
 });
 
 // ---------------------------------------------------------------------------

@@ -603,6 +603,7 @@ async function removeSnapshotFiles(repoRoot: string, key: string, dir: string): 
     await forgetJjWorkspace(repoRoot, `${WARM_WORKSPACE_PREFIX}${key}`, dir);
   }
   await removeWorkDir(`${dir}.work`);
+  await removeTree(`${dir}.links`);
   await removeTree(dir);
   for (const side of [`${dir}.lowerdir`, `${dir}.index`]) await fsp.rm(side, { force: true });
 }
@@ -854,6 +855,9 @@ function layersInUse(repoRoot: string, kept: WarmSnapshot[]): Set<string> {
     try {
       const dir = fs.readFileSync(file, "utf8").trim();
       if (dir) add(dir);
+      // A bare tree in `<snapshot>.links` goes with that snapshot, so it holds it.
+      const links = path.dirname(dir);
+      if (links.endsWith(".links")) add(links.slice(0, -".links".length));
     } catch {
       /* not a fork, or not written (yet) */
     }

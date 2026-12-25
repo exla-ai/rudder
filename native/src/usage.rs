@@ -189,6 +189,37 @@ pub(crate) fn collect_claude_usage_in(
     out
 }
 
+/// Whether a Codex rollout belongs to `cwd`, without reading its conversation.
+/// Every rollout opens with its own `session_meta`; a subagent's or a fork's is
+/// followed by its parent's, and the last one names the session's folder.
+pub(crate) fn codex_rollout_is_for(path: &Path, cwd: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        #[serde(rename = "type")]
+        kind: String,
+        payload: HeadPayload,
+    }
+    #[derive(serde::Deserialize)]
+    struct HeadPayload {
+        cwd: Option<String>,
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut session_cwd = None;
+    // One disk read covers these lines, about 22 KB each.
+    for line in io::BufReader::with_capacity(64 * 1024, file).lines() {
+        let Some(head) = line.ok().and_then(|line| serde_json::from_str::<Head>(&line).ok()) else {
+            break;
+        };
+        if head.kind != "session_meta" {
+            break;
+        }
+        session_cwd = head.payload.cwd.or(session_cwd);
+    }
+    session_cwd.as_deref() == Some(cwd)
+}
+
 pub(crate) fn collect_codex_usage(
     repo_root: &Path,
     since_iso: &str,
@@ -212,7 +243,7 @@ pub(crate) fn collect_codex_usage_in(
     let mut files = Vec::new();
     collect_jsonl_files(sessions_root, &mut files, 4);
     for file in files {
-        if file_modified_before(&file, since_iso) {
+        if file_modified_before(&file, since_iso) || !codex_rollout_is_for(&file, &target_cwd) {
             continue;
         }
         let Ok(content) = fs::read_to_string(&file) else {
@@ -340,7 +371,7 @@ pub(crate) fn created_at_to_iso(created_at: &str) -> String {
 /// creation/read tokens; codex input is billable input (the cached subset
 /// excluded) and reasoning tokens bill as output. Returns (input, output);
 /// (0, 0) when no session log matches.
-pub(crate) fn collect_run_token_usage(run: &AgentRun) -> (u64, u64) {
+pub(crate) fn collect_run_token_usage(run: &crate::timeline::TimelineRequest) -> (u64, u64) {
     let Some(home) = user_home_dir() else {
         return (0, 0);
     };
@@ -352,7 +383,7 @@ pub(crate) fn collect_run_token_usage(run: &AgentRun) -> (u64, u64) {
 }
 
 pub(crate) fn collect_run_token_usage_in(
-    run: &AgentRun,
+    run: &crate::timeline::TimelineRequest,
     claude_projects_root: &Path,
     codex_sessions_root: &Path,
 ) -> (u64, u64) {
@@ -395,14 +426,75 @@ pub(crate) fn collect_run_token_usage_in(
     (input, output)
 }
 
-/// One-shot refresh of a run's token accounting at turn completion. Keeps the
-/// larger total (the backend reports cumulative numbers, so a rescan of the same
-/// session can only grow them) so a later pass never regresses a stored figure.
-pub(crate) fn refresh_run_token_usage(run: &mut AgentRun) {
-    let (input, output) = collect_run_token_usage(run);
-    if input + output > run.tokens_in + run.tokens_out {
+/// One run's token totals, read off the App loop.
+#[derive(Debug)]
+pub(crate) struct TokenUsageJob {
+    /// The run's `completed_at` when the scan began.
+    completed_at: Option<Instant>,
+    pub(crate) input: u64,
+    pub(crate) output: u64,
+}
+
+/// Raise a run's token totals. Keeps the larger total (the backend reports
+/// cumulative numbers, so a rescan of the same session can only grow them) so a
+/// later or late pass never regresses a stored figure.
+pub(crate) fn raise_run_token_usage(run: &mut AgentRun, input: u64, output: u64) -> bool {
+    let raised = input + output > run.tokens_in + run.tokens_out;
+    if raised {
         run.tokens_in = input;
         run.tokens_out = output;
+    }
+    raised
+}
+
+impl App {
+    /// Apply a finished token scan, then start the next one a run asked for
+    /// (`tokens_due`). A session log can be hundreds of MB, so it is read on a
+    /// thread, one run at a time.
+    pub(crate) fn poll_token_usage(&mut self) {
+        if let Some((run_id, rx)) = &self.token_usage_rx {
+            // The row may have been deleted while its log was read.
+            let run = self.agents.iter_mut().find(|run| &run.id == run_id);
+            match rx.try_recv() {
+                Ok(job) => {
+                    if let Some(run) = run {
+                        // A turn that ended during the scan needs its own.
+                        run.tokens_due = run.completed_at != job.completed_at;
+                        if raise_run_token_usage(run, job.input, job.output) {
+                            self.diff_panel.revision += 1;
+                            self.dirty = true;
+                        }
+                        // While a turn runs only the diff panel asks, and the
+                        // save at the turn's end records it.
+                        if run.status != AgentStatus::Running {
+                            let _ = save_native_run_record(&self.cwd, run);
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // The scan died. Do not start the same one again.
+                    if let Some(run) = run {
+                        run.tokens_due = false;
+                    }
+                }
+            }
+            self.token_usage_rx = None;
+        }
+        let Some(run) = self.agents.iter().find(|run| run.tokens_due) else {
+            return;
+        };
+        let completed_at = run.completed_at;
+        let request = crate::timeline::TimelineRequest::for_run(&self.cwd, run);
+        let run_id = run.id.clone();
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("rudder-tokens".into())
+            .spawn(move || {
+                let (input, output) = collect_run_token_usage(&request);
+                let _ = tx.send(TokenUsageJob { completed_at, input, output });
+            });
+        self.token_usage_rx = Some((run_id, rx));
     }
 }
 

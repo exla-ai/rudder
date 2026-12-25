@@ -244,21 +244,31 @@ pub fn read_mount(state_path: &Path) -> anyhow::Result<OverlayMount> {
     Ok(mount_from_state(state_path, &read_state(state_path)?))
 }
 
-/// Points `lowers_root/<tree-key>` at an existing directory holding `tree`
-/// (for example a warm snapshot with dependencies installed), so check-out of
-/// that tree reuses it instead of materializing a copy. Keeps an existing entry.
+/// Points `<root>/<tree-key>` at an existing directory holding `tree` (for
+/// example a warm snapshot with dependencies installed), so check-out of that
+/// tree reuses it instead of materializing a copy, and returns that root for
+/// the fork to use. Keeps an existing link. The root is `lowers_root`, unless
+/// [`ensure_lower`] wrote a bare tree there: forks may have that tree mounted,
+/// so it stays, and the link goes in `<dir>.links`, removed with the snapshot.
 pub fn link_lower(lowers_root: &Path, tree: &MergedTree, dir: &Path) -> anyhow::Result<PathBuf> {
-    fs::create_dir_all(lowers_root)?;
-    let link = lowers_root.join(tree_key(tree));
-    if !link.is_dir() {
-        let _ = fs::remove_file(&link);
-        match std::os::unix::fs::symlink(dir, &link) {
-            Ok(()) => {}
-            Err(_) if link.is_dir() => {}
-            Err(err) => return Err(err.into()),
+    let mut beside = dir.as_os_str().to_owned();
+    beside.push(".links");
+    for root in [lowers_root.to_owned(), PathBuf::from(beside)] {
+        fs::create_dir_all(&root)?;
+        let link = root.join(tree_key(tree));
+        if !link.is_dir() {
+            let _ = fs::remove_file(&link);
+            match std::os::unix::fs::symlink(dir, &link) {
+                Ok(()) => {}
+                Err(_) if link.is_dir() => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        if link.is_symlink() {
+            return Ok(root);
         }
     }
-    Ok(link)
+    anyhow::bail!("bare trees hold every link name for {}", dir.display())
 }
 
 /// Writes `tree` into `lowers_root/<tree-key>` once; later forks reuse it.

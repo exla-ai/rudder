@@ -3,21 +3,27 @@
 // icons and the manifest) in front of this file, so each build is a new
 // worker: it installs with its own cache and drops every earlier one.
 //   - The shell (navigations): this build's own, saved with all its files, so
-//     an open never waits for the network to draw. That copy asks for the
-//     served shell and reloads onto a different build. The network's shell
-//     otherwise, as it comes: it is never saved apart from its files.
+//     an open never waits for the network to draw. Another build's worker
+//     replaces it. The network's shell otherwise, as it comes: it is never
+//     saved apart from its files.
 //   - /app/assets/: content-hashed and immutable, so from the cache.
 //   - Other /app files (vendor bundles, icons): network first, cached copy
 //     when offline.
 // Never touches /api/ or sign-in.
 const CACHE = `rudder-app-${BUILD}`;
 
+// The files every open needs, saved before the rest: a page that is loading
+// them from the network on a slow link then shares it with these alone.
+const FIRST = /^\/app(\/assets\/app-[^/]+)?$/;
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then((c) => c.addAll(PRECACHE.map((u) => new Request(u, { cache: "reload" }))))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    const save = (urls) => cache.addAll(urls.map((u) => new Request(u, { cache: "reload" })));
+    await save(PRECACHE.filter((u) => FIRST.test(u)));
+    await save(PRECACHE.filter((u) => !FIRST.test(u)));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
@@ -33,12 +39,15 @@ const NOT_SHELL = /^\/app\/(login|native-done|signin-error|vendor\/|[^/]*\.[^/]+
 const SHELL_BUILD = /<meta name="rudder-build" content="([0-9a-f]{16})">/;
 
 // Put into the saved shell only, so it runs even when that build's app.js
-// cannot. The shell it reloads onto comes from the network without it: one
-// reload at most. app.js may hold it for unsaved work.
-const CHECK_SERVED_BUILD = `<script>fetch("/app", { cache: "no-cache", credentials: "same-origin" }).then((r) => r.ok ? r.text() : "").then((html) => {
-  const served = ${SHELL_BUILD}.exec(html);
-  if (served && served[1] !== "${BUILD}" && dispatchEvent(new Event("rudder-new-build", { cancelable: true }))) location.reload();
-}).catch(() => {});</script>`;
+// cannot. A new build's worker takes over once it has saved all its files: the
+// page moves onto them, unless it is in use (app.js looks again when it comes
+// back into view) or was itself reloaded, so an open reloads once at most.
+// Asking for the served shell lets servedShell drop this one should that
+// worker fail to install.
+const FOLLOW_NEW_BUILD = `<script>if (performance.getEntriesByType("navigation")[0]?.type !== "reload") navigator.serviceWorker?.addEventListener("controllerchange", () => {
+  if (navigator.userActivation?.hasBeenActive === false) location.reload();
+}, { once: true });
+fetch("/app", { cache: "no-cache", credentials: "same-origin" }).catch(() => {});</script>`;
 
 async function savedShell() {
   const hit = await (await caches.open(CACHE)).match("/app");
@@ -49,11 +58,11 @@ async function savedShell() {
   const headers = new Headers(hit.headers);
   headers.delete("content-length");
   headers.delete("content-encoding");
-  return new Response(html.replace("<head>", () => `<head>${CHECK_SERVED_BUILD}`), { headers });
+  return new Response(html.replace("<head>", () => `<head>${FOLLOW_NEW_BUILD}`), { headers });
 }
 
-// A page asking which build is served. Once it is another one, the saved shell
-// goes before the page hears of it, so its reload reaches the network.
+// A page asking which build is served. Once it is another one, this worker's
+// shell goes before the page hears of it, so a reload reaches the network.
 async function servedShell(req) {
   const res = await fetch(req);
   const served = res.ok && SHELL_BUILD.exec(await res.clone().text());
@@ -68,6 +77,9 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (!(url.pathname === "/app" || url.pathname.startsWith("/app/"))) return;
   if (url.pathname.startsWith("/app/assets/")) {
+    // Another build's file is the browser's to fetch: WebKit cancels what a
+    // worker is fetching when the next one replaces it.
+    if (!PRECACHE.includes(url.pathname)) return;
     event.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
     return;
   }

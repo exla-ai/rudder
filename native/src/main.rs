@@ -23143,8 +23143,9 @@ fn handle_event(app: &mut App, event: Event) -> bool {
         }
         Event::Resize(_, _) => {
             // A real size change repaints anyway; a SIGWINCH with the same
-            // size is a request for the whole picture again.
+            // size is a request for the whole picture again, tab title included.
             app.repaint_all = true;
+            app.last_tab_emoji = None;
             app.mark_dirty();
             false
         }

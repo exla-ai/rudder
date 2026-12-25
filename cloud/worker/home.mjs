@@ -990,7 +990,7 @@ class Project {
       }
       watchRelayLink(socket, this.name);
       try { socket._socket?.setNoDelay?.(true); } catch { /* ignore */ }
-      socket.send(JSON.stringify({ type: "hello", cols: this.cols, rows: this.rows, sessionKind: "workspace", sessionId: this.workspaceId }));
+      socket.send(JSON.stringify({ type: "hello", cols: this.cols, rows: this.rows, sessionKind: "workspace", sessionId: this.workspaceId, watch: true }));
       this.io.attach(socket);
       // The relay starts a fresh replay buffer for this socket: begin it with
       // a whole picture, so the next laptop to attach sees one.
@@ -1007,6 +1007,13 @@ class Project {
         payload = JSON.parse(Buffer.isBuffer(data) ? data.toString("utf8") : String(data));
       } catch {
         return;
+      }
+      // Cloud says when the last viewer leaves and the first one comes. A
+      // viewer's own resize or repaint is proof of one too.
+      if (payload?.type === "watched") {
+        this.io.setWatched(payload.watched !== false);
+      } else if (payload?.type === "resize" || payload?.type === "repaint") {
+        this.io.setWatched(true);
       }
       if (payload?.type === "resize" && Number.isFinite(payload.cols) && Number.isFinite(payload.rows)) {
         this.cols = clamp(Math.floor(payload.cols), 20, 500);

@@ -253,6 +253,8 @@ export function createTerminalTransport({
   let gap = false;
   let flushing = false;
   let disposed = false;
+  // False while the other end says nobody is looking (setWatched).
+  let watched = true;
 
   const isCurrent = (candidate) => !disposed && socket === candidate;
   const open = () => socket?.readyState === 1;
@@ -312,7 +314,7 @@ export function createTerminalTransport({
     clearTimer();
     flushing = true;
     try {
-      if (gap) {
+      if (gap && watched) {
         gap = false;
         queue.unshift({ data: RECOVER_OUTPUT, binary: true });
         queuedBytes += RECOVER_OUTPUT.length;
@@ -364,6 +366,7 @@ export function createTerminalTransport({
       if (disposed) return false;
       if (socket && socket !== candidate) detach(socket);
       socket = candidate;
+      watched = true;
       decoder = new StringDecoder("utf8");
       firstInput = true;
       keys.reset();
@@ -371,6 +374,23 @@ export function createTerminalTransport({
       return true;
     },
     detach,
+    /**
+     * Nobody is looking: drop output instead of sending it (control messages
+     * still go). Someone is again: start with a whole repaint. A new socket
+     * starts watched, so an end that never says stays streaming.
+     */
+    setWatched(value) {
+      if (disposed || watched === value) return;
+      watched = value;
+      if (watched) {
+        flush();
+        return;
+      }
+      gap = true;
+      queue = queue.filter((entry) => !entry.binary);
+      queuedBytes = queue.reduce((sum, entry) => sum + entry.data.length, 0);
+      if (bufferedBytes() + queuedBytes <= lowWaterBytes) setPaused(false);
+    },
     writeInput(candidate, data) {
       if (!isCurrent(candidate) || !open()) return false;
       let bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);

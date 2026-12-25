@@ -80,7 +80,7 @@ import { collectFleetMetrics } from "./fleet-metrics.mjs";
 import { createEvalsManager } from "./evals.mjs";
 import { createSelfRsiActions, RSI_RECEIPT } from "./self-rsi-actions.mjs";
 import { createSelfRsiObserver } from "./self-rsi-observer.mjs";
-import { sleep, toMillis } from "./utils.mjs";
+import { sleep, toMillis, writeFileAtomic } from "./utils.mjs";
 
 // Rudder's own build, which the home loads its shared modules from: the
 // image's /opt/rudder/dist (RUDDER_DIST in the worker Dockerfile), or a
@@ -161,6 +161,8 @@ const HOME = os.homedir() || process.env.HOME || "/home/rudder";
 // "Update now" (Alt+r in a dashboard here): status.json and request, home-host.mjs.
 const HOME_UPDATE_DIR = path.join(HOME, ".rudder", "home-update");
 const TS_SOCKET = process.env.RUDDER_TAILSCALE_SOCKET || path.join(os.tmpdir(), "tailscaled.sock");
+// This home's tailnet name, which agents' Vite servers answer to (native pty_terminal.rs).
+const TAILNET_NAME_FILE = path.join(PERSIST_HOME, ".rudder", "tailnet-name");
 const TS_HOSTNAME = (process.env.RUDDER_TAILSCALE_HOSTNAME || "rudder-home").trim();
 // 1.5s: a prompt an agent is blocked on should reach the phone quickly.
 const STATE_INTERVAL_MS = 1500;
@@ -470,6 +472,8 @@ const tailscale = createTailscale({
   hostname: TS_HOSTNAME,
   log,
   onChange: () => {
+    const { dnsName } = tailscale.snapshot();
+    if (dnsName) writeFileAtomic(TAILNET_NAME_FILE, dnsName);
     lastStateJson = "";
     scheduleStateSoon();
   },
@@ -4075,6 +4079,7 @@ function buildChildEnv(vaultEnv) {
     RUDDER_DISABLE_ONBOARD_INSTALL: "1",
     RUDDER_BURST_SOCKET: BURST_SOCKET,
     RUDDER_TAILSCALE_SOCKET: TS_SOCKET,
+    RUDDER_TAILNET_NAME_FILE: TAILNET_NAME_FILE,
     RUDDER_HOME_UPDATE_DIR: HOME_UPDATE_DIR,
   };
   // Nothing an agent runs should be able to read the machine's own credentials.

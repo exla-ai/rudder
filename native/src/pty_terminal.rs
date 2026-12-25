@@ -1261,7 +1261,7 @@ impl TerminalPane {
         let command = enter_fork(
             with_tool_cache_env(
                 command,
-                std::env::var("RUDDER_AGENT_TOOL_ENV").ok().as_deref(),
+                agent_tool_env(),
                 options.cwd.as_deref(),
             ),
             options.cwd.as_deref(),
@@ -2401,20 +2401,40 @@ impl TerminalPane {
     }
 }
 
+/// Vite's own setting for a host its dev server answers besides localhost.
+const VITE_ALLOWED_HOST: &str = "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS";
+
+/// What every agent's commands get: `RUDDER_AGENT_TOOL_ENV` and, on a Cloud
+/// home, the home's tailnet name for Vite. Previews reach a dev server under
+/// that name, and Vite refuses names it does not know. The name is read at
+/// each launch: Tailscale often connects after the dashboard has started.
+pub fn agent_tool_env() -> Option<std::collections::BTreeMap<String, String>> {
+    let mut vars: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&std::env::var("RUDDER_AGENT_TOOL_ENV").ok()?).ok()?;
+    if std::env::var_os(VITE_ALLOWED_HOST).is_none() {
+        let file = std::env::var_os("RUDDER_TAILNET_NAME_FILE");
+        // No file until this home has joined a tailnet.
+        if let Some(name) = file.and_then(|file| std::fs::read_to_string(file).ok()) {
+            vars.insert(VITE_ALLOWED_HOST.to_string(), name);
+        }
+    }
+    Some(vars)
+}
+
 /// Adds the shared tool cache env (src/tool-cache.ts `toolCacheEnv("agent")`,
-/// passed down by the TS launcher as `RUDDER_AGENT_TOOL_ENV` JSON) to an agent
-/// command. Keys the command already sets win. With sccache in the env, the
-/// agent's workspace becomes `SCCACHE_BASEDIRS` (sccache keys hold absolute
-/// target paths; stripping the workspace lets one agent's crates hit in
-/// another's), in the PTY env and, for Codex, next to the other shell policy
-/// values so Codex's own commands get it too.
+/// read by `agent_tool_env`) to an agent command. Keys the command already
+/// sets win. With sccache in the env, the agent's workspace becomes
+/// `SCCACHE_BASEDIRS` (sccache keys hold absolute target paths; stripping the
+/// workspace lets one agent's crates hit in another's), in the PTY env and, for
+/// Codex, next to the other shell policy values so Codex's own commands get it
+/// too.
 pub(crate) fn with_tool_cache_env(
     command: Option<TerminalCommand>,
-    json: Option<&str>,
+    vars: Option<std::collections::BTreeMap<String, String>>,
     workspace: Option<&std::path::Path>,
 ) -> Option<TerminalCommand> {
     let mut command = command?;
-    let Some(map) = json.and_then(|json| serde_json::from_str::<std::collections::BTreeMap<String, String>>(json).ok()) else {
+    let Some(map) = vars else {
         return Some(command);
     };
     let sccache = map.contains_key("SCCACHE_DIR");
@@ -2617,14 +2637,14 @@ mod tests {
         command.env.push(("CARGO_HOME".into(), "/mine".into()));
         let json = r#"{"SCCACHE_DIR":"/c/sccache","CARGO_HOME":"/c/cargo"}"#;
         let workspace = std::path::Path::new("/w/agent-1");
-        let out = with_tool_cache_env(Some(command), Some(json), Some(workspace)).unwrap();
+        let out = with_tool_cache_env(Some(command), serde_json::from_str(json).ok(), Some(workspace)).unwrap();
         assert!(out.env.contains(&("SCCACHE_DIR".into(), "/c/sccache".into())));
         assert!(out.env.contains(&("SCCACHE_BASEDIRS".into(), "/w/agent-1".into())));
         assert!(out.env.contains(&("CARGO_HOME".into(), "/mine".into())));
         assert!(!out.env.contains(&("CARGO_HOME".into(), "/c/cargo".into())));
         assert_eq!(out.args, vec!["--x".to_string()], "no Codex policy to extend");
-        assert!(with_tool_cache_env(None, Some(json), Some(workspace)).is_none());
-        let no_sccache = with_tool_cache_env(Some(TerminalCommand::with_args("claude", ["--x"])), Some(r#"{"CARGO_HOME":"/c/cargo"}"#), Some(workspace)).unwrap();
+        assert!(with_tool_cache_env(None, serde_json::from_str(json).ok(), Some(workspace)).is_none());
+        let no_sccache = with_tool_cache_env(Some(TerminalCommand::with_args("claude", ["--x"])), serde_json::from_str(r#"{"CARGO_HOME":"/c/cargo"}"#).ok(), Some(workspace)).unwrap();
         assert!(!no_sccache.env.iter().any(|(key, _)| key == "SCCACHE_BASEDIRS"));
     }
 
@@ -2635,7 +2655,7 @@ mod tests {
             ["-c", r#"shell_environment_policy.set.SCCACHE_DIR="/c/sccache""#, "--cd", "/w/agent-2", "task"],
         );
         let json = r#"{"SCCACHE_DIR":"/c/sccache"}"#;
-        let out = with_tool_cache_env(Some(command), Some(json), Some(std::path::Path::new("/w/agent-2"))).unwrap();
+        let out = with_tool_cache_env(Some(command), serde_json::from_str(json).ok(), Some(std::path::Path::new("/w/agent-2"))).unwrap();
         assert_eq!(
             out.args,
             vec![

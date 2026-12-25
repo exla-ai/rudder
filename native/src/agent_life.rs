@@ -133,6 +133,15 @@ pub(crate) fn load_closed_agents(repo_root: &Path) -> Vec<ClosedAgent> {
     closed
 }
 
+/// The run records of closed chats that were helpers.
+pub(crate) fn closed_helper_runs(repo_root: &Path) -> Vec<AgentRun> {
+    load_closed_agents(repo_root)
+        .into_iter()
+        .filter(|closed| crate::helpers::helper_record_path(repo_root, &closed.id).exists())
+        .filter_map(|closed| read_recorded_agent(repo_root, &closed_run_dir(repo_root, &closed.id).join("run.json")).ok())
+        .collect()
+}
+
 /// Move a run's record folder to the closed list and stamp when.
 fn move_record_to_closed(repo_root: &Path, run_id: &str, closed_at: SystemTime) -> Result<(), String> {
     let from = native_run_dir(repo_root, run_id);
@@ -888,6 +897,9 @@ impl App {
             return Ok(self.delete_agent_now(index));
         }
         let closed_at = SystemTime::now();
+        let cuts_turn = self.closing_cuts_helper_turn(index);
+        let run = &mut self.agents[index];
+        run.resume_turn |= cuts_turn;
         save_native_run_record(&self.cwd, run).map_err(|error| format!("could not save its record: {error}"))?;
         move_record_to_closed(&self.cwd, &run.id, closed_at)?;
         let run = self.take_agent_row(index);

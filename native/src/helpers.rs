@@ -403,10 +403,32 @@ pub(crate) fn spawn_helper_reply(run: &AgentRun) {
 /// A Codex helper in the middle of a turn (`report_unreported_helper_ends`).
 #[derive(Default)]
 pub(crate) struct WorkingHelper {
-    /// Set once it went idle, when what Codex recorded of its turn was sent.
-    idle: Option<HelperReplyJob>,
+    /// What Codex recorded of this turn may have been sent already: the helper
+    /// went idle, or the dashboard restarted.
+    maybe_told: bool,
+    /// Set when its row was closed, which leaves nothing else to read it from.
+    closed: Option<HelperReplyJob>,
     /// Since when it is stopped, failed, paused or gone from the dashboard.
     stopped_at: Option<Instant>,
+}
+
+/// Helpers that stopped in the middle of a turn when the dashboard went away
+/// before it reported them (`resumeTurn` in the record). They wait
+/// `HELPER_SETTLE` again; one that was reported is recognized by its turn.
+pub(crate) fn restored_working_helpers(repo: &Path, agents: &[AgentRun]) -> HashMap<String, WorkingHelper> {
+    let cut_off = |run: &AgentRun| run.backend == Backend::Codex && run.parent_run.is_some() && run.resume_turn;
+    let stopped = agents
+        .iter()
+        .filter(|run| cut_off(run) && matches!(run.status, AgentStatus::Stopped | AgentStatus::Failed))
+        .map(|run| (run.id.clone(), None));
+    let closed = crate::agent_life::closed_helper_runs(repo)
+        .into_iter()
+        .filter(cut_off)
+        .map(|run| (run.id.clone(), Some(HelperReplyJob::of(&run))));
+    stopped
+        .chain(closed)
+        .map(|(id, closed)| (id, WorkingHelper { maybe_told: true, closed, stopped_at: None }))
+        .collect()
 }
 
 #[cfg(test)]
@@ -426,7 +448,7 @@ impl App {
     /// another model or harness, a message continues one that was stopped, and a
     /// closed one can be reopened. So it must stay stopped for `HELPER_SETTLE`.
     pub(crate) fn report_unreported_helper_ends(&mut self) {
-        for run in &self.agents {
+        for run in self.agents.iter_mut() {
             if run.parent_run.is_none() {
                 continue;
             }
@@ -446,8 +468,7 @@ impl App {
                 // At its prompt, silent for a minute already: only what Codex
                 // recorded says its turn is over.
                 AgentStatus::Running => {
-                    if helper.idle.is_none() {
-                        helper.idle = Some(HelperReplyJob::of(run));
+                    if !std::mem::replace(&mut helper.maybe_told, true) {
                         spawn_unreported(HelperReplyJob::of(run), None, true);
                     }
                     continue;
@@ -466,8 +487,13 @@ impl App {
                     continue;
                 }
             };
+            // Saved, so the next start reports it if this dashboard goes away first.
+            if matches!(run.status, AgentStatus::Stopped | AgentStatus::Failed) && !run.resume_turn {
+                run.resume_turn = true;
+                let _ = save_native_run_record(&self.cwd, run);
+            }
             if helper.stopped_at.get_or_insert_with(Instant::now).elapsed() >= HELPER_SETTLE {
-                spawn_unreported(HelperReplyJob::of(run), why, helper.idle.is_some());
+                spawn_unreported(HelperReplyJob::of(run), why, helper.maybe_told);
                 self.working_helpers.remove(&run.id);
             }
         }
@@ -479,20 +505,30 @@ impl App {
             }
             let settling = helper.stopped_at.get_or_insert_with(Instant::now).elapsed() < HELPER_SETTLE;
             if !settling {
-                match helper.idle.take() {
-                    Some(job) => spawn_unreported(job, Some(CLOSED_HELPER.to_string()), true),
+                match helper.closed.take() {
+                    Some(job) => spawn_unreported(job, Some(CLOSED_HELPER.to_string()), helper.maybe_told),
                     None => spawn_helper_error(cwd, run_id, CLOSED_HELPER),
                 }
             }
             settling
         });
     }
+
+    /// Call before a row is closed. True when that cuts a helper's turn off.
+    pub(crate) fn closing_cuts_helper_turn(&mut self, index: usize) -> bool {
+        let run = &self.agents[index];
+        let Some(helper) = self.working_helpers.get_mut(&run.id) else {
+            return false;
+        };
+        helper.closed = Some(HelperReplyJob::of(run));
+        true
+    }
 }
 
-fn spawn_unreported(job: HelperReplyJob, why: Option<String>, was_idle: bool) {
+fn spawn_unreported(job: HelperReplyJob, why: Option<String>, maybe_told: bool) {
     let _ = thread::Builder::new()
         .name("rudder-helper-reply".to_string())
-        .spawn(move || job.run_unreported(why, was_idle));
+        .spawn(move || job.run_unreported(why, maybe_told));
 }
 
 /// A helper's turn failed (a usage limit, an API error; the App loop's
@@ -585,9 +621,9 @@ impl HelperReplyJob {
 
     /// The end of the last turn Codex started, when no hook reported it: how the
     /// rollout says it ended or, when it does not say, `why`. Without a `why` an
-    /// end that is not recorded is no end, and nothing is sent. `was_idle`:
-    /// this turn may have been sent when the helper went idle; if so, that is all.
-    fn run_unreported(self, why: Option<String>, was_idle: bool) {
+    /// end that is not recorded is no end, and nothing is sent. `maybe_told`:
+    /// the asking agent may have this turn already; if so, that is all.
+    fn run_unreported(self, why: Option<String>, maybe_told: bool) {
         let deadline = Instant::now() + UNREPORTED_WAIT;
         let told = read_helper_record(&self.repo, &self.run_id)
             .ok()
@@ -599,7 +635,7 @@ impl HelperReplyJob {
             let last = codex_turn_events(&raw)
                 .rfind(|event| event["type"] == "task_started")
                 .and_then(|event| event["turn_id"].as_str().map(str::to_string));
-            if was_idle && last.is_some() && last == told {
+            if maybe_told && told.is_some() && last.as_ref().is_none_or(|last| told.as_ref() == Some(last)) {
                 return;
             }
             let turn = last.filter(|turn| told.as_ref() != Some(turn));

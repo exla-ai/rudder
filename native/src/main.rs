@@ -1907,7 +1907,8 @@ struct AgentRun {
     reconcile_planner: bool,
     /// The dashboard shut down while this agent was mid-turn. The home-boot
     /// reopen resumes it with one "continue" turn instead of no turn, then
-    /// clears it. Persisted as `resumeTurn` only while true.
+    /// clears it. On a Codex helper stopped, failed or closed: the same turn was
+    /// cut off, and the next start tells the agent that asked. Persisted as `resumeTurn` only while true.
     resume_turn: bool,
     /// Live planner stream parser for a RudderPlan run: turns the backend's JSON
     /// event stream into a conversation transcript + the reconstructed assistant
@@ -2588,6 +2589,11 @@ impl App {
         } else {
             restore_persisted_state(&cwd)
         };
+        let working_helpers = if cfg!(test) {
+            HashMap::new()
+        } else {
+            crate::helpers::restored_working_helpers(&cwd, &agents)
+        };
         let closed_agents = if cfg!(test) {
             Vec::new()
         } else {
@@ -2771,7 +2777,7 @@ impl App {
             rows_missing_workspace: HashSet::new(),
             last_reconcile: None,
             session_id_attempts: HashMap::new(),
-            working_helpers: HashMap::new(),
+            working_helpers,
             session_id_last_try: HashMap::new(),
             codex_session_lookup_rx: None,
             worker_selection: None,

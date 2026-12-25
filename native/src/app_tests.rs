@@ -31475,6 +31475,13 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
     while (replies("stopped").is_empty() || replies("closed").is_empty()) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
+    // The dashboard restarts: a stop it had not reported yet is still known.
+    app.working_helpers = crate::helpers::restored_working_helpers(&repo, &app.agents);
+    assert_eq!(app.working_helpers.keys().collect::<Vec<_>>(), ["stopped"]);
+    app.report_unreported_helper_ends();
+    app.working_helpers.values_mut().for_each(|helper| helper.age_for_test());
+    app.report_unreported_helper_ends();
+    thread::sleep(Duration::from_secs(4));
     let said: Vec<Vec<String>> = ids.iter().map(|id| replies(id).into_iter().filter_map(|reply| reply.error).collect()).collect();
     let _ = fs::remove_dir_all(&repo);
     assert_eq!(said[0], ["the user stopped the helper before its turn ended"]);

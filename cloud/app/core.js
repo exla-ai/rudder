@@ -96,7 +96,7 @@ export async function api(path, { method = "GET", body, raw, signal } = {}) {
   if (raw) headers["Content-Type"] = raw.type || "application/octet-stream";
   else if (body !== undefined) headers["Content-Type"] = "application/json";
   const res = await request(path, { method, headers, signal, body: raw || (body !== undefined ? JSON.stringify(body) : undefined) });
-  return answer(res);
+  return answer(res, { whole: true });
 }
 
 /**
@@ -152,10 +152,17 @@ async function request(path, { method, headers, signal, body }) {
   return res;
 }
 
-async function answer(res) {
+/** `whole`: a body cut off part way is an error. A poll takes it as no news and asks again. */
+async function answer(res, { whole = false } = {}) {
   if (res.status === 401) { app.onSignedOut?.(); throw new ApiError("Signed out", 401); }
   let data = null;
-  try { data = await res.json(); } catch { /* empty body */ }
+  try {
+    const text = await res.text();
+    if (text) data = JSON.parse(text);
+  } catch (error) {
+    if (error?.name === "AbortError" && whole) throw error;
+    if (whole && res.ok) throw new ApiError("The connection was lost while loading.", 0);
+  }
   if (!res.ok) {
     const err = new ApiError(data?.error || `${res.status} ${res.statusText || "Request failed"}`.trim(), res.status, !!data?.waking, data?.needsUpdate === true);
     err.transcriptUnavailable = data?.transcriptUnavailable === true;

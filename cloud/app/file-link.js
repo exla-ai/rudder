@@ -8,7 +8,7 @@
 // where clicking any file or subfolder opens it in place.
 import { api, saveLink } from "/app/core.js";
 import { h, icon } from "/app/render.js";
-import { FileView, errorRow, nameOf, parentOf, pathCrumbs } from "/app/file-view.js";
+import { FileView, retryRow, nameOf, parentOf, pathCrumbs } from "/app/file-view.js";
 import { fileRef, fileRefOfLink } from "/app/file-refs.js";
 import { openSide, closeSide, sideOccupant, placeSide } from "/app/side-panel.js";
 import { paneFind } from "/app/chat-find.js";
@@ -106,7 +106,7 @@ export async function openFileRef(target, ref) {
   } catch (e) {
     if (mine !== state.opening) return;
     setTitle("file");
-    const parts = [errorRow(e, "Unable to open this path")];
+    const parts = [retryRow(e, "Unable to open this path", () => { void openFileRef(target, ref); })];
     // Only offer downloads inside the download size limit.
     if (e?.status === 413 && /too large to show here$/i.test(e.message)) {
       parts.push(downloadOffer(target, ref.path));

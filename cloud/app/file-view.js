@@ -16,6 +16,9 @@ import { createEditor } from "/app/code-editor.js";
 import { paneFind, selectionIn } from "/app/chat-find.js";
 
 const FILE_POLL_MS = 2000;
+// Images of one document read at once: a machine refuses the 9th file in flight
+// (src/project-files/home.ts).
+const IMAGE_READS = 3;
 const EDIT_BYTES = 1024 * 1024;
 
 const utf8Bytes = (text) => new TextEncoder().encode(text).length;
@@ -63,6 +66,15 @@ export function iconButton(className, label, html, run) {
 export function errorRow(e, fallback = "Unable to open these files") {
   const row = h(`<div class="fp-empty fp-error"></div>`);
   row.textContent = e?.message || fallback;
+  return row;
+}
+
+/** An error in place of a file, with a button to open it again. */
+export function retryRow(e, fallback, again) {
+  const row = errorRow(e, fallback);
+  const button = h(`<button type="button" class="btn">Try again</button>`);
+  button.addEventListener("click", again);
+  row.append(h(`<br>`), button);
   return row;
 }
 
@@ -286,7 +298,7 @@ export function FileView({ onBack = null, onFolder = null, onLink, onEdit, onRea
     } catch (e) {
       if (file !== mine) return;
       statusEl.textContent = "";
-      contentEl.replaceChildren(errorRow(e, "Unable to open this file"));
+      contentEl.replaceChildren(retryRow(e, "Unable to open this file", () => { void open(source, path, { line, col, end, code }); }));
     }
   }
 
@@ -414,7 +426,8 @@ export function FileView({ onBack = null, onFolder = null, onLink, onEdit, onRea
     // Repository Markdown must not restyle or re-id the app around it.
     for (const node of box.querySelectorAll("style, link, meta, base")) node.remove();
     for (const node of box.querySelectorAll("[style], [id]")) { node.removeAttribute("style"); node.removeAttribute("id"); }
-    await Promise.all([...box.querySelectorAll("img")].map(async (img) => {
+    const images = [...box.querySelectorAll("img")];
+    const load = async (img) => {
       const src = img.getAttribute("src") || "";
       if (/^(?:https?:|data:image\/)/i.test(src)) return;
       img.removeAttribute("src");
@@ -424,7 +437,9 @@ export function FileView({ onBack = null, onFolder = null, onLink, onEdit, onRea
         const data = imageData(await f.source.read(resolved));
         if (data) img.setAttribute("src", data);
       } catch { img.alt = img.alt || `${resolved} is not available`; }
-    }));
+    };
+    const next = async () => { while (file === f && images.length) await load(images.shift()); };
+    await Promise.all(Array.from({ length: IMAGE_READS }, next));
     for (const a of box.querySelectorAll("a[href]")) {
       const href = a.getAttribute("href");
       if (/^[a-z][a-z\d+.-]*:/i.test(href) || href.startsWith("#") || href.startsWith("/")) continue;

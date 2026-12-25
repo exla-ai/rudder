@@ -4357,24 +4357,26 @@ async function warmRestartWorkspaceMachine(params: {
   }
 }
 
-// Machines being woken, and asleep ones being given a new image
-// (prepareSleepingHomes). A wake or a delete first waits for Fly to answer the
-// second, at most 10 s, so the two do not change one machine at once.
+// Machines being woken, and the image updates sent to asleep ones that Fly has
+// not answered yet (prepareSleepingHomes). A wake or a delete waits for that
+// answer first, at most 2 s.
 const machinesWaking = new Set<string>();
-const machinesPreparing = new Map<string, Promise<void>>();
+const machinesPreparing = new Map<string, Promise<unknown>>();
 
-async function machinePrepared(machineId: string): Promise<void> {
-  const preparing = machinesPreparing.get(machineId);
-  if (preparing) {
-    await Promise.race([preparing, sleep(10_000)]);
-  }
+/** False when Fly still has not answered. */
+async function machinePrepared(machineId: string): Promise<boolean> {
+  const update = machinesPreparing.get(machineId);
+  return !update || await Promise.race([update.then(() => true, () => true), sleep(2000).then(() => false)]);
 }
 
 async function wakeFlyMachine(machineId: string, label: string): Promise<FlyMachine> {
   machinesWaking.add(machineId);
   try {
-    await machinePrepared(machineId);
-    await refreshWorkspaceMachineImage(machineId);
+    // Without an answer the image is already on its way: start the machine
+    // rather than send a second update on top of the first.
+    if (await machinePrepared(machineId)) {
+      await refreshWorkspaceMachineImage(machineId);
+    }
     return await startFlyMachine(machineId, label);
   } finally {
     machinesWaking.delete(machineId);
@@ -6455,32 +6457,41 @@ async function homeMachineImage(machineId: string): Promise<{ image: string | nu
 
 // A sleeping Fly home gets a new release's image while nobody waits for it, so
 // its next wake only has to start the machine. Fly leaves a stopped machine
-// stopped when its config is updated. One home at a time and one try per image:
-// after a failure the wake sends the image itself. A home on its own host has
-// no Fly machine, and a mutable tag is sent on every wake anyway.
+// stopped when its config is updated. It starts only once some Fly home has
+// booted this image and reported in, so an image that cannot boot never spreads
+// to the sleeping ones. One home at a time and one try per image: after a
+// failure the wake sends the image itself. A home on its own host has no Fly
+// machine, and a mutable tag is sent on every wake anyway.
 const homeImagesPrepared = new Set<string>();
 let preparingHomes = false;
 async function prepareSleepingHomes(): Promise<void> {
   if (preparingHomes || !workerImageFixed || !flyApiToken || !flyAppName) {
     return;
   }
+  const homes = (listHomeRows.all() as Record<string, unknown>[]).map(rowToWorkspace).filter((home) => home.hostKind !== "external");
+  if (!homes.some((home) => homeBootedWorkerImage(home.id))) {
+    return;
+  }
   preparingHomes = true;
   try {
-    for (const raw of listHomeRows.all() as Record<string, unknown>[]) {
-      const { id, machineId, hostKind } = rowToWorkspace(raw);
-      if (hostKind === "external" || !machineId || homeImagesPrepared.has(machineId) || !homeAsleep(id, machineId)) {
+    for (const { id, machineId } of homes) {
+      if (!machineId || homeImagesPrepared.has(machineId) || !homeAsleep(id, machineId)) {
         continue;
       }
-      const preparing = prepareSleepingHome(id, machineId);
-      machinesPreparing.set(machineId, preparing);
-      await preparing;
-      machinesPreparing.delete(machineId);
+      await prepareSleepingHome(id, machineId);
       // Fly's Machines API allows about one update a second.
       await sleep(1000);
     }
   } finally {
     preparingHomes = false;
   }
+}
+
+// The home reports the image its machine booted (FLY_IMAGE_REF, which can carry
+// a digest after the tag).
+function homeBootedWorkerImage(homeId: string): boolean {
+  const image = optionalString(homeStates.get(homeId)?.host?.image);
+  return image === flyWorkerImage || image?.split("@")[0] === flyWorkerImage;
 }
 
 function homeAsleep(homeId: string, machineId: string): boolean {
@@ -6504,10 +6515,12 @@ async function prepareSleepingHome(homeId: string, machineId: string): Promise<v
     if (machine.state !== "stopped" || !machine.config || machine.config.image === flyWorkerImage) {
       return;
     }
-    await flyRequest<FlyMachine>(
+    const update = flyRequest<FlyMachine>(
       `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
       { method: "POST", body: { config: { ...machine.config, image: flyWorkerImage } } },
     );
+    machinesPreparing.set(machineId, update);
+    await update.finally(() => machinesPreparing.delete(machineId));
     console.log(`[home] ${homeId} asleep on ${String(machine.config.image)}; gave it ${flyWorkerImage} in ${Date.now() - started} ms`);
   } catch (error) {
     homeImagesPrepared.add(machineId);

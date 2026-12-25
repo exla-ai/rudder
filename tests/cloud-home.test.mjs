@@ -1463,8 +1463,9 @@ serverTest("waking a home on the current image starts it without updating the ma
 });
 
 // After a release Cloud gives sleeping homes the new image one at a time. That
-// must never start a machine or change anything but its image, and a home that
-// Fly refused, or that is opened meanwhile, wakes as it did before.
+// waits until one home has booted the image, must never start a machine or change
+// anything but its image, and a home that Fly refused, or that is opened
+// meanwhile, wakes as it did before.
 serverTest("a sleeping home gets a new image without starting, and its wake only starts it", async (t) => {
   const old = "registry.fly.io/workers:7.0.0";
   const image = "registry.fly.io/workers:7.0.1";
@@ -1500,7 +1501,7 @@ serverTest("a sleeping home gets a new image without starting, and its wake only
   });
   await new Promise((resolve) => fly.listen(0, "127.0.0.1", resolve));
   t.after(() => { fly.closeAllConnections(); fly.close(); });
-  const { base, dbPath, log } = await bootServer(t, {
+  const { port, base, dbPath, log } = await bootServer(t, {
     FLY_API_TOKEN: "fly-fixture-only",
     FLY_API_HOSTNAME: `http://127.0.0.1:${fly.address().port}`,
     RUDDER_FLY_APP_NAME: "workers",
@@ -1525,6 +1526,19 @@ serverTest("a sleeping home gets a new image without starting, and its wake only
   const wake = (name) => fetch(`${base}/api/app/wake`, { method: "POST", headers: { authorization: `Bearer rdr_${name}`, "content-type": "application/json" }, body: "{}" });
   const status = (name) => db.prepare("select status from rudder_workspaces where id = ?").get(`home-${name}`).status;
   const update = (name) => ({ config: { ...config(name), image } });
+
+  const connect = async (name, kind, booted) => {
+    const control = new WebSocket(`ws://127.0.0.1:${port}/api/rudder/home/home-${name}/control`, { headers: { authorization: `Bearer rdrw_${name}` } });
+    t.after(() => control.terminate());
+    await new Promise((resolve, reject) => control.once("open", resolve).once("error", reject));
+    return () => control.send(JSON.stringify({ type: "state", host: { kind, image: booted }, projects: [{ workspaceId: "r", agents: [{ id: "a", status: "working" }] }] }));
+  };
+  // The old image, or the new one on somebody's own host, proves nothing.
+  (await connect("external", "external", image))();
+  (await connect("awake", "fly", old))();
+  await sleep(2500);
+  assert.deepEqual(names.flatMap((name) => machines[name].calls), [], log());
+  (await connect("awake", "fly", `${image}@sha256:${"0".repeat(64)}`))();
 
   // Opened while Fly is still answering its preparation: one update, then the start.
   await waitFor(() => machines.opened.calls.length === 1);

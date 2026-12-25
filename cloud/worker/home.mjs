@@ -1418,18 +1418,18 @@ async function dispatchRpc(method, params) {
   }
   if (method === "spend") {
     const { fetchQuota } = await import(fromDist("usage.js"));
-    const { buildSpendReport } = await import("./spend-usage.mjs");
+    const { spendReport } = await import("./spend-usage.mjs");
     const quotaReport = await fetchQuota({ force: params.refresh === true, env: baseChildEnv }).catch(() => null);
     const openProjects = [...projects.values()]
       .filter((project) => project.status !== "cloning" && !project.coordinator)
       .map((project) => ({ dir: project.dir, name: project.name }));
-    return await buildSpendReport({
+    return await spendReport({
       range: String(params.range || "30d"),
       homeDir: HOME,
       projects: openProjects,
       credentials,
       quotaReport,
-    });
+    }, log);
   }
   if (method === "wrapped") {
     // Settings > Your Wrapped (cloud/app/wrapped.js): the year in the

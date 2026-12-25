@@ -70,7 +70,7 @@ test("buildSpendReport aggregates Claude multi-account, Codex, and Antigravity t
       output_tokens: 8_000,
     })}\n`);
 
-    const report = await buildSpendReport({
+    const options = {
       range: "7d",
       homeDir: root,
       projects: [{ dir: path.join(root, "repo"), name: "rudder" }],
@@ -83,7 +83,8 @@ test("buildSpendReport aggregates Claude multi-account, Codex, and Antigravity t
         antigravity: [{ id: "main", ok: true, account: "one@exla.ai", plan: "Google AI Pro" }],
       },
       now,
-    });
+    };
+    const report = await buildSpendReport(options);
 
     assert.equal(report.subscriptionsMonthlyUsd, 260);
     assert.equal(report.accounts.length, 4);
@@ -94,6 +95,21 @@ test("buildSpendReport aggregates Claude multi-account, Codex, and Antigravity t
     assert.equal(claudeMain.sessions, 1);
     assert.equal(claudeAcct2.sessions, 1);
     assert.ok(report.byHarness.antigravity.cost > 0);
+
+    // The parsed logs are kept on disk; a damaged copy is rebuilt.
+    const cacheFile = path.join(root, ".rudder", "spend", "files.json");
+    assert.equal(fs.statSync(cacheFile).mode & 0o777, 0o600);
+    assert.deepEqual(await buildSpendReport(options), report);
+    fs.writeFileSync(cacheFile, fs.readFileSync(cacheFile, "utf8").replace("100000", "900000"));
+    assert.deepEqual(await buildSpendReport(options), report);
+
+    // A harness that cannot be read is named, not counted as zero.
+    assert.deepEqual(report.unread, []);
+    const opencodeDbPath = path.join(root, "opencode.db");
+    fs.writeFileSync(opencodeDbPath, "not a database, though long enough to be read as one ".repeat(20));
+    const partial = await buildSpendReport({ ...options, opencodeDbPath });
+    assert.equal(partial.unread[0].provider, "opencode");
+    assert.deepEqual(partial.total, report.total);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

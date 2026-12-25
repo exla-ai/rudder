@@ -1603,6 +1603,42 @@ serverTest("a sleeping home gets a new image without starting, and its wake only
   assert.deepEqual(machines.half.calls, [update("half"), "start", update("half"), "start"]);
 });
 
+serverTest("admin cleanup never deletes the disk of a home whose machine is gone", async (t) => {
+  const deleted = [];
+  const fly = (await import("node:http")).createServer((req, res) => {
+    if (req.method === "DELETE") deleted.push(req.url);
+    res.statusCode = req.method === "GET" ? 404 : 200;
+    res.end("{}");
+  });
+  await new Promise((resolve) => fly.listen(0, "127.0.0.1", resolve));
+  t.after(() => { fly.closeAllConnections(); fly.close(); });
+  const { base, dbPath, log } = await bootServer(t, {
+    FLY_API_TOKEN: "fly-fixture-only",
+    FLY_API_HOSTNAME: `http://127.0.0.1:${fly.address().port}`,
+    RUDDER_FLY_APP_NAME: "workers",
+    RUDDER_WORKER_IMAGE: "registry.fly.io/workers:1.0.0",
+    RUDDER_ADMIN_TOKEN: "admin-fixture-only",
+    RUDDER_S3_BUCKET: "fixture",
+  });
+  const now = new Date().toISOString();
+  const db = new Database(dbPath);
+  t.after(() => db.close());
+  for (const kind of ["home", "repo"]) {
+    db.prepare(`insert into rudder_workspaces (id, account_id, workspace_key, repo_name, status, machine_id, volume_id,
+      worker_token_hash, source_kind, created_at, updated_at) values (?, 'acct', ?, ?, 'stopped', ?, ?, ?, ?, ?, ?)`)
+      .run(`w-${kind}`, kind, kind, `m-${kind}`, `vol_${kind}`, tokenHash(kind), kind, now, now);
+  }
+  const res = await fetch(`${base}/api/admin/workspace/gc`, { method: "POST", headers: { authorization: "Bearer admin-fixture-only" } });
+  const body = await res.json();
+  assert.equal(res.status, 200, log());
+  assert.deepEqual(body.errors, []);
+  assert.deepEqual(body.reclaimedWorkspaces.map((w) => w.id).sort(), ["w-home", "w-repo"]);
+  assert.deepEqual(body.reclaimedVolumes, [{ id: "w-repo", volumeId: "vol_repo" }]);
+  assert.equal(deleted.length, 1);
+  assert.match(deleted[0], /\/volumes\/vol_repo$/);
+  assert.deepEqual(db.prepare("select machine_id as machine, volume_id as volume from rudder_workspaces where id = 'w-home'").get(), { machine: null, volume: "vol_home" });
+});
+
 serverTest("a home whose Fly host is full answers 503 in plain words, then wakes once there is room", async (t) => {
   let full = true;
   let state = "stopped";

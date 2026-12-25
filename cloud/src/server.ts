@@ -3016,7 +3016,9 @@ async function handleAdminWorkspaceGc(
         continue;
       }
       reclaimedWorkspaces.push({ id, machineId, previousStatus: status });
-      const volumeId = optionalString(row.volume_id);
+      // A home's volume is the user's disk. A home without a machine gets a new
+      // one on that volume at its next wake, so only other volumes go.
+      const volumeId = optionalString(row.source_kind) === "home" ? undefined : optionalString(row.volume_id);
       if (volumeId) {
         reclaimedVolumes.push({ id, volumeId });
       }

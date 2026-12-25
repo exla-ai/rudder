@@ -2324,7 +2324,8 @@ screen), off via `rudder telemetry off` or `RUDDER_TELEMETRY=0`.
 - **The dashboard has no HTTP client and must not grow one.** Rust appends one
   line per event to `<rudder home>/telemetry/events.jsonl`
   (`native/src/telemetry.rs`), and the `rudder` CLI that launched the dashboard
-  sends the spool every minute and at exit (`flushEventSpool`), so one
+  sends the spool every minute and at exit, 100 events per request
+  (`flushEventSpool`), so one
   implementation owns transport, redaction, and the off switch, and an event
   costs no process. A stalled POST inside the render loop would be a worse bug
   than a missing metric.

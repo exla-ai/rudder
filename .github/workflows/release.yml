@@ -28,7 +28,9 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
   # A new push to release-check/X.Y.Z replaces the staging in flight and frees
-  # its Offstage credit. A tag run always finishes.
+  # its Offstage slots and credit: GitHub signals only the step's shell, so the
+  # Offstage steps exec node, which cancels its task or sandbox before it exits.
+  # A tag run always finishes.
   cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 env:
@@ -36,6 +38,9 @@ env:
   OFFSTAGE_SDK_SHA256: 804333522a502dc1e61936f38823f5c704696e797d8ee3dda6daa5326ce629b1
 
 jobs:
+  # The two builds start with this job, not after it: they only need the draft
+  # when they upload, minutes later, and release.mjs fails there if the draft is
+  # missing or stages another commit.
   draft:
     name: Draft release
     if: github.ref_type == 'branch'
@@ -71,7 +76,7 @@ jobs:
 
   darwin:
     name: darwin-arm64 pair on Offstage
-    needs: draft
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -93,7 +98,7 @@ jobs:
         env:
           OFFSTAGE_API_KEY: ${{ secrets.OFFSTAGE_API_KEY }}
           OFFSTAGE_API_URL: https://api.offstage.cloud
-        run: node .offstage/native.mjs
+        run: exec node .offstage/native.mjs
       - name: Stage the pair
         run: node scripts/release.mjs put-darwin
       - name: Offstage logs
@@ -106,7 +111,7 @@ jobs:
 
   mac:
     name: Mac app on Offstage
-    needs: draft
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -136,7 +141,7 @@ jobs:
           ASC_KEY_P8: ${{ secrets.IOS_ASC_KEY_P8 }}
           MAC_DEVELOPER_ID_P12: ${{ secrets.MAC_DEVELOPER_ID_P12 }}
           MAC_DEVELOPER_ID_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_PASSWORD }}
-        run: node .offstage/mac.mjs
+        run: exec node .offstage/mac.mjs
       - name: Sign the update feed
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}

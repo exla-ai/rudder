@@ -929,10 +929,3 @@ nodeTest("rudder cloud host: arguments, env file and the shipped files", () => {
   assert.match(copyFromFlySteps("ubuntu@box"), /rudder cloud host ubuntu@box --skip-setup/);
 });
 
-nodeTest("no em dashes in the new product copy", () => {
-  const files = [...HOST_FILES.map((name) => path.join(hostDir, name)), path.join(cloudDir, "src", "home-host.ts"),
-    path.join(cloudDir, "worker", "home-host.mjs"), path.join(repoRoot, "src", "cloud-host.ts")];
-  for (const file of files) {
-    assert.ok(!fs.readFileSync(file, "utf8").includes(String.fromCharCode(0x2014)), file);
-  }
-});

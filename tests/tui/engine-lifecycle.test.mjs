@@ -39,6 +39,9 @@ async function fixture(t, backendBody) {
   await fsp.mkdir(bin);
   const backend = path.join(bin, "claude");
   await fsp.writeFile(backend, backendBody ?? `#!/bin/sh
+# The title call for a chat: answering it like an agent left one of these
+# loops running after every test.
+[ "$1" = -p ] && exit 1
 printf '%s\\n' "$$" > ENGINE_WORKER_PID
 printf 'ENGINE_WORKER_READY\\n'
 trap 'exit 0' HUP TERM INT
@@ -215,6 +218,8 @@ test("headless view confirms deletion after rendering and SIGTERM persists a res
   await view.press("1");
   await view.press("d");
   await view.waitForText("press d again to confirm", { timeout: 10_000 });
+  // Presses under 100 ms apart are one burst, which never confirms.
+  await new Promise((done) => setTimeout(done, 200));
   await view.press("d");
   // A delete closes the chat: it leaves the list, and its record, conversation
   // and workspace wait a day under Show closed so it can be reopened.

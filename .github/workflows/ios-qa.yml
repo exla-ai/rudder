@@ -53,7 +53,7 @@ jobs:
           QA_PASS: ${{ inputs.pass }}
           RUDDER_QA_TOKEN: ${{ secrets.RUDDER_QA_TOKEN }}
           RUDDER_DEMO_TOKEN: ${{ secrets.RUDDER_DEMO_TOKEN }}
-        run: node .offstage/ios-qa.mjs
+        run: exec node .offstage/ios-qa.mjs
       - name: Encrypt the output
         env:
           PUBLIC_KEY: ${{ inputs.public_key }}

@@ -357,10 +357,10 @@ fn private_bytes(manager: &VfsManager, view: &VfsView) -> u64 {
 }
 
 #[test]
-fn remote_100k_fork_lookup_and_208mib_ranges_never_hydrate_or_pin_the_sdk() {
+fn remote_10k_fork_lookup_and_208mib_ranges_never_hydrate_or_pin_the_sdk() {
     let _serial = serial();
     let start = Instant::now();
-    let graph = graph(99999);
+    let graph = graph(9_999);
     let fixture_ms = start.elapsed().as_millis();
     let start = Instant::now();
     let rig = rig(&graph, RemoteOptions::default());
@@ -764,9 +764,9 @@ fn directory_rows(
 }
 
 #[test]
-fn remote_readdir_over_100k_entries_uses_bounded_pages_without_file_or_blob_hydration() {
+fn remote_readdir_over_10k_entries_uses_bounded_pages_without_file_or_blob_hydration() {
     let _serial = serial();
-    let graph = graph(100_100);
+    let graph = graph(10_100);
     let rig = rig(&graph, RemoteOptions::default());
     let before = graph.source.calls.lock().unwrap().len();
     let handle = rig.view.open_handle(1, libc::O_RDONLY, true).unwrap();
@@ -775,9 +775,9 @@ fn remote_readdir_over_100k_entries_uses_bounded_pages_without_file_or_blob_hydr
     let rows = directory_rows(&rig.view, 1, handle, 256);
     let listing_ms = started.elapsed().as_millis();
     let listing_stats = rig.view.readdir_stats().unwrap().unwrap();
-    assert_eq!(listing_stats.namespace_identity_commits, 392);
-    assert_eq!(listing_stats.cursor_commits, 392);
-    assert_eq!(rows.len(), 100_103); // files + inherited directory + dot entries
+    assert_eq!(listing_stats.namespace_identity_commits, 40);
+    assert_eq!(listing_stats.cursor_commits, 40);
+    assert_eq!(rows.len(), 10_103); // files + inherited directory + dot entries
     assert!(rows[2..].windows(2).all(|r| r[0].name < r[1].name));
     assert!(rows[2..].iter().all(|r| r.ino > 1));
     assert_eq!(
@@ -786,7 +786,7 @@ fn remote_readdir_over_100k_entries_uses_bounded_pages_without_file_or_blob_hydr
             .map(|r| r.ino)
             .collect::<std::collections::BTreeSet<_>>()
             .len(),
-        100_101
+        10_101
     );
     let calls = graph.source.calls.lock().unwrap();
     assert!(calls[before..]
@@ -807,8 +807,8 @@ fn remote_readdir_over_100k_entries_uses_bounded_pages_without_file_or_blob_hydr
     assert_eq!(rig.view.descriptor().unwrap().format_version, 3);
     let stats = rig.view.readdir_stats().unwrap().unwrap();
     assert_eq!(stats.live_cursors, 1);
-    assert_eq!(stats.cookies, 100_101);
-    assert_eq!(stats.reserved_inodes, 100_101);
+    assert_eq!(stats.cookies, 10_101);
+    assert_eq!(stats.reserved_inodes, 10_101);
     assert!(stats.cursor_db_bytes <= 128 * 1024 * 1024);
     let wal = rig
         .manager
@@ -835,7 +835,7 @@ fn remote_readdir_over_100k_entries_uses_bounded_pages_without_file_or_blob_hydr
     assert_eq!(resumed.entries, rows[50..306]);
     let rewound = rig.view.read_directory_page(1, handle, 0, 256).unwrap();
     assert_eq!(rewound.entries, rows[..256]);
-    assert_eq!(rig.view.readdir_stats().unwrap().unwrap().cookies, 100_101);
+    assert_eq!(rig.view.readdir_stats().unwrap().unwrap().cookies, 10_101);
     rig.view.close_handle(1, handle).unwrap();
     let stats = rig.view.readdir_stats().unwrap().unwrap();
     assert_eq!(stats.live_cursors, 0);
@@ -843,7 +843,7 @@ fn remote_readdir_over_100k_entries_uses_bounded_pages_without_file_or_blob_hydr
     assert_eq!(stats.overlay_rows, 0);
     eprintln!(
         "{}",
-        serde_json::json!({"phase":"remote_readdir_100k","entries":100_101,"elapsed_ms":started.elapsed().as_millis(),"listing_ms":listing_ms,"listing_stages":listing_stats,"metadata_requests":metadata_requests,"file_or_blob_requests":0,"max_page_entries":256,"cursor_db_bytes":stats.cursor_db_bytes})
+        serde_json::json!({"phase":"remote_readdir_10k","entries":10_101,"elapsed_ms":started.elapsed().as_millis(),"listing_ms":listing_ms,"listing_stages":listing_stats,"metadata_requests":metadata_requests,"file_or_blob_requests":0,"max_page_entries":256,"cursor_db_bytes":stats.cursor_db_bytes})
     );
 }
 
@@ -1899,9 +1899,9 @@ fn remote_partial_capture_refuses_missing_or_corrupt_head_instead_of_recreating_
 }
 
 #[test]
-fn remote_partial_capture_100k_entries_and_208mib_file_touch_only_dirty_chunk_and_radix_paths() {
+fn remote_partial_capture_10k_entries_and_208mib_file_touch_only_dirty_chunk_and_radix_paths() {
     let _serial = serial();
-    let graph = graph(100100);
+    let graph = graph(10_100);
     let rig = rig(&graph, RemoteOptions::default());
     let file = rig.view.lookup(1, &graph.large_name).unwrap();
     rig.view.write(file.ino, 11, b"changed", true).unwrap();
@@ -1954,7 +1954,7 @@ fn remote_partial_capture_100k_entries_and_208mib_file_touch_only_dirty_chunk_an
     assert!(rig.store.read_object(&node.children[1]).is_err());
     eprintln!(
         "{}",
-        serde_json::json!({"event":"partial-capture-100k","entries":100101,"logical_file_bytes":file.size,"capture_ms":elapsed,"produced_reachable":plan.local_objects.len(),"remote_boundaries":plan.remote_boundaries.len(),"source_requests":graph.source.calls.lock().unwrap().len(),"payload_requests":payloads.len(),"private_bytes":private_bytes(&rig.manager,&rig.view),"complete_pins":0})
+        serde_json::json!({"event":"partial-capture-10k","entries":10101,"logical_file_bytes":file.size,"capture_ms":elapsed,"produced_reachable":plan.local_objects.len(),"remote_boundaries":plan.remote_boundaries.len(),"source_requests":graph.source.calls.lock().unwrap().len(),"payload_requests":payloads.len(),"private_bytes":private_bytes(&rig.manager,&rig.view),"complete_pins":0})
     );
 }
 

@@ -4479,6 +4479,15 @@ pub(crate) fn short_hash(value: &str) -> String {
     format!("{:010x}", hasher.finish())[..10].to_string()
 }
 
+/// Whether run.json says the row was waiting (a question, a failed turn, an
+/// interrupt) when it was last saved. The wait itself is not loaded back.
+pub(crate) fn recorded_waiting(repo_root: &Path, run_id: &str) -> bool {
+    std::fs::read(native_run_dir(repo_root, run_id).join("run.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .is_some_and(|record| record["attention"].is_string())
+}
+
 /// Whether a row's persisted `attention` would change from `before`. Used by the
 /// poll loop so a wait that clears without any other state change is still saved.
 pub(crate) fn attention_changed(before: Option<&'static str>, run: &AgentRun) -> bool {

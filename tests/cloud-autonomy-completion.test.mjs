@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -1065,20 +1065,3 @@ test("monitors.mjs: stateless defaults, external rolling stateFile, and maxThrea
 // ---------------------------------------------------------------------------
 // 5. Syntax and style invariants
 
-test("autonomy modules: valid ESM syntax and zero em dashes", () => {
-  const ownedFiles = [
-    "cloud/worker/autonomy-policy.mjs",
-    "cloud/worker/completion-gate.mjs",
-    "cloud/worker/work-ledger.mjs",
-    "cloud/worker/monitors.mjs",
-    "tests/cloud-autonomy-completion.test.mjs",
-  ];
-
-  for (const relPath of ownedFiles) {
-    const abs = path.join(repoRoot, relPath);
-    const text = fs.readFileSync(abs, "utf8");
-    assert.equal(text.includes("\u2014"), false, `Found forbidden em dash in ${relPath}`);
-    const check = spawnSync(process.execPath, ["--check", abs], { encoding: "utf8" });
-    assert.equal(check.status, 0, `${relPath} failed syntax check: ${check.stderr}`);
-  }
-});

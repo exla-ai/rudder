@@ -28,11 +28,6 @@ use std::{
 };
 use uuid::Uuid;
 
-mod recovery;
-pub use recovery::{
-    reconcile_partial_checkpoint_data, CurrentPartialCheckpointDataRetention,
-    PartialCheckpointDataIntent,
-};
 
 pub const PURPOSE: &str = "partial-checkpoint-data-v1";
 pub const SOURCE_ROLE: &str = "quiesced_source_complement_data";
@@ -296,84 +291,6 @@ impl PreparedPartialCheckpointData {
     }
     pub fn publication_reference(&self) -> Result<ObjectRef> {
         reference(ObjectKind::ActionResult, &self.publication)
-    }
-    /// Retain only Q/Source/Runnable/envelope wrapper bytes. Capture/evidence
-    /// stay separately producer-owned. Errors never release uncertain effects.
-    pub fn retain(&self, store: &LocalStore) -> Result<PartialCheckpointDataReceipt> {
-        ensure!(
-            store.root() == self.store_root,
-            "prepared data belongs to another store"
-        );
-        ensure!(
-            self.reconcile(store)?.is_none(),
-            "producer ACK already exists; reconcile CURRENT same-operation DATA explicitly"
-        );
-        store.renew_staging(&self.staging_id, STAGING_TTL)?;
-        let meter = Meter::new();
-        inspect_q(store, &self.q, &self.publication.payload.template, &meter)?;
-        for (reference, bytes) in &self.units {
-            meter.check()?;
-            store.receive_staged(&self.staging_id, reference, bytes)?;
-        }
-        let refs: Vec<_> = self
-            .units
-            .iter()
-            .map(|(reference, _)| reference.clone())
-            .collect();
-        // The original stage is consumed by ACK. Hold a distinct read fence
-        // continuously across that commit and every post-ACK producer read.
-        recovery::with_read_staging(store, || {
-            let receipt = store.retain_object_set(
-                &self.staging_id,
-                &producer_pin(&self.publication.payload.publication_id),
-                &refs,
-            )?;
-            let result = PartialCheckpointDataReceipt {
-                format_version: 1,
-                publication_id: self.publication.payload.publication_id.clone(),
-                publication: self.publication_reference()?,
-                wrappers: receipt,
-            };
-            read_partial_checkpoint_data(store, &result)?;
-            Ok(result)
-        })
-    }
-    /// Observe CURRENT same-operation DATA using the original staging identity.
-    /// Unknown generation never reconstructs a first ACK/cleanup capability.
-    /// A replacement pin with another stage is never adopted or released.
-    pub fn reconcile(
-        &self,
-        store: &LocalStore,
-    ) -> Result<Option<CurrentPartialCheckpointDataRetention>> {
-        ensure!(
-            store.root() == self.store_root,
-            "prepared data belongs to another store"
-        );
-        recovery::with_read_staging(store, || self.read_current_retention(store))
-    }
-    fn read_current_retention(
-        &self,
-        store: &LocalStore,
-    ) -> Result<Option<CurrentPartialCheckpointDataRetention>> {
-        let Some(wrappers) =
-            store.object_set_receipt(&producer_pin(&self.publication.payload.publication_id))?
-        else {
-            return Ok(None);
-        };
-        let refs: Vec<_> = self
-            .units
-            .iter()
-            .map(|(reference, _)| reference.clone())
-            .collect();
-        check_receipt_set(&wrappers, &self.staging_id, &refs)?;
-        let receipt = PartialCheckpointDataReceipt {
-            format_version: 1,
-            publication_id: self.publication.payload.publication_id.clone(),
-            publication: self.publication_reference()?,
-            wrappers,
-        };
-        read_partial_checkpoint_data(store, &receipt)?;
-        Ok(Some(CurrentPartialCheckpointDataRetention { receipt }))
     }
 }
 

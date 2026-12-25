@@ -2,7 +2,8 @@
 // runner through the offstage API (.github/workflows/mac.yml runs it on
 // Linux). It sends mac/ at HEAD to a desktop sandbox (a headless one cannot
 // reach testmanagerd, so xcodebuild test fails there), runs
-// mac/scripts/ci.sh one stage per command, and copies the logs and, for a
+// mac/scripts/ci.sh one stage per command (the tests and the release archive at
+// the same time), and copies the logs and, for a
 // release, Rudder.dmg and release.env back to ./offstage-out/mac/.
 //
 //   OFFSTAGE_API_KEY  the team key
@@ -21,15 +22,18 @@ import { Sandbox } from "offstage-cloud"
 const release = process.env.RELEASE === "true"
 const signingCheck = process.env.SIGNING_CHECK === "true"
 const signedBuild = release || signingCheck
-const stages = signedBuild ? ["check", "sign", "notarize", "dmg"] : ["check"]
+// Stages in one group run at the same time.
+const groups = signedBuild ? [["tools"], ["check", "archive"], ["sign"], ["notarize"], ["dmg"]] : [["tools"], ["check"]]
 const notarySecrets = ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8"]
 const stageSecrets = {
+  tools: [],
   check: [],
+  archive: [],
   sign: ["MAC_DEVELOPER_ID_P12", "MAC_DEVELOPER_ID_PASSWORD"],
   notarize: notarySecrets,
   dmg: notarySecrets,
 }
-const stageEnvs = Object.fromEntries(stages.map(stage => {
+const stageEnvs = Object.fromEntries(groups.flat().map(stage => {
   const envs = { CI: "1", MAC_RELEASE: signedBuild ? "1" : "0" }
   for (const name of stageSecrets[stage]) {
     if (!process.env[name]) throw new Error(`${name} is required for ${stage}`)
@@ -64,7 +68,7 @@ async function waitReady(sandbox) {
     if (info.state === "ready") return
     if (info.state === "closed") throw new Error(`offstage: sandbox ${sandbox.id} closed before a desktop slot took it (${info.closeReason})`)
     console.log(`offstage: waiting for a desktop slot (${Math.round((Date.now() - started) / 1000)} s)`)
-    await new Promise((resolve) => setTimeout(resolve, 15_000))
+    await new Promise((resolve) => setTimeout(resolve, 3_000))
   }
 }
 
@@ -82,14 +86,18 @@ try {
   if (unpack.exitCode !== 0) throw new Error(`offstage: unpacking mac/ failed: ${unpack.stdout}${unpack.stderr}`)
 
   code = 0
-  for (const stage of stages) {
-    console.log(`::group::${stage}`)
-    const run = await sandbox.commands.run(`bash mac/scripts/ci.sh ${stage}`, { cwd: "src", envs: stageEnvs[stage], timeoutMs: 30 * 60_000 })
-    process.stdout.write(run.stdout)
-    process.stderr.write(run.stderr)
-    console.log("::endgroup::")
-    code = run.timedOut ? 124 : (run.exitCode ?? 1)
-    console.log(`offstage: ${stage} exit ${code} in ${(run.durationMs / 1000).toFixed(0)} s`)
+  for (const group of groups) {
+    const runs = await Promise.all(group.map(stage =>
+      sandbox.commands.run(`bash mac/scripts/ci.sh ${stage}`, { cwd: "src", envs: stageEnvs[stage], timeoutMs: 30 * 60_000 })))
+    for (const [index, run] of runs.entries()) {
+      const exit = run.timedOut ? 124 : (run.exitCode ?? 1)
+      console.log(`::group::${group[index]}`)
+      process.stdout.write(run.stdout)
+      process.stderr.write(run.stderr)
+      console.log("::endgroup::")
+      console.log(`offstage: ${group[index]} exit ${exit} in ${(run.durationMs / 1000).toFixed(0)} s`)
+      if (code === 0) code = exit
+    }
     if (code !== 0) break
   }
 

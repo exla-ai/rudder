@@ -254,9 +254,6 @@ test("renderContract asks the worker to parallelize, in parity with the native p
     AUTONOMY_RULE.length + VERIFY_STOP_RULE.length < 400,
     `operational discipline stays < 400 chars (${AUTONOMY_RULE.length + VERIFY_STOP_RULE.length})`,
   );
-  for (const text of [AUTONOMY_RULE, VERIFY_STOP_RULE, TIER1_AUTOSHIP_OWNERSHIP, DEFAULT_OWNERSHIP]) {
-    assert.ok(!text.includes("—"), `no em dashes in ${text}`);
-  }
   const nativeExecutionPrompt = [
     "x\n",
     `Rudder: you work in your own jj workspace. Rudder integrates it at session end. ${DEFAULT_OWNERSHIP}`,

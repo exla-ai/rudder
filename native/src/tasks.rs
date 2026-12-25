@@ -2147,7 +2147,19 @@ fn looks_like_secret_key(key: &str) -> bool {
         || lower.contains("password")
 }
 
+/// A file path. Its length and punctuation made every deep one read as a
+/// secret, so a task that named a file was titled "Read [redacted]". A folder
+/// or file name that is itself token-shaped still counts as one.
+fn is_plain_path(value: &str) -> bool {
+    ["/", "~/", "./", "../"].iter().any(|start| value.starts_with(start))
+        && value.matches('/').count() >= 2
+        && value.split('/').all(|part| crate::redact::redact_secrets(part) == part)
+}
+
 fn looks_like_secret_value(value: &str) -> bool {
+    if is_plain_path(value) {
+        return false;
+    }
     let lower = value.to_ascii_lowercase();
     let has_secret_prefix = lower.contains("api_")
         || lower.starts_with("sk-")

@@ -2611,14 +2611,17 @@ function paintNotice(node, m) {
 // Files that started uploading when they were attached (createComposer): each
 // one's saved path, or null when that upload failed or was stopped.
 const earlyUploads = new WeakMap(); // File -> promise
+// Nothing of one went out for this long: stop it. The page hears of progress
+// about every half MB, which takes 8 s at 0.5 Mbps.
+const UPLOAD_QUIET_MS = 12_000;
 
 async function uploadAttachment(ws, file) {
   return await earlyUploads.get(file) || saveAttachment(ws, file);
 }
 
-async function saveAttachment(ws, file, signal) {
+async function saveAttachment(ws, file, { signal, moved } = {}) {
   if (file.size > ATTACH_MAX_BYTES) throw new ApiError(`${file.name || "That file"} is over 25 MB`, 413);
-  const res = await api(`/api/app/upload?workspace=${encodeURIComponent(ws)}&name=${encodeURIComponent(file.name || "file")}`, { method: "POST", raw: file, signal });
+  const res = await api(`/api/app/upload?workspace=${encodeURIComponent(ws)}&name=${encodeURIComponent(file.name || "file")}`, { method: "POST", raw: file, signal, moved });
   if (!res?.path) throw new ApiError("The cloud machine did not save the file", 502);
   if (/^image\//.test(file.type)) attachPreviews.set(res.path, URL.createObjectURL(file));
   return res.path;
@@ -2648,10 +2651,17 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
   const uploadEarly = ({ file, stop }) => {
     uploading = uploading.then(async () => {
       if (stop.signal.aborted) return null;
-      // Longer than it takes at 1 Mbps: the connection is dead, and may never say so.
-      const timer = setTimeout(() => stop.abort(), 12_000 + file.size / 125);
+      // A dead connection may never say so; one that still moves is left alone.
+      // Once the file has left the page, up to 1 MB of it is still on its way:
+      // that gets the time it takes at 1 Mbps more.
+      let timer;
+      const moved = (allOut) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => stop.abort(), UPLOAD_QUIET_MS + (allOut ? Math.min(file.size, 1e6) / 125 : 0));
+      };
+      moved(false);
       try {
-        return await saveAttachment(workspace, file, stop.signal);
+        return await saveAttachment(workspace, file, { signal: stop.signal, moved });
       } finally {
         clearTimeout(timer);
       }

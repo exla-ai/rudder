@@ -56,6 +56,7 @@ mod agent_stats;
 mod agent_model;
 mod config;
 use crate::config::*;
+mod context_writer;
 mod gitio;
 use crate::gitio::*;
 mod keys;
@@ -1018,6 +1019,7 @@ struct App {
     /// relay's replay is only the tail of what was drawn.
     repaint_all: bool,
     delete_armed_frame: u64,
+    context_writer: context_writer::ContextWriter,
     /// Results from background work (workspace removal) land here; poll_agents
     /// drains them into the notice line.
     bg_notice_tx: mpsc::Sender<String>,
@@ -2755,6 +2757,7 @@ impl App {
             input_at: Instant::now(),
             repaint_all: false,
             delete_armed_frame: 0,
+            context_writer: context_writer::ContextWriter::new(bg_notices.0.clone()),
             bg_notice_tx: bg_notices.0,
             bg_notice_rx: bg_notices.1,
             task_routing_tx: task_routing.0,
@@ -3110,14 +3113,16 @@ impl App {
             .iter()
             .map(|entry| (entry.marker.clone(), entry.outcome.clone()))
             .collect();
-        let result = match launch {
-            Some((push_status, target)) => publish_rudder_context(
-                &self.cwd, &self.agents, pending, &self.task_history, &final_gates, &control_results,
-                push_status, target,
-            ),
-            None => write_rudder_context_with_history(
-                &self.cwd, &self.agents, pending, &self.task_history, &final_gates, &control_results,
-            ),
+        let (push_status, target) = launch.map_or((None, None), |(status, target)| (Some(status), target));
+        let update = ContextUpdate::new(
+            &self.cwd, &self.agents, pending, &self.task_history, &final_gates, &control_results,
+            push_status, target,
+        );
+        let result = if target.is_some() {
+            // The agent about to start reads its copy first thing.
+            update.write(&Default::default())
+        } else {
+            self.context_writer.queue(update)
         };
         let duration = started.elapsed();
         self.record_perf_duration("write_rudder_context", duration);
@@ -5961,7 +5966,10 @@ impl App {
             run.tokens_due |= self.diff_panel.open;
             self.diff_panel.tokens_refreshed_at = Some(Instant::now());
             let request = timeline::TimelineRequest::for_run(&self.cwd, run);
-            self.diff_panel.timeline_rx = Some(timeline::spawn_timeline_job(request));
+            self.diff_panel.timeline_rx = Some(timeline::spawn_timeline_job(
+                request,
+                std::mem::take(&mut self.diff_panel.timeline_logs),
+            ));
         }
         if cfg!(test) {
             return;
@@ -13248,6 +13256,13 @@ impl App {
         // that PTY becomes Done; gating on a live orchestrator stranded auto-ship
         // and other final actions at exactly that boundary.
         let path = orchestrator_plan_path(&self.cwd);
+        let has_marker = |text: &str| text.lines().any(|line| is_orchestrator_skill_marker(line.trim()));
+        if !std::fs::read_to_string(&path).is_ok_and(|text| has_marker(&text)) {
+            return;
+        }
+        // Read again under the lock: a RUDDER.md update in flight would put the
+        // marker back, and it would run twice.
+        let lock = acquire_rudder_md_lock(&self.cwd);
         let Ok(text) = std::fs::read_to_string(&path) else {
             return;
         };
@@ -13268,7 +13283,8 @@ impl App {
         if text.ends_with('\n') {
             rewritten.push('\n');
         }
-        let _ = std::fs::write(&path, rewritten);
+        let _ = replace_rudder_md(&path, &rewritten);
+        drop(lock);
         for action in actions {
             // The handlers report through self.notice on BOTH paths (push_activity
             // on success, a message on rejection), so clearing it first makes the
@@ -16713,6 +16729,8 @@ impl App {
             .map(PlannedNode::to_task)
             .collect();
         let block = rudder_plan_tasks_block(&tasks);
+        // An older update may still strip the plan block; let it finish first.
+        let _ = self.context_writer.flush();
         if let Err(error) = replace_rudder_plan_block(&self.cwd, &block) {
             self.plans[plan_index].plan_review.errors =
                 vec![format!("could not update RUDDER.md: {error}")];
@@ -23186,8 +23204,7 @@ fn clear_orchestrator_plan_markers(repo_root: &Path) -> Result<()> {
     if text.ends_with('\n') {
         rewritten.push('\n');
     }
-    std::fs::write(path, rewritten.as_bytes())?;
-    Ok(())
+    replace_rudder_md(&path, &rewritten)
 }
 
 fn is_orchestrator_skill_marker(line: &str) -> bool {

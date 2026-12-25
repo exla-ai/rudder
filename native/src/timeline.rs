@@ -680,6 +680,46 @@ impl TimelineRequest {
 pub(crate) struct TimelineJob {
     pub(crate) run_id: String,
     pub(crate) summary: TimelineSummary,
+    pub(crate) logs: TimelineLogs,
+}
+
+/// What each session log of one run held when it was last read, so a poll
+/// reads only the logs that changed since. A checkout's logs can add up to
+/// hundreds of megabytes, and the selected row is polled every few seconds
+/// whether or not its agent is working.
+#[derive(Debug, Default)]
+pub(crate) struct TimelineLogs {
+    /// The run, folder and start time the entries were read for.
+    key: Option<(String, PathBuf, String)>,
+    files: HashMap<PathBuf, TimelineLog>,
+}
+
+#[derive(Debug)]
+struct TimelineLog {
+    len: u64,
+    modified: SystemTime,
+    /// `None` when the log belongs to another folder.
+    summary: Option<TimelineSummary>,
+}
+
+impl TimelineLogs {
+    /// `path`'s entry: `seen`'s when the file is unchanged, else a fresh read.
+    fn read(
+        &mut self,
+        seen: &mut HashMap<PathBuf, TimelineLog>,
+        path: PathBuf,
+        analyze: impl FnOnce(&Path, SystemTime) -> io::Result<Option<TimelineSummary>>,
+    ) -> Option<&TimelineSummary> {
+        // Before the read, so a line appended during it is read next time.
+        let meta = fs::metadata(&path).ok()?;
+        let (len, modified) = (meta.len(), meta.modified().ok()?);
+        let log = match seen.remove(&path).filter(|log| log.len == len && log.modified == modified) {
+            Some(log) => log,
+            // A log that could not be read is tried again on the next poll.
+            None => TimelineLog { len, modified, summary: analyze(&path, modified).ok()? },
+        };
+        self.files.entry(path).insert_entry(log).into_mut().summary.as_ref()
+    }
 }
 
 fn timeline_path(repo_root: &Path, run_id: &str) -> PathBuf {
@@ -753,10 +793,11 @@ fn last_summary(file: &mut fs::File) -> Option<TimelineSummary> {
 
 /// Recompute the run's summary from its session log, and append it to the
 /// timeline file when it changed. Runs off the App loop.
-pub(crate) fn compute_timeline(request: &TimelineRequest) -> TimelineSummary {
+pub(crate) fn compute_timeline(request: &TimelineRequest, logs: &mut TimelineLogs) -> TimelineSummary {
     let home = user_home_dir();
     let mut summary = compute_timeline_in(
         request,
+        logs,
         home.as_ref().map(|h| h.join(".claude/projects")).as_deref(),
         home.as_ref().map(|h| h.join(".codex/sessions")).as_deref(),
     );
@@ -773,9 +814,15 @@ pub(crate) fn compute_timeline(request: &TimelineRequest) -> TimelineSummary {
 
 pub(crate) fn compute_timeline_in(
     request: &TimelineRequest,
+    logs: &mut TimelineLogs,
     claude_projects: Option<&Path>,
     codex_sessions: Option<&Path>,
 ) -> TimelineSummary {
+    let key = Some((request.run_id.clone(), request.cwd.clone(), request.created_at.clone()));
+    if logs.key != key {
+        *logs = TimelineLogs { key, files: HashMap::new() };
+    }
+    let mut seen = std::mem::take(&mut logs.files);
     let since_iso = created_at_to_iso(&request.created_at);
     let since_ms = iso_millis(&since_iso).unwrap_or(0);
     let mut summary = TimelineSummary::default();
@@ -791,12 +838,17 @@ pub(crate) fn compute_timeline_in(
                     if path.extension().is_some_and(|e| e == "jsonl")
                         && !file_modified_before(&path, &since_iso)
                     {
-                        if let Ok(content) = fs::read_to_string(&path) {
+                        let own = session.as_deref().is_none_or(|id| {
+                            path.file_stem().is_some_and(|stem| stem == id)
+                        });
+                        let log = logs.read(&mut seen, path, |path, _| {
+                            let mut log = TimelineSummary::default();
+                            analyze_claude_transcript(&fs::read_to_string(path)?, since_ms, &mut log);
+                            Ok(Some(log))
+                        });
+                        if let Some(log) = log {
                             let (model, speed) = (summary.model.clone(), summary.speed);
-                            analyze_claude_transcript(&content, since_ms, &mut summary);
-                            let own = session.as_deref().is_none_or(|id| {
-                                path.file_stem().is_some_and(|stem| stem == id)
-                            });
+                            merge(&mut summary, log);
                             if !own {
                                 summary.model = model;
                                 summary.speed = speed;
@@ -812,11 +864,17 @@ pub(crate) fn compute_timeline_in(
                 collect_jsonl_files(root, &mut files, 4);
                 let cwd = request.cwd.display().to_string();
                 for file in files {
-                    if file_modified_before(&file, &since_iso) || !codex_rollout_is_for(&file, &cwd) {
+                    if file_modified_before(&file, &since_iso) {
                         continue;
                     }
-                    if let Ok(content) = fs::read_to_string(&file) {
-                        analyze_codex_rollout(&content, &cwd, since_ms, &mut summary);
+                    let log = logs.read(&mut seen, file, |file, _| {
+                        let mut log = TimelineSummary::default();
+                        let ours = codex_rollout_is_for(file, &cwd)
+                            && analyze_codex_rollout(&fs::read_to_string(file)?, &cwd, since_ms, &mut log);
+                        Ok(ours.then_some(log))
+                    });
+                    if let Some(log) = log {
+                        merge(&mut summary, log);
                     }
                 }
             }
@@ -825,13 +883,14 @@ pub(crate) fn compute_timeline_in(
         Backend::Antigravity => {
             if let Some(session) = request.session_id.as_deref() {
                 if let Some(path) = crate::antigravity::transcript_path(session) {
-                    let mtime_ms = fs::metadata(&path)
-                        .ok()
-                        .and_then(|meta| meta.modified().ok())
-                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                        .map(|dur| dur.as_millis() as u64);
-                    if let Ok(content) = fs::read_to_string(&path) {
-                        analyze_antigravity_transcript(&content, mtime_ms, since_ms, &mut summary);
+                    let log = logs.read(&mut seen, path, |path, modified| {
+                        let mtime_ms = modified.duration_since(UNIX_EPOCH).ok().map(|dur| dur.as_millis() as u64);
+                        let mut log = TimelineSummary::default();
+                        analyze_antigravity_transcript(&fs::read_to_string(path)?, mtime_ms, since_ms, &mut log);
+                        Ok(Some(log))
+                    });
+                    if let Some(log) = log {
+                        merge(&mut summary, log);
                     }
                 }
             }
@@ -862,13 +921,13 @@ pub(crate) fn compute_timeline_in(
     summary
 }
 
-pub(crate) fn spawn_timeline_job(request: TimelineRequest) -> mpsc::Receiver<TimelineJob> {
+pub(crate) fn spawn_timeline_job(request: TimelineRequest, mut logs: TimelineLogs) -> mpsc::Receiver<TimelineJob> {
     let (tx, rx) = mpsc::channel();
     let _ = std::thread::Builder::new()
         .name("rudder-timeline".into())
         .spawn(move || {
-            let summary = compute_timeline(&request);
-            let _ = tx.send(TimelineJob { run_id: request.run_id, summary });
+            let summary = compute_timeline(&request, &mut logs);
+            let _ = tx.send(TimelineJob { run_id: request.run_id, summary, logs });
         });
     rx
 }
@@ -1043,7 +1102,7 @@ mod tests {
             model: String::new(),
             session_id: None,
         };
-        let summary = compute_timeline_in(&request, None, None);
+        let summary = compute_timeline_in(&request, &mut TimelineLogs::default(), None, None);
         assert_eq!(summary.start_ms, Some(800));
         assert!(format_timeline(&summary).starts_with("start 0.8s"));
         let _ = fs::remove_dir_all(&dir);
@@ -1079,16 +1138,21 @@ mod tests {
             session_id: None,
         };
         let lines = || fs::read_to_string(timeline_path(&dir, "r1")).unwrap().lines().count();
-        let summary = compute_timeline_in(&request, Some(&projects), None);
+        let mut logs = TimelineLogs::default();
+        let summary = compute_timeline_in(&request, &mut logs, Some(&projects), None);
         assert!(summary.speed.is_some(), "the summary has a memory-only field set");
         assert_eq!(summary.start_ms, Some(800));
         assert_eq!(lines(), 302, "the new summary is written");
         for _ in 0..3 {
-            compute_timeline_in(&request, Some(&projects), None);
+            compute_timeline_in(&request, &mut logs, Some(&projects), None);
         }
         assert_eq!(lines(), 302, "an unchanged summary is not written again");
         let (start, last) = read_timeline_file(&dir, "r1");
         assert_eq!((start, last.map(|s| s.output)), (Some(800), Some(500)));
+        // A log that grew is read again.
+        let reply = r#"{"type":"assistant","timestamp":"2026-11-04T00:00:09.000Z","message":{"id":"m2","model":"claude-opus-5-5","usage":{"input_tokens":10,"cache_read_input_tokens":90,"cache_creation_input_tokens":0,"output_tokens":200}}}"#;
+        fs::write(sessions.join("s1.jsonl"), [transcript[0], transcript[1], reply].join("\n")).unwrap();
+        assert_eq!(compute_timeline_in(&request, &mut logs, Some(&projects), None).output, 700);
         fs::remove_dir_all(&dir).unwrap();
     }
 

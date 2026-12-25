@@ -1,7 +1,7 @@
 // Predictive local echo for `rudder cloud` (the mosh trick).
 //
-// A keystroke to the cloud dashboard takes a round trip (~100ms from the US
-// west coast to the machine in Virginia) before its echo is drawn. The
+// A keystroke to the cloud dashboard goes to Rudder Cloud, on to the home and
+// back (up to ~190ms) before its echo is drawn. The
 // dashboard always parks the real terminal cursor on the input caret (the task
 // box, or the agent's composer), so the client can draw a typed character at
 // the caret immediately and let the cloud's frame confirm it.
@@ -13,7 +13,7 @@
 // prediction is confirmed when the model shows the same character in that
 // cell; one the cloud contradicts, or that is not echoed in time, is rolled
 // back by repainting its cell from the model. Predictions only start once the
-// measured round trip is worth hiding, and only on a visible caret over a
+// relay has answered a ping, and only on a visible caret over a
 // blank cell (typing at the end of the input, the common case).
 
 import { createRequire } from "node:module";
@@ -36,8 +36,6 @@ type Prediction = {
 };
 
 export type PredictorOptions = {
-  /** Predict only once the smoothed round trip is at least this (ms). */
-  thresholdMs?: number;
   /** A prediction not confirmed within this long is rolled back (ms). */
   timeoutMs?: number;
   /** After a rollback, stop predicting for this long (ms). */
@@ -47,6 +45,8 @@ export type PredictorOptions = {
   now?: () => number;
 };
 
+// How long an echo is taken to need until one has been timed.
+const FIRST_ECHO_MS = 150;
 const SYNC_BEGIN = "\x1b[?2026h";
 const SYNC_END = "\x1b[?2026l";
 const CURSOR_SHOW = "\x1b[?25h";
@@ -57,7 +57,6 @@ const PASTE_END = "\x1b[201~";
 export class EchoPredictor {
   private readonly model: HeadlessTerminal;
   private readonly out: (text: string) => void;
-  private readonly thresholdMs: number;
   private readonly timeoutMs: number;
   private readonly cooldownMs: number;
   private readonly predict: boolean;
@@ -105,7 +104,6 @@ export class EchoPredictor {
   constructor(cols: number, rows: number, out: (text: string) => void, options: PredictorOptions = {}) {
     this.model = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 0 });
     this.out = out;
-    this.thresholdMs = options.thresholdMs ?? 30;
     this.timeoutMs = options.timeoutMs ?? 1200;
     this.cooldownMs = options.cooldownMs ?? 1000;
     this.predict = options.predict ?? true;
@@ -139,7 +137,10 @@ export class EchoPredictor {
     return `${text}\x1b[0m\x1b8`;
   }
 
-  /** Feed a measured round trip (ms); predictions start above the threshold. */
+  /**
+   * Feed a measured round trip to the relay (ms); the first one starts
+   * predictions, however short: the echo also has to reach the home and back.
+   */
   noteRtt(ms: number): void {
     if (!Number.isFinite(ms) || ms < 0) {
       return;
@@ -148,7 +149,7 @@ export class EchoPredictor {
   }
 
   get active(): boolean {
-    return this.srtt !== null && this.srtt >= this.thresholdMs;
+    return this.srtt !== null;
   }
 
   resize(cols: number, rows: number): void {
@@ -305,7 +306,7 @@ export class EchoPredictor {
    * the caret before the key being typed now.
    */
   private releaseHold(): boolean {
-    const settle = Math.max((this.srtt ?? 0) * 1.5 + 50, (this.echoRtt ?? 0) * 1.25 + 20);
+    const settle = Math.max((this.srtt ?? 0) * 1.5 + 50, this.echoRtt === null ? FIRST_ECHO_MS : this.echoRtt * 1.25 + 20);
     if (!this.atBoundary() || this.now() - this.holdSince < settle) {
       return false;
     }

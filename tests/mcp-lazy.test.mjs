@@ -24,6 +24,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (method === "initialize") send({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } } });
   else if (method === "tools/list") send({ id, result: { tools: [{ name: "echo" }] } });
   else if (method === "tools/call") send({ id, result: { content: [{ type: "text", text: params.arguments.text }] } });
+  // As the Python SDK's servers answer a method they do not know.
+  else if (method === "server/discover") send({ id, error: { code: -32602, message: "Invalid request parameters", data: "" } });
   else if (id !== undefined) send({ id, error: { code: -32601, message: "Method not found" } });
 }).on("close", () => { log("end"); process.exit(0); });
 `;
@@ -55,7 +57,7 @@ function setup(t) {
     const open = async () => {
       // Claude Code 2.1.358 asks this first, before initialize.
       const discover = await ask("server/discover", { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "test" } } });
-      assert.equal(discover.error.code, -32601);
+      assert.equal(discover.error.code, -32602);
       const hello = await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
       send({ method: "notifications/initialized" });
       return [hello.result, (await ask("tools/list", {})).result, (await ask("prompts/list", {})).error];

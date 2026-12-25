@@ -160,6 +160,10 @@ async function bundle(styles) {
   };
 }
 
+// app.js did not load: 6.10.0's worker was fetching it when this build's took
+// over (WebKit), or a deploy landed after the shell. Once per file and tab.
+const RETRY_ONCE = "if (sessionStorage.getItem('rudder.retry') !== this.src) { sessionStorage.setItem('rudder.retry', this.src); location.reload(); }";
+
 /**
  * The shell's files (everything but vendor/), as published path -> bytes.
  * Throws on any import or tag it cannot resolve: a broken build is never written.
@@ -180,7 +184,7 @@ export async function buildShell() {
       return `  <link rel="stylesheet" href="${built.css}">\n`;
     })
     .replace(THEME, () => `<script>\n${theme}\n</script>`)
-    .replace(ENTRY, () => [...built.preload.map((p) => `<link rel="modulepreload" href="${p}">`), `<script type="module" src="${built.entry}"></script>`].join("\n  "));
+    .replace(ENTRY, () => [...built.preload.map((p) => `<link rel="modulepreload" href="${p}">`), `<script type="module" src="${built.entry}" onerror="${RETRY_ONCE}"></script>`].join("\n  "));
   files.set("index.html", Buffer.from(shell));
   // The build's id: the shell and every asset it can load. A new id is a new
   // service worker, which drops the caches of every earlier one, and an open

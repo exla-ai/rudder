@@ -1096,7 +1096,8 @@ brain lives in the cloud, and the phone is a first-class client.
   input caret), between cloud frames only (never inside `?2026h..l` or a split
   escape). The cloud's echo confirms it; a contradiction (caret moved, cell
   drawn differently) or 1.2s without an echo repaints the cells from the model.
-  Engages once the ping RTT is >= 30ms; `RUDDER_PREDICT=0` disables,
+  Engages once the relay answers the first ping, however near it is (the ping
+  leaves out the relay-to-home leg); `RUDDER_PREDICT=0` disables,
   `RUDDER_PREDICT_DEBUG=1` prints confirmed/rollback counts on exit. Measured:
   first paint 0.8ms vs 115ms, 10/10 confirmed. `rudder cloud` also keeps the
   vault's laptop config in step (Claude/Codex settings, hooks, ~/.aws,

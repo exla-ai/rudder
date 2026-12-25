@@ -272,15 +272,15 @@ async function notInMain(projectDir, name, files, env) {
 
 // A jj command that reads the checkout's files. jj refuses one in a checkout
 // that another workspace's operation moved ("The working copy is stale");
-// `jj workspace update-stale` is its own answer and keeps the edits on disk
-// (diff.mjs runJj does the same for the app's diff). Without it a chat in a
-// stale workspace could not move at all.
+// `rudder-update-stale` updates it and keeps the edits on disk, which jj's own
+// `workspace update-stale` does not (diff.mjs runJj does the same for the
+// app's diff). Without it a chat in a stale workspace could not move at all.
 async function snapshot(cwd, args, env) {
   try {
     return await vcs("jj", cwd, args, env);
   } catch (error) {
     if (!/working copy is stale/i.test(error.message)) throw error;
-    await vcs("jj", cwd, ["workspace", "update-stale"], env);
+    await vcs("jj", cwd, ["rudder-update-stale"], env);
     return await vcs("jj", cwd, args, env);
   }
 }

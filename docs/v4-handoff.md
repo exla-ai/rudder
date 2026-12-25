@@ -2,6 +2,7 @@
 
 Speed release 6.10.0, what is left (2026-12-25)
 
+- #113 (RUDDER.md written off the App loop) was taken out of this release: killing Rudder mid-write and another dashboard taking over were not tested. To ship it, revert the "Hold the RUDDER.md writer thread" commit after those tests.
 - #110 (Codex compacts in the background) waits for one real long Codex chat. It turns on a Codex feature OpenAI still marks "under development" and has only run against a fake service.
 - `jj workspace update-stale`, which Rudder runs by itself on a stale workspace, can put older files back on disk. The newer edits survive in a side commit. Four callers; the fix is on its own branch.
 - Sleeping Fly homes now get a new image before anyone wakes them (#100). The first release with it is the first real run: look for `asleep on ... gave it ...` in Cloud's log and check those machines stay stopped.

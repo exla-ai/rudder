@@ -45,7 +45,11 @@ async function savedShell() {
   const html = await hit?.text();
   // A deploy during install can leave the next build's shell here, without its files.
   if (SHELL_BUILD.exec(html)?.[1] !== BUILD) return null;
-  return new Response(html.replace("<head>", () => `<head>${CHECK_SERVED_BUILD}`), { headers: hit.headers });
+  // These describe the body as it was served, before the script went in.
+  const headers = new Headers(hit.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  return new Response(html.replace("<head>", () => `<head>${CHECK_SERVED_BUILD}`), { headers });
 }
 
 // A page asking which build is served. Once it is another one, the saved shell

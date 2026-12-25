@@ -56,16 +56,19 @@ test("the saved shell reloads once onto another build, by itself", async () => {
   const next = shell.replace(/(name="rudder-build" content=")[0-9a-f]{16}/, "$1fedcba9876543210");
   let served = shell;
   const kept = new Map([["/app", shell]]);
-  const cache = { match: async (key) => kept.has(key) ? new Response(kept.get(key)) : undefined, delete: async (key) => kept.delete(key) };
+  const cache = { match: async (key) => kept.has(key) ? new Response(kept.get(key), { headers: { "content-type": "text/html", "content-length": "9", "content-encoding": "br" } }) : undefined, delete: async (key) => kept.delete(key) };
   const on = {};
   vm.runInNewContext(files.get("sw.js").toString(), {
     self: { addEventListener: (type, fn) => { on[type] = fn; }, location: { origin: "https://rudder.test" } },
-    caches: { open: async () => cache }, fetch: async () => new Response(served), Response, URL,
+    caches: { open: async () => cache }, fetch: async () => new Response(served), Response, Headers, URL,
   });
+  let headers = null;
   const ask = async (mode, pathname = "/app") => {
     let answer = null;
     on.fetch({ request: { method: "GET", mode, url: `https://rudder.test${pathname}` }, respondWith: (value) => { answer = value; } });
-    return answer && (await answer).text();
+    if (!answer) return null;
+    headers = Object.fromEntries((await answer).headers);
+    return (await answer).text();
   };
   // Runs what the worker added to the page it answered; app.js never runs.
   const open = async (held = false) => {
@@ -79,6 +82,8 @@ test("the saved shell reloads once onto another build, by itself", async () => {
   };
 
   assert.deepEqual(await open(), { saved: true, reloads: 0 }, "the build being served: it stays");
+  await ask("navigate");
+  assert.deepEqual(headers, { "content-type": "text/html" }, "the length and encoding were the served page's");
   assert.equal(await ask("navigate", "/app/login"), null, "sign-in is Cloud's");
   served = next;
   assert.deepEqual(await open(true), { saved: true, reloads: 0 }, "unsaved work holds it");

@@ -671,15 +671,18 @@ impl Walk<'_> {
     }
 
     /// `lowers` are this directory in each read-only layer that shows through
-    /// (used for `.gitignore` and nested repo lookups only). `in_tree` is
-    /// whether the base or the current commit holds this directory: nothing in
-    /// one they lack, such as `node_modules`, needs looking up.
+    /// (used for `.gitignore` and nested repo lookups only). `ignored`: an
+    /// enclosing directory is ignored, so everything untracked in here is too,
+    /// whatever a `.gitignore` inside it says. `in_tree` is whether the base or
+    /// the current commit holds this directory: nothing in one they lack, such
+    /// as `node_modules`, needs looking up.
     async fn dir(
         &mut self,
         upper: &Path,
         dir: &RepoPath,
         lowers: &[PathBuf],
         ignores: Arc<GitIgnoreFile>,
+        ignored: bool,
         in_tree: bool,
     ) -> anyhow::Result<()> {
         for entry in fs::read_dir(upper)? {
@@ -716,14 +719,19 @@ impl Walk<'_> {
                 // tracked files of a directory someone runs `git init` in;
                 // those stay.
                 if !current.is_tree() && is_nested_repo(&disk, &child_lowers) {
+                    self.remove_subtree(&path).await?;
                     continue;
                 }
                 let gitignore = ignore_file(&disk, &child_lowers);
                 let child_ignores = ignores.chain_with_file(&path.to_internal_dir_string(), gitignore)?;
+                let child_ignored = ignored || ignores.matches(&path.to_internal_dir_string());
                 let child_in_tree = base_value.is_tree() || current.is_tree();
-                Box::pin(self.dir(&disk, &path, &child_lowers, child_ignores, child_in_tree)).await?;
+                Box::pin(self.dir(&disk, &path, &child_lowers, child_ignores, child_ignored, child_in_tree)).await?;
             } else if file_type.is_file() || file_type.is_symlink() {
-                self.file(&disk, &path, &meta, &ignores, &base_value, &current).await?;
+                self.file(&disk, &path, &meta, &ignores, ignored, &base_value, &current).await?;
+            } else {
+                // A pipe, socket or device took the place of what was here.
+                self.remove_subtree(&path).await?;
             }
         }
         Ok(())
@@ -735,6 +743,7 @@ impl Walk<'_> {
         path: &RepoPath,
         meta: &fs::Metadata,
         ignores: &GitIgnoreFile,
+        ignored: bool,
         base_value: &MergedTreeValue,
         current: &MergedTreeValue,
     ) -> anyhow::Result<()> {
@@ -752,7 +761,7 @@ impl Walk<'_> {
             self.builder.set_or_remove(path.to_owned(), Merge::absent());
         }
         if !tracked && !self.options.force_tracking_matcher.matches(path) {
-            if ignores.matches(path.as_internal_file_string()) {
+            if ignored || ignores.matches(path.as_internal_file_string()) {
                 return Ok(());
             }
             if !self.options.start_tracking_matcher.matches(path) {
@@ -831,7 +840,7 @@ impl LockedOverlayWorkingCopy {
         drop(diff);
         let lowers = lower_layers(&mount.lower);
         let ignores = options.base_ignores.chain_with_file("", ignore_file(&mount.upper, &lowers))?;
-        walk.dir(&mount.upper, RepoPath::root(), &lowers, ignores, true).await?;
+        walk.dir(&mount.upper, RepoPath::root(), &lowers, ignores, false, true).await?;
         // Conflicted paths have no file on disk: one the agent has not written
         // stays conflicted. A lower leaves it out; a live check-out removed it
         // through the mount, which left a whiteout in the upper.

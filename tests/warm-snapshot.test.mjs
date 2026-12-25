@@ -315,6 +315,12 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   // On the base with nothing to commit, and still on the warm lower.
   assert.equal(status.stdout, `${base}\ndep\n`);
   assert.deepEqual(manifest(ws, enter, [process.execPath]), want);
+
+  // Deleted files do not come back when their folder becomes a repo of its
+  // own, and a file replaced by a pipe is gone, as in jj.
+  const later = spawnSync(enter, ["sh", "-ec", "mkdir bin/node_modules; echo i > bin/node_modules/i; rm bin/*.sh; jj commit --quiet -m gone; git init -q bin; rm src/f1.txt; mkfifo src/f1.txt; jj diff --summary"], { cwd: ws, env, encoding: "utf8" });
+  assert.equal(later.status, 0, later.stderr);
+  assert.equal(later.stdout, "D src/f1.txt\n");
 });
 
 test("refreshes stack on the previous snapshot, follow the base, compact when deep, and keep what forks use", { skip: process.platform !== "linux" || !rudderJjPath() }, async (t) => {

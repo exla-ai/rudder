@@ -363,6 +363,8 @@ pub(crate) struct DiffPanel {
     pub(crate) timeline: Option<(String, crate::timeline::TimelineSummary)>,
     /// The timeline job in flight; the next one waits for it.
     pub(crate) timeline_rx: Option<Receiver<crate::timeline::TimelineJob>>,
+    /// What the last job read; the next one starts from it.
+    pub(crate) timeline_logs: crate::timeline::TimelineLogs,
     /// (run, the model Rudder had on it, newest answer seen then).
     model_baseline: Option<(String, String, u64)>,
     /// (revision, width, focused) → rendered lines and the line index of each file.
@@ -375,6 +377,7 @@ impl DiffPanel {
         Self {
             timeline: None,
             timeline_rx: None,
+            timeline_logs: Default::default(),
             model_baseline: None,
             open: false,
             run_id: None,
@@ -505,6 +508,7 @@ impl DiffPanel {
         match self.timeline_rx.as_ref().map(Receiver::try_recv) {
             Some(Ok(job)) => {
                 self.timeline_rx = None;
+                self.timeline_logs = job.logs;
                 let fresh = Some((job.run_id, job.summary));
                 if self.run_id == fresh.as_ref().map(|(id, _)| id.clone()) && self.timeline != fresh {
                     self.timeline = fresh;

@@ -5966,7 +5966,10 @@ impl App {
             run.tokens_due |= self.diff_panel.open;
             self.diff_panel.tokens_refreshed_at = Some(Instant::now());
             let request = timeline::TimelineRequest::for_run(&self.cwd, run);
-            self.diff_panel.timeline_rx = Some(timeline::spawn_timeline_job(request));
+            self.diff_panel.timeline_rx = Some(timeline::spawn_timeline_job(
+                request,
+                std::mem::take(&mut self.diff_panel.timeline_logs),
+            ));
         }
         if cfg!(test) {
             return;

@@ -140,7 +140,8 @@ let heardAt = 0;
 let worker = null;
 
 /** Watches the service worker: installing a build downloads all of it, which
- * can leave a slow link no room for a poll. The clock waits for that. */
+ * can leave a slow link no room for a poll. The clock waits for that, and after
+ * a failed install, whose data is still arriving, for the next answer. */
 export function watchWorkerInstall(registration) {
   worker = registration.installing;
   registration.addEventListener("updatefound", () => { worker = registration.installing; });
@@ -150,7 +151,7 @@ export function watchWorkerInstall(registration) {
 export function checkQuiet() {
   clearTimeout(quietTimer);
   if (!livePolls.size || !quietLimit) return;
-  if (worker?.state === "installing") heardAt = Date.now();
+  if (worker?.state === "installing" || worker?.state === "redundant") heardAt = Date.now();
   const left = heardAt + quietLimit - Date.now();
   if (left > 0) { quietTimer = setTimeout(checkQuiet, left); return; }
   // Hidden, or this timer is far too late: the page was asleep, which says
@@ -179,6 +180,7 @@ export async function livePoll(path, { etag, signal } = {}) {
   const heard = () => {
     heardAt = Date.now();
     quietBefore = false;
+    if (worker?.state === "redundant") worker = null;
     const first = !quietLimit;
     // A link this slow to answer gets twice that long next time.
     if (!answered) quietLimit = Math.min(Math.max(QUIET_MS, (heardAt - asked) * 2), QUIET_MAX_MS);

@@ -5,7 +5,7 @@ import {
 } from "/app/render.js";
 
 import {
-  app, NATIVE, PLATFORM, postNative, openExternal, ls, coarse, fitTextarea, toMs, rel, ApiError, api, livePoll, checkQuiet, watchWorkerInstall, toast, confirmDialog, track, showError, openSheet,
+  app, NATIVE, PLATFORM, postNative, openExternal, ls, coarse, fitTextarea, toMs, rel, ApiError, api, livePoll, canHoldPolls, checkQuiet, watchWorkerInstall, toast, confirmDialog, track, showError, openSheet,
   noteAppOpened, noteSignInViewed, noteSignInClicked, noteSignedIn, noteScreenInVisit, watchVisits, accountUsageLabel,
 } from "/app/core.js";
 import {
@@ -6342,6 +6342,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   }
 
   let inflight = null;
+  let heldMs = 0; // how long the last poll was held; null when another read took its place
   let destroyed = false;
   let lastErr = null;
   let waking = false;
@@ -6349,13 +6350,18 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   // The chat as the server last sent it and its ETag: a poll that finds it
   // unchanged is a 304 with no body (worker/transcripts.mjs transcriptPoll).
   let tag = { t: null, etag: null };
-  async function loadTranscript({ replace = false } = {}) {
-    if (destroyed || closedNow || (inflight && !replace)) return;
+  // `hold`: the machine answers when the chat changes (worker/transcripts.mjs
+  // holdPoll), so a reply shows as it is written.
+  async function loadTranscript({ replace = false, hold = false } = {}) {
+    if (destroyed || closedNow) { heldMs = 0; return; }
+    if (inflight && !replace) { await inflight.done; heldMs = null; return; }
     // A message receipt, edit, or explicit refresh needs a snapshot taken
     // after the action, even if a background read is still pending.
     inflight?.abort();
     const controller = new AbortController();
     inflight = controller;
+    let finish;
+    controller.done = new Promise((resolve) => { finish = resolve; });
     // With earlier pages loaded, the newest page starts where they end (its
     // `after` cursor), so messages that scroll out of its last 300 stay shown.
     const pin = store.earlier.get(key)?.pin ?? null;
@@ -6368,10 +6374,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       }
       // Edits the home answered "queued" (chat-edit.js): their receipts too.
       for (const id of editAction.queued()) page.append("pending", id);
-      const query = page.toString();
       const have = store.transcripts.get(key);
-      const { data: t, etag } = await livePoll(transcriptUrl(query ? `&${query}` : ""), { etag: have && have === tag.t ? tag.etag : null, signal: controller.signal });
-      if (controller.signal.aborted) return;
+      const held = hold && canHoldPolls() && !!have && have === tag.t;
+      if (held) page.set("wait", "1");
+      const query = page.toString();
+      const { data: t, etag, heldMs: waited } = await livePoll(transcriptUrl(query ? `&${query}` : ""), { etag: have && have === tag.t ? tag.etag : null, signal: controller.signal, held });
+      if (controller.signal.aborted) { heldMs = null; return; }
+      heldMs = waited;
       // Asked for before the first earlier page pinned it: the next poll asks again.
       if ((store.earlier.get(key)?.pin ?? null) !== pin) return;
       const hadNotice = !!transcriptNotice;
@@ -6383,6 +6392,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
         unchanged = !reconcilePending(have) && !hadNotice;
         return;
       }
+      // The first read is only the start: hold the next one at once.
+      if (!tag.t) heldMs = null;
       tag = { t, etag };
       // An edit started a new conversation: the pages loaded above were the old one's.
       if (pin && t.conversation !== store.earlier.get(key).conversation) store.earlier.delete(key);
@@ -6409,7 +6420,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
         void refreshState();
       }
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) { heldMs = null; return; }
+      heldMs = 0;
       // The state poll says so (refreshState), and one toast is enough for the
       // same outage; the chat stays as it is.
       if (err.quiet) { lastErr = err.message; return; }
@@ -6446,6 +6458,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
         inflight = null;
         if (!destroyed && !unchanged) paint();
       }
+      finish();
     }
   }
 
@@ -7108,11 +7121,14 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     }
   }
 
-  // Polling. The chat is asked for every CHAT_LIVE_MS while the agent works,
-  // waits on an answer or a message of yours is on its way (fastPoll), else
-  // every CHAT_IDLE_MS, and at once when the app's state shows the agent
-  // changed (noteState). An unchanged chat is a 304 with no body, so a
-  // working agent's reply shows within a second of its write.
+  // Polling. While the agent works, waits on an answer or a message of yours is
+  // on its way (fastPoll), the chat in view keeps a request held by the machine
+  // that answers when something changes. It asks again CHAT_LIVE_MS after an
+  // answer, less the time that one was held. A tab behind it asks that often
+  // without holding, as every chat does where requests can't share a connection.
+  // Otherwise the chat is asked for every CHAT_IDLE_MS, and at once when the
+  // app's state shows the agent changed (noteState). An unchanged chat is a 304
+  // with no body.
   const CHAT_LIVE_MS = 1000;
   const CHAT_IDLE_MS = 10000;
   // After a send, how long the state and the chat stay fast until the agent
@@ -7121,6 +7137,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   const BOOST_MS = 45000;
   let timer = null;
   let ticking = false;
+  const nextPoll = () => ro ? (waking ? 10000 : 3000) : waking ? 5000 : chatLive() ? heldMs === null ? 0 : Math.max(0, CHAT_LIVE_MS - heldMs) : CHAT_IDLE_MS;
   const chatLive = () => fastPoll() || (store.pending.get(key) || []).some((p) => p.state !== "failed");
   const tick = async () => {
     if (destroyed || document.hidden) return;
@@ -7128,13 +7145,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     // A teammate's agent: its title and status come from the team view.
     if (ro) loadTeamFor(member).then(() => { if (!destroyed) paint(); });
     try {
-      await loadTranscript();
+      await loadTranscript({ hold: !ro && chatLive() && !el.classList.contains("tab-off") });
     } finally {
       ticking = false;
     }
     // A foreground refresh can overlap an outstanding poll. Keep one timer.
     clearTimeout(timer);
-    if (!destroyed && !document.hidden) timer = setTimeout(tick, ro ? (waking ? 10000 : 3000) : waking ? 5000 : chatLive() ? CHAT_LIVE_MS : CHAT_IDLE_MS);
+    if (!destroyed && !document.hidden) timer = setTimeout(tick, nextPoll());
   };
   // A message just went: the state at once, and the state and the chat fast
   // until the agent is seen working (noteState) or BOOST_MS passes.
@@ -7142,7 +7159,10 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     boostUntil = Date.now() + BOOST_MS;
     void refreshState();
     pollState();
-    if (!ticking && !destroyed && !document.hidden) { clearTimeout(timer); timer = setTimeout(tick, CHAT_LIVE_MS); }
+    if (destroyed || document.hidden) return;
+    // A held read was asked before this message, so it can't bring its receipt.
+    if (ticking) void loadTranscript({ replace: true });
+    else { clearTimeout(timer); timer = setTimeout(tick, 0); }
   }
   // The app's state moved on for this agent: read the chat now, not at the
   // next idle poll. When it stops working, its last words are read fresh
@@ -7176,7 +7196,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       void loadTranscript({ replace: true }).finally(() => {
         if (!destroyed && !document.hidden) {
           clearTimeout(timer);
-          timer = setTimeout(tick, ro ? (waking ? 10000 : 3000) : waking ? 5000 : chatLive() ? CHAT_LIVE_MS : CHAT_IDLE_MS);
+          timer = setTimeout(tick, nextPoll());
         }
       });
       return;
@@ -7185,7 +7205,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   };
   const onVis = () => {
     clearTimeout(timer);
-    if (document.hidden) resetInput();
+    if (document.hidden) { resetInput(); inflight?.abort(); }
     else wakeChat(true);
   };
   const onWinFocus = () => {

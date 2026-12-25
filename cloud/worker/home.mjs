@@ -25,7 +25,7 @@ import { WebSocket } from "ws";
 import pty from "node-pty";
 import { writeTerminalColors } from "./theme.mjs";
 
-import { lastAssistantText, userTask, transcriptFile, recentConversation, transcriptImage, transcriptDetail, transcriptEtag, transcriptPoll } from "./transcripts.mjs";
+import { lastAssistantText, userTask, transcriptFile, recentConversation, transcriptImage, transcriptDetail, transcriptEtag, transcriptPoll, holdPoll } from "./transcripts.mjs";
 import { searchChats } from "./transcript-search.mjs";
 import { loadWorkspaceDiff } from "./diff.mjs";
 import { handoffPrompt, handoffRefusal, workChanges } from "./handoff.mjs";
@@ -1666,6 +1666,7 @@ async function dispatchRpc(method, params) {
   if (method === "transcript") {
     // The app's chat poll (transcripts.mjs transcriptPoll). `etag` is the one
     // the app has: when nothing changed the answer is just that, a 304.
+    // `wait` holds the answer until something does, for a while.
     if (params.receiptOnly === true) {
       // Subscribe to the receipt's rename, including in projects with no
       // previous chat. Return before the control socket's 20 s RPC deadline.
@@ -1676,15 +1677,18 @@ async function dispatchRpc(method, params) {
       const { status, error, code, run } = receipt;
       return { receipts: [{ requestId, status, error, code, run }] };
     }
-    const receipts = [];
-    for (const requestId of Array.isArray(params.pending) ? params.pending.slice(0, 40) : []) {
-      const receipt = readSteerReceipt(project.dir, requestId);
-      if (receipt) receipts.push({ requestId, status: receipt.status, error: receipt.error, code: receipt.code, run: receipt.run });
-    }
-    const poll = transcriptPoll(project.dir, String(params.runId || ""), transcriptPage(params));
-    const etag = transcriptEtag(poll.etag, receipts);
+    const poll = (kept) => {
+      const receipts = [];
+      for (const requestId of Array.isArray(params.pending) ? params.pending.slice(0, 40) : []) {
+        const receipt = readSteerReceipt(project.dir, requestId);
+        if (receipt) receipts.push({ requestId, status: receipt.status, error: receipt.error, code: receipt.code, run: receipt.run });
+      }
+      const { body, etag, read } = transcriptPoll(project.dir, String(params.runId || ""), { ...transcriptPage(params), kept });
+      return { body, receipts, etag: transcriptEtag(etag, receipts), read };
+    };
+    const { body, receipts, etag } = params.wait === true ? await holdPoll(poll, params.etag) : poll(null);
     if (params.etag === etag) return { notModified: true, etag };
-    return { ...poll.body, receipts, etag };
+    return { ...body, receipts, etag };
   }
   if (method === "transcriptImage") {
     return transcriptImage(project.dir, String(params.runId || ""), { home: HOME, image: String(params.image || "") });

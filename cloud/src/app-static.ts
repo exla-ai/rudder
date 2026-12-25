@@ -79,6 +79,37 @@ export function sendAppNotModified(res: ServerResponse, etag: string): void {
   res.end();
 }
 
+// A held poll takes one of the 200 requests Fly sends this server at once
+// (fly.toml) for as long as it waits. Past this many, the rest are answered at
+// once, and the app asks again a second later.
+const MAX_HELD_POLLS = 50;
+let heldPolls = 0;
+
+/**
+ * Asks the home for a chat poll, held until the chat changes when the app
+ * wants that and there is room, and tells the app how long that took. Null when
+ * the app went away while it waited.
+ */
+export async function askChatPoll<T>(res: ServerResponse, wanted: boolean, ask: (wait: boolean, signal: AbortSignal) => Promise<T>): Promise<T | null> {
+  const gone = new AbortController();
+  const onClose = () => gone.abort();
+  const wait = wanted && heldPolls < MAX_HELD_POLLS;
+  if (wait) heldPolls += 1;
+  res.on("close", onClose);
+  const asked = Date.now();
+  try {
+    const answer = await ask(wait, gone.signal);
+    if (wait) res.setHeader("X-Rudder-Held-Ms", String(Date.now() - asked));
+    return answer;
+  } catch (error) {
+    if (gone.signal.aborted) return null;
+    throw error;
+  } finally {
+    res.off("close", onClose);
+    if (wait) heldPolls -= 1;
+  }
+}
+
 /** The ETag a poll's If-None-Match names, without quotes, or null. */
 export function pollIfNoneMatch(req: IncomingMessage): string | null {
   const header = req.headers["if-none-match"];

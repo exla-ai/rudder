@@ -21,6 +21,7 @@ const execFileAsync = promisify(execFile);
 const RUN_ID_RE = /^[A-Za-z0-9._-]{1,256}$/;
 const MAX_HISTORY_ENTRIES = 20;
 const MAX_HASH_FILE_BYTES = 2 * 1024 * 1024;
+export const inspectLimits = { commandMs: 120_000 };
 const CROSS_MODEL_FILE_THRESHOLD = 12;
 const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
 const MAX_CONTINUATIONS_CAP = 3;
@@ -181,19 +182,31 @@ function readGateState(filePath) {
 // Default workspace inspection (jj and git). Asynchronous: it can take a second
 // on a big or busy repo, and the worker answers every chat on one thread.
 
+class InspectionTimeout extends Error {}
+
+/** A command that hangs is killed and ends the whole inspection, so the next
+ * one waiting on the repo gets its turn. */
 async function execQuiet(bin, args, cwd) {
-  const { stdout } = await execFileAsync(bin, args, {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  return stdout;
+  try {
+    const { stdout } = await execFileAsync(bin, args, {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: inspectLimits.commandMs,
+      killSignal: "SIGKILL",
+    });
+    return stdout;
+  } catch (error) {
+    if (!error.killed || error.code) throw error; // a code here says why it was killed: too much output
+    throw new InspectionTimeout(`Cannot inspect workspace "${cwd}": ${path.basename(bin)} ${args.find((arg) => !arg.startsWith("-"))} did not finish in ${inspectLimits.commandMs / 1000} s`);
+  }
 }
 
 async function tryExec(bin, args, cwd) {
   try {
     return await execQuiet(bin, args, cwd);
-  } catch {
+  } catch (error) {
+    if (error instanceof InspectionTimeout) throw error;
     return null;
   }
 }
@@ -229,7 +242,7 @@ async function computeTreeHashAndMtime(baseTree, dirtyFiles, workspaceDir, commi
 
     if (stat.isSymbolicLink()) {
       hash.update(`__LINK__:${await fs.promises.readlink(abs)}\0`);
-    } else if (stat.isDirectory()) {
+    } else if (!stat.isFile()) { // a directory, or a pipe that would never finish reading
       hash.update("__DIR__\0");
     } else if (stat.size <= MAX_HASH_FILE_BYTES) {
       hash.update(await fs.promises.readFile(abs));
@@ -268,7 +281,9 @@ function parseGitPorcelainPaths(output) {
 }
 
 async function inspectGitWorkspace(workspaceDir) {
-  const porcelain = await execQuiet("git", ["status", "--porcelain=v1", "-uall"], workspaceDir);
+  // No optional locks: a killed status would leave index.lock behind, and a
+  // running one would fail the agent's own commit.
+  const porcelain = await execQuiet("git", ["--no-optional-locks", "status", "--porcelain=v1", "-uall"], workspaceDir);
   const dirtyFiles = parseGitPorcelainPaths(porcelain);
 
   const headRaw = await tryExec("git", ["rev-parse", "--verify", "HEAD"], workspaceDir);

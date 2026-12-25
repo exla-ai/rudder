@@ -17,6 +17,7 @@ import {
 import {
   evaluateCompletionGate,
   extractTurnCommandReceipts,
+  inspectLimits,
   inspectWorkspaceDefault,
   matchGlob,
   resetCompletionGate,
@@ -736,6 +737,37 @@ test("completion-gate: versionField matches package.json version, baselineTreeHa
     assert.equal(verified.reason, "verified");
     assert.deepEqual(verified.missing, []);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("completion-gate: a hung jj is killed and the next inspection of that repo runs", async () => {
+  const dir = makeTempDir("hung-jj");
+  const realLimit = inspectLimits.commandMs;
+  const realJj = process.env.RUDDER_JJ_BIN;
+  try {
+    // Two workspaces of one repo; jj hangs in the first.
+    const repo = path.join(dir, "hung", ".jj", "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    fs.mkdirSync(path.join(dir, "next", ".jj"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "next", ".jj", "repo"), repo);
+    const jj = path.join(dir, "jj");
+    fs.writeFileSync(jj, `#!/bin/sh
+case "$PWD" in */hung) echo $$ > "${dir}/pid"; trap "" TERM; exec sleep 600;; esac
+[ "$1" = diff ] || echo abc123
+`, { mode: 0o755 });
+    process.env.RUDDER_JJ_BIN = jj;
+    inspectLimits.commandMs = 1000;
+
+    const hung = assert.rejects(inspectWorkspaceDefault(path.join(dir, "hung")), /jj diff did not finish in 1 s/);
+    const next = await inspectWorkspaceDefault(path.join(dir, "next"));
+    await hung;
+    assert.equal(next.headCommit, "abc123");
+    assert.throws(() => process.kill(Number(fs.readFileSync(path.join(dir, "pid"), "utf8")), 0), { code: "ESRCH" });
+  } finally {
+    inspectLimits.commandMs = realLimit;
+    if (realJj === undefined) delete process.env.RUDDER_JJ_BIN;
+    else process.env.RUDDER_JJ_BIN = realJj;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

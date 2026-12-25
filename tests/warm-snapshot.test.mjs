@@ -334,10 +334,17 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   const { commit } = JSON.parse(fs.readFileSync(path.join(root, "rudder-home", "cleanup", "actions.jsonl"), "utf8").trim().split("\n").at(-1));
   assert.equal(sh(repo, "jj", ["--ignore-working-copy", "show", "--summary", "-T", "", commit]), "D ident.txt\nA new.txt\n");
 
+  // jj skips a folder that is a repo of its own, commits and files, and exits 0.
+  const nested = refused("nested");
+  sh(nested.dir, "git", ["init", "-q", "tool"]);
+  fs.writeFileSync(path.join(nested.dir, "tool", "only-copy.txt"), "unsaved\n");
+  nested.files = manifest(nested.dir, process.execPath);
+
   const stuck = refused("stuck");
   sh(repo, "jj", ["--ignore-working-copy", "op", "abandon", "..@-"]);
   const again = sweep();
-  assert.deepEqual([again.removed, again.errors.length], [[], 2]);
+  assert.deepEqual([again.removed, again.errors.length], [[], 3]);
+  keptAsIs(nested, again.errors, /tool\/\.git is a repo of its own/);
   keptAsIs(stuck, again.errors, /sibling/);
   keptAsIs(stale, again.errors, /./);
 });

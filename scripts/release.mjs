@@ -26,7 +26,7 @@
 // Every command needs GH_TOKEN with push access to the repo: drafts are
 // invisible to anyone else.
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -63,6 +63,17 @@ function git(args) {
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
   check(!result.error && result.status === 0, `${command} ${args.join(" ")} failed${result.error ? `: ${result.error.message}` : ` (exit ${result.status})`}`);
+}
+
+/** Starts a command in its own process group, so stop() ends everything it started. */
+function start(command, args, options = {}) {
+  const child = spawn(command, args, { stdio: "inherit", detached: true, ...options });
+  const done = new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("exit", (code, signal) => (code === 0 ? resolve()
+      : reject(new ReleaseError(`${command} ${args.join(" ")} failed (${signal ?? `exit ${code}`})`))));
+  });
+  return { done, stop: () => { if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid, "SIGTERM"); } };
 }
 
 /** The version and commit of the Git checkout this runs in. */
@@ -338,19 +349,22 @@ async function putMac(dir) {
 }
 
 /**
- * Runs tests/*.test.mjs against the dist just built, before anything is
+ * Runs tests/*.test.mjs against the dist in this checkout, before anything is
  * uploaded. Release CI runs no tests, and 5.1.23 shipped a worker image that
  * could not start and an MCP route that could not answer, which two of these
  * tests catch. The suite takes about half a minute on the home. A file that
  * fails is run again alone once, so a test that only fails under the suite's
  * load does not stop a release.
  */
-function nodeTests(env) {
+async function nodeTests(env) {
   log("running the Node tests");
   const testEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("RUDDER_")));
   const files = fs.readdirSync("tests").filter(name => name.endsWith(".test.mjs")).sort().map(name => path.join("tests", name));
-  const suite = spawnSync(process.execPath, ["--test", "--test-reporter=tap", ...files], { env: testEnv, encoding: "utf8", maxBuffer: 512 * 1024 ** 2 });
-  const output = `${suite.stdout ?? ""}${suite.stderr ?? ""}`;
+  const suite = await new Promise(resolve => {
+    execFile(process.execPath, ["--test", "--test-reporter=tap", ...files], { env: testEnv, encoding: "utf8", maxBuffer: 512 * 1024 ** 2 },
+      (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }));
+  });
+  const output = `${suite.stdout}${suite.stderr}`;
   if (suite.status === 0) {
     log(`Node tests passed (${/^# pass (\d+)/m.exec(output)?.[1] ?? "?"} tests)`);
     return;
@@ -407,8 +421,17 @@ async function stage() {
     delete env.RUDDER_NATIVE_PREBUILTS;
     delete env.RUDDER_NATIVE_SOURCE_REVISION;
 
+    // The tests need only the JavaScript, so they run beside the native build:
+    // a failing test ends the stage in about a minute, not after five.
+    log("building dist");
+    run("npm", ["run", "build-js"], { env });
     log("building the linux-x64 pair");
-    run("nice", ["-n", "10", process.execPath, "scripts/build-native.mjs"], { env });
+    const linuxBuild = start("nice", ["-n", "10", process.execPath, "scripts/build-native.mjs"], { env });
+    try {
+      await Promise.all([nodeTests(env), linuxBuild.done]);
+    } finally {
+      linuxBuild.stop();
+    }
     const target = path.resolve(env.CARGO_TARGET_DIR || "target", "release");
     const linux = path.join(prebuilt, "rudder-native-linux-x64");
     await fsp.mkdir(linux);
@@ -426,7 +449,6 @@ async function stage() {
     log("packing the npm tarball");
     const packEnv = { ...env, RUDDER_NATIVE_PREBUILTS: prebuilt, RUDDER_NATIVE_SOURCE_REVISION: ctx.revision };
     run("npm", ["run", "build"], { env: packEnv });
-    nodeTests(env);
     const packed = JSON.parse(execFileSync("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", STAGE], { encoding: "utf8", env: packEnv }));
     check(packed.length === 1 && packed[0].filename === tarballName(ctx.version), `npm pack made ${packed.map(p => p.filename).join(", ")}, not ${tarballName(ctx.version)}`);
     verified = await verifyTarball(tarball, ctx, native);

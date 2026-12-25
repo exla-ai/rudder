@@ -100,11 +100,11 @@ node scripts/release.mjs stage
 ```
 
 `stage` refuses a dirty clone, a version line that is not `$v`, a tag that
-exists, and a branch on GitHub that is not this commit. It builds the
-linux-x64 pair (a no-op after `npm run build`), waits for the darwin pair,
-builds dist and runs every `tests/*.test.mjs` against it (about half a minute;
-a file that fails is re-run alone once, and one that still fails stops the
-stage: fix it on the branch), packs `.release/exla-rudder-$v.tgz` with both
+exists, and a branch on GitHub that is not this commit. It builds dist, then
+builds the linux-x64 pair (a no-op after `npm run build`) while it runs every
+`tests/*.test.mjs` (about a minute; a file that fails is re-run alone once, and
+one that still fails stops the native build and the stage: fix it on the
+branch), waits for the darwin pair, packs `.release/exla-rudder-$v.tgz` with both
 pairs, checks it the way the tag
 run will, uploads it, waits for the signed Mac app, verifies its feed and
 prints exactly what the tag will publish. Re-run it after any failure; it

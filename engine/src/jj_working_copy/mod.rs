@@ -715,6 +715,13 @@ impl Walk<'_> {
                 if opaque || (base_value.is_present() && !base_value.is_tree()) {
                     self.remove_subtree(&path).await?;
                 }
+                let child_ignored = ignored || ignores.matches_dir(&path);
+                let child_in_tree = base_value.is_tree() || current.is_tree();
+                // Nothing under an ignored directory outside both trees can be
+                // recorded, so build output and dependencies are not read.
+                if child_ignored && !child_in_tree && self.options.force_tracking_matcher.visit(&path).is_nothing() {
+                    continue;
+                }
                 let child_lowers = if opaque { Vec::new() } else { child_layers(lowers, name) };
                 // A repo cloned here is left out, as jj does. jj also drops the
                 // tracked files of a directory someone runs `git init` in;
@@ -725,8 +732,6 @@ impl Walk<'_> {
                 }
                 let gitignore = ignore_file(&disk, &child_lowers);
                 let child_ignores = ignores.chain_with_file(&path, gitignore)?;
-                let child_ignored = ignored || ignores.matches_dir(&path);
-                let child_in_tree = base_value.is_tree() || current.is_tree();
                 Box::pin(self.dir(&disk, &path, &child_lowers, child_ignores, child_ignored, child_in_tree)).await?;
             } else if file_type.is_file() || file_type.is_symlink() {
                 self.file(&disk, &path, &meta, &ignores, ignored, &base_value, &current).await?;

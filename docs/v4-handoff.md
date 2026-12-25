@@ -1,5 +1,12 @@
 # Rudder v4 handoff (2026-11-04)
 
+Speed release 6.9.0, what is left (2026-12-25)
+
+- #84 (turn baseline inspection off the main loop) waits for a stress test of concurrent jj snapshots in one repo.
+- #90 (compressed `rudder cloud` stream) waits for a bigger Cloud machine: it averages about 6.7% CPU and shared-cpu-1x sustains about 6.25%.
+- Local MCP servers now start on first use (`cloud/worker/mcp-lazy.mjs`). Checked with real Claude and Codex sessions, not with Antigravity or OpenCode.
+- Agents on a home share one SSH connection per host for 10 minutes. Git hosts are left out, because a shared connection keeps the first key used.
+
 Shared helper research notes (2026-12-24)
 
 - For parallel research, pass the same fresh `round` name on related `agents_start` calls. Each helper gets instructions to read `agents_notes` before starting, at milestones and before changing direction, and to share scoped findings and dead ends with evidence paths.

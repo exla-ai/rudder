@@ -528,8 +528,9 @@ pub(crate) const RUDDER_WORKSPACE_NAME_PREFIX: &str = "rudder-";
 /// `jj workspace list` as the workspace GC reads it.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct WorkspaceRegistry {
-    /// Rudder's own workspaces that no live row owns.
-    pub(crate) forget: Vec<String>,
+    /// Rudder's own workspaces that no live row owns, with their root when jj
+    /// says where it is.
+    pub(crate) orphans: Vec<(String, Option<PathBuf>)>,
     /// Roots of workspaces somebody else made.
     pub(crate) foreign_roots: Vec<PathBuf>,
     /// Somebody else's workspace is registered but jj did not say where it is,
@@ -563,7 +564,7 @@ pub(crate) fn classify_registered_workspaces(
             continue;
         }
         if name.starts_with(RUDDER_WORKSPACE_NAME_PREFIX) {
-            registry.forget.push(name.to_string());
+            registry.orphans.push((name.to_string(), root));
         } else if let Some(root) = root {
             registry.foreign_roots.push(root);
         } else {
@@ -2389,6 +2390,107 @@ pub(crate) fn snapshot_jj_workspace(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Saves everything in a workspace nobody uses any more in its jj commit, before
+/// a sweep forgets and deletes it. Fails when anything might not be saved: jj
+/// itself exits 0 for files it left out and for a workspace it has forgotten.
+/// The rules are those of `saveWorkspace` in cloud/worker/cleanup.mjs. Reads the
+/// whole tree, so never on the App loop.
+pub(crate) fn save_workspace(path: &Path) -> Result<()> {
+    if let Some(repo) = repo_inside(path)? {
+        anyhow::bail!("{} is a repo of its own", repo.display());
+    }
+    if let Some(layer) = missing_layer(path)? {
+        anyhow::bail!("its warm snapshot {} is gone", layer.display());
+    }
+    // `-R .`: without a .jj here jj would snapshot the project's own checkout.
+    let jj = |args: &[&str]| run_jj_checked(Command::new(jj_program()).args(["-R", "."]).args(args).current_dir(path));
+    let mut saved = jj(&["util", "snapshot"]);
+    if saved.as_ref().is_err_and(|error| error.to_string().contains("stale")) {
+        // Another workspace rewrote its commit. A fork's files can only be
+        // updated inside its mount.
+        let mut state = path.as_os_str().to_owned();
+        state.push(".fork");
+        let enter = PathBuf::from(state).join("enter");
+        let mut update = if enter.is_file() {
+            let mut command = Command::new(enter);
+            command.arg(jj_program());
+            command
+        } else {
+            Command::new(jj_program())
+        };
+        run_jj_checked(update.arg("rudder-update-stale").current_dir(path))?;
+        saved = jj(&["util", "snapshot"]);
+    }
+    let said = saved?;
+    if said.contains("Refused to snapshot") {
+        anyhow::bail!("{}", said.split("\nHint:").next().unwrap_or(&said));
+    }
+    jj(&["log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"]).map(drop)
+}
+
+/// What jj wrote to stderr, as the error when it failed.
+fn run_jj_checked(command: &mut Command) -> Result<String> {
+    let output = command.stdin(Stdio::null()).output()?;
+    let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !output.status.success() {
+        anyhow::bail!("{said}");
+    }
+    Ok(said)
+}
+
+/// A Git or jj repo inside a workspace, outside build output. Its commits are
+/// nowhere else, and jj leaves its files out.
+fn repo_inside(workspace: &Path) -> Result<Option<PathBuf>> {
+    let own = workspace.join(".jj");
+    if own.join("repo").is_dir() {
+        return Ok(Some(own));
+    }
+    let upper = own.join("working_copy").join("upper");
+    let mut roots = vec![workspace.to_path_buf()];
+    if upper.is_dir() {
+        roots.push(upper);
+    }
+    let mut stack = roots.clone();
+    while let Some(dir) = stack.pop() {
+        let is_root = roots.contains(&dir);
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let (name, is_dir) = (entry.file_name(), entry.file_type()?.is_dir());
+            if if is_root { name == ".git" && is_dir } else { name == ".git" || name == ".jj" } {
+                return Ok(Some(entry.path()));
+            }
+            if is_dir && ![".jj", "target", "node_modules", "dist"].iter().any(|skip| name == *skip) {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A layer under an overlay fork that no longer exists. Its .gitignore files go
+/// with it, so a snapshot would record ignored files, secrets included.
+fn missing_layer(workspace: &Path) -> Result<Option<PathBuf>> {
+    let state = workspace.join(".jj").join("working_copy");
+    if !state.join("upper").exists() {
+        return Ok(None);
+    }
+    let lower = PathBuf::from(fs::read_to_string(state.join("lower"))?.trim());
+    if !lower.exists() {
+        return Ok(Some(lower));
+    }
+    let mut list = fs::canonicalize(&lower)?.into_os_string();
+    list.push(".lowerdir");
+    let list = PathBuf::from(list);
+    if !list.exists() {
+        return Ok(None);
+    }
+    Ok(fs::read_to_string(list)?
+        .split([':', '\n'])
+        .filter(|layer| !layer.is_empty())
+        .map(PathBuf::from)
+        .find(|layer| !layer.exists()))
+}
+
 /// OverlayFS leaves a mode-000 `work/work` that blocks recursive removal.
 fn unlock_overlay_work(work: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
@@ -2437,6 +2539,19 @@ pub(crate) fn delete_set_aside_workspaces(groups: &[PathBuf]) -> Result<()> {
         }
     }
     result
+}
+
+/// The folders of agent workspaces under a repo. Both spellings: a repo that ran
+/// a pre-rename Rudder still has workspaces under the legacy path. A checkout
+/// placed straight under .rudder-workspaces is not a group: its folders are its
+/// own files.
+pub(crate) fn workspace_groups(repo: &Path) -> Vec<PathBuf> {
+    [AGENT_WORKSPACES_DIR, LEGACY_AGENT_WORKSPACES_DIR]
+        .iter()
+        .filter_map(|dir| fs::read_dir(repo.join(dir)).ok())
+        .flat_map(|groups| groups.flatten().map(|group| group.path()))
+        .filter(|group| !is_checkout_dir(group))
+        .collect()
 }
 
 /// The folders waiting to be deleted in a workspace group.

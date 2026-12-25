@@ -70,7 +70,7 @@ function openSearch() {
   const input = dlg.querySelector("input");
   const list = dlg.querySelector(".cmdk-list");
   // What the cloud machine said for the query: null before it answers.
-  let messages = { q: "", results: null, partial: false, error: null, update: false, waking: false };
+  let messages = { q: "", results: null, partial: false, more: false, error: null, update: false, waking: false };
   let inflight = null;
   let timer = 0;
   let options = [];
@@ -191,8 +191,9 @@ function openSearch() {
       options[options.length - 1].key = `m|${r.workspaceId}|${r.runId}|${r.messageId}`;
       rows.push(el);
     }
-    if (!rows.length) rows.push(note("No messages say that"));
-    if (m.partial) rows.push(note("The oldest chats were not searched in time. Search again to reach them.", "gs-wait"));
+    if (m.more) rows.push(note("Searching older chats", "gs-wait"));
+    else if (m.partial) rows.push(note(rows.length ? "The oldest chats were not searched in time" : "No messages found. The oldest chats were not searched in time", "gs-wait"));
+    else if (!rows.length) rows.push(note("No messages say that"));
     return rows;
   }
 
@@ -216,17 +217,18 @@ function openSearch() {
     try {
       const res = await api(`/api/app/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
       if (controller.signal.aborted || closed) return;
-      messages = { q, results: res.results, partial: !!res.partial, error: null, update: false, waking: false };
+      messages = { q, results: res.results, partial: !!res.partial, more: !!res.more, error: null, update: false, waking: false };
     } catch (err) {
       if (controller.signal.aborted || closed || err.status === 401) return;
       if (err.waking) {
-        messages = { q, results: null, partial: false, error: null, update: false, waking: true };
+        messages = { q, results: null, partial: false, more: false, error: null, update: false, waking: true };
         timer = setTimeout(searchMessages, WAKE_RETRY_MS);
-      } else messages = { q, results: null, partial: false, error: err.message, update: !!err.needsUpdate, waking: false };
+      } else messages = { q, results: null, partial: false, more: false, error: err.message, update: !!err.needsUpdate, waking: false };
     } finally {
       if (inflight === controller) inflight = null;
     }
     fill({ keep: true });
+    if (messages.more) void searchMessages(); // the time ran out: go on with the older chats
   }
 
   // Gone at once, as the palette: closing puts focus back where it was.

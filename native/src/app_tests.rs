@@ -18784,13 +18784,20 @@ fn gc_orphan_workspaces_protects_live_and_reaps_orphans() {
     live.workspace_path = Some(live_dir.clone());
     app.agents.push(live);
 
-    app.gc_orphan_workspaces();
+    // Files a dashboard set aside but did not get to delete before it closed.
+    let left = group.join(".deleting").join("earlier-1");
+    std::fs::create_dir_all(left.join(".jj")).unwrap();
+    let to_delete = app.gc_orphan_workspaces();
 
     assert!(
         live_dir.exists(),
         "a live agent's workspace must never be reaped"
     );
     assert!(!orphan_dir.exists(), "an orphan workspace dir is removed");
+    assert_eq!(to_delete, [group.clone()]);
+    crate::gitio::delete_set_aside_workspaces(&to_delete).unwrap();
+    let kept: Vec<_> = std::fs::read_dir(&group).unwrap().flatten().map(|entry| entry.path()).collect();
+    assert_eq!(kept, [live_dir.clone()], "its files are deleted, and what was left before");
 
     std::env::remove_var("RUDDER_WORKTREE_GC_GRACE_SECS");
     let _ = std::fs::remove_dir_all(&repo);

@@ -661,9 +661,10 @@ impl HelperReplyJob {
     /// the asking agent may have this turn already; if so, that is all.
     fn run_unreported(self, why: Option<String>, maybe_told: bool) {
         let deadline = Instant::now() + UNREPORTED_WAIT;
+        // The newest reply names no turn when Codex had not started the next one.
         let told = read_helper_record(&self.repo, &self.run_id)
             .ok()
-            .and_then(|record| record.replies.last().and_then(|reply| reply.turn.clone()));
+            .and_then(|record| record.replies.iter().rev().find_map(|reply| reply.turn.clone()));
         let reply = loop {
             let raw = self.codex_rollout().unwrap_or_default();
             // The last turn may be one the parent already has: the helper

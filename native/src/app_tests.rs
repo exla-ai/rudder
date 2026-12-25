@@ -31436,6 +31436,16 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
     let _env = env_guard();
     let repo = unique_test_repo("helper-silent-stop");
     std::env::set_var("RUDDER_HOME", repo.join("home"));
+    std::env::set_var("CODEX_HOME", repo.join("codex"));
+    // What the closed helper answered before; its next turn never started.
+    let (thread, answer) = ("01a1ee6a-3b51-76e1-a874-79be9920f608", "The first answer.");
+    let sessions = repo.join("codex/sessions/2026/12/25");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join(format!("rollout-2026-12-25T00-00-00-{thread}.jsonl")), format!(
+        "{}\n{}\n",
+        serde_json::json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "one"}}),
+        serde_json::json!({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "one", "last_agent_message": answer}}),
+    )).unwrap();
     let mut app = App::new();
     app.cwd = repo.clone();
     app.agents.clear();
@@ -31446,11 +31456,14 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
         run.backend = Backend::Codex;
         run.status = AgentStatus::Running;
         run.parent_run = Some("main".into());
+        run.session_id = (id == "closed").then(|| thread.to_string());
         app.agents.push(run);
         let record = crate::helpers::helper_record_path(&repo, id);
         fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let answered = serde_json::json!({"at": "1", "text": answer, "error": null, "refusal": null, "turn": "one"});
         fs::write(&record, serde_json::json!({
-            "runId": id, "parentRunId": "main", "harness": "codex", "model": "gpt-6-luna", "replies": [],
+            "runId": id, "parentRunId": "main", "harness": "codex", "model": "gpt-6-luna",
+            "replies": if id == "closed" { vec![answered] } else { Vec::new() },
         }).to_string()).unwrap();
     }
     app.report_unreported_helper_ends();
@@ -31458,7 +31471,7 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
     app.agents[1].status = AgentStatus::Stopped;
     app.agents[2].backend = Backend::Claude;
     let reopened = app.agents.pop().unwrap();
-    app.agents.pop();
+    app.close_agent_now(3).unwrap();
     app.report_unreported_helper_ends();
     app.agents[1].status = AgentStatus::Running;
     app.agents.push(reopened);
@@ -31472,12 +31485,12 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
 
     let replies = |id: &str| crate::helpers::read_helper_record(&repo, id).unwrap().replies;
     let deadline = Instant::now() + Duration::from_secs(10);
-    while (replies("stopped").is_empty() || replies("closed").is_empty()) && Instant::now() < deadline {
+    while (replies("stopped").is_empty() || replies("closed").len() < 2) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
     // The dashboard restarts: a stop it had not reported yet is still known.
     app.working_helpers = crate::helpers::restored_working_helpers(&repo, &app.agents);
-    assert_eq!(app.working_helpers.keys().collect::<Vec<_>>(), ["stopped"]);
+    assert_eq!(app.working_helpers.len(), 2);
     app.report_unreported_helper_ends();
     app.working_helpers.values_mut().for_each(|helper| helper.age_for_test());
     app.report_unreported_helper_ends();
@@ -31488,6 +31501,10 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
     }
     assert!(!app.agents[0].resume_turn);
     assert!(!app.working_helpers.contains_key("stopped"));
+    // The closed one is told apart by the last turn it answered: nothing new is sent.
+    thread::sleep(Duration::from_secs(1));
+    let told: Vec<_> = replies("closed").into_iter().map(|reply| reply.text).collect();
+    assert_eq!(told, [Some(answer.to_string()), None]);
     let said: Vec<Vec<String>> = ids.iter().map(|id| replies(id).into_iter().filter_map(|reply| reply.error).collect()).collect();
     let _ = fs::remove_dir_all(&repo);
     assert_eq!(said[0], ["the user stopped the helper before its turn ended"]);

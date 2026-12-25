@@ -7149,7 +7149,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   let ticking = false;
   let changed = false; // since the read on its way was asked for
   // The machine says the chat has news: read it now, not at the next poll.
-  const shown = () => !destroyed && !document.hidden && !el.classList.contains("tab-off");
+  const shown = () => !destroyed && !closedNow && !document.hidden && !el.classList.contains("tab-off");
   const watch = chatWatch(ws, run, () => {
     if (!shown()) { watch.close(); return; }
     if (inflight) { changed = true; return; }
@@ -7157,12 +7157,16 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     void tick();
   });
   const nextRead = () => {
-    if (changed && !inflight) return 0;
+    // Used up here, whatever the read then does: one change is one read at most.
+    const now = changed && !inflight;
+    changed = false;
+    if (now) return 0;
     return ro ? (waking ? 10000 : 3000) : waking ? 5000 : chatLive() ? CHAT_LIVE_MS : CHAT_IDLE_MS;
   };
   const chatLive = () => fastPoll() || (store.pending.get(key) || []).some((p) => p.state !== "failed");
   const tick = async () => {
     if (destroyed || document.hidden) return;
+    if (!shown()) watch.close(); // closed, or in a tab that is not on screen
     ticking = true;
     // A teammate's agent: its title and status come from the team view.
     if (ro) loadTeamFor(member).then(() => { if (!destroyed) paint(); });

@@ -10809,6 +10809,43 @@ fn a_slow_workspace_is_prepared_off_the_app_loop_behind_a_preparing_row() {
         assert_eq!((app.selected_agent, app.focus), (0, FocusPane::Agents));
         assert!(app.plan().awaiting_approval);
     }
+
+    app.plan_mut().awaiting_approval = false;
+    // A task whose workspace cannot be made does not start in the user's
+    // checkout, not even when a message follows.
+    let receipt = |id: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(repo.join(format!(".rudder/steer-receipts/{id}.json"))).unwrap()).unwrap()
+    };
+    write_fake_bin(&fake_cli, "#!/bin/sh\necho '[rudder] full checkout' >&2\necho 'rudder: disk is full' >&2\nexit 1\n");
+    fs::write(inbox.join("failed-task-1.json"), serde_json::json!({
+        "requestId": "failed-task-1", "kind": "advised-task", "taskId": "conductor",
+        "instruction": serde_json::json!({
+            "text": "fix the login page", "backend": "claude", "model": "haiku", "route": "execute"
+        }).to_string()
+    }).to_string()).unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(receipt("failed-task-1")["status"], "failed");
+    assert_eq!(receipt("failed-task-1")["error"], "its own workspace could not be set up: disk is full. Send it a message to try again");
+    let index = app.agents.len() - 1;
+    assert_eq!(app.agents[index].status, AgentStatus::Failed);
+    let mut steer = |id: &str, text: &str| {
+        fs::write(inbox.join(format!("{id}.json")), serde_json::json!({
+            "requestId": id, "taskId": app.agents[index].id, "instruction": text
+        }).to_string()).unwrap();
+        app.poll_steer_inbox();
+        (app.agents[index].status, app.agents[index].terminal.is_some())
+    };
+    // A message sets the workspace up again, and says so when that fails too.
+    assert_eq!(steer("failed-steer-1", "try again"), (AgentStatus::Failed, false));
+    assert_eq!(receipt("failed-steer-1")["status"], "failed");
+    write_fake_bin(&fake_cli, &format!(
+        "#!/bin/sh\necho '{{\"path\":\"{ws}\",\"workspaceName\":\"retried\",\"jjChangeId\":\"xxxx\"}}'\n",
+        ws = scheduled.display()
+    ));
+    assert_eq!(steer("failed-steer-2", "try again"), (AgentStatus::Running, true));
+    assert_eq!(receipt("failed-steer-2")["status"], "delivered");
+    assert_eq!(app.agents[index].task, "fix the login page\n\ntry again");
+    assert_eq!(app.agents[index].workspace_path.as_deref(), Some(scheduled.as_path()));
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -26206,7 +26243,7 @@ fn a_phone_message_is_refused_with_a_reason_when_the_pane_has_a_menu_open() {
 
     match result {
         SteerDelivery::Failed(_, reason) => assert!(reason.contains("menu is open"), "{reason}"),
-        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) => panic!("the message was typed into the menu"),
+        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) | SteerDelivery::Preparing(_) => panic!("the message was typed into the menu"),
     }
     assert_eq!(app.agents[0].turns.len(), 1, "no phantom turn was recorded");
     app.agents[0].terminal = None;
@@ -30228,7 +30265,7 @@ fn chat_harness_switch_moves_the_row_to_the_new_harness_with_the_handoff() {
     // must belong to the harness named, and the handoff is required.
     let refused = |app: &mut App, spec: &str| match app.deliver_harness_request("chat-run", spec) {
         SteerDelivery::Failed(_, reason) => reason,
-        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) => panic!("{spec} moved the chat"),
+        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) | SteerDelivery::Preparing(_) => panic!("{spec} moved the chat"),
     };
     assert!(refused(&mut app, &format!("claude sonnet auto main\n{handoff}")).contains("already runs on claude"));
     assert!(refused(&mut app, &format!("codex opus auto main\n{handoff}")).contains("claude model"));

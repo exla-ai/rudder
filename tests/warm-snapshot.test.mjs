@@ -177,7 +177,8 @@ test("ten agents fork the warm snapshot in seconds without copying files", { ski
   assert.match(edit.stdout, /dep/);
 
   // rudder-overlay snapshot reads only the upper layer: exactly the changed paths.
-  const changed = inFork(2, "echo x > src/f7.txt; rm src/f8.txt; echo y > added.txt; echo z > node_modules/dep/extra.js");
+  // A repo the agent clones stays out, and `git init` in src drops none of its files.
+  const changed = inFork(2, "echo x > src/f7.txt; rm src/f8.txt; echo y > added.txt; echo z > node_modules/dep/extra.js; git init -q lib; echo l > lib/l.txt; git init -q src");
   assert.equal(changed.status, 0, changed.stderr);
   const snapStarted = Date.now();
   const summary = sh(forks[2].workspacePath, rudderJjPath(), ["diff", "--summary"]);
@@ -249,10 +250,15 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   put("rudder.toml", '[warm]\ncommands = ["mkdir -p node_modules/dep && echo dep > node_modules/dep/index.js && echo built > dir2file/out.log"]\n');
   sh(repo, "git", ["init", "-q"]);
   sh(repo, "git", ["add", "."]);
+  const submodule = (digit) => sh(repo, "git", ["update-index", "--add", "--cacheinfo", `160000,${digit.repeat(40)},vendored`]);
+  submodule("1");
   sh(repo, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
   sh(repo, "jj", ["git", "init", "--colocate"]);
   const snapshot = await buildWarmSnapshot(repo, await currentBaseCommit(repo));
   assert.ok(snapshot, "warm snapshot built");
+
+  submodule("2");
+  sh(repo, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "bump the submodule"]);
 
   // Main moves on: deletions, file/directory and file/symlink swaps, mode-only
   // changes, odd names, and attributes that would convert files on checkout.
@@ -273,13 +279,17 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   for (const name of ["with space.txt", 'quote"d.txt', "single'q.txt", "new\nline.txt", "-dash.txt", "back\\slash.txt", "ünï 文.txt", "$x*?.txt"]) put(`odd/${name}`, `${name}\n`);
   put(".gitattributes", "*.txt text eol=crlf ident\n");
   put("ident.txt", "$Id$\n");
+  // Files jj would not start tracking on its own: ignored, and over its 1 MiB limit.
+  put("kept.log", "tracked\n");
+  put("large.bin", "x".repeat(1_100_000));
+  sh(repo, "jj", ["--config", "snapshot.max-new-file-size=2000000", "file", "track", "--include-ignored", "kept.log", "large.bin"]);
   sh(repo, "jj", ["commit", "-m", "main moved"]);
   const base = await currentBaseCommit(repo);
   assert.notEqual(base, snapshot.commit);
 
   // The main checkout holds the base as jj wrote it.
   const manifest = (cwd, command, args = []) => {
-    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8" });
+    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8", maxBuffer: 4_000_000 });
     assert.equal(ran.status, 0, ran.stderr);
     return JSON.parse(ran.stdout);
   };
@@ -338,7 +348,7 @@ test("refreshes stack on the previous snapshot, follow the base, compact when de
     sh(repo, "jj", ["commit", "-m", `move ${n}`]);
   };
   const manifest = (cwd, command, args = []) => {
-    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8" });
+    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8", maxBuffer: 4_000_000 });
     assert.equal(ran.status, 0, ran.stderr);
     return JSON.parse(ran.stdout);
   };

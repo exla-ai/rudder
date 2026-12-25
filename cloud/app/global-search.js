@@ -19,7 +19,7 @@ const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
 const AGENTS_SHOWN = 12;
 const PROJECTS_SHOWN = 6;
 // Messages are searched once typing pauses, from this many characters.
-const TYPING_MS = 250;
+const TYPING_MS = 120;
 const MIN_CHARS = 2;
 const WAKE_RETRY_MS = 5000;
 
@@ -192,7 +192,7 @@ function openSearch() {
       rows.push(el);
     }
     if (!rows.length) rows.push(note("No messages say that"));
-    if (m.partial) rows.push(note("The oldest chats were not searched in time. More words find it faster.", "gs-wait"));
+    if (m.partial) rows.push(note("The oldest chats were not searched in time. Search again to reach them.", "gs-wait"));
     return rows;
   }
 

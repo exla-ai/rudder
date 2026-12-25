@@ -1002,7 +1002,9 @@ plane every delete there, so removing an account's fabric objects is an operator
 ### 9.7 WebSocket streaming
 Each sail/workspace has a `Channel`: one worker WS + N client WS + a ~256KB ring buffer
 replayed on attach. The worker pipes PTY bytes as binary frames; the control plane
-broadcasts them to clients (permessage-deflate for frames over ~1KB). A channel is
+broadcasts them to clients: raw, except to a viewer whose link is over 128 KB behind,
+which gets them compressed for 5 minutes (`sendOutput`; the replay on attach is always
+compressed). Compressing for every viewer costs Cloud's shared CPU too much. A channel is
 disposed when the worker and all clients disconnect. (This is a WebSocket bridge, not an
 SSH tunnel: no key distribution, simpler firewall traversal, but Fly must not strip the
 `Upgrade` header.)

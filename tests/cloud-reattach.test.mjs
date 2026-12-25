@@ -167,5 +167,24 @@ test("the same terminal reconnecting takes control back at once; another one onl
   assert.ok(!workerBytes.some((text) => text.includes("observer-must-not-type")));
   assert.equal(again.ws.readyState, WebSocket.OPEN, "a watcher never displaces the controller");
 
+  // A viewer whose link falls behind gets the output compressed; one that keeps
+  // up gets it raw. Both get exactly the bytes the dashboard wrote.
+  const wire = (viewer) => viewer.ws._socket.bytesRead;
+  const before = { behind: wire(other), upToDate: wire(again) };
+  other.ws._socket.pause();
+  let written = "";
+  for (let i = 0; i < 100; i += 1) {
+    const frame = `\x1b[H${`line ${i} of the agent's output `.repeat(300)}`;
+    written += frame;
+    worker.ws.send(Buffer.from(frame), { binary: true });
+    await waitFor(() => again.frames.join("").length === written.length, { interval: 1 });
+  }
+  other.ws._socket.resume();
+  await waitFor(() => other.frames.join("").length === written.length);
+  assert.ok(other.frames.join("") === written, "the viewer behind has every byte in order");
+  assert.ok(again.frames.join("") === written, "the viewer up to date has every byte in order");
+  assert.ok(wire(again) - before.upToDate > written.length, "raw while the link keeps up");
+  assert.ok(wire(other) - before.behind < written.length / 3, "compressed once the link is behind");
+
   for (const socket of [again.ws, other.ws, anonymous.ws, worker.ws]) socket.close();
 });

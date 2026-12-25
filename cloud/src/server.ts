@@ -4350,11 +4350,34 @@ async function warmRestartWorkspaceMachine(params: {
   // the worker image digest they were originally created with forever.
   void params.snapshotKey;
   try {
-    await refreshWorkspaceMachineImage(params.machineId);
-    return await startFlyMachine(params.machineId, `workspace ${params.machineId}`);
+    return await wakeFlyMachine(params.machineId, `workspace ${params.machineId}`);
   } catch (error) {
     console.warn(`warm restart ${params.machineId}: start failed: ${error instanceof Error ? error.message : String(error)}`);
     throw error;
+  }
+}
+
+// Machines being woken, and asleep ones being given a new image
+// (prepareSleepingHomes). A wake or a delete first waits for Fly to answer the
+// second, at most 10 s, so the two do not change one machine at once.
+const machinesWaking = new Set<string>();
+const machinesPreparing = new Map<string, Promise<void>>();
+
+async function machinePrepared(machineId: string): Promise<void> {
+  const preparing = machinesPreparing.get(machineId);
+  if (preparing) {
+    await Promise.race([preparing, sleep(10_000)]);
+  }
+}
+
+async function wakeFlyMachine(machineId: string, label: string): Promise<FlyMachine> {
+  machinesWaking.add(machineId);
+  try {
+    await machinePrepared(machineId);
+    await refreshWorkspaceMachineImage(machineId);
+    return await startFlyMachine(machineId, label);
+  } finally {
+    machinesWaking.delete(machineId);
   }
 }
 
@@ -4585,6 +4608,7 @@ async function createWorkspaceVolumeNamed(name: string, region: string, sizeGb =
 
 /** Force-destroy a Fly machine. A machine that is already gone counts as done. */
 async function destroyFlyMachine(machineId: string): Promise<void> {
+  await machinePrepared(machineId);
   try {
     await flyRequest<FlyMachine>(
       `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}?force=true`,
@@ -4689,8 +4713,7 @@ async function mutateWorkspace(workspace: Workspace, action: string): Promise<Wo
       { method: "POST", body: { signal: "SIGTERM", timeout: "10s" } },
     );
   } else if (action === "resume") {
-    await refreshWorkspaceMachineImage(workspace.machineId);
-    machine = await startFlyMachine(workspace.machineId, `workspace ${workspace.id}`);
+    machine = await wakeFlyMachine(workspace.machineId, `workspace ${workspace.id}`);
   } else {
     throw badRequest(`unsupported workspace action: ${action}`);
   }
@@ -6430,6 +6453,68 @@ async function homeMachineImage(machineId: string): Promise<{ image: string | nu
   return { image: typeof config?.image === "string" ? config.image : null, config };
 }
 
+// A sleeping Fly home gets a new release's image while nobody waits for it, so
+// its next wake only has to start the machine. Fly leaves a stopped machine
+// stopped when its config is updated. One home at a time and one try per image:
+// after a failure the wake sends the image itself. A home on its own host has
+// no Fly machine, and a mutable tag is sent on every wake anyway.
+const homeImagesPrepared = new Set<string>();
+let preparingHomes = false;
+async function prepareSleepingHomes(): Promise<void> {
+  if (preparingHomes || !workerImageFixed || !flyApiToken || !flyAppName) {
+    return;
+  }
+  preparingHomes = true;
+  try {
+    for (const raw of listHomeRows.all() as Record<string, unknown>[]) {
+      const { id, machineId, hostKind } = rowToWorkspace(raw);
+      if (hostKind === "external" || !machineId || homeImagesPrepared.has(machineId) || !homeAsleep(id, machineId)) {
+        continue;
+      }
+      const preparing = prepareSleepingHome(id, machineId);
+      machinesPreparing.set(machineId, preparing);
+      await preparing;
+      machinesPreparing.delete(machineId);
+      // Fly's Machines API allows about one update a second.
+      await sleep(1000);
+    }
+  } finally {
+    preparingHomes = false;
+  }
+}
+
+function homeAsleep(homeId: string, machineId: string): boolean {
+  const row = findWorkspaceById.get(homeId) as Record<string, unknown> | undefined;
+  return row?.status === "stopped" && row.machine_id === machineId && !machinesWaking.has(machineId);
+}
+
+async function prepareSleepingHome(homeId: string, machineId: string): Promise<void> {
+  const started = Date.now();
+  try {
+    const machine = await flyRequest<FlyMachine>(
+      `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
+      { method: "GET" },
+    );
+    // Someone may have woken or deleted the home while the GET waited. One that
+    // is still stopping is looked at again on the next sweep.
+    if (machine.state === "stopping" || !homeAsleep(homeId, machineId)) {
+      return;
+    }
+    homeImagesPrepared.add(machineId);
+    if (machine.state !== "stopped" || !machine.config || machine.config.image === flyWorkerImage) {
+      return;
+    }
+    await flyRequest<FlyMachine>(
+      `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
+      { method: "POST", body: { config: { ...machine.config, image: flyWorkerImage } } },
+    );
+    console.log(`[home] ${homeId} asleep on ${String(machine.config.image)}; gave it ${flyWorkerImage} in ${Date.now() - started} ms`);
+  } catch (error) {
+    homeImagesPrepared.add(machineId);
+    console.log(`[home] ${homeId} asleep; could not give it ${flyWorkerImage}, its next wake will: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 async function sweepIdleHomeUpdates(): Promise<void> {
   const flyReady = Boolean(flyApiToken && flyAppName);
   const now = Date.now();
@@ -6726,6 +6811,7 @@ void startControlTelemetry({
 const homeUpdateSweepMs = Number(process.env.RUDDER_HOME_UPDATE_SWEEP_MS || 60 * 1000);
 if (homeUpdateSweepMs >= 1000) {
   setInterval(() => void sweepIdleHomeUpdates().catch(() => undefined), homeUpdateSweepMs).unref?.();
+  setInterval(() => void prepareSleepingHomes().catch((error) => console.error("[home] preparing sleeping homes failed", error)), homeUpdateSweepMs).unref?.();
 }
 
 // ---------------------------------------------------------------------------

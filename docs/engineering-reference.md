@@ -1612,7 +1612,11 @@ brain lives in the cloud, and the phone is a first-class client.
   records: started, your messages, finished, merged, pushed, PR, deployed), groups it
   by project with a timeline, and stores one row per local day in `rudder_digests`
   (about two months kept). A sleeping home is woken for it until noon; after that the
-  app's `GET /api/app/digest?live=1` finishes it. The app leads with the newest digest
+  app's `GET /api/app/digest?live=1` finishes it. When the digest was the only reason
+  the home woke (`digestWakes`: no use since, no agent activity, no routines or
+  monitors, current image), the idle sweep stops it about `RUDDER_HOME_IDLE_UPDATE_MS`
+  after the wake instead of after `RUDDER_HOME_IDLE_MS`; any doubt, including a
+  control plane restart, keeps the usual idle time. The app leads with the newest digest
   (`state.digest`), `/app/digest[/<id>]` shows it by project, and "So far today" is the
   live, unstored window. The iOS shell schedules a repeating 9:01 local notification
   (`DigestReminder.swift`, turned on from the digest screen, `RUDDER_NATIVE.digest`);

@@ -126,8 +126,9 @@ export function nextStep(entry, record, failure, settled, refusal) {
     if (!settled) return { kind: "none" };
     // A configured list applies when usage runs out. A healthy chat only
     // switches back while recovering from a usage limit that moved it off
-    // its preferred model.
-    const priorityTargets = entry.preferred ? [entry.preferred, ...entry.models] : [];
+    // its preferred model. A switch the dashboard still holds for the next turn
+    // is not sent again; one that could not be applied is no longer held.
+    const priorityTargets = entry.preferred && !record.pendingModelSwitch ? [entry.preferred, ...entry.models] : [];
     for (const target of priorityTargets) {
       const targetKey = modelKey(target);
       if (targetKey === current) break;

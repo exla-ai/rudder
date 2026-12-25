@@ -21,6 +21,7 @@ import {
   listRuns,
   loadConfig,
   loadRunRecord,
+  maybeBackgroundLlmSummarize,
   outputPath,
   registerProject,
   rememberBackendSelection,
@@ -468,6 +469,7 @@ export async function workerRun(repoRoot: string, runId: string, attemptId?: str
     }
     throw new Error(`Run not found: ${runId}`);
   }
+  maybeBackgroundLlmSummarize(run);
   try {
     let current = run;
     while (true) {

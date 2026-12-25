@@ -342,7 +342,9 @@ Path helpers (`runRecordPath`, `eventsPath`, ...), `loadConfig`/`saveConfig`
 `loadRunRecord`/`listRuns`, and the **background LLM summarizer**
 (`maybeBackgroundLlmSummarize`): fire-and-forget, gated by an in-flight Set and
 the `taskSummaryLlm` flag, upgrades the naive task summary to an LLM-generated
-title and persists it via the atomic path above.
+title and persists it via the atomic path above. A headless run's `__worker`
+starts it once per launch, and opening the dashboard backfills a capped number
+of runs. Loading a record never does.
 
 ---
 

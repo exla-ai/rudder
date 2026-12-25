@@ -17,7 +17,7 @@ export function isLoopbackHost(req: IncomingMessage): boolean {
   return name === "127.0.0.1" || name === "localhost" || name === "[::1]" || name === "::1";
 }
 
-import { findProjectBySlug, loadProjects, loadRunRecord, outputPath, projectStateDir, runsDir } from "../state.js";
+import { findProjectBySlug, loadProjects, loadRunRecord, newestFirst, outputPath, projectStateDir, runsDir } from "../state.js";
 import { mergeJjRunIntoCurrentWorkspace } from "../jj.js";
 import { hardParents, readGraph, softParents, updateGraph } from "../graph.js";
 import { continueRun, stopRun } from "../run-manager.js";
@@ -1434,7 +1434,7 @@ async function listProjectRuns(repoRoot: string): Promise<RunRecord[]> {
   );
   return runs
     .filter((run): run is RunRecord => Boolean(run))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .sort(newestFirst);
 }
 
 async function lastNonEmptyLine(repoRoot: string, runId: string): Promise<string | null> {

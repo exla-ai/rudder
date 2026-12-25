@@ -3551,6 +3551,7 @@ dependencies = [
  "async-trait",
  "clap",
  "fs2",
+ "futures",
  "gix",
  "hex",
  "jj-cli",

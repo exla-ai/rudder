@@ -8,6 +8,7 @@ import {
   commitSubject,
   MissingToolError,
   pathExistsSync,
+  rudderJjPath,
   runCommand,
   runCommandSync,
   isReadableRunId,
@@ -143,7 +144,7 @@ export function isJjRepo(cwd: string): boolean {
  * jj refuses to operate on a STALE workspace — one whose working-copy commit was
  * moved by a concurrent operation in another workspace (every command in any
  * workspace advances the shared op log). The command exits non-zero with a
- * "working copy is stale" message and a hint to run `jj workspace update-stale`.
+ * "working copy is stale" message.
  * In a multi-worker run this happens routinely, so any jj read against a worker
  * workspace must be able to recover instead of falsely reporting "no changes"
  * (which marks a good run failed) or failing a merge.
@@ -153,16 +154,16 @@ function isStaleWorkingCopy(text: string): boolean {
 }
 
 /**
- * Re-point a stale workspace at its recorded working-copy commit. jj snapshots
- * the on-disk working copy as part of this, so a worker's changes are preserved.
- * Returns true when the workspace is no longer stale afterwards.
+ * Bring a stale workspace up to date and keep every edit on disk
+ * (`rudder-update-stale`, vcs-bridge/src/update_stale.rs). Never jj's own
+ * `workspace update-stale`: it commits the disk on the side, then writes the
+ * recorded commit's older files over it.
  */
-async function recoverStaleWorkspace(workspacePath: string): Promise<boolean> {
-  const result = await runCommand("jj", ["workspace", "update-stale"], {
-    cwd: workspacePath,
-    allowFailure: true,
-  });
-  return result.code === 0;
+async function recoverStaleWorkspace(workspacePath: string): Promise<{ stdout: string; stderr: string; code: number }> {
+  if (!rudderJjPath()) {
+    return { stdout: "", stderr: `The workspace ${workspacePath} is stale, and updating it without losing edits needs rudder-jj, which this Rudder install does not have. Reinstall Rudder.`, code: 1 };
+  }
+  return await runCommand("jj", ["rudder-update-stale"], { cwd: workspacePath, allowFailure: true });
 }
 
 /**
@@ -176,8 +177,8 @@ async function jjReadInWorkspace(
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   let result = await runCommand("jj", args, { cwd: workspacePath, allowFailure: true });
   if (result.code !== 0 && isStaleWorkingCopy(result.stderr)) {
-    await recoverStaleWorkspace(workspacePath);
-    result = await runCommand("jj", args, { cwd: workspacePath, allowFailure: true });
+    result = await recoverStaleWorkspace(workspacePath);
+    if (result.code === 0) result = await runCommand("jj", args, { cwd: workspacePath, allowFailure: true });
   }
   return result;
 }
@@ -189,9 +190,7 @@ async function jjReadInWorkspace(
  * every launch in a repo: `jj workspace add` snapshots the workspace it is run
  * FROM, so once a sibling worker's operation left the main checkout stale, every
  * new agent — a typed task, a plan node, a `/resume`, review-all — died on
- * "The working copy is stale" until the user ran `update-stale` by hand. The
- * recovery is exactly what jj's own hint says to do, and it snapshots the
- * working copy rather than discarding it, so nothing on disk is lost.
+ * "The working copy is stale" until the user ran `update-stale` by hand.
  */
 export async function jjWriteWithStaleRecovery(
   cwd: string,
@@ -201,9 +200,8 @@ export async function jjWriteWithStaleRecovery(
   // jj reports staleness on stderr, but check both: the message has moved
   // between jj releases and a missed match reintroduces the wedge.
   if (result.code !== 0 && isStaleWorkingCopy(`${result.stderr}\n${result.stdout}`)) {
-    if (await recoverStaleWorkspace(cwd)) {
-      result = await runCommand("jj", args, { cwd, allowFailure: true });
-    }
+    result = await recoverStaleWorkspace(cwd);
+    if (result.code === 0) result = await runCommand("jj", args, { cwd, allowFailure: true });
   }
   return result;
 }

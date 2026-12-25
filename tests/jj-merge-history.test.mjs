@@ -11,14 +11,18 @@ import {
   ensureColocated,
   integrationTrunk,
   mergeJjRunIntoCurrentWorkspace,
+  squashResolutionIntoMerge,
 } from "../dist/jj.js";
 import { readGraph, updateGraph } from "../dist/graph.js";
 import { scaffoldPlan } from "../dist/planner.js";
 import { mergeNodeIntoIntegration } from "../dist/scheduler.js";
 import { createRunRecord, saveRunRecord } from "../dist/state.js";
+import { rudderJjPath } from "../dist/util.js";
 
 // Real jj and git: the shapes these pin are jj's colocation behavior (where
 // Git's HEAD and index end up), which no fake can stand in for.
+
+const RUDDER_JJ = rudderJjPath();
 
 function run(cwd, program, args) {
   return execFileSync(program, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trimEnd();
@@ -250,4 +254,38 @@ test("a scheduled node lands on main and leaves the checkout's own edits uncommi
   assert.notEqual(jj(repo, ["log", "--no-graph", "-r", "@", "-T", "commit_id"]), main, "the checkout is not the merge");
   assert.equal(jj(repo, ["log", "--no-graph", "-r", "@-", "-T", "commit_id"]), main);
   assert.equal(gitStatus(repo), "## main\n M a.txt");
+});
+
+test("a conflict resolution landing under the user's checkout keeps their unsaved edits", { skip: !RUDDER_JJ }, async (t) => {
+  const repo = await userRepo(t);
+  process.env.RUDDER_JJ_BIN = RUDDER_JJ;
+  const vcs = (cwd, args) => run(cwd, RUDDER_JJ, args);
+  const write = (name, text) => fsp.writeFile(path.join(repo, name), text);
+  const read = (name) => fsp.readFile(path.join(repo, name), "utf8");
+  await write("notes.txt", "one\ntwo\nthree\nfour\nfive\n");
+  await write("old.txt", "old\n");
+  vcs(repo, ["commit", "-m", "notes"]);
+  await write("a.txt", "mine\n");
+  vcs(repo, ["commit", "-m", "mine"]);
+  vcs(repo, ["new", "@--", "-m", "agent"]);
+  await write("a.txt", "agent\n");
+  vcs(repo, ["new", 'description("mine")', "@", "-m", "merge"]);
+  const merge = vcs(repo, ["log", "--no-graph", "-r", "@", "-T", "change_id"]);
+  const resolver = path.join(path.dirname(repo), "resolver");
+  vcs(repo, ["workspace", "add", resolver, "-r", merge]);
+  await fsp.writeFile(path.join(resolver, "a.txt"), "resolved\n");
+  await fsp.writeFile(path.join(resolver, "notes.txt"), "resolver\ntwo\nthree\nfour\nfive\n");
+
+  // The user goes on editing the checkout, which jj has not seen yet.
+  await write("notes.txt", "one\ntwo\nthree\nfour\nuser\n");
+  await write("new.txt", "new\n");
+  await fsp.rm(path.join(repo, "old.txt"));
+  await squashResolutionIntoMerge(resolver, merge);
+  await createNodeWorkspace({ repoRoot: repo, runId: "next", task: "next" });
+
+  assert.equal(await read("a.txt"), "resolved\n");
+  assert.equal(await read("notes.txt"), "resolver\ntwo\nthree\nfour\nuser\n");
+  assert.equal(await read("new.txt"), "new\n");
+  await assert.rejects(read("old.txt"), { code: "ENOENT" });
+  assert.equal(vcs(repo, ["log", "--no-graph", "-r", "all()", "-T", 'if(divergent || description.starts_with("Rudder:"), "left over")']), "");
 });

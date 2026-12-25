@@ -1,13 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { createLogger } from "./logger.js";
 import { projectStateDir, runsDir } from "./state.js";
+
+const logger = createLogger("state-watch", { fileName: "daemon.log" });
 
 export type StateWatch = { close: () => void };
 
 /**
  * Call `onChange` with the path, relative to `.rudder`, of each file that changes
- * there: graph.json, activity.jsonl and runs/<id>/run.json among them.
+ * directly there or directly in a run's folder: graph.json, activity.jsonl,
+ * runs/<id>/run.json and runs/<id>/output.txt. Folders below those are not watched on Linux.
  *
  * Linux has no recursive watch. Node imitates one with a watch on every file, and
  * a watch on a file follows the old copy when a save replaces it, so only the
@@ -39,22 +43,45 @@ export function watchProjectState(repoRoot: string, onChange: (file: string) => 
     watcher.on("error", () => undefined);
     folders.set(folder, watcher);
   };
-  const watchRun = (id: string): void => watchFolder(path.join(runs, id), (file) => onChange(`runs/${id}/${file}`));
-
-  watchFolder(dir, onChange);
-  watchFolder(runs, (id) => {
-    if (!id) return;
-    watchRun(id);
-    // A new run's record can be written before its folder is watched.
-    onChange(`runs/${id}/run.json`);
-  });
-  for (const entry of fs.readdirSync(runs, { withFileTypes: true })) {
-    if (entry.isDirectory()) watchRun(entry.name);
-  }
-  return {
-    close: () => {
-      for (const watcher of folders.values()) watcher.close();
-      folders.clear();
-    },
+  const close = (): void => {
+    for (const watcher of folders.values()) watcher.close();
+    folders.clear();
   };
+  // Out of watches or files (ENOSPC, EMFILE): say so once and keep the others.
+  let warned = false;
+  const attempt = (watch: () => void): void => {
+    try {
+      watch();
+    } catch (error) {
+      if (!warned) logger.warn("some runs are not watched for changes", { repoRoot, error: String(error) });
+      warned = true;
+    }
+  };
+  const watchRun = (id: string): void =>
+    attempt(() => watchFolder(path.join(runs, id), (file) => onChange(`runs/${id}/${file}`)));
+  const watchRuns = (): void => {
+    watchFolder(runs, (id) => {
+      if (!id) return;
+      watchRun(id);
+      // A new run's record can be written before its folder is watched.
+      onChange(`runs/${id}/run.json`);
+    });
+    if (!folders.has(runs)) return;
+    for (const entry of fs.readdirSync(runs, { withFileTypes: true })) {
+      if (entry.isDirectory()) watchRun(entry.name);
+    }
+  };
+
+  try {
+    watchFolder(dir, (file) => {
+      // The runs folder itself was removed or made again.
+      if (file === "runs") attempt(watchRuns);
+      onChange(file);
+    });
+    watchRuns();
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return { close };
 }

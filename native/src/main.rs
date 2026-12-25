@@ -9186,20 +9186,20 @@ impl App {
         single_run: bool,
         typed: &[u8],
     ) {
-        let workspace_failed = outcome.error.is_some();
         let workspace = match (outcome.workspace, outcome.error) {
             (Some(workspace), None) => workspace,
             (_, error) => {
-                // New runs are jj-isolated; never silently fall back to git.
-                // Surface the failure and run in the current checkout so the user
-                // sees the error rather than a half-broken merge later.
-                self.notice = Some(format!(
-                    "jj workspace failed: {}",
-                    error.unwrap_or_default()
-                ));
-                let mut workspace = WorkspaceInfo::current(self.cwd.clone());
-                workspace.id = outcome.run_id;
-                workspace
+                // Never start in the user's checkout instead: they asked for an
+                // isolated agent and would not see that it edits their files.
+                let reason = format!("its own workspace could not be set up: {}", error.unwrap_or_default());
+                let run = &mut self.agents[index];
+                run.status = AgentStatus::Failed;
+                run.last_error = Some(reason.clone());
+                let _ = save_native_run_record(&self.cwd, run);
+                crate::helpers::spawn_helper_failure(run, &reason);
+                self.notice = Some(format!("the agent did not start, {reason}"));
+                self.release_focus_after_failed_start(index);
+                return;
             }
         };
         let (backend, model, effort, account, goal_prompt, session_id) = {
@@ -9264,7 +9264,7 @@ impl App {
                 self.notice = Some(
                     "isolated worker running; it merges automatically when done".to_string(),
                 );
-            } else if !workspace_failed {
+            } else {
                 // Name the CONSEQUENCE and the fix. The old wording stated a
                 // fact ("no merge step outside a git repo") that read as
                 // incidental, so a whole session could run unisolated in the
@@ -9276,6 +9276,21 @@ impl App {
                 );
             }
         }
+    }
+
+    /// Why row `index` must not start as it is: its workspace was never made,
+    /// so its folder is still the user's checkout. A folder with no Git repo
+    /// has no workspaces, and its agents do run there.
+    fn missing_workspace_refusal(&self, index: usize) -> Option<String> {
+        let run = self.agents.get(index)?;
+        let never_started = run.mode == AgentMode::Execute
+            && run.status == AgentStatus::Failed
+            && run.workspace_path.is_none()
+            && run.session_id.is_none();
+        (never_started && is_git_repo(&self.cwd)).then(|| {
+            let reason = run.last_error.as_deref().unwrap_or("its own workspace was never set up");
+            format!("This agent never started, {reason}. Start a new agent instead.")
+        })
     }
 
     // A refresh on the submission alone races workspace preparation and can
@@ -10973,7 +10988,7 @@ impl App {
     }
 
     fn restart_selected_agent(&mut self) {
-        let Some(run) = self.agents.get_mut(self.selected_agent) else {
+        let Some(run) = self.agents.get(self.selected_agent) else {
             self.notice = Some("no agent selected".to_string());
             return;
         };
@@ -10981,7 +10996,30 @@ impl App {
             self.notice = Some("selected agent is already running".to_string());
             return;
         }
+        let index = self.selected_agent;
+        if let Some(refusal) = self.missing_workspace_refusal(index) {
+            if self.agents[index].parent_run.is_some() {
+                // Its parent was told it failed and starts another.
+                self.notice = Some(refusal);
+                return;
+            }
+            let run = &mut self.agents[index];
+            run.status = AgentStatus::Running;
+            run.last_error = None;
+            let (run_id, label, single_run) = (run.id.clone(), run.task_summary.clone(), run.node_id.is_none());
+            let job = WorkspacePrepJob {
+                cwd: self.cwd.clone(),
+                label,
+                base_change: None,
+                stage_claude_session: None,
+                branch: None,
+                files_of: None,
+            };
+            self.begin_workspace_prep(run_id, PendingLaunchKind::Task { single_run, request: None }, job);
+            return;
+        }
 
+        let run = &mut self.agents[index];
         let prompt = run.task.clone();
         let session_id = mint_session_id_for(run.backend);
         let orchestrator_interactive =
@@ -15375,6 +15413,9 @@ impl App {
         if self.pending_interrupt_sends.iter().any(|pending| pending.run_id == self.agents[index].id) {
             return SteerDelivery::Failed(FailCode::Refused, "This chat is already interrupting to send a message.".to_owned());
         }
+        if let Some(refusal) = self.missing_workspace_refusal(index) {
+            return SteerDelivery::Failed(FailCode::Refused, refusal);
+        }
         if opencode_prompt && self.agents[index].backend != Backend::Opencode {
             return SteerDelivery::Failed(FailCode::Refused, "the agent is no longer running OpenCode".to_string());
         }
@@ -19484,6 +19525,10 @@ impl App {
         new_goal: Option<&str>,
         target: Option<(Backend, String, Option<EffortLevel>)>,
     ) -> bool {
+        if let Some(refusal) = self.missing_workspace_refusal(index) {
+            self.notice = Some(refusal);
+            return false;
+        }
         let cwd_default = self.cwd.clone();
         let retargeted = target.is_some();
         if let Some((backend, model, effort)) = target {

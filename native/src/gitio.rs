@@ -2015,7 +2015,15 @@ pub(crate) fn prepare_jj_workspace_as(
         .output()
         .context("failed to run rudder __launch-node")?;
     if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        // `[rudder]` lines are progress; the error is what follows them.
+        let message = String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| !line.starts_with("[rudder]"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .trim_start_matches("rudder: ")
+            .to_string();
         anyhow::bail!(if message.is_empty() {
             "rudder __launch-node failed".to_string()
         } else {

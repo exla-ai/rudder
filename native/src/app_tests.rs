@@ -10809,6 +10809,43 @@ fn a_slow_workspace_is_prepared_off_the_app_loop_behind_a_preparing_row() {
         assert_eq!((app.selected_agent, app.focus), (0, FocusPane::Agents));
         assert!(app.plan().awaiting_approval);
     }
+
+    app.plan_mut().awaiting_approval = false;
+    // A task whose workspace cannot be made does not start in the user's
+    // checkout, not even when a message or a restart follows.
+    let receipt = |id: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(repo.join(format!(".rudder/steer-receipts/{id}.json"))).unwrap()).unwrap()
+    };
+    write_fake_bin(&fake_cli, "#!/bin/sh\necho '[rudder] full checkout' >&2\necho 'rudder: disk is full' >&2\nexit 1\n");
+    fs::write(inbox.join("failed-task-1.json"), serde_json::json!({
+        "requestId": "failed-task-1", "kind": "advised-task", "taskId": "conductor",
+        "instruction": serde_json::json!({
+            "text": "fix the login page", "backend": "claude", "model": "haiku", "route": "execute"
+        }).to_string()
+    }).to_string()).unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(receipt("failed-task-1")["status"], "failed");
+    assert_eq!(receipt("failed-task-1")["error"], "its own workspace could not be set up: disk is full");
+    let index = app.agents.len() - 1;
+    assert_eq!(app.agents[index].status, AgentStatus::Failed);
+    fs::write(inbox.join("failed-steer-1.json"), serde_json::json!({
+        "requestId": "failed-steer-1", "taskId": app.agents[index].id, "instruction": "try again"
+    }).to_string()).unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(receipt("failed-steer-1")["status"], "failed");
+    assert!(app.agents[index].terminal.is_none());
+    // Restart sets the workspace up again.
+    app.selected_agent = index;
+    app.restart_selected_agent();
+    assert_eq!(app.agents[index].status, AgentStatus::Failed);
+    assert!(app.agents[index].terminal.is_none());
+    write_fake_bin(&fake_cli, &format!(
+        "#!/bin/sh\necho '{{\"path\":\"{ws}\",\"workspaceName\":\"retried\",\"jjChangeId\":\"xxxx\"}}'\n",
+        ws = scheduled.display()
+    ));
+    app.restart_selected_agent();
+    assert_eq!(app.agents[index].workspace_path.as_deref(), Some(scheduled.as_path()));
+    assert!(app.agents[index].terminal.is_some());
     let _ = fs::remove_dir_all(&repo);
 }
 

@@ -84,6 +84,10 @@
 .tp-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--muted); font-size: 14px; background: var(--term-bg); }
 .tp-msg[hidden] { display: none; }
 .tp .xterm { cursor: text; }
+/* Typed keys the shell has not echoed yet (shell-echo.js). */
+.tp-echo { position: absolute; z-index: 5; overflow: hidden; white-space: pre; pointer-events: none; color: var(--term-fg); background: var(--term-bg); }
+.tp-echo[hidden] { display: none; }
+.tp-echo i { position: absolute; top: 0; height: 100%; background: var(--term-cursor); }
 
 .tp > .key-strip { flex: none; border-top: 1px solid var(--line); background: var(--bg-elev); }
 .tp > .key-strip[hidden] { display: none; }

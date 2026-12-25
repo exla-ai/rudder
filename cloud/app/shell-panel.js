@@ -10,6 +10,7 @@ import { api, coarse, track } from "/app/core.js";
 import { h, icon, setText } from "/app/render.js";
 import { openSide, closeSide, placeSide, sideOccupant } from "/app/side-panel.js";
 import { newTerm, termTheme } from "/app/xterm-kit.js";
+import { shellEcho } from "/app/shell-echo.js";
 
 const RETRY_MS = 1500;
 
@@ -23,7 +24,7 @@ const el = h(`<section class="tp" aria-label="Terminal">
 </section>`);
 const bodyEl = el.querySelector(".tp-body"), hostEl = el.querySelector(".tp-term"), msgEl = el.querySelector(".tp-msg");
 
-let term = null, fit = null, making = null;
+let term = null, fit = null, echo = null, making = null;
 let ws = null;
 let serial = 0; // bumps on every connect and close, so a late answer is dropped
 let timer = 0;
@@ -48,7 +49,8 @@ async function ensureTerm() {
   if (term) return;
   making ??= newTerm(hostEl, el, { stdin: true, onLost }).finally(() => { making = null; });
   ({ term, fit } = await making);
-  term.onData((data) => send({ type: "input", data }));
+  echo = shellEcho(term);
+  term.onData((data) => { if (ws?.readyState === 1) send({ type: "input", data, id: echo.typed(data) }); });
   term.onResize(({ cols, rows }) => send({ type: "resize", cols, rows }));
 }
 
@@ -94,17 +96,20 @@ async function connect(first) {
     if (mine !== serial) return;
     const frame = JSON.parse(event.data);
     if (frame.type === "ready") {
+      echo.opened(frame.key, frame.at);
       term.reset();
-      term.write(frame.replay);
+      echo.write(frame.replay);
       showMessage("");
       if (!coarse) term.focus();
-    } else if (frame.type === "output") term.write(frame.data);
+    } else if (frame.type === "output") echo.write(frame.data);
+    else if (frame.type === "entered") echo.entered(frame.id, frame.at);
     else if (frame.type === "exit") closeShell();
     else if (frame.type === "error") refused = frame.message;
   };
   socket.onclose = () => {
     if (mine !== serial) return;
     ws = null;
+    echo.closed();
     // The machine said why (it has none, or runs a version without this): that stays up.
     if (refused) showMessage(refused);
     else again();

@@ -5,8 +5,9 @@
 // iPhone apps have no cookie. A ticket opens one socket, within half a minute.
 //
 // Frames are JSON text. From the app: { type: "open" | "resize", cols, rows }
-// and { type: "input", data }. To the app: { type: "ready", replay },
-// { type: "output", data }, { type: "exit" } and { type: "error", message }.
+// and { type: "input", data, id }. To the app: { type: "ready", replay, key, at },
+// { type: "output", data }, { type: "entered", id, at }, { type: "exit" } and
+// { type: "error", message }. `key`, `id` and `at` are for app/shell-echo.js.
 // The home sends its output as control messages; every terminal the account
 // has open sees the same shell.
 //
@@ -83,9 +84,9 @@ export class ShellRelay {
           if (!clients) this.#clients.set(id, clients = new Map());
           clients.set(ws, viewer);
           this.#unwatched.delete(id);
-          const opened = await this.#deps.rpc(id, "shell-open", dims(frame)) as { replay: string };
+          const opened = await this.#deps.rpc(id, "shell-open", dims(frame)) as { replay: string; key?: string; at?: number };
           if (ws.readyState !== 1) return;
-          const ready = JSON.stringify({ type: "ready", replay: opened.replay });
+          const ready = JSON.stringify({ type: "ready", ...opened });
           ws.send(ready);
           viewer.sent = viewer.marked = ready.length;
           ws.ping(`shell ${viewer.sent} ${Math.round(performance.now())}`);
@@ -97,7 +98,7 @@ export class ShellRelay {
       }
       if (!homeId || !viewer.sent) return;
       if (frame.type === "input" && typeof frame.data === "string" && frame.data.length <= MAX_INPUT) {
-        this.#deps.post(homeId, { type: "shell-input", data: frame.data });
+        this.#deps.post(homeId, { type: "shell-input", data: frame.data, id: frame.id });
       } else if (frame.type === "resize") {
         this.#deps.post(homeId, { type: "shell-resize", ...dims(frame) });
       }
@@ -145,6 +146,7 @@ export class ShellRelay {
   /** A control message from a home. True when it was the shell's. */
   fromHome(homeId: string, message: Record<string, unknown>): boolean {
     const frame = message.type === "shell-output" && typeof message.data === "string" ? { type: "output", data: message.data }
+      : message.type === "shell-entered" ? { type: "entered", id: message.id, at: message.at }
       : message.type === "shell-exit" ? { type: "exit" } : null;
     if (!frame) return false;
     if (!this.#clients.has(homeId)) {

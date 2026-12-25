@@ -681,6 +681,8 @@ function saveWorkspace(dir) {
     return done;
   };
   const refusal = ({ stderr }) => new Error(stderr.split("\nHint:")[0].replace(/\s+/g, " ").trim());
+  const repo = ownRepo(dir);
+  if (repo) throw new Error(`${repo} is a repo of its own`);
   if (!fs.existsSync(path.join(dir, ".jj")) && !sourceFileNewerThan(dir, -Infinity)) return null;
   const missing = missingLayer(dir);
   if (missing) throw new Error(`its warm snapshot ${missing} is gone`);
@@ -693,6 +695,29 @@ function saveWorkspace(dir) {
   const commit = jj("log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id");
   if (commit.status !== 0) throw refusal(commit);
   return commit.stdout.trim();
+}
+
+/**
+ * A Git or jj repo that lives inside the workspace at `dir` (outside build
+ * output), or null. Its commits are nowhere else, and jj leaves out the files
+ * around a nested one and still exits 0. That covers a filled-in submodule and
+ * a nested `git worktree`.
+ */
+function ownRepo(dir) {
+  if (isRealDir(path.join(dir, ".jj", "repo"))) return path.join(dir, ".jj");
+  const upper = path.join(dir, ".jj", "working_copy", "upper");
+  const roots = isRealDir(upper) ? [dir, upper] : [dir];
+  const stack = [...roots];
+  while (stack.length) {
+    const at = stack.pop();
+    const root = roots.includes(at);
+    for (const entry of fs.readdirSync(at, { withFileTypes: true })) {
+      const file = path.join(at, entry.name);
+      if (root ? entry.name === ".git" && entry.isDirectory() : entry.name === ".git" || entry.name === ".jj") return file;
+      if (entry.isDirectory() && !NOT_SOURCE.has(entry.name)) stack.push(file);
+    }
+  }
+  return null;
 }
 
 /**

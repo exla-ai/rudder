@@ -48,6 +48,11 @@ async fn update(ui: &mut Ui, helper: &CommandHelper) -> Result<bool, CommandErro
     let mut workspace = helper.workspace_helper_no_snapshot(ui)?;
     let name = workspace.workspace_name().to_owned();
     let root = workspace.workspace_root().to_owned();
+    // Writing a fork's files from outside its mount would empty its own layer.
+    #[cfg(target_os = "linux")]
+    if is_fork(&root)? && !rudder_engine::jj_working_copy::overlay_mounted_at(&root).map_err(internal_error)? {
+        return Err(user_error(format!("The fork {} is not mounted here, so its files were left as they are", root.display())));
+    }
     let mut repo = workspace.repo().clone();
     let tracked = workspace.auto_tracking_matcher(ui)?;
     let options = workspace.snapshot_options_with_start_tracking_matcher(&tracked)?;
@@ -109,7 +114,17 @@ async fn update(ui: &mut Ui, helper: &CommandHelper) -> Result<bool, CommandErro
     }
 
     let sparse = PrefixMatcher::new(locked.locked_wc().sparse_patterns()?);
-    let mut left = replace_files(repo.store(), &root, &disk, &tree, &changes, &sparse).await?;
+    let mut left = match replace_files(repo.store(), &root, &disk, &tree, &changes, &sparse).await {
+        Ok(left) => left,
+        Err(error) => {
+            // A full disk, say. Every file is whole and holds its edits, so the
+            // copies would only pile up with each new try. Report the first
+            // error, even when these cannot be removed either.
+            let _ = fs::remove_file(root.join(NEXT_FILE));
+            let _ = tx.commit(format!("leave stale workspace {}", name.as_symbol())).await;
+            return Err(error);
+        }
+    };
     if left.is_some() {
         // What jj has to write itself (conflicts, submodules) is all that may
         // still differ; anything else was edited after it was replaced.
@@ -305,8 +320,20 @@ fn make_folders(root: &Path, file: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// An overlay fork's files are only at its path inside its mount. Writing them
-/// from outside would empty the fork's own layer, so go in through its `enter`.
+/// Whether the workspace at `root` is an overlay fork (src/warm-snapshot.ts).
+#[cfg(target_os = "linux")]
+fn is_fork(root: &Path) -> Result<bool, CommandError> {
+    let kind = fs::read_to_string(root.join(".jj/working_copy/type")).map_err(internal_error)?;
+    Ok(kind.trim() == rudder_engine::jj_working_copy::OverlayWorkingCopy::name())
+}
+
+/// Set once this went through a fork's `enter`, so that it goes only once.
+#[cfg(target_os = "linux")]
+const ENTERED: &str = "RUDDER_UPDATE_STALE_ENTERED";
+
+/// A fork's files are at its path only inside its mount. Runs this command
+/// again through the fork's `enter`, which joins the mount its agent is in or
+/// makes one.
 #[cfg(target_os = "linux")]
 pub fn enter_fork() -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt as _;
@@ -317,12 +344,16 @@ pub fn enter_fork() -> anyhow::Result<()> {
     let mut enter = root.as_os_str().to_owned();
     enter.push(".fork/enter");
     let enter = PathBuf::from(enter);
-    if !enter.is_file() || rudder_engine::jj_working_copy::overlay_mounted_at(root)? {
+    if !enter.is_file()
+        || std::env::var_os(ENTERED).is_some()
+        || rudder_engine::jj_working_copy::overlay_mounted_at(root)?
+    {
         return Ok(());
     }
     let error = std::process::Command::new(&enter)
         .arg(std::env::current_exe()?)
         .args(std::env::args_os().skip(1))
+        .env(ENTERED, "1")
         .exec();
     Err(anyhow::Error::new(error).context(format!("run {}", enter.display())))
 }

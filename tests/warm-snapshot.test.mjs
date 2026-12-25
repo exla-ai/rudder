@@ -565,6 +565,10 @@ test("a stale fork is updated in its own mount and keeps its unsaved and ignored
   sh(repo, rudderJjPath(), ["commit", "-m", "main moves"]);
   sh(repo, rudderJjPath(), ["rebase", "-s", '"stale"@', "-d", "@-"]);
 
+  // When the mount cannot be entered, nothing in the fork is touched.
+  fs.renameSync(`${ws}.fork/enter`, `${ws}.fork/enter.away`);
+  assert.throws(() => sh(ws, rudderJjPath(), ["rudder-update-stale"]), /not mounted here/);
+  fs.renameSync(`${ws}.fork/enter.away`, `${ws}.fork/enter`);
   // Read from outside the fork, as the dashboard and the merge do.
   assert.deepEqual(await jjStatus(ws), ["M agent.txt"]);
   assert.equal(inside("cat agent.txt main.txt build/out"), "newest\nmoved\noutput\n");

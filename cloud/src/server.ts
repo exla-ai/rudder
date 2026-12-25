@@ -33,7 +33,7 @@ import { buildTeamView, createVisibilityStore, handleTeamApi, type TeamDeps } fr
 import { createHomeWatch, createProductAnalytics, isInternalEmail, reasonCode, routeTemplate } from "./product-analytics.js";
 import { createIntegrations } from "./integrations.js";
 import { annotateAgent } from "./agent-status.js";
-import { pollIfNoneMatch, sendAppNotModified, sendAppPoll, sendAppPollJson, sendStaticFile } from "./app-static.js";
+import { askChatPoll, pollIfNoneMatch, sendAppNotModified, sendAppPoll, sendAppPollJson, sendStaticFile } from "./app-static.js";
 import { FabricVerificationCache, S3FabricObjectStorage } from "./fabric-cas.js";
 import { createFabricHttpHandler } from "./fabric-http.js";
 import { createRemoteBuildCacheHandler, S3RemoteCacheStorage } from "./remote-build-cache.js";
@@ -9127,13 +9127,16 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
   }
   if (req.method === "GET" && url.pathname === "/api/app/transcript") {
     const { repo } = requireHomeRepo(account.accountId, url.searchParams.get("workspace") ?? "");
-    const result = await homeRpc(home.id, "transcript", {
+    const result = await askChatPoll(res, url.searchParams.get("wait") === "1", (wait, signal) => homeRpc(home.id, "transcript", {
       workspaceId: repo.id,
       ...transcriptPageParams(url),
       pending: url.searchParams.getAll("pending").slice(0, 40),
       // The app's copy (worker/transcripts.mjs transcriptPoll): unchanged, the home says only that.
       etag: pollIfNoneMatch(req),
-    });
+      // Held there up to 8 s (worker/transcripts.mjs holdPoll).
+      wait,
+    }, wait ? 28_000 : 20_000, signal));
+    if (result === null) return;
     const { etag, notModified, body } = transcriptPollAnswer(home.id, result);
     if (notModified) {
       sendAppNotModified(res, etag);

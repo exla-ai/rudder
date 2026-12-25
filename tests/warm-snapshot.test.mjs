@@ -598,7 +598,13 @@ test("Rust compiles through sccache in a warm build and a fork while a server ru
 // macOS: forks are APFS clones of the warm snapshot (rudder-jj rudder-clone-add).
 const onMac = { skip: process.platform !== "darwin" || !rudderJjPath() };
 const BIG = 32 * 1024 * 1024;
-const freeBytes = (dir) => { const s = fs.statfsSync(dir); return s.bavail * s.bsize; };
+/** Where a file's first byte is on the disk (macOS fcntl F_LOG2PHYS). */
+const diskOffset = (file) => sh(path.dirname(file), "python3", ["-c", `
+import fcntl, os, struct, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+os.fsync(fd)
+print(struct.unpack("=Iqq", fcntl.fcntl(fd, 49, bytes(20)))[2])
+`, file]).trim();
 const jjOut = (cwd, args) => sh(cwd, "jj", args);
 const workspaceNames = (repo) => jjOut(repo, ["workspace", "list", "-T", 'name ++ "\\n"']).trim().split("\n");
 
@@ -636,14 +642,14 @@ test("macOS: an agent workspace is a clean APFS clone of the warm snapshot", onM
   // Heavy dependencies: a clone must not copy them.
   fs.writeFileSync(path.join(snapshot.dir, "node_modules", "big.bin"), Buffer.alloc(BIG, 7));
 
-  let ws;
-  let used = Infinity;
-  for (let i = 0; i < 3 && used >= BIG / 2; i += 1) {
-    const before = freeBytes(repo);
-    ws = await fork(`clone${i}`);
-    used = Math.min(used, before - freeBytes(repo));
-  }
-  assert.ok(used < BIG / 2, `a fork used ${used} bytes of disk; its files must be clones`);
+  const ws = await fork("clone");
+  // A clone sits at the same place on the disk as its original, a copy does not.
+  const big = path.join(snapshot.dir, "node_modules", "big.bin");
+  const copy = path.join(repo, "node_modules-copy.bin");
+  fs.writeFileSync(copy, Buffer.alloc(BIG, 7));
+  assert.equal(diskOffset(path.join(ws.path, "node_modules", "big.bin")), diskOffset(big), "a fork's files must be clones");
+  assert.notEqual(diskOffset(copy), diskOffset(big));
+  fs.rmSync(copy);
 
   // An ordinary jj workspace: no overlay state, nothing to enter, no .git.
   assert.equal(fs.existsSync(`${ws.path}.fork`), false);

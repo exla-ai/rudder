@@ -375,7 +375,8 @@ test("input is injected into the worker and output is read back", async (t) => {
     socket.on("message", (data, isBinary) => {
       const payload = isBinary ? null : JSON.parse(data.toString());
       if (payload?.type !== "watched") return;
-      told.push(payload.watched);
+      // Every ping a viewer answers says `true` again.
+      if (told.at(-1) !== payload.watched) told.push(payload.watched);
       io.setWatched(payload.watched);
     });
     await new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
@@ -420,8 +421,7 @@ test("input is injected into the worker and output is read back", async (t) => {
   io.writeOutput("after the drop");
   await waitFor(() => two.seen.includes("after the drop"));
   two.ws.close();
-  await waitFor(() => told.length > 0);
-  assert.deepEqual(told, [false]);
+  await waitFor(() => told.at(-1) === false);
   io.dispose();
 
   ws.close();

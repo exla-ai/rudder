@@ -2608,9 +2608,20 @@ function paintNotice(node, m) {
   }));
 }
 
+// Files that started uploading when they were attached (createComposer): each
+// one's saved path, or null when that upload failed or was stopped.
+const earlyUploads = new WeakMap(); // File -> promise
+// Nothing of one went out for this long: stop it. The page hears of progress
+// about every half MB, which takes 8 s at 0.5 Mbps.
+const UPLOAD_QUIET_MS = 12_000;
+
 async function uploadAttachment(ws, file) {
+  return await earlyUploads.get(file) || saveAttachment(ws, file);
+}
+
+async function saveAttachment(ws, file, { signal, moved } = {}) {
   if (file.size > ATTACH_MAX_BYTES) throw new ApiError(`${file.name || "That file"} is over 25 MB`, 413);
-  const res = await api(`/api/app/upload?workspace=${encodeURIComponent(ws)}&name=${encodeURIComponent(file.name || "file")}`, { method: "POST", raw: file });
+  const res = await api(`/api/app/upload?workspace=${encodeURIComponent(ws)}&name=${encodeURIComponent(file.name || "file")}`, { method: "POST", raw: file, signal, moved });
   if (!res?.path) throw new ApiError("The cloud machine did not save the file", 502);
   if (/^image\//.test(file.type)) attachPreviews.set(res.path, URL.createObjectURL(file));
   return res.path;
@@ -2618,7 +2629,8 @@ async function uploadAttachment(ws, file) {
 
 // `onResize(grew)`: the text box got `grew` pixels taller (negative: shorter),
 // called while the page is still laid out with the taller box (fitTextarea).
-function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = false, onResize }) {
+// `workspace`: the project attached files upload to while the message is written.
+function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = false, workspace, onResize }) {
   const el = h(`<div class="composer"><div class="att-tray" hidden></div><form autocomplete="off">
       ${attachments ? `<button type="button" class="attach" aria-label="Attach photos or files" aria-haspopup="menu" aria-expanded="false" title="Attach">${icon("clip")}</button><input type="file" class="file-in" multiple hidden>` : ""}
       <textarea rows="1" enterkeyhint="${coarse ? "enter" : "send"}" aria-label="${escapeHtml(placeholder)}" placeholder="${escapeHtml(placeholder)}"></textarea>
@@ -2632,7 +2644,30 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
   const sizeStatus = el.querySelector(".c-size-error");
   sizeStatus.id = `message-size-${crypto.randomUUID()}`;
   ta.setAttribute("aria-describedby", sizeStatus.id);
-  let files = []; // [{ file, name, url }]
+  let files = []; // [{ file, name, url, stop }]
+  // Attached files upload one at a time while the message is written. Sending
+  // waits for them, and uploads again (showing any error) what did not finish.
+  let uploading = Promise.resolve();
+  const uploadEarly = ({ file, stop }) => {
+    uploading = uploading.then(async () => {
+      if (stop.signal.aborted) return null;
+      // A dead connection may never say so; one that still moves is left alone.
+      // Once the file has left the page, up to 1 MB of it is still on its way:
+      // that gets the time it takes at 1 Mbps more.
+      let timer;
+      const moved = (allOut) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => stop.abort(), UPLOAD_QUIET_MS + (allOut ? Math.min(file.size, 1e6) / 125 : 0));
+      };
+      moved(false);
+      try {
+        return await saveAttachment(workspace, file, { signal: stop.signal, moved });
+      } finally {
+        clearTimeout(timer);
+      }
+    }).catch(() => null);
+    earlyUploads.set(file, uploading);
+  };
   ta.value = store.drafts[draftKey] || "";
   // Sizes the box to its text, or to `text` shown in its place (prompt-suggest.js).
   let sizedFor = null;
@@ -2679,6 +2714,8 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
       chip.querySelector(".att-x").setAttribute("aria-label", `Remove ${f.name}`);
       chip.querySelector(".att-x").addEventListener("click", () => {
         files.splice(i, 1);
+        // A message being sent still needs it.
+        if (!busy) f.stop?.abort();
         paintTray(); grow();
       });
       return chip;
@@ -2691,7 +2728,9 @@ function createComposer({ placeholder, draftKey, onSubmit, hint, attachments = f
       for (const file of list) {
         if (file.size > ATTACH_MAX_BYTES) { toast(`${file.name} is over 25 MB`, { error: true }); continue; }
         const name = file.name || "file";
-        files.push({ file, name, url: /^image\//.test(file.type) ? URL.createObjectURL(file) : null });
+        const f = { file, name, url: /^image\//.test(file.type) ? URL.createObjectURL(file) : null, stop: new AbortController() };
+        files.push(f);
+        if (workspace) uploadEarly(f);
       }
       paintTray(); grow();
     };
@@ -4806,6 +4845,7 @@ function ProjectScreen(ws) {
     draftKey: `task:${ws}`,
     hint: coarse ? "" : "Enter to start · Shift+Enter for a new line",
     attachments: true,
+    workspace: ws,
     onSubmit: async (text, files = []) => {
       if (/^\/model\s*$/i.test(text) && !files.length) {
         openModelPicker(ws, { onPicked: syncModel });
@@ -5442,6 +5482,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     draftKey: `msg:${key}`,
     hint: coarse ? "" : "Enter to send · Shift+Enter for a new line",
     attachments: true,
+    workspace: ws,
     onSubmit: async (text, files, interrupt) => {
       find?.close({ restore: false });
       const message = quoteReply?.wrap(text) ?? text;

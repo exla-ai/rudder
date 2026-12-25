@@ -890,6 +890,7 @@ function parseRoute(path) {
 }
 const projectPath = (ws) => `/app/p/${encodeURIComponent(ws)}`;
 const flowPath = (ws) => `${projectPath(ws)}/flow`;
+const transcriptPath = (ws, run) => `/api/app/transcript?workspace=${encodeURIComponent(ws)}&run=${encodeURIComponent(run)}&limit=300`;
 const agentPath = (ws, run) => `${projectPath(ws)}/a/${encodeURIComponent(run)}`;
 const threadPath = (path, run) => `${path}/thread/${encodeURIComponent(run)}`;
 const digestPath = (id) => (id ? `/app/digest/${encodeURIComponent(id)}` : "/app/digest");
@@ -1087,6 +1088,32 @@ document.addEventListener("click", (e) => {
   if (external && NATIVE) { e.preventDefault(); openExternal(a.href); }
   else if (external && a.target !== "_blank") { a.target = "_blank"; a.rel = "noopener noreferrer"; }
 });
+
+// Your own chat whose row the mouse rests on or presses is read then, so it is
+// there when the click opens it (AgentScreen, which still reads it itself).
+// Not from a sleeping machine, which a read would wake.
+const REST_MS = 65;
+const RESTED_MS = 10_000;
+let rested = null; // the last one: { key, at, chat: a promise, null when it failed }
+let restingOn = null;
+let restTimer = null;
+function readChatOf(row) {
+  const route = parseRoute(row.pathname);
+  if (route.name !== "agent" || !store.state?.home?.connected) return;
+  const key = `${route.ws}|${route.run}`;
+  if (store.transcripts.has(key) || (rested?.key === key && Date.now() - rested.at < RESTED_MS)) return;
+  rested = { key, at: Date.now(), chat: api(transcriptPath(route.ws, route.run)).catch(() => null) };
+}
+document.addEventListener("pointerover", (e) => {
+  const row = e.pointerType === "mouse" && e.target instanceof Element ? e.target.closest("a[data-link]") : null;
+  if (row === restingOn) return;
+  restingOn = row;
+  clearTimeout(restTimer);
+  if (row) restTimer = setTimeout(readChatOf, REST_MS, row);
+});
+document.addEventListener("pointerdown", (e) => {
+  if (restingOn && e.pointerType === "mouse" && e.button === 0) readChatOf(restingOn);
+}, true);
 // Window-wide file drag-and-drop: dropping files anywhere on the window (the
 // conversation, empty space, or a split pane) attaches them to that pane's
 // composer, while non-file drags (such as sidebar project reordering) stay untouched.
@@ -6495,7 +6522,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   // The chat's transcript request. A teammate's agent is read through the team view.
   const transcriptUrl = (page) => ro
     ? `/api/app/team/transcript?member=${encodeURIComponent(member)}&workspace=${encodeURIComponent(ws)}&run=${encodeURIComponent(run)}&limit=300${page}`
-    : `/api/app/transcript?workspace=${encodeURIComponent(ws)}&run=${encodeURIComponent(run)}&limit=300${page}`;
+    : `${transcriptPath(ws, run)}${page}`;
 
   // "Load earlier messages": the page before the oldest one shown, put in
   // above it. The first one pins the newest page's start (loadTranscript).
@@ -7218,6 +7245,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   window.addEventListener("focus", onWinFocus);
   const stopMarkdownReady = onMarkdownReady(() => { if (el.isConnected) paint(); });
   tick();
+  if (!ro && rested?.key === key && Date.now() - rested.at < RESTED_MS) {
+    void rested.chat.then((t) => {
+      if (!t || destroyed || store.transcripts.has(key)) return;
+      store.transcripts.set(key, t);
+      paint();
+    });
+  }
 
   return {
     el,

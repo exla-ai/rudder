@@ -72,10 +72,15 @@ pub struct ProjectState {
     pub sequence: u64,
 }
 
+/// Operation that names every run of the grant's own project, each only at its
+/// current epoch, as a recipient. Runs that join later need no new grant.
+pub const PROJECT_PEERS: &str = "peers:project";
+
 /// Immutable grant issued by the trusted authority. No implicit wildcards.
 /// Operations include `command:<kind>`, `message:send`, `mailbox:read`,
 /// `mailbox:ack` and `decision:accept`. Recipient, scope and topic grants are
 /// exact strings. Mailbox access is always restricted to the grant's own run.
+/// The one standing peer grant is `PROJECT_PEERS`, instead of `recipients`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapabilityGrant {
@@ -332,11 +337,7 @@ impl Journal {
     /// Agent ingress uses find_agents and cannot enumerate ungranted peers.
     pub fn owned_runs(&self, owner: &OwnerFence) -> Result<Vec<AgentIdentity>> {
         assert_owner(&self.conn, owner)?;
-        let mut statement = self.conn.prepare("SELECT run_id,epoch FROM runs WHERE project_id=?1 ORDER BY run_id")?;
-        let rows = statement.query_map([&owner.project_id], |row| Ok(AgentIdentity {
-            project_id: owner.project_id.clone(), run_id: row.get(0)?, run_epoch: db_u64(row, 1)?,
-        }))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        project_runs(&self.conn, &owner.project_id)
     }
 
     /// Trusted runtime observation of a PTY/backend-session instance. Repeated
@@ -440,51 +441,33 @@ impl Journal {
         grant: &CapabilityGrant,
         now_ms: i64,
     ) -> Result<String> {
-        Ok(self.replace_capabilities(owner, &[(grant.clone(), None)], now_ms)?.remove(0))
-    }
-
-    /// One durable transaction for a batch, not two per agent. Each new grant
-    /// is issued before the token it replaces is revoked.
-    pub fn replace_capabilities(
-        &mut self,
-        owner: &OwnerFence,
-        replacements: &[(CapabilityGrant, Option<String>)],
-        now_ms: i64,
-    ) -> Result<Vec<String>> {
+        valid_id(&grant.principal)?;
+        ensure!(!grant.operations.is_empty(), "capability has no operations");
+        ensure!(
+            grant.expires_at_ms.is_none_or(|at| at > now_ms),
+            "capability already expired"
+        );
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         assert_owner(&tx, owner)?;
-        let mut tokens = Vec::with_capacity(replacements.len());
-        for (grant, previous) in replacements {
-            valid_id(&grant.principal)?;
-            ensure!(!grant.operations.is_empty(), "capability has no operations");
-            ensure!(
-                grant.expires_at_ms.is_none_or(|at| at > now_ms),
-                "capability already expired"
-            );
-            assert_run(&tx, &owner.project_id, &grant.run_id, grant.run_epoch)?;
-            for (recipient, epoch) in &grant.recipients {
-                assert_run(&tx, &owner.project_id, recipient, *epoch)?;
-            }
-            let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-            let digest = token_hash(&token);
-            tx.execute("INSERT INTO capabilities(token_hash,project_id,grant_json,revoked,issued_at) VALUES(?1,?2,?3,0,?4)",params![digest,owner.project_id,json(grant)?,now_ms])?;
-            append_event(
-                &tx,
-                &owner.project_id,
-                "capability-issued",
-                &owner.owner_id,
-                &serde_json::json!({"token_hash":digest,"grant":grant}),
-                now_ms,
-            )?;
-            if let Some(previous) = previous {
-                revoke_capability(&tx, owner, previous, now_ms)?;
-            }
-            tokens.push(token);
+        assert_run(&tx, &owner.project_id, &grant.run_id, grant.run_epoch)?;
+        for (recipient, epoch) in &grant.recipients {
+            assert_run(&tx, &owner.project_id, recipient, *epoch)?;
         }
+        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let digest = token_hash(&token);
+        tx.execute("INSERT INTO capabilities(token_hash,project_id,grant_json,revoked,issued_at) VALUES(?1,?2,?3,0,?4)",params![digest,owner.project_id,json(grant)?,now_ms])?;
+        append_event(
+            &tx,
+            &owner.project_id,
+            "capability-issued",
+            &owner.owner_id,
+            &serde_json::json!({"token_hash":digest,"grant":grant}),
+            now_ms,
+        )?;
         tx.commit()?;
-        Ok(tokens)
+        Ok(token)
     }
 
     pub fn revoke_capability(
@@ -497,7 +480,21 @@ impl Journal {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         assert_owner(&tx, owner)?;
-        revoke_capability(&tx, owner, token, now_ms)?;
+        ensure!(
+            tx.execute(
+                "UPDATE capabilities SET revoked=1 WHERE project_id=?1 AND token_hash=?2",
+                params![owner.project_id, token_hash(token)]
+            )? == 1,
+            "unknown capability"
+        );
+        append_event(
+            &tx,
+            &owner.project_id,
+            "capability-revoked",
+            &owner.owner_id,
+            &serde_json::json!({"token_hash":token_hash(token)}),
+            now_ms,
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -508,6 +505,9 @@ impl Journal {
         let tx = self.conn.unchecked_transaction()?;
         let auth = authenticate(&tx, token, now_ms)?;
         authorize(&tx, &auth, "agents:find")?;
+        if auth.grant.operations.contains(PROJECT_PEERS) {
+            return project_runs(&tx, &auth.project);
+        }
         let mut runs = auth.grant.recipients.clone();
         runs.insert(auth.grant.run_id, auth.grant.run_epoch);
         let agents = runs
@@ -690,6 +690,13 @@ fn run_epoch(conn: &Connection, project: &str, run: &str) -> Result<u64> {
     )
     .context("unknown project run")
 }
+fn project_runs(conn: &Connection, project: &str) -> Result<Vec<AgentIdentity>> {
+    let mut statement = conn.prepare("SELECT run_id,epoch FROM runs WHERE project_id=?1 ORDER BY run_id")?;
+    let rows = statement.query_map([project], |row| Ok(AgentIdentity {
+        project_id: project.into(), run_id: row.get(0)?, run_epoch: db_u64(row, 1)?,
+    }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
 fn assert_run(conn: &Connection, project: &str, run: &str, epoch: u64) -> Result<()> {
     ensure!(
         epoch > 0 && run_epoch(conn, project, run)? == epoch,
@@ -758,7 +765,8 @@ fn authorize_target(
     scope: &str,
 ) -> Result<()> {
     ensure!(
-        auth.grant.recipients.get(run) == Some(&epoch),
+        auth.grant.operations.contains(PROJECT_PEERS)
+            || auth.grant.recipients.get(run) == Some(&epoch),
         "recipient is outside capability"
     );
     ensure!(
@@ -767,25 +775,6 @@ fn authorize_target(
     );
     assert_run(conn, &auth.project, run, epoch)
 }
-fn revoke_capability(tx: &Transaction<'_>, owner: &OwnerFence, token: &str, now_ms: i64) -> Result<()> {
-    ensure!(
-        tx.execute(
-            "UPDATE capabilities SET revoked=1 WHERE project_id=?1 AND token_hash=?2",
-            params![owner.project_id, token_hash(token)]
-        )? == 1,
-        "unknown capability"
-    );
-    append_event(
-        tx,
-        &owner.project_id,
-        "capability-revoked",
-        &owner.owner_id,
-        &serde_json::json!({"token_hash":token_hash(token)}),
-        now_ms,
-    )?;
-    Ok(())
-}
-
 fn append_event(
     tx: &Transaction<'_>,
     project: &str,

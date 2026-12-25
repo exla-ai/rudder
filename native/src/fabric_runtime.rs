@@ -8,7 +8,7 @@ use crate::agent_link::{
     AgentLinkOperation, AgentLinkOutcome, AgentSteerMode, PeerMessage,
 };
 use rudder_engine::agent_api::AgentIdentityFile;
-use rudder_engine::journal::{CapabilityGrant, Journal, OwnerFence};
+use rudder_engine::journal::{CapabilityGrant, Journal, OwnerFence, PROJECT_PEERS};
 use rudder_engine::journal::{EffectClaim, Reconciliation, RuntimeObservation, RuntimePhase};
 use rudder_engine::paths::FabricPaths;
 use serde::{Deserialize, Serialize};
@@ -361,22 +361,6 @@ impl RuntimeState {
         }
         let mut notices = Vec::new();
         let home = signals::rudder_home();
-        let peers = journal
-            .owned_runs(owner)?
-            .into_iter()
-            .map(|run| (run.run_id, run.run_epoch))
-            .collect();
-        // A new peer changes every live agent's grant: renew them together.
-        let mut identities = BTreeMap::new();
-        if let Some(home) = &home {
-            let live = app
-                .agents
-                .iter()
-                .filter(|run| !run.plain_process && !is_cloud_owned_agent(run) && run.terminal.is_some())
-                .map(|run| Ok((run.id.clone(), journal.run_epoch(&owner.project_id, &run.id)?)))
-                .collect::<Result<Vec<_>>>()?;
-            identities = issue_identities(home, journal, owner, live, &peers, now)?;
-        }
         for index in 0..app.agents.len() {
             let run = &app.agents[index];
             if run.plain_process || is_cloud_owned_agent(run) {
@@ -404,7 +388,22 @@ impl RuntimeState {
             };
             let attempt = terminal.instance_id().to_string();
             let epoch = journal.run_epoch(&owner.project_id, &run.id)?;
-            let identity = identities.remove(&run.id);
+            let run_home = home.clone();
+            let identity = match &run_home {
+                Some(home) => match issue_identity(home, journal, owner, &run.id, epoch, now) {
+                    Ok(path) => Some(path),
+                    // The agent keeps its credential; the next pass tries again.
+                    Err(error) if error.is::<io::Error>() => {
+                        let notice = format!("agent credential not renewed yet: {error}");
+                        if app.notice.as_ref() != Some(&notice) && !notices.contains(&notice) {
+                            notices.push(notice);
+                        }
+                        None
+                    }
+                    Err(error) => return Err(error),
+                },
+                None => None,
+            };
             let replaced = self
                 .links
                 .get(&run.id)
@@ -485,14 +484,15 @@ impl RuntimeState {
                 self.links.insert(run.id.clone(), slot);
             }
             let slot = self.links.get_mut(&run.id).unwrap();
-            if let (Some(home), Some(identity_path)) = (&home, identity) {
+            if let (Some(home), Some(identity_path)) = (&run_home, identity) {
                 let identity: AgentIdentityFile = read_private(&identity_path, 16 * 1024)?;
                 let hash: [u8; 32] = Sha256::digest(serde_json::to_vec(&identity)?).into();
                 if !slot.closed
                     && !slot.draining
                     && slot.broker_work.is_none()
                     && slot.projection_hash != Some(hash)
-                    && slot.broker_failed_hash != Some(hash)
+                    // A running broker retries a failed credential update.
+                    && (slot.broker.is_some() || slot.broker_failed_hash != Some(hash))
                 {
                     let socket =
                         agent_broker::socket_path(home, &owner.project_id, &run.id, &slot.attempt);
@@ -626,11 +626,12 @@ impl RuntimeState {
                     slot.broker_failed_hash = None;
                 }
                 Err(error) => {
-                    slot.broker_failed_hash = Some(result.hash);
-                    app.push_activity(format!(
-                        "{}: agent tools unavailable: {error}",
-                        result.run_id
-                    ));
+                    if slot.broker_failed_hash.replace(result.hash) != Some(result.hash) {
+                        app.push_activity(format!(
+                            "{}: agent tools unavailable: {error}",
+                            result.run_id
+                        ));
+                    }
                     continue;
                 }
             }
@@ -1259,16 +1260,18 @@ fn write_private<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     result
 }
 
-/// Reuse each agent's current credential or replace it, in one journal
-/// transaction for the batch. Returns every agent's identity file.
-fn issue_identities(
+fn issue_identity(
     home: &Path,
     journal: &mut Journal,
     owner: &OwnerFence,
-    agents: Vec<(String, u64)>,
-    recipients: &BTreeMap<String, u64>,
+    run_id: &str,
+    run_epoch: u64,
     now: i64,
-) -> Result<BTreeMap<String, PathBuf>> {
+) -> Result<PathBuf> {
+    let path = identity_path(home, owner, run_id);
+    let projection_path = path.with_extension("grant.json");
+    let old_identity = read_private::<AgentIdentityFile>(&path, 16 * 1024).ok();
+    let old_grant = read_private::<GrantProjection>(&projection_path, 1024 * 1024).ok();
     let operations = [
         "agents:find",
         "message:send",
@@ -1278,110 +1281,82 @@ fn issue_identities(
         "command:steer",
         "command:interrupt",
         "command:resume",
+        // Peers are read from the journal at each call, so an agent joining or
+        // restarting changes no other agent's credential.
+        PROJECT_PEERS,
     ]
     .into_iter()
     .map(str::to_string)
     .collect::<BTreeSet<_>>();
     let scopes = BTreeSet::from(["project".into()]);
-    let expires_at_ms = Some(
-        now.checked_add(24 * 60 * 60 * 1000)
-            .context("identity expiry overflow")?,
-    );
-    let mut paths = BTreeMap::new();
-    let mut replacements = Vec::new();
-    for (run_id, run_epoch) in agents {
-        let path = identity_path(home, owner, &run_id);
-        paths.insert(run_id.clone(), path.clone());
-        let old_identity = read_private::<AgentIdentityFile>(&path, 16 * 1024).ok();
-        let old_grant =
-            read_private::<GrantProjection>(&path.with_extension("grant.json"), 1024 * 1024).ok();
-        let grant = CapabilityGrant {
-            principal: format!("agent:{run_id}"),
-            run_id: run_id.clone(),
-            run_epoch,
-            operations: operations.clone(),
-            recipients: recipients.clone(),
-            scopes: scopes.clone(),
-            topics: BTreeSet::new(),
-            expires_at_ms,
-        };
-        if let (Some(identity), Some(previous)) = (&old_identity, &old_grant) {
-            let mut expected = grant.clone();
-            expected.expires_at_ms = previous.grant.expires_at_ms;
-            if previous.format_version == 1
-                && previous.owner_epoch == owner.epoch
-                && previous.grant == expected
-                && identity.project_id == owner.project_id
-                && identity.run_id == run_id
-                && identity.run_epoch == run_epoch
-                && identity.owner_epoch == owner.epoch
-                && previous
-                    .grant
-                    .expires_at_ms
-                    .is_some_and(|at| at > now + 60_000)
-                && journal
-                    .authenticate_agent(&identity.token, now)
-                    .is_ok_and(|auth| {
-                        auth.project_id == owner.project_id
-                            && auth.run_id == run_id
-                            && auth.run_epoch == run_epoch
-                            && auth.owner_epoch == owner.epoch
-                    })
-            {
-                continue;
-            }
+    let grant = CapabilityGrant {
+        principal: format!("agent:{run_id}"),
+        run_id: run_id.into(),
+        run_epoch,
+        operations,
+        recipients: BTreeMap::new(),
+        scopes,
+        topics: BTreeSet::new(),
+        expires_at_ms: Some(
+            now.checked_add(24 * 60 * 60 * 1000)
+                .context("identity expiry overflow")?,
+        ),
+    };
+    let mut current = false;
+    if let (Some(identity), Some(previous)) = (&old_identity, &old_grant) {
+        let mut expected = grant.clone();
+        expected.expires_at_ms = previous.grant.expires_at_ms;
+        current = previous.format_version == 1
+            && previous.owner_epoch == owner.epoch
+            && previous.grant == expected
+            && identity.project_id == owner.project_id
+            && identity.run_id == run_id
+            && identity.run_epoch == run_epoch
+            && identity.owner_epoch == owner.epoch
+            && journal
+                .authenticate_agent(&identity.token, now)
+                .is_ok_and(|auth| {
+                    auth.project_id == owner.project_id
+                        && auth.run_id == run_id
+                        && auth.run_epoch == run_epoch
+                        && auth.owner_epoch == owner.epoch
+                });
+        if current
+            && previous
+                .grant
+                .expires_at_ms
+                .is_some_and(|at| at > now + 60_000)
+        {
+            return Ok(path);
         }
-        let previous = old_identity
-            .filter(|old| old.project_id == owner.project_id)
-            .map(|old| old.token);
-        replacements.push((grant, previous));
     }
-    if replacements.is_empty() {
-        return Ok(paths);
+    let token = journal.issue_capability(owner, &grant, now)?;
+    // A daily renewal grants exactly what the old credential did, so the old
+    // one stays usable for its last minute while the agent's broker picks up
+    // the new file. Any other replacement is revoked before publication: a
+    // file failure fails closed and the next actor heartbeat remints instead
+    // of broadening a stale process's authority.
+    if let Some(previous) = old_identity.filter(|old| !current && old.project_id == owner.project_id) {
+        journal.revoke_capability(owner, &previous.token, now)?;
     }
-    // Revoke the old credential before publishing the new one. A file failure
-    // fails closed and the next actor heartbeat remints instead of broadening
-    // a stale process's authority.
-    let tokens = journal.replace_capabilities(owner, &replacements, now)?;
-    let issued: Vec<_> = replacements.into_iter().zip(tokens).collect();
-    // Each file still reaches the disk before the call returns. Writing a few
-    // agents' files at once lets the disk settle them together.
-    std::thread::scope(|scope| {
-        let writers: Vec<_> = issued
-            .chunks(issued.len().div_ceil(8))
-            .map(|batch| {
-                scope.spawn(move || -> Result<()> {
-                    for ((grant, _), token) in batch {
-                        let path = identity_path(home, owner, &grant.run_id);
-                        write_private(
-                            &path,
-                            &AgentIdentityFile {
-                                format_version: 1,
-                                project_id: owner.project_id.clone(),
-                                run_id: grant.run_id.clone(),
-                                run_epoch: grant.run_epoch,
-                                owner_epoch: owner.epoch,
-                                token: token.clone(),
-                            },
-                        )?;
-                        write_private(
-                            &path.with_extension("grant.json"),
-                            &GrantProjection {
-                                format_version: 1,
-                                owner_epoch: owner.epoch,
-                                grant: grant.clone(),
-                            },
-                        )?;
-                    }
-                    Ok(())
-                })
-            })
-            .collect();
-        writers
-            .into_iter()
-            .try_for_each(|writer| writer.join().expect("credential writer panicked"))
-    })?;
-    Ok(paths)
+    let identity = AgentIdentityFile {
+        format_version: 1,
+        project_id: owner.project_id.clone(),
+        run_id: run_id.into(),
+        run_epoch,
+        owner_epoch: owner.epoch,
+        token,
+    };
+    write_private(&path, &identity)?;
+    write_private(
+        &projection_path,
+        &GrantProjection {
+            format_version: 1,
+            owner_epoch: owner.epoch,
+            grant,
+        },
+    )?;
+    Ok(path)
 }
 
 /// Called before process spawn so MCP binds the SAME attempt the PTY records.
@@ -1431,20 +1406,14 @@ pub(crate) fn prepare_agent_tools(
     let mut journal = Journal::open(&paths.journal)?;
     let attempt = uuid::Uuid::new_v4().to_string();
     let epoch = journal.observe_run_attempt(&owner, run_id, &attempt, epoch_ms()?)?;
-    let recipients = journal
-        .owned_runs(&owner)?
-        .into_iter()
-        .map(|run| (run.run_id, run.run_epoch))
-        .collect();
-    issue_identities(
+    let identity = issue_identity(
         &home,
         &mut journal,
         &owner,
-        vec![(run_id.to_string(), epoch)],
-        &recipients,
+        run_id,
+        epoch,
         epoch_ms()?,
     )?;
-    let identity = identity_path(&home, &owner, run_id);
     let broker_socket = agent_broker::socket_path(&home, &owner.project_id, run_id, &attempt);
     let projected = agent_broker::project_identity(
         &broker_socket,

@@ -1219,6 +1219,14 @@ function connectControl() {
       machineShell.input(message.data);
       return;
     }
+    if (message?.type === "shell-hold") {
+      machineShell.hold(message.on === true);
+      return;
+    }
+    if (message?.type === "shell-unwatched") {
+      machineShell.unwatched();
+      return;
+    }
     if (message?.type === "shell-resize") {
       try { machineShell.resize(message); } catch { /* a size it cannot take changes nothing */ }
       return;
@@ -1229,9 +1237,13 @@ function connectControl() {
         .catch((error) => sendControl({ type: "rpc-result", id: message.id, error: error?.message || String(error) }, socket));
     }
   });
+  socket.on("pong", (data) => {
+    if (socket === controlSocket) machineShell.pong(String(data));
+  });
   const retry = (code) => {
     if (controlSocket === socket) {
       controlSocket = null;
+      machineShell.linkDown();
     }
     if (code === 4410 || code === 1008) {
       log(`control closed (${code}); not reconnecting`);
@@ -1323,12 +1335,14 @@ function restartFields(record, options) {
 }
 
 // The app's Terminal (machine-shell.mjs): a shell with what agents here get.
-const machineShell = createMachineShell({ spawn: pty.spawn, cwd: HOME, env: baseChildEnv, send: (message) => sendControl(message) });
+const machineShell = createMachineShell({ spawn: pty.spawn, cwd: HOME, env: baseChildEnv, send: (message) => sendControl(message), ping: (data) => controlSocket.ping(data) });
 
 function sendControl(message, socket = controlSocket) {
   if (socket === controlSocket && controlSocket?.readyState === WebSocket.OPEN) {
     controlSocket.send(JSON.stringify(message));
+    return true;
   }
+  return false;
 }
 
 // The chat page a transcript request names: its newest messages, or the page

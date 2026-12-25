@@ -16,9 +16,9 @@ type Dependencies = {
  * request until its real size is known. */
 const FILE_BYTES = 24 * 1024 * 1024;
 /** Closes the connection of a browser that takes nothing for this long, so it
- * cannot keep its room. A slow one is safe: at 500 kbit/s the socket still moves
- * every 15 s, because the kernel buffers megabytes at a time. */
-const STALLED_MS = 20_000;
+ * cannot keep its room. A slow one is safe: at 250 kbit/s the socket still moves
+ * every 30 s, because the kernel buffers megabytes at a time. */
+const STALLED_MS = 60_000;
 type Binding = { scope: CloudFileScope; accountId: string; homeId: string; workspaceId: string; expires: number };
 const key = (scope: CloudFileScope, accountId: string): string => JSON.stringify([accountId, scope.projectId, scope.workspaceId, scope.attemptId, scope.ownerEpoch]);
 function validScope(value: unknown): value is CloudFileScope {

@@ -6377,12 +6377,10 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       const have = store.transcripts.get(key);
       const held = controller.held = hold && canHoldPolls() && !!have && have === tag.t;
       if (held) page.set("wait", "1");
-      const asked = Date.now();
       const query = page.toString();
-      const { data: t, etag } = await livePoll(transcriptUrl(query ? `&${query}` : ""), { etag: have && have === tag.t ? tag.etag : null, signal: controller.signal, held });
+      const { data: t, etag, heldMs } = await livePoll(transcriptUrl(query ? `&${query}` : ""), { etag: have && have === tag.t ? tag.etag : null, signal: controller.signal, held });
       if (controller.signal.aborted) return held ? 0 : undefined;
-      // A machine or server that can't hold answers at once, and is asked each CHAT_LIVE_MS.
-      const next = held ? Math.max(0, CHAT_LIVE_MS - (Date.now() - asked)) : undefined;
+      const next = Math.max(0, CHAT_LIVE_MS - heldMs);
       // Asked for before the first earlier page pinned it: the next poll asks again.
       if ((store.earlier.get(key)?.pin ?? null) !== pin) return;
       const hadNotice = !!transcriptNotice;
@@ -7124,9 +7122,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
 
   // Polling. While the agent works, waits on an answer or a message of yours is
   // on its way (fastPoll), the chat in view keeps a request held by the machine
-  // that answers when something changes, and asks again CHAT_LIVE_MS after it
-  // last asked. A tab behind it asks each CHAT_LIVE_MS without holding, as every
-  // chat does where requests can't share a connection.
+  // that answers when something changes. It asks again CHAT_LIVE_MS after an
+  // answer, less the time that one was held. A tab behind it asks that often
+  // without holding, as every chat does where requests can't share a connection.
   // Otherwise the chat is asked for every CHAT_IDLE_MS, and at once when the
   // app's state shows the agent changed (noteState). An unchanged chat is a 304
   // with no body.

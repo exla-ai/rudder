@@ -594,19 +594,27 @@ export async function buildSpendReport({
   };
 }
 
+// The longest first scan measured took 55 seconds.
+const REPORT_TIMEOUT_MS = 10 * 60_000;
+
 const reports = new Map(); // range -> the report being built
 let lastReport = Promise.resolve();
 
 /**
  * buildSpendReport in a process of its own: a first scan reads gigabytes of
  * logs. One at a time, so each finds what the one before it parsed, and
- * requests for the same range share one.
+ * requests for the same range share one. One that hangs is stopped, so later
+ * reports are not stuck behind it.
  */
-export function spendReport(options, log = () => {}) {
+export function spendReport(options, log = () => {}, timeoutMs = REPORT_TIMEOUT_MS) {
   const { range } = options;
   if (reports.has(range)) return reports.get(range);
   const report = lastReport.then(() => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(import.meta.dirname, "spend-report.mjs")], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, "spend-report.mjs")], {
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+    });
     const stop = () => child.kill("SIGKILL");
     process.once("exit", stop);
     const out = [];
@@ -620,6 +628,7 @@ export function spendReport(options, log = () => {}) {
       process.removeListener("exit", stop);
       if (stderr) log(stderr.trim());
       if (code === 0) resolve(JSON.parse(Buffer.concat(out).toString("utf8")));
+      else if (child.killed) reject(new Error(`The spend report was stopped: it took over ${Math.round(timeoutMs / 60_000)} minutes. Refresh to try again.`));
       else reject(new Error(`The spend report stopped (${signal ?? `exit ${code}`}) ${stderr.trim()}`.trim()));
     });
   })).finally(() => reports.delete(range));

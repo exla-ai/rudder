@@ -3,9 +3,9 @@
 // icons and the manifest) in front of this file, so each build is a new
 // worker: it installs with its own cache and drops every earlier one.
 //   - The shell (navigations): this build's own, saved with all its files, so
-//     an open never waits for the network to draw. That copy asks for the
-//     served shell and reloads onto a different build. The network's shell
-//     otherwise, as it comes: it is never saved apart from its files.
+//     an open never waits for the network to draw. Another build's worker
+//     replaces it. The network's shell otherwise, as it comes: it is never
+//     saved apart from its files.
 //   - /app/assets/: content-hashed and immutable, so from the cache.
 //   - Other /app files (vendor bundles, icons): network first, cached copy
 //     when offline.
@@ -33,23 +33,26 @@ const NOT_SHELL = /^\/app\/(login|native-done|signin-error|vendor\/|[^/]*\.[^/]+
 const SHELL_BUILD = /<meta name="rudder-build" content="([0-9a-f]{16})">/;
 
 // Put into the saved shell only, so it runs even when that build's app.js
-// cannot. The shell it reloads onto comes from the network without it: one
-// reload at most. app.js may hold it for unsaved work.
-const CHECK_SERVED_BUILD = `<script>fetch("/app", { cache: "no-cache", credentials: "same-origin" }).then((r) => r.ok ? r.text() : "").then((html) => {
-  const served = ${SHELL_BUILD}.exec(html);
-  if (served && served[1] !== "${BUILD}" && dispatchEvent(new Event("rudder-new-build", { cancelable: true }))) location.reload();
-}).catch(() => {});</script>`;
+// cannot. A new build's worker takes over once it has saved all its files: the
+// page moves onto them, unless it is in use (app.js looks again when it comes
+// back into view) or was itself reloaded, so an open reloads once at most.
+// Asking for the served shell lets servedShell drop this one should that
+// worker fail to install.
+const FOLLOW_NEW_BUILD = `<script>if (performance.getEntriesByType("navigation")[0]?.type !== "reload") navigator.serviceWorker?.addEventListener("controllerchange", () => {
+  if (navigator.userActivation?.hasBeenActive === false) location.reload();
+}, { once: true });
+fetch("/app", { cache: "no-cache", credentials: "same-origin" }).catch(() => {});</script>`;
 
 async function savedShell() {
   const hit = await (await caches.open(CACHE)).match("/app");
   const html = await hit?.text();
   // A deploy during install can leave the next build's shell here, without its files.
   if (SHELL_BUILD.exec(html)?.[1] !== BUILD) return null;
-  return new Response(html.replace("<head>", () => `<head>${CHECK_SERVED_BUILD}`), { headers: hit.headers });
+  return new Response(html.replace("<head>", () => `<head>${FOLLOW_NEW_BUILD}`), { headers: hit.headers });
 }
 
-// A page asking which build is served. Once it is another one, the saved shell
-// goes before the page hears of it, so its reload reaches the network.
+// A page asking which build is served. Once it is another one, this worker's
+// shell goes before the page hears of it, so a reload reaches the network.
 async function servedShell(req) {
   const res = await fetch(req);
   const served = res.ok && SHELL_BUILD.exec(await res.clone().text());

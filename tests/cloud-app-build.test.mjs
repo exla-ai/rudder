@@ -67,24 +67,33 @@ test("the saved shell reloads once onto another build, by itself", async () => {
     on.fetch({ request: { method: "GET", mode, url: `https://rudder.test${pathname}` }, respondWith: (value) => { answer = value; } });
     return answer && (await answer).text();
   };
-  // Runs what the worker added to the page it answered; app.js never runs.
-  const open = async (held = false) => {
+  // Runs what the worker added to the page it answered, then lets the next
+  // build's worker take over. app.js never runs.
+  const open = async ({ reached = "navigate", tapped = false } = {}) => {
     let reloads = 0;
+    let takeOver = () => {};
     const check = /<head><script>([^]*?)<\/script>/.exec(await ask("navigate"))?.[1];
     if (check) {
-      const page = { fetch: async () => new Response(await ask("cors")), dispatchEvent: () => !held, Event, location: { reload: () => { reloads += 1; } } };
-      await vm.runInNewContext(check, page);
+      let asked;
+      vm.runInNewContext(check, {
+        fetch: () => (asked = ask("cors")),
+        performance: { getEntriesByType: () => [{ type: reached }] },
+        navigator: { userActivation: { hasBeenActive: tapped }, serviceWorker: { addEventListener: (type, fn) => { takeOver = fn; } } },
+        location: { reload: () => { reloads += 1; } },
+      });
+      await asked;
+      takeOver();
     }
     return { saved: Boolean(check), reloads };
   };
 
-  assert.deepEqual(await open(), { saved: true, reloads: 0 }, "the build being served: it stays");
+  assert.deepEqual(await open({ reached: "reload" }), { saved: true, reloads: 0 }, "one reload at most");
+  assert.deepEqual(await open({ tapped: true }), { saved: true, reloads: 0 }, "a page in use stays");
   assert.equal(await ask("navigate", "/app/login"), null, "sign-in is Cloud's");
+  assert.ok(kept.has("/app"), "the build being served stays saved");
   served = next;
-  assert.deepEqual(await open(true), { saved: true, reloads: 0 }, "unsaved work holds it");
-  kept.set("/app", shell);
   assert.deepEqual(await open(), { saved: true, reloads: 1 });
-  assert.deepEqual(await open(), { saved: false, reloads: 0 }, "the network's shell never reloads itself");
+  assert.deepEqual(await open(), { saved: false, reloads: 0 }, "the next worker never installed: the network's shell, as it comes");
   kept.set("/app", next);
   assert.deepEqual(await open(), { saved: false, reloads: 0 }, "a shell saved from another build is not used");
 });

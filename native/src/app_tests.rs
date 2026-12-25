@@ -31432,6 +31432,59 @@ fn a_failed_helper_turn_reaches_its_parent_as_an_error_reply() {
 }
 
 #[test]
+fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_on() {
+    let _env = env_guard();
+    let repo = unique_test_repo("helper-silent-stop");
+    std::env::set_var("RUDDER_HOME", repo.join("home"));
+    let mut app = App::new();
+    app.cwd = repo.clone();
+    app.agents.clear();
+    let ids = ["stopped", "continued", "to-claude", "closed", "reopened"];
+    for id in ids {
+        let mut run = test_agent_run(id, "review lib/");
+        run.cwd = repo.clone();
+        run.backend = Backend::Codex;
+        run.status = AgentStatus::Running;
+        run.parent_run = Some("main".into());
+        app.agents.push(run);
+        let record = crate::helpers::helper_record_path(&repo, id);
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, serde_json::json!({
+            "runId": id, "parentRunId": "main", "harness": "codex", "model": "gpt-6-luna", "replies": [],
+        }).to_string()).unwrap();
+    }
+    app.report_unreported_helper_ends();
+    app.agents[0].status = AgentStatus::Stopped;
+    app.agents[1].status = AgentStatus::Stopped;
+    app.agents[2].backend = Backend::Claude;
+    let reopened = app.agents.pop().unwrap();
+    app.agents.pop();
+    app.report_unreported_helper_ends();
+    app.agents[1].status = AgentStatus::Running;
+    app.agents.push(reopened);
+    app.report_unreported_helper_ends();
+    // A minute later.
+    for helper in app.working_helpers.values_mut() {
+        helper.age_for_test();
+    }
+    app.report_unreported_helper_ends();
+    app.report_unreported_helper_ends();
+
+    let replies = |id: &str| crate::helpers::read_helper_record(&repo, id).unwrap().replies;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while (replies("stopped").is_empty() || replies("closed").is_empty()) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let said: Vec<Vec<String>> = ids.iter().map(|id| replies(id).into_iter().filter_map(|reply| reply.error).collect()).collect();
+    let _ = fs::remove_dir_all(&repo);
+    assert_eq!(said[0], ["the user stopped the helper before its turn ended"]);
+    assert_eq!(said[3], ["the user closed the helper before its turn ended"]);
+    for carried_on in [1, 2, 4] {
+        assert!(said[carried_on].is_empty(), "{}: {:?}", ids[carried_on], said[carried_on]);
+    }
+}
+
+#[test]
 fn delivery_scan_and_claude_transcript_path_resolve_custom_accounts() {
     let mut env = env_guard();
     let root = unique_test_repo("delivery-custom-account");

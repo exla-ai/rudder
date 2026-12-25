@@ -1083,7 +1083,7 @@ struct App {
     session_id_attempts: HashMap<String, u32>,
     /// Codex helpers in the middle of a turn at the last poll (helpers.rs
     /// `report_unreported_helper_ends`).
-    working_helpers: HashSet<String>,
+    working_helpers: HashMap<String, crate::helpers::WorkingHelper>,
     session_id_last_try: HashMap<String, Instant>,
     /// The Codex session lookup running on a thread: (run id, session id).
     codex_session_lookup_rx: Option<mpsc::Receiver<Vec<(String, String)>>>,
@@ -2771,7 +2771,7 @@ impl App {
             rows_missing_workspace: HashSet::new(),
             last_reconcile: None,
             session_id_attempts: HashMap::new(),
-            working_helpers: HashSet::new(),
+            working_helpers: HashMap::new(),
             session_id_last_try: HashMap::new(),
             codex_session_lookup_rx: None,
             worker_selection: None,

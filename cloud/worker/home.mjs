@@ -377,7 +377,11 @@ let githubCredentials = null;
 let bootJjConfig = null;
 const PORT_SCAN_INTERVAL_MS = 5000;
 const LISTENER_CHECK_MS = 250;
+// Each scan also checks every live preview: tests that keep opening servers must
+// not make it run back to back.
+const EXTRA_SCAN_GAP_MS = 1000;
 let portScans = 0; // running now
+let portsScannedAt = -Infinity; // when the last one ended
 const OUTSIDE_AGENTS_MS = 3000;
 // All module state lives up here, above the boot sequence below: boot calls
 // into functions that read it, and a `let` declared further down is not
@@ -700,7 +704,7 @@ const listenerWatch = setInterval(() => {
     clearInterval(listenerWatch);
     log(`ports: new servers now wait for the regular scan: ${error.message}`);
   }
-  if (!serverWaiting || portScans > 0) return;
+  if (!serverWaiting || portScans > 0 || performance.now() - portsScannedAt < EXTRA_SCAN_GAP_MS) return;
   serverWaiting = false;
   void scanPorts().catch((error) => log(`ports: ${error.message}`));
 }, LISTENER_CHECK_MS);
@@ -2988,6 +2992,7 @@ async function scanPorts() {
     await readPorts();
   } finally {
     portScans -= 1;
+    portsScannedAt = performance.now();
   }
 }
 

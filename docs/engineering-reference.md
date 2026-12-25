@@ -1998,7 +1998,10 @@ functional but less battle-tested than the local dashboard; treat it as beta.
   for workers background compaction from about 130K tokens
   (`features.async_compaction`, under development in Codex; the share of the
   window comes from the model's entry in Codex's `models_cache.json`, and a
-  model that is not listed keeps only the 150K compaction; it does not start
+  model that is not listed keeps only the 150K compaction; only Codex 0.176 to
+  0.180 gets it, because 0.162 and older refuse to start with the setting, so
+  run a long chat on a new Codex before raising `codex_has_background_compaction`;
+  it does not start
   when Codex falls back from WebSocket to HTTP),
   and an effort is always sent: the chosen one, else `DEFAULT_EFFORT` (`high`).
   An unset effort used to fall through to `~/.codex/config.toml`, which ran a

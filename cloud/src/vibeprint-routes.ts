@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { RequestSlots } from "./request-slots.js";
 
 /** Whether one agent's turns update the canvas (cloud/worker/vibeprint-track.mjs). */
 export type VibeprintTracking = { on: boolean; pending?: boolean; lastAt?: string; error?: string };
@@ -89,7 +90,7 @@ async function jsonBody(req: IncomingMessage): Promise<Record<string, unknown>> 
  * app's frame only; the brief is the canvas as text the user may send to an agent.
  */
 export class VibeprintRoutes {
-  #active = 0;
+  readonly #slots = new RequestSlots(8, 64);
   constructor(private readonly dependencies: Dependencies) {}
 
   async handle(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<boolean> {
@@ -99,8 +100,8 @@ export class VibeprintRoutes {
       res.end(JSON.stringify(value));
     };
     try {
-      if (this.#active >= 8) throw new VibeprintRouteError(429, "Too many canvas requests");
-      this.#active++;
+      const release = this.#slots.take(accountId);
+      if (!release) throw new VibeprintRouteError(429, "Too many canvas requests");
       try {
         let workspace: string;
         let params: Record<string, unknown>;
@@ -149,7 +150,7 @@ export class VibeprintRoutes {
           throw new VibeprintRouteError(502, "The home sent an invalid canvas brief");
         }
         send(200, { text: brief.text, at: brief.at, components: brief.components });
-      } finally { this.#active--; }
+      } finally { release(); }
     } catch (error) {
       // Anything else (a project the account cannot reach, a bug) goes to the
       // server's handler, which answers with its status and logs it.

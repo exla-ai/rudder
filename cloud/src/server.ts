@@ -821,7 +821,9 @@ let authHandler = toNodeHandler(auth.handler);
 const server = http.createServer({ noDelay: true }, async (req, res) => {
   const requestStartedAt = performance.now();
   res.once("finish", () => {
-    schedulePersistDatabase();
+    if (countChanges.get() !== persistedChanges) {
+      schedulePersistDatabase(req.url?.startsWith("/api/auth") ? PERSIST_SOON_MS : PERSIST_WINDOW_MS);
+    }
     telemetry.recordRequest(req.method, req.url || "/", res.statusCode, (performance.now() - requestStartedAt) / 1000);
   });
   try {
@@ -1651,6 +1653,7 @@ function instanceHasLiveWorker(kind: ChannelKind, id: string): boolean {
 }
 
 function touchWorkspaceActivity(workspaceId: string): void {
+  noteHomeUsed(workspaceId);
   const previous = workspaceActivityWrites.get(workspaceId) ?? 0;
   const nowMs = Date.now();
   if (nowMs - previous < 1_000) {
@@ -1665,6 +1668,7 @@ function touchWorkspaceActivity(workspaceId: string): void {
     const row = findWorkspaceById.get(workspaceId) as Record<string, unknown> | undefined;
     const homeId = row ? optionalString(row.home_id) : undefined;
     if (homeId && homeId !== workspaceId) {
+      noteHomeUsed(homeId);
       updateWorkspaceActivity.run({ id: homeId, lastActivityAt: now, updatedAt: now });
     }
   } catch {
@@ -2088,7 +2092,9 @@ async function sweepIdleWorkspaces(): Promise<void> {
     }
     const last = workspace.lastActivityAt ?? workspace.lastHeartbeatAt ?? workspace.updatedAt;
     const lastMs = Date.parse(last);
-    if (!Number.isFinite(lastMs) || now - lastMs < (isHome ? homeIdleMs : workspaceIdleMs)) {
+    // A home only the morning digest woke has nobody to wait for.
+    const digestOnly = isHome && digestWakeOver(workspace.id);
+    if (!Number.isFinite(lastMs) || (!digestOnly && now - lastMs < (isHome ? homeIdleMs : workspaceIdleMs))) {
       continue;
     }
     try {
@@ -2106,15 +2112,32 @@ async function sweepIdleWorkspaces(): Promise<void> {
       if (isHome) {
         setHomeRepoStatus.run({ homeId: workspace.id, status: "stopped", updatedAt: new Date().toISOString() });
       }
+      if (digestOnly) {
+        console.log(`[digest] ${workspace.id} stopped: only the digest woke it`);
+        // Someone used it while the stop was on its way: bring it straight back.
+        if (!digestWakes.delete(workspace.id)) {
+          wakeHomeInBackground(workspace.accountId);
+        }
+      }
     } catch {
       // ignore; will retry next sweep
     }
   }
 }
 
+// How long a save waits for more writes to join it. Most requests write only
+// bookkeeping (when a token was last used) and take the long window. Sign-ins,
+// worker tokens, machine ids and other explicit saves take the short one.
+const PERSIST_SOON_MS = 750;
+const PERSIST_WINDOW_MS = 15_000;
 let persistTimer: NodeJS.Timeout | undefined;
-let persistInFlight = false;
-let persistAgain = false;
+let persistDueAt = 0;
+let persistInFlight: Promise<void> | undefined;
+// total_changes() as of the last upload S3 accepted. Every write, Better Auth's
+// included, goes through this one connection, so an equal count means S3
+// already has these rows. Undefined until the first upload.
+let persistedChanges: number | undefined;
+const countChanges = database.prepare("select total_changes()").pluck();
 
 // S3 holds the only copy of the state, and the first write after boot uploads
 // over it. So only a missing object may start empty: any other failure throws,
@@ -2143,17 +2166,24 @@ async function restoreDatabaseFromS3(): Promise<void> {
   await fs.writeFile(dbPath, buffer, { mode: 0o600 });
 }
 
-function schedulePersistDatabase(): void {
+function schedulePersistDatabase(withinMs = PERSIST_SOON_MS): void {
   if (!snapshotBucket || !persistStateToS3) {
     return;
   }
+  // A pending save only ever moves sooner. Pushing it back let steady traffic
+  // hold off the upload forever.
+  const dueAt = performance.now() + withinMs;
   if (persistTimer) {
+    if (persistDueAt <= dueAt) {
+      return;
+    }
     clearTimeout(persistTimer);
   }
+  persistDueAt = dueAt;
   persistTimer = setTimeout(() => {
     persistTimer = undefined;
     void persistDatabaseToS3();
-  }, 750);
+  }, withinMs);
   persistTimer.unref?.();
 }
 
@@ -2161,12 +2191,24 @@ async function persistDatabaseToS3(): Promise<void> {
   if (!snapshotBucket || !persistStateToS3) {
     return;
   }
-  if (persistInFlight) {
-    persistAgain = true;
+  // A running upload may have read the file before the caller's write. Wait for
+  // it, then upload whatever it missed.
+  while (persistInFlight) {
+    await persistInFlight;
+  }
+  if (countChanges.get() === persistedChanges) {
     return;
   }
-  persistInFlight = true;
+  persistInFlight = uploadDatabase().finally(() => {
+    persistInFlight = undefined;
+  });
+  await persistInFlight;
+}
+
+async function uploadDatabase(): Promise<void> {
   try {
+    // Counted before the read, so a write during the upload stays unsaved.
+    const changes = countChanges.get() as number;
     database.pragma("wal_checkpoint(FULL)");
     const body = await fs.readFile(dbPath);
     await s3.send(new PutObjectCommand({
@@ -2176,14 +2218,10 @@ async function persistDatabaseToS3(): Promise<void> {
       ContentType: "application/vnd.sqlite3",
       ServerSideEncryption: "AES256",
     }));
+    persistedChanges = changes;
   } catch (error) {
     console.warn(`rudder cloud state persist failed: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    persistInFlight = false;
-    if (persistAgain) {
-      persistAgain = false;
-      schedulePersistDatabase();
-    }
+    schedulePersistDatabase(PERSIST_WINDOW_MS);
   }
 }
 
@@ -2313,6 +2351,7 @@ function issueRudderToken(accountId: string, email?: string): { token: string; a
     createdAt: now,
     lastUsedAt: now,
   });
+  schedulePersistDatabase();
   return { token: rudderToken, accountId, email };
 }
 
@@ -3147,7 +3186,7 @@ async function handleSecretsApi(req: IncomingMessage, res: ServerResponse, url: 
     const body = await readJsonBody(req, 4 * 1024 * 1024);
     const saved = secretsVault().put(authContext.accountId, parseSecretItem(body));
     // Persist immediately: a secret acknowledged to the client must survive a
-    // control-plane crash, not wait out the 750ms debounce window.
+    // control-plane crash, not wait out the save window.
     await persistDatabaseToS3();
     sendJson(res, 200, { ok: true, secret: saved as unknown as Json });
     return;
@@ -3427,6 +3466,8 @@ async function createSail(
     updatedAt: now,
   });
 
+  schedulePersistDatabase();
+
   // Announce the new instance into the shared Slack channel so it is talk-able
   // from there. Fire-and-forget: a Slack hiccup must never fail a launch.
   void announceSailToSlack(id, task, repoName, runtime);
@@ -3478,6 +3519,7 @@ async function createSail(
     machineState: machine.state ?? null,
     updatedAt: new Date().toISOString(),
   });
+  schedulePersistDatabase();
   return getAccountSail(id, accountId) ?? {
     id,
     status,
@@ -3675,6 +3717,7 @@ async function refreshByoVmBootstrap(sail: Sail, accountId: string): Promise<Sai
     workerTokenHash: tokenHash(workerToken),
     updatedAt: now,
   });
+  schedulePersistDatabase();
   const next = getAccountSail(sail.id, accountId) ?? { ...sail, updatedAt: now };
   return {
     ...next,
@@ -3922,6 +3965,7 @@ async function createWorkspace(
     machineState: started.machineState,
     updatedAt: new Date().toISOString(),
   });
+  schedulePersistDatabase();
   const workspace = (findWorkspaceById.get(id) as Record<string, unknown> | undefined);
   const result = workspace ? rowToWorkspace(workspace) : {
     id,
@@ -4014,6 +4058,7 @@ async function ensureCloneWorkspace(accountId: string, body: Json): Promise<Json
     machineState: started.machineState,
     updatedAt: new Date().toISOString(),
   });
+  schedulePersistDatabase();
   const next = findWorkspaceById.get(id) as Record<string, unknown> | undefined;
   return { ...(next ? rowToWorkspace(next) : { id, accountId, workspaceKey }), isNew: true } as unknown as JsonRecord;
 }
@@ -4225,6 +4270,7 @@ async function reuseOrRestartWorkspace(
     machineState: started.machineState,
     updatedAt: new Date().toISOString(),
   });
+  schedulePersistDatabase();
   updateWorkspaceActivity.run({ id: workspace.id, lastActivityAt: now, updatedAt: now });
   const next = findWorkspaceById.get(workspace.id) as Record<string, unknown> | undefined;
   return { ...(next ? rowToWorkspace(next) : workspace), isNew: true } as unknown as JsonRecord;
@@ -4276,6 +4322,7 @@ async function recreateCloneWorkspaceMachine(
     machineState: started.machineState,
     updatedAt: new Date().toISOString(),
   });
+  schedulePersistDatabase();
   updateWorkspaceActivity.run({ id: workspace.id, lastActivityAt: now, updatedAt: now });
   const next = findWorkspaceById.get(workspace.id) as Record<string, unknown> | undefined;
   return { ...(next ? rowToWorkspace(next) : workspace), isNew: true } as unknown as JsonRecord;
@@ -4603,6 +4650,7 @@ async function destroyWorkspaceVolume(volumeId: string): Promise<void> {
 }
 
 async function mutateWorkspace(workspace: Workspace, action: string): Promise<Workspace> {
+  noteHomeUsed(workspace.id);
   if (workspace.sourceKind === "home-repo") {
     // A repo on the home machine has no machine of its own. Resuming it starts
     // the home machine; stopping it closes just that repo's dashboard.
@@ -5421,6 +5469,7 @@ function requireWorkerBearer(req: IncomingMessage, sailRow: Record<string, unkno
     // The home booted with the token its idle update gave it. From now on that
     // is the only one: the token it replaced stops working.
     promoteWorkerToken(next, new Date().toISOString());
+    schedulePersistDatabase();
     return;
   }
   if (!hash || !expected || hash !== expected) {
@@ -5939,6 +5988,9 @@ async function ensureHomeRunning(accountId: string, region?: string | null): Pro
   // A supervisor holding its control socket is proof the machine is up: no
   // need to ask Fly.
   const known = findHomeRow(accountId);
+  if (known) {
+    noteHomeUsed(known.id);
+  }
   if (known && known.status === "running" && isOpen(homeControls.get(known.id))) {
     return known;
   }
@@ -6087,6 +6139,7 @@ async function createHome(accountId: string, region: string | null): Promise<Wor
     const machine = await createFlyWorkspaceMachine(homeMachineParams({ id, accountId }, workerToken, regionToUse, volume.id));
     const started = workspaceStartResult(machine.state);
     updateWorkspaceMachine.run({ id, status: started.status, machineId: machine.id ?? null, machineState: started.machineState, updatedAt: new Date().toISOString() });
+    schedulePersistDatabase();
   } catch (error) {
     recordStartFailure("workspace", id, error);
     throw error;
@@ -6107,6 +6160,7 @@ type HomeRegionMove = {
 const homeRegionMoves = new Map<string, HomeRegionMove>();
 
 async function moveHomeRegion(home: Workspace, move: HomeRegionMove): Promise<void> {
+  noteHomeUsed(home.id);
   ensureFlyConfigured();
   if ((home.region ?? flyRegion) === move.to) {
     move.state = "done";
@@ -6203,6 +6257,7 @@ function rotateHomeWorkerToken(homeId: string, updatedAt: string): string {
   const hash = tokenHash(workerToken);
   updateWorkspaceWorkerToken.run({ id: homeId, workerTokenHash: hash, updatedAt });
   setHomeRepoTokens.run({ homeId, workerTokenHash: hash, updatedAt });
+  schedulePersistDatabase();
   return workerToken;
 }
 
@@ -6347,6 +6402,9 @@ function homeBusyAgents(projects: HomeProject[]): number {
 function noteHomeBusy(homeId: string, projects: HomeProject[]): void {
   const busy = homeBusyAgents(projects) > 0;
   homeBusyNow.set(homeId, busy);
+  if (busy) {
+    noteHomeUsed(homeId);
+  }
   if (busy || !homeBusyAt.has(homeId)) {
     homeBusyAt.set(homeId, Date.now());
   }
@@ -6430,6 +6488,7 @@ async function updateFlyHome(home: Workspace, raw: Record<string, unknown>, now:
       return "the machine changed while Rudder Cloud checked it; try again";
     }
     homeUpdating.set(home.id, now);
+    noteHomeUsed(home.id);
     console.log(`[home] ${home.id} ${whenQuiet ? "idle" : "asked to update"} on ${image}; updating to ${flyWorkerImage}`);
     // The restart is also the one moment a home can take a new worker token
     // without cutting off an agent. The new token is accepted alongside the
@@ -6437,6 +6496,7 @@ async function updateFlyHome(home: Workspace, raw: Record<string, unknown>, now:
     // lock the home out.
     const workerToken = `rdrw_${randomBytes(32).toString("base64url")}`;
     setNextWorkerToken.run({ homeId: home.id, nextHash: tokenHash(workerToken), updatedAt: new Date().toISOString() });
+    schedulePersistDatabase();
     const env = config.env && typeof config.env === "object" ? config.env as JsonRecord : {};
     await flyRequest<FlyMachine>(
       `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
@@ -6525,6 +6585,7 @@ async function updateExternalHome(home: Workspace, now: number, reason: "idle" |
   try {
     console.log(`[home] ${home.id} ${reason} on ${reportedImage} (external host); updating to ${targetImage}`);
     setNextWorkerToken.run({ homeId: home.id, nextHash, updatedAt: new Date().toISOString() });
+    schedulePersistDatabase();
     await homeRpc(home.id, "update", { image: targetImage, workerToken, whenIdle: reason === "idle" }, 30_000);
     return null;
   } catch (error) {
@@ -6691,6 +6752,31 @@ const upsertAccountTimeZone = database.prepare(`
 const digestInflight = new Set<string>();
 const digestWakeAt = new Map<string, number>();
 
+// Homes awake only for the digest; the idle sweep stops them without waiting
+// out homeIdleMs. Any use drops the entry (noteHomeUsed) and the home stays up
+// as usual. In memory: after a restart nothing is marked, so homes wait too.
+const digestWakes = new Map<string, { wokenAt: number; done: boolean }>();
+
+function noteHomeUsed(homeId: string): void {
+  digestWakes.delete(homeId);
+}
+
+/** Whether the digest is stored and was the only reason this home is awake. */
+function digestWakeOver(homeId: string): boolean {
+  const wake = digestWakes.get(homeId);
+  // The update sweep reads the image only after HOME_IDLE_UPDATE_MS of quiet,
+  // so a read since the wake also gave reopened agents time to show as busy.
+  const checked = homeImageChecked.get(homeId);
+  if (!wake?.done || !homeStateLive(homeId) || !checked || checked.at < wake.wokenAt || checked.image !== flyWorkerImage) {
+    return false;
+  }
+  const projects = homeStates.get(homeId)?.projects ?? [];
+  // A paused or waiting agent may carry on by itself.
+  return allHomeRepos(homeId).every((repo) => projects.some((project) => project.workspaceId === repo.id
+    && ["running", "failed"].includes(project.dashboard ?? "")
+    && (project.agents ?? []).every((agent) => ["done", "merged", "review", "failed", "stopped"].includes(String(agent.status)))));
+}
+
 function accountTimeZone(accountId: string): string {
   const row = getAccountPrefs.get(accountId) as { time_zone?: string | null } | undefined;
   return validTimeZone(row?.time_zone) ?? validTimeZone(process.env.RUDDER_DIGEST_TIME_ZONE) ?? DEFAULT_DIGEST_TIME_ZONE;
@@ -6729,7 +6815,7 @@ function listDigestPreviews(accountId: string): JsonRecord[] {
 }
 
 async function fetchDigestProjects(home: Workspace, since: number, until: number): Promise<DigestRawProject[]> {
-  const result = await homeRpc(home.id, "digest", { since, until }, 60_000) as JsonRecord | null;
+  const result = await askHome(home.id, "digest", { since, until }, 60_000) as JsonRecord | null;
   const raw = Array.isArray(result?.projects) ? result.projects as unknown as DigestRawProject[] : [];
   // Names come from the control plane's rows, which the phone already shows.
   const rows = new Map(homeRepos(home.id).map((row) => [row.id, row]));
@@ -6739,9 +6825,9 @@ async function fetchDigestProjects(home: Workspace, since: number, until: number
   });
 }
 
-async function generateDigest(accountId: string, home: Workspace, day: string, now = Date.now()): Promise<boolean> {
+async function generateDigest(accountId: string, home: Workspace, day: string, now = Date.now()): Promise<Digest | null> {
   if (digestInflight.has(accountId)) {
-    return false;
+    return null;
   }
   digestInflight.add(accountId);
   try {
@@ -6762,7 +6848,7 @@ async function generateDigest(accountId: string, home: Workspace, day: string, n
     pruneDigests.run(accountId, zonedClock(now - 60 * 24 * 3600_000, timeZone).day);
     schedulePersistDatabase();
     console.log(`[digest] ${accountId} ${day}: ${digest.headline}`);
-    return true;
+    return digest;
   } finally {
     digestInflight.delete(accountId);
   }
@@ -6781,10 +6867,11 @@ async function liveDigest(accountId: string): Promise<JsonRecord | null> {
     }
     return null;
   }
+  noteHomeUsed(home.id);
   const previous = latestDigest.get(accountId) as DigestRow | undefined;
   const due = digestDueDay(now, timeZone, previous?.day ?? null);
   if (due) {
-    await generateDigest(accountId, home, due, now).catch(() => false);
+    await generateDigest(accountId, home, due, now).catch(() => null);
   }
   const last = latestDigest.get(accountId) as DigestRow | undefined;
   const { since, until } = digestWindow(now, last ? Number(last.until_ms) : null);
@@ -6803,9 +6890,18 @@ async function sweepDigests(now = Date.now()): Promise<void> {
       continue;
     }
     if (isOpen(homeControls.get(home.id))) {
-      await generateDigest(accountId, home, day, now).catch((error) => {
+      try {
+        const digest = await generateDigest(accountId, home, day, now);
+        const wake = digestWakes.get(home.id);
+        if (wake && digest?.totals.agents === 0) {
+          // Routines and monitors run only while the home is awake, and only it
+          // knows of them: with any, it stays up as usual.
+          const listed = await askHome(home.id, "monitors", { action: "list" }) as JsonRecord | null;
+          wake.done = Array.isArray(listed?.monitors) && listed.monitors.length === 0;
+        }
+      } catch (error) {
         console.log(`[digest] ${accountId} ${day} failed: ${error instanceof Error ? error.message : String(error)}`);
-      });
+      }
       continue;
     }
     // Asleep: wake it (every ten minutes at most), but only in the morning
@@ -6813,7 +6909,15 @@ async function sweepDigests(now = Date.now()): Promise<void> {
     const clock = zonedClock(now, timeZone);
     if (clock.hour < 12 && now - (digestWakeAt.get(accountId) ?? 0) > 10 * 60_000) {
       digestWakeAt.set(accountId, now);
+      // The digest is the reason only if the home is asleep and nobody is waking
+      // it or tried to lately (a wake that failed, or that a deploy cut off).
+      const current = findHomeRow(accountId);
+      const alone = current?.status === "stopped" && !homeStarts.has(accountId)
+        && now - Date.parse(current.lastActivityAt ?? "") >= homeIdleMs;
       wakeHomeInBackground(accountId);
+      if (alone) {
+        digestWakes.set(home.id, { wokenAt: now, done: false });
+      }
     }
   }
 }
@@ -6841,6 +6945,7 @@ async function recreateHomeMachine(home: Workspace): Promise<Workspace> {
   updateWorkspaceMachine.run({ id: home.id, status: started.status, machineId: machine.id ?? null, machineState: started.machineState, updatedAt: new Date().toISOString() });
   setHomeRepoStatus.run({ homeId: home.id, status: started.status, updatedAt: now });
   updateWorkspaceActivity.run({ id: home.id, lastActivityAt: now, updatedAt: now });
+  schedulePersistDatabase();
   return rowToWorkspace(findWorkspaceById.get(home.id));
 }
 
@@ -7197,6 +7302,12 @@ function appliedSetup(body: Json, mode = "new"): JsonRecord {
 }
 
 async function homeRpc(homeId: string, method: string, params: JsonRecord, timeoutMs = HOME_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<Json> {
+  noteHomeUsed(homeId);
+  return await askHome(homeId, method, params, timeoutMs, signal);
+}
+
+/** An RPC that does not count as using the home: only the digest sweep's own. */
+async function askHome(homeId: string, method: string, params: JsonRecord, timeoutMs = HOME_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<Json> {
   const control = homeControls.get(homeId);
   if (!isOpen(control)) {
     throw Object.assign(new Error("the cloud machine is not connected yet; it may still be starting"), { status: 503 });

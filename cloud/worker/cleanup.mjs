@@ -245,8 +245,26 @@ export function readAgentRows({ codeDir, home, rudderHome, alive = pidAlive, now
 }
 
 // ---------------------------------------------------------------------------
-// Inventory: the one picture the model works from.
+// Inventory: the one picture the model works from. The model reads it through
+// Bash, which cuts output over 30,000 characters down to a short preview. A
+// busy machine has 100+ live agents, so listing them all left the model blind
+// exactly when memory ran out. It gets only what its rules let it act on, a
+// bounded number of rows at a time.
 // ---------------------------------------------------------------------------
+
+// The loosest limits in cleanupPrompt's rules (memory short).
+const PARK_IDLE_MINUTES = 30;
+const PARK_QUIET_MINUTES = 60;
+const STOP_IDLE_MINUTES = 120;
+const MAX_AGENT_ROWS = 40;
+const MAX_PROCESS_ROWS = 20;
+
+/** Whether the cleanup's rules could ever put this live agent to sleep. */
+function mayPark(row) {
+  return !row.pinned && !row.asks && row.status !== "working" && row.status !== "waiting"
+    && (row.idleMinutes ?? 0) >= PARK_IDLE_MINUTES
+    && (row.lastInputMinutesAgo === null || row.lastInputMinutesAgo >= PARK_QUIET_MINUTES);
+}
 
 export function buildInventory({ paths = cleanupPaths(), alive = pidAlive, now = Date.now(), selfPid = process.pid } = {}) {
   const machine = readMachine(paths.procRoot);
@@ -270,32 +288,32 @@ export function buildInventory({ paths = cleanupPaths(), alive = pidAlive, now =
   };
   const treeRss = (pid) => [pid, ...descendants(processes, pid)].reduce((sum, p) => sum + (processes.get(p)?.rssMb ?? 0), 0);
 
-  const agents = rows
-    .filter((row) => row.live)
-    .map((row) => ({
-      project: row.project,
-      runId: row.runId,
-      title: row.title,
-      status: row.status,
-      mode: row.mode,
-      backend: row.backend,
-      orchestrator: row.orchestrator || undefined,
-      pinned: row.pinned || undefined,
-      asks: row.asks || undefined,
-      rssMb: treeRss(row.pid),
-      idleMinutes: row.idleMinutes,
-      lastInputMinutesAgo: row.lastInputMinutesAgo,
-    }))
-    .sort((a, b) => b.rssMb - a.rssMb);
+  const live = rows.filter((row) => row.live).map((row) => ({ row, rssMb: treeRss(row.pid) }));
+  const parkable = live.filter(({ row }) => mayPark(row)).sort((a, b) => b.rssMb - a.rssMb);
+  const kept = live.filter(({ row }) => !mayPark(row));
+  const agents = parkable.slice(0, MAX_AGENT_ROWS).map(({ row, rssMb }) => ({
+    project: row.project,
+    runId: row.runId,
+    title: row.title,
+    status: row.status,
+    rssMb,
+    idleMinutes: row.idleMinutes,
+    lastInputMinutesAgo: row.lastInputMinutesAgo,
+  }));
 
   const protectedPids = ancestors(processes, selfPid).add(selfPid);
   const uid = typeof process.getuid === "function" ? process.getuid() : null;
-  const leftovers = [...processes.values()]
+  const stoppable = [...processes.values()]
     .filter((proc) => !protectedPids.has(proc.pid) && !isInfrastructure(proc) && !agentByPid.has(proc.pid))
     .filter((proc) => uid === null || proc.uid === uid)
-    .filter((proc) => proc.rssMb >= 40)
-    .map((proc) => {
-      const owner = ownerOf(proc);
+    .filter((proc) => proc.rssMb >= 40 && proc.ageMs >= STOP_IDLE_MINUTES * MINUTE)
+    .filter((proc) => !isAgentCli(proc) || proc.cmdline.includes("--agent-id"))
+    .map((proc) => ({ proc, owner: ownerOf(proc) }))
+    .filter(({ owner }) => !owner || (owner.idleMinutes ?? 0) >= STOP_IDLE_MINUTES)
+    .sort((a, b) => b.proc.rssMb - a.proc.rssMb);
+  const leftovers = stoppable
+    .slice(0, MAX_PROCESS_ROWS)
+    .map(({ proc, owner }) => {
       return {
         pid: proc.pid,
         command: proc.cmdline.slice(0, 160) || proc.comm,
@@ -307,15 +325,16 @@ export function buildInventory({ paths = cleanupPaths(), alive = pidAlive, now =
         ownerStatus: owner ? owner.status : null,
         ownerIdleMinutes: owner ? owner.idleMinutes : null,
       };
-    })
-    .sort((a, b) => b.rssMb - a.rssMb)
-    .slice(0, 30);
+    });
 
   return {
     machine,
     agents,
+    moreAgents: parkable.length - agents.length,
+    keptAgents: { count: kept.length, rssMb: kept.reduce((sum, { rssMb }) => sum + rssMb, 0) },
     asleep: rows.filter((row) => !row.live && row.parked).length,
     processes: leftovers,
+    moreProcesses: stoppable.length - leftovers.length,
     totals: {
       processes: processes.size,
       agentClis: [...processes.values()].filter(isAgentCli).length,
@@ -1270,6 +1289,8 @@ Your only tool is this command. Call it exactly like this, one command per call,
   ${run} inventory                          idle agents, largest first, and old processes (JSON)
   ${run} park <project> <runId> "<reason>"   put an idle agent to sleep
   ${run} stop <pid> "<reason>"               stop a leftover process
+
+The inventory lists only what the rules below may let you act on, largest memory first: agents idle at least 30 minutes that are not pinned, working, waiting or recently messaged, and processes at least 120 minutes old with no owner or an idle one. keptAgents counts the live agents that must stay. When moreAgents or moreProcesses is above 0, run inventory again after acting to see the next ones.
 
 Putting an agent to sleep ends its process but keeps its conversation and workspace; one message from the person wakes it. It is cheap to undo but it does close a chat someone may come back to, so:
 - Put to sleep an agent idle (idleMinutes) for at least 180 minutes.

@@ -7520,7 +7520,7 @@ fn codex_run_usage_reads_rollout_scoped_by_cwd_and_start() {
     run.created_at = "1783300000000".to_string();
 
     let (input, output) =
-        collect_run_token_usage_in(&run, &base.join("no-claude-projects"), &sessions_root);
+        collect_run_token_usage_in(&timeline::TimelineRequest::for_run(&base, &run), &base.join("no-claude-projects"), &sessions_root);
     // Mirrors src/backends.ts accumulateUsage for codex: cached input is a
     // subset of input_tokens (excluded from billable input); reasoning tokens
     // bill as output.
@@ -7554,7 +7554,7 @@ fn claude_run_usage_sums_assistant_usage_since_run_start() {
     run.created_at = "1783300000000".to_string();
 
     let (input, output) =
-        collect_run_token_usage_in(&run, &projects_root, &base.join("no-codex-sessions"));
+        collect_run_token_usage_in(&timeline::TimelineRequest::for_run(&base, &run), &projects_root, &base.join("no-codex-sessions"));
     // Mirrors src/backends.ts readClaudeUsage: input includes cache
     // creation/read tokens.
     assert_eq!(input, 190);
@@ -7621,15 +7621,15 @@ fn run_token_usage_persists_to_run_json_and_reloads() {
 }
 
 #[test]
-fn refresh_run_token_usage_never_regresses_a_stored_total() {
-    // The run's cwd is a fresh unique dir, so no real session log can match;
-    // the rescan yields (0, 0) and the stored cumulative totals must survive.
+fn raise_run_token_usage_never_regresses_a_stored_total() {
+    // A rescan that finds no session log yields (0, 0); the stored cumulative
+    // totals must survive it.
     let repo_root = unique_test_repo("token-usage-guard");
     let mut run = test_agent_run("tokens-guard-1", "build auth");
     run.cwd = repo_root.clone();
     run.tokens_in = 500;
     run.tokens_out = 100;
-    refresh_run_token_usage(&mut run);
+    assert!(!raise_run_token_usage(&mut run, 0, 0));
     assert_eq!(run.tokens_in, 500);
     assert_eq!(run.tokens_out, 100);
     let _ = fs::remove_dir_all(repo_root);
@@ -9220,6 +9220,7 @@ fn test_agent_run(id: &str, task: &str) -> AgentRun {
         done_summary: None,
         tokens_in: 0,
         tokens_out: 0,
+        tokens_due: false,
         parent_run: None,
     }
 }
@@ -11556,6 +11557,7 @@ fn delete_agent_requires_second_d() {
         done_summary: None,
         tokens_in: 0,
         tokens_out: 0,
+        tokens_due: false,
         parent_run: None,
     });
 
@@ -15723,6 +15725,8 @@ fn evaluate_completed_reconcile_appends_and_does_not_replace() {
 #[test]
 fn evaluate_completed_reconcile_schedules_when_session_running() {
     let mut app = App::new();
+    // Not this machine's own memory: a busy one holds the plan back.
+    app.machine_memory = || Ok(machine_room::MachineMemory { total_mb: 16_000, available_mb: 16_000 });
     app.cwd = std::env::temp_dir();
     // No queued nodes, but a plan-launched agent n0 is running: the session is
     // approved/running (not awaiting approval), so an appended ready node should

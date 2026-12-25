@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { readTranscript } from "./transcripts.mjs";
+import { readTrackedTranscript, transcriptUnchanged } from "./transcripts.mjs";
 import { askBtw } from "./btw.mjs";
 import { clip, writeFileAtomic } from "./utils.mjs";
 
@@ -293,6 +293,11 @@ export function createEvalsManager({
   let pendingSnapshots = null;
   let observing = false;
   let nextTraceScan = 0;
+  // The chats the last scan graded, each with what its transcript read
+  // depended on: a chat is read again once any of that changes. Holds only
+  // the chats of that scan, under the specs it graded with.
+  let graded = new Map(); // "workspaceId/runId" -> { dir, status, deps }
+  let gradedSpecs = null;
   let judgeRunning = false;
   const judgeQueue = [];
 
@@ -349,16 +354,23 @@ export function createEvalsManager({
     return out.reverse();
   }
 
-  function appendResult(entry) {
+  // Rows get their time as they are written: the self-RSI monitor reads only
+  // rows newer than the last one it saw, and a judge can write during a scan.
+  function appendResults(entries) {
+    if (!entries.length) return;
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    const existing = readResults(MAX_RESULTS).reverse();
-    existing.push(entry);
-    const trimmed = existing.slice(-MAX_RESULTS);
-    writeFileAtomic(resultsFile, `${trimmed.map((r) => JSON.stringify(r)).join("\n")}\n`, 0o600);
+    const rows = readResults(MAX_RESULTS).reverse();
+    const first = rows.length;
+    const ts = Date.now();
+    for (const entry of entries) rows.push({ ...entry, ts });
+    writeFileAtomic(resultsFile, `${rows.slice(-MAX_RESULTS).map((r) => JSON.stringify(r)).join("\n")}\n`, 0o600);
 
     // Emit rolling drop alert if pass rate over last 10 runs of this eval falls below 80%.
-    if (!entry.pass && onAlert) {
-      const recent = trimmed.filter((r) => r.evalId === entry.evalId).slice(-10);
+    if (!onAlert) return;
+    for (let i = first; i < rows.length; i += 1) {
+      const entry = rows[i];
+      if (entry.pass) continue;
+      const recent = rows.slice(Math.max(0, i + 1 - MAX_RESULTS), i + 1).filter((r) => r.evalId === entry.evalId).slice(-10);
       if (recent.length >= 5) {
         const passed = recent.filter((r) => r.pass).length;
         const rate = passed / recent.length;
@@ -401,17 +413,16 @@ export function createEvalsManager({
           });
           const verdict = parseJudgeJson(res?.answer);
           if (verdict) {
-            appendResult({
+            appendResults([{
               ...job.baseEntry,
               id: `evr_${crypto.randomBytes(4).toString("hex")}`,
-              ts: Date.now(),
               pass: verdict.pass,
               score: verdict.score,
               stage: "judge",
               failedRule: verdict.pass ? null : "llm_judge",
               reason: verdict.reason,
               judgeMs: Date.now() - started,
-            });
+            }]);
           }
         } catch (error) {
           log(`evals: judge ${job.spec.id} failed: ${error.message}`);
@@ -430,6 +441,7 @@ export function createEvalsManager({
     const traceDue = onTrace && Date.now() >= nextTraceScan;
     const scanTrace = traceDue && traceEnabled?.();
     if (traceDue) nextTraceScan = Date.now() + TRACE_SCAN_INTERVAL_MS;
+    const results = [];
     try {
       const specs = loadSpecs().filter((s) => s.enabled);
       if (!specs.length && !scanTrace) return;
@@ -437,6 +449,9 @@ export function createEvalsManager({
       const turnSpecs = specs.filter((s) => s.trigger === "turn_end");
       const watermarks = loadWatermarks();
       let wmDirty = false;
+      const specsKey = JSON.stringify(specs);
+      const known = specsKey === gradedSpecs ? graded : new Map();
+      const read = new Map();
 
       for (const snap of snapshots) {
         if (!snap || snap.status === "cloning" || (snap.coordinator && !scanTrace)) continue;
@@ -449,9 +464,16 @@ export function createEvalsManager({
           const agent = agents[index];
           if (!agent?.id) continue;
           await setImmediate();
+          const chat = `${snap.workspaceId}/${agent.id}`;
+          const last = known.get(chat);
+          if (!scanTrace && last && last.dir === project.dir && last.status === agent.status && transcriptUnchanged(last.deps)) {
+            read.set(chat, last);
+            continue;
+          }
           let transcript;
+          let deps;
           try {
-            transcript = readTranscript(project.dir, agent.id, { limit: scanTrace ? TRACE_TRANSCRIPT_LIMIT : EVAL_TRANSCRIPT_LIMIT, home });
+            ({ transcript, deps } = readTrackedTranscript(project.dir, agent.id, { limit: scanTrace ? TRACE_TRANSCRIPT_LIMIT : EVAL_TRANSCRIPT_LIMIT, home }));
           } catch {
             // A run can close or change while its project snapshot is in flight.
             if (scanTrace) onTrace({ snapshot: snap, agent, messages: null });
@@ -460,7 +482,9 @@ export function createEvalsManager({
           if (scanTrace) onTrace({
             snapshot: snap, agent, messages: transcript.messages, earlier: Boolean(transcript.earlier), projectDir: project.dir,
           });
-          if (snap.coordinator || index >= 12 || !transcript.messages?.length) continue;
+          if (snap.coordinator || index >= 12) continue;
+          read.set(chat, { dir: project.dir, status: agent.status, deps });
+          if (!transcript.messages?.length) continue;
           // Trace scans run less often and need a wider window. Grading older
           // messages would replay evals whose watermarks have already expired.
           const messages = transcript.messages.slice(-EVAL_TRANSCRIPT_LIMIT);
@@ -500,7 +524,7 @@ export function createEvalsManager({
               };
 
               if (!tier1.pass) {
-                appendResult({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ts: Date.now(), ...tier1, judgeMs: 0 });
+                results.push({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ...tier1, judgeMs: 0 });
               } else if (spec.judge?.enabled && Math.random() <= (Number(spec.judge.sampleRate) || 0) && judgeQueue.length < MAX_JUDGE_QUEUE) {
                 if (!spec.judge.includeNextAssistantTurn || nextAssistant) {
                   judgeQueue.push({
@@ -513,10 +537,10 @@ export function createEvalsManager({
                     baseEntry,
                   });
                 } else {
-                  appendResult({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ts: Date.now(), ...tier1, judgeMs: 0 });
+                  results.push({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ...tier1, judgeMs: 0 });
                 }
               } else {
-                appendResult({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ts: Date.now(), ...tier1, judgeMs: 0 });
+                results.push({ ...baseEntry, id: `evr_${crypto.randomBytes(4).toString("hex")}`, ...tier1, judgeMs: 0 });
               }
             }
 
@@ -545,9 +569,8 @@ export function createEvalsManager({
                     commandAfterEdit: lastPassCmdIdx > lastEditIdx,
                   });
                   if (!tier1.pass) {
-                    appendResult({
+                    results.push({
                       id: `evr_${crypto.randomBytes(4).toString("hex")}`,
-                      ts: Date.now(),
                       evalId: spec.id,
                       evalName: spec.name,
                       workspaceId: snap.workspaceId,
@@ -574,27 +597,31 @@ export function createEvalsManager({
       if (scanTrace) {
         onTraceScan?.();
       }
+      appendResults(results);
       if (wmDirty) saveWatermarks(watermarks);
+      graded = read;
+      gradedSpecs = specsKey;
       if (judgeQueue.length) void drainJudgeQueue();
     } catch (error) {
       log(`evals: scan failed: ${error.message}`);
     } finally {
       observing = false;
-      if (pendingSnapshots) {
-        observeTimer = setTimeout(() => { void scanSnapshots(); }, OBSERVE_DEBOUNCE_MS);
-        observeTimer.unref?.();
-      }
+      if (pendingSnapshots) armScan();
     }
   }
 
-  function observeProjects(projectSnapshots) {
-    pendingSnapshots = projectSnapshots;
+  function armScan() {
     if (observeTimer) return;
     observeTimer = setTimeout(() => {
       observeTimer = null;
       void scanSnapshots();
     }, OBSERVE_DEBOUNCE_MS);
     observeTimer.unref?.();
+  }
+
+  function observeProjects(projectSnapshots) {
+    pendingSnapshots = projectSnapshots;
+    armScan();
   }
 
   function summary() {

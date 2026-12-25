@@ -91,11 +91,10 @@ function saveFrom(body: unknown): CloudFileRequest {
   return { version: 1, operation: "write", scope, path: value.path, baseRevision: value.baseRevision, text: value.text };
 }
 
-/** One instance per control-plane service bounds concurrent file RPCs. No
+/** Bounds one file RPC; routes.ts bounds how many run at once. No
  * transport readiness or private IP is treated as application authorization.
  */
 export class CloudProjectFiles<Actor> {
-  #active = 0;
   constructor(private readonly dependencies: CloudFileDependencies<Actor>) {}
   /** GET: list a folder or read a file. */
   async query(actor: Actor, url: URL, signal?: AbortSignal): Promise<unknown> {
@@ -110,59 +109,55 @@ export class CloudProjectFiles<Actor> {
     return this.#dispatch(actor, saveFrom(body), signal);
   }
   async #dispatch(actor: Actor, request: CloudFileRequest, signal?: AbortSignal): Promise<unknown> {
-    if (this.#active >= 8) throw new CloudProjectFileError(429, "Too many project files are open");
     const bounded = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]);
-    this.#active++;
-    try {
-      bounded.throwIfAborted();
-      const grant = await abortable(this.dependencies.authorize(actor, request.scope, bounded), bounded);
-      if (!sameScope(grant.scope, request.scope) || !grant.homeId) throw new CloudProjectFileError(403, "Project file access is no longer current");
-      const result = await abortable(this.dependencies.rpc(grant.homeId, "projectFiles", request, bounded, actor), bounded);
-      bounded.throwIfAborted();
-      const fresh = await abortable(this.dependencies.authorize(actor, request.scope, bounded), bounded);
-      bounded.throwIfAborted();
-      if (!sameScope(fresh.scope, request.scope) || fresh.homeId !== grant.homeId) throw new CloudProjectFileError(403, "Project file access is no longer current");
-      // The trusted worker has its own bounds; reject malformed remote replies
-      // before passing any document to the browser or caching it elsewhere.
-      if (!result || typeof result !== "object" || (result as { path?: unknown }).path !== request.path) throw new CloudProjectFileError(502, "Invalid project file reply");
-      const value = result as Record<string, unknown>;
-      if (request.operation === "write") {
-        if (value.outcome === "conflict") return { path: request.path, outcome: "conflict" };
-        if (value.outcome !== "saved" || typeof value.revision !== "string" || !REVISION.test(value.revision)) throw new CloudProjectFileError(502, "Invalid project file save reply");
-        return { path: request.path, outcome: "saved", revision: value.revision };
-      }
-      if (request.operation === "download") {
-        const { base64 } = value;
-        if (typeof value.revision !== "string" || !REVISION.test(value.revision) || typeof base64 !== "string"
-          || base64.length > Math.ceil(16 * 1024 * 1024 / 3) * 4 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) throw new CloudProjectFileError(502, "Invalid project file download");
-        return { path: request.path, revision: value.revision, base64 };
-      }
-      if (request.operation === "list") {
-        if (!Array.isArray(value.entries) || value.entries.length > 500 || typeof value.truncated !== "boolean") throw new CloudProjectFileError(502, "Invalid project folder reply");
-        const seen = new Set<string>();
-        const entries = value.entries.map((entry: unknown) => {
-          const item = entry as Record<string, unknown> | undefined;
-          if (!item || typeof item.name !== "string" || item.name.length > 255 || !item.name || /[\\/\x00-\x1f\x7f]/.test(item.name)
-            || item.name === "." || item.name === ".." || item.path !== (request.path ? `${request.path}/` : "") + item.name
-            || !["file", "folder"].includes(String(item.kind)) || seen.has(item.name)) throw new CloudProjectFileError(502, "Invalid project folder entry");
-          seen.add(item.name);
-          return { name: item.name, path: item.path, kind: item.kind };
-        });
-        return { path: request.path, entries, truncated: value.truncated };
-      }
-      if (typeof value.revision !== "string" || !REVISION.test(value.revision)
-        || !["text", "markdown", "html", "image", "pdf", "binary"].includes(String(value.kind)) || typeof value.mime !== "string"
-        || (value.unchanged !== undefined && (value.unchanged !== true || value.revision !== request.knownRevision || value.text !== undefined || value.base64 !== undefined))
-        || (value.text !== undefined && (typeof value.text !== "string" || Buffer.byteLength(value.text) > 4 * 1024 * 1024))
-        || (value.base64 !== undefined && (typeof value.base64 !== "string" || value.base64.length > Math.ceil(16 * 1024 * 1024 / 3) * 4))) throw new CloudProjectFileError(502, "Invalid project document reply");
-      const media = value.kind === "pdf" || value.kind === "image";
-      const unchanged = value.unchanged === true;
-      if (media && (value.kind === "image" ? !MEDIA.has(String(value.mime)) : value.mime !== "application/pdf")
-        || media && !unchanged && (typeof value.base64 !== "string" || value.base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value.base64))
-        || !media && value.kind !== "binary" && (!["text/plain", "text/css", "text/html", "text/markdown"].includes(String(value.mime)) || !unchanged && typeof value.text !== "string")) throw new CloudProjectFileError(502, "Invalid project document content");
-      const document = { path: request.path, revision: value.revision, kind: value.kind, mime: value.mime };
-      if (unchanged) return { ...document, unchanged: true };
-      return { ...document, ...(media ? { base64: value.base64 } : value.kind !== "binary" ? { text: value.text } : {}) };
-    } finally { this.#active--; }
+    bounded.throwIfAborted();
+    const grant = await abortable(this.dependencies.authorize(actor, request.scope, bounded), bounded);
+    if (!sameScope(grant.scope, request.scope) || !grant.homeId) throw new CloudProjectFileError(403, "Project file access is no longer current");
+    const result = await abortable(this.dependencies.rpc(grant.homeId, "projectFiles", request, bounded, actor), bounded);
+    bounded.throwIfAborted();
+    const fresh = await abortable(this.dependencies.authorize(actor, request.scope, bounded), bounded);
+    bounded.throwIfAborted();
+    if (!sameScope(fresh.scope, request.scope) || fresh.homeId !== grant.homeId) throw new CloudProjectFileError(403, "Project file access is no longer current");
+    // The trusted worker has its own bounds; reject malformed remote replies
+    // before passing any document to the browser or caching it elsewhere.
+    if (!result || typeof result !== "object" || (result as { path?: unknown }).path !== request.path) throw new CloudProjectFileError(502, "Invalid project file reply");
+    const value = result as Record<string, unknown>;
+    if (request.operation === "write") {
+      if (value.outcome === "conflict") return { path: request.path, outcome: "conflict" };
+      if (value.outcome !== "saved" || typeof value.revision !== "string" || !REVISION.test(value.revision)) throw new CloudProjectFileError(502, "Invalid project file save reply");
+      return { path: request.path, outcome: "saved", revision: value.revision };
+    }
+    if (request.operation === "download") {
+      const { base64 } = value;
+      if (typeof value.revision !== "string" || !REVISION.test(value.revision) || typeof base64 !== "string"
+        || base64.length > Math.ceil(16 * 1024 * 1024 / 3) * 4 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) throw new CloudProjectFileError(502, "Invalid project file download");
+      return { path: request.path, revision: value.revision, base64 };
+    }
+    if (request.operation === "list") {
+      if (!Array.isArray(value.entries) || value.entries.length > 500 || typeof value.truncated !== "boolean") throw new CloudProjectFileError(502, "Invalid project folder reply");
+      const seen = new Set<string>();
+      const entries = value.entries.map((entry: unknown) => {
+        const item = entry as Record<string, unknown> | undefined;
+        if (!item || typeof item.name !== "string" || item.name.length > 255 || !item.name || /[\\/\x00-\x1f\x7f]/.test(item.name)
+          || item.name === "." || item.name === ".." || item.path !== (request.path ? `${request.path}/` : "") + item.name
+          || !["file", "folder"].includes(String(item.kind)) || seen.has(item.name)) throw new CloudProjectFileError(502, "Invalid project folder entry");
+        seen.add(item.name);
+        return { name: item.name, path: item.path, kind: item.kind };
+      });
+      return { path: request.path, entries, truncated: value.truncated };
+    }
+    if (typeof value.revision !== "string" || !REVISION.test(value.revision)
+      || !["text", "markdown", "html", "image", "pdf", "binary"].includes(String(value.kind)) || typeof value.mime !== "string"
+      || (value.unchanged !== undefined && (value.unchanged !== true || value.revision !== request.knownRevision || value.text !== undefined || value.base64 !== undefined))
+      || (value.text !== undefined && (typeof value.text !== "string" || Buffer.byteLength(value.text) > 4 * 1024 * 1024))
+      || (value.base64 !== undefined && (typeof value.base64 !== "string" || value.base64.length > Math.ceil(16 * 1024 * 1024 / 3) * 4))) throw new CloudProjectFileError(502, "Invalid project document reply");
+    const media = value.kind === "pdf" || value.kind === "image";
+    const unchanged = value.unchanged === true;
+    if (media && (value.kind === "image" ? !MEDIA.has(String(value.mime)) : value.mime !== "application/pdf")
+      || media && !unchanged && (typeof value.base64 !== "string" || value.base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value.base64))
+      || !media && value.kind !== "binary" && (!["text/plain", "text/css", "text/html", "text/markdown"].includes(String(value.mime)) || !unchanged && typeof value.text !== "string")) throw new CloudProjectFileError(502, "Invalid project document content");
+    const document = { path: request.path, revision: value.revision, kind: value.kind, mime: value.mime };
+    if (unchanged) return { ...document, unchanged: true };
+    return { ...document, ...(media ? { base64: value.base64 } : value.kind !== "binary" ? { text: value.text } : {}) };
   }
 }

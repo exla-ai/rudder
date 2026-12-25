@@ -1,6 +1,6 @@
 {
   "name": "@exla/rudder",
-  "version": "6.8.4",
+  "version": "6.9.0",
   "description": "Run Claude Code and Codex locally or in Rudder Cloud, with one dashboard for tasks and agent communication.",
   "keywords": [
     "tui",
@@ -25,7 +25,8 @@
   },
   "scripts": {
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && tsc -p tsconfig.json && npm run build-board && npm run build-native && npm run copy-native && npm run chmod-cli",
+    "build": "npm run build-js && npm run build-native && npm run copy-native",
+    "build-js": "npm run clean && tsc -p tsconfig.json && npm run build-board && npm run chmod-cli",
     "build-board": "esbuild src/board/ui/index.tsx --bundle --minify --format=esm --jsx=automatic --jsx-import-source=preact --outfile=dist/board/board.js && node scripts/build-board-css.mjs",
     "build-native": "node scripts/build-native.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
@@ -66,7 +67,7 @@
     "preact": "^10.25.0",
     "preact-render-to-string": "^6.7.0",
     "tui-integration-tests": "^0.6.1",
-    "typescript": "^5.8.3"
+    "typescript": "^7.1.2"
   },
   "dependencies": {
     "@xterm/headless": "^6.0.0",

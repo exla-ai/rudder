@@ -1315,11 +1315,25 @@ fn current_models_dev_memo(path: &Path, modified: Option<SystemTime>, len: u64) 
     (memo_path == path && *memo_modified == modified && *memo_len == len).then(|| Arc::clone(catalog))
 }
 
+/// The Anthropic and OpenAI entries of the models.dev cache, shaped like the
+/// file. It lists some 330 providers in 13 MB, and a tree of all of them left
+/// every dashboard holding 75 to 250 MB, so the others are skipped unbuilt.
+/// Streamed, because the allocator keeps a 13 MB string after a second read.
+pub(crate) fn read_models_dev(path: &Path) -> Option<serde_json::Value> {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Providers {
+        #[serde(default)]
+        anthropic: serde_json::Value,
+        #[serde(default)]
+        openai: serde_json::Value,
+    }
+    let file = std::io::BufReader::new(fs::File::open(path).ok()?);
+    let providers: Providers = serde_json::from_reader(file).ok()?;
+    serde_json::to_value(providers).ok()
+}
+
 fn parse_models_dev(path: &Path) -> ModelsDevCatalog {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return ModelsDevCatalog::default();
-    };
-    let Ok(data) = serde_json::from_str::<serde_json::Value>(&raw) else {
+    let Some(data) = read_models_dev(path) else {
         return ModelsDevCatalog::default();
     };
     let mut rows = Vec::new();

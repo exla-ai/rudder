@@ -935,8 +935,11 @@ const ENTER_SCRIPT = `#!/bin/sh
 # file it had not touched yet. "holder" names the process that keeps the mount
 # for the next command, until the last one in the fork has ended.
 F="$(dirname "$(readlink -f "$0")")"; M="\${F%.fork}"; U="$(id -u)"; G="$(id -g)"
+mounted() { grep -qsF " $(printf %s "$M" | sed 's/ /\\\\040/g') overlay " "$@"; }
+# Already inside, as when an agent lands its own work: just run it.
+if mounted /proc/self/mounts; then cd "$M"; PATH="$F/bin:$PATH"; export PATH; exec "$@"; fi
 exec 8<"$F"; flock 8
-RUN='F="$1"; M="$2"; U="$3"; G="$4"; shift 4; unset RUN HOLD
+RUN='F="$1"; M="$2"; U="$3"; G="$4"; shift 4; unset RUN HOLD N
 exec 9<"$F/live"; flock -s 9; exec 8<&-
 cd "$M"
 PATH="$F/bin:$PATH"; export PATH
@@ -944,21 +947,28 @@ PATH="$F/bin:$PATH"; export PATH
 SCCACHE_SERVER_UDS="\\x00${SCCACHE_IN_NAMESPACE}-$(printf %s "$F" | cksum | cut -d" " -f1)"; export SCCACHE_SERVER_UDS
 exec unshare -U --map-user="$U" --map-group="$G" -- "$@"'
 H="$(cat "$F/holder" 2>/dev/null || true)"
-if [ -n "$H" ] && grep -qsF " $(printf %s "$M" | sed 's/ /\\\\040/g') overlay " "/proc/$H/mounts"; then
-  exec nsenter -t "$H" -U -m --preserve-credentials sh -ec "$RUN" sh "$F" "$M" "$U" "$G" "$@"
+N="$F/holder"
+if [ -n "$H" ] && mounted "/proc/$H/mounts"; then
+  if nsenter -t "$H" -U -m --preserve-credentials true 2>/dev/null; then
+    exec nsenter -t "$H" -U -m --preserve-credentials sh -ec "$RUN" sh "$F" "$M" "$U" "$G" "$@"
+  fi
+  # From inside another fork the kernel refuses to join. This command gets a
+  # mount of its own, and the holder stays the one others join.
+  N="$F/holder.$$"
 fi
 : >"$F/live"
-HOLD='F="$1"; D="$2"; cd /
+HOLD='F="$1"; D="$2"; N="$3"; cd /
 mine() { printf "%s\\n" "$R" | grep -cxF "$(readlink "/proc/$$/ns/$1")"; }
 while flock "$F/live" true; do
   exec 8<"$F"; flock 8
   R="$(readlink /proc/[0-9]*/ns/mnt /proc/[0-9]*/ns/user 2>/dev/null)"
   if flock -n "$F/live" true && [ "$(mine mnt)" -le "$(mine user)" ]; then
-    rm -rf "$D" "$F/holder"; exit
+    [ "$(cat "$N")" != "$$" ] || rm -f "$N"
+    rm -rf "$D"; exit
   fi
   exec 8<&-; sleep 10
 done'
-export RUN HOLD
+export RUN HOLD N
 exec unshare -rm --propagation private sh -ec '
 F="$1"; M="$2"
 mount --bind "$M/.jj" "$F/jjmnt"
@@ -982,8 +992,8 @@ done
 # The holder. Commands keep a shared lock on "live"; background processes may
 # have closed it, so it then looks for any left in this mount namespace (they
 # are in a user namespace of their own, the holder is not).
-setsid sh -c "$HOLD" sh "$F" "$D" 8<&- </dev/null >/dev/null 2>&1 &
-echo "$!" >"$F/holder"
+setsid sh -c "$HOLD" sh "$F" "$D" "$N" 8<&- </dev/null >/dev/null 2>&1 &
+echo "$!" >"$N"
 exec sh -ec "$RUN" sh "$@"' sh "$F" "$M" "$U" "$G" "$@"
 `;
 

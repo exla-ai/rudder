@@ -192,7 +192,7 @@ test("ten agents fork the warm snapshot in seconds without copying files", { ski
 
   // A side question or a check enters the fork while its agent runs: both work
   // in one mount, so the agent can still change any file and nothing is lost.
-  const agent = spawn(enter(3), ["sh", "-ec", "echo up; read go; echo a >> src/f1.txt; rm src/f2.txt; mv src/f3.txt moved.txt; cat side.txt; ls src | wc -l"], { cwd: forks[3].workspacePath, env, stdio: ["pipe", "pipe", "inherit"] });
+  const agent = spawn(enter(3), ["sh", "-ec", `echo up; read go; echo a >> src/f1.txt; rm src/f2.txt; mv src/f3.txt moved.txt; ${enter(3)} cat side.txt; ls src | wc -l`], { cwd: forks[3].workspacePath, env, stdio: ["pipe", "pipe", "inherit"] });
   let said = "";
   await new Promise((resolve) => agent.stdout.on("data", (data) => { said += data; resolve(); }));
   const side = inFork(3, "echo b >> src/f1.txt; echo side > side.txt; rm src/f4.txt");

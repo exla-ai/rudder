@@ -400,8 +400,32 @@ async function inspectJjWorkspace(workspaceDir) {
   };
 }
 
+const inspections = new Map(); // jj repo -> its last inspection
+
+/** One at a time in a repo: `jj diff` first records the working copy, and
+ * workspaces of one repo share its operation log. */
 export async function inspectWorkspaceDefault(workspaceDir) {
   const dir = validateRepoDir(workspaceDir);
+  const repo = jjRepo(dir) ?? dir;
+  const turn = (inspections.get(repo) ?? Promise.resolve()).then(() => inspectWorkspace(dir));
+  const done = turn.catch(() => {});
+  inspections.set(repo, done);
+  try {
+    return await turn;
+  } finally {
+    if (inspections.get(repo) === done) inspections.delete(repo);
+  }
+}
+
+/** The repo a workspace belongs to: a directory in the first workspace, a file naming it in the others. */
+function jjRepo(dir) {
+  const repo = path.join(dir, ".jj", "repo");
+  const stat = fs.statSync(repo, { throwIfNoEntry: false });
+  if (!stat) return null;
+  return fs.realpathSync(stat.isFile() ? path.resolve(path.join(dir, ".jj"), fs.readFileSync(repo, "utf8").trim()) : repo);
+}
+
+async function inspectWorkspace(dir) {
   if (fs.existsSync(path.join(dir, ".jj"))) {
     return inspectJjWorkspace(dir);
   }

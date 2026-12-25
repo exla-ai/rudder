@@ -280,8 +280,9 @@ async function readUploadedImageAsPng(file) {
 function shouldIgnoreAutoError(text) {
   const s = String(text || "").trim();
   if (!s || s.length < 6) return true;
-  // Skip normal user validation messages, offline states, auth expiry, waking notices, and a full Fly host.
-  return /check your connection|signed out|waking|say what the agent|copied|cancelled|canceled|already exists|cloud machine is full right now|choose a|enter a|not found: $/i.test(s);
+  // Skip normal user validation messages, offline states, auth expiry, waking notices, a full Fly host,
+  // and a prompt that was answered elsewhere first.
+  return /check your connection|signed out|waking|say what the agent|copied|cancelled|canceled|already exists|cloud machine is full right now|that prompt was already answered|choose a|enter a|not found: $/i.test(s);
 }
 
 function seenAutoSet() {

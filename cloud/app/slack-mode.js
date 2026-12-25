@@ -874,6 +874,7 @@ export function SlackChannelScreen({
     draftKey: `slack:${ws}`,
     hint: coarse ? "" : "Enter to send · Shift+Enter for a new line",
     attachments: true,
+    workspace: ws,
     onSubmit: async (text, files = []) => {
       if (/^\/model\s*$/i.test(text) && !files.length) {
         openModelPicker(ws, { onPicked: syncModel });

@@ -230,7 +230,7 @@ fn startup_refusal_guard(path:&Path,project:&str,deadline:Option<Instant>)->Resu
     ensure!(!uuid::Uuid::parse_str(project).is_ok_and(|id|id.to_string()==project)&&!project.starts_with("fresh-v4:"),"fresh agent requires its retained host broker");
     if let Some(deadline)=deadline {startup_before(deadline)?;}
     let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    conn.busy_timeout(Duration::ZERO)?;let journal=Journal{conn,adopted_completions:None};
+    conn.busy_timeout(Duration::ZERO)?;let journal=Journal{conn,history_position:None};
     if let Some(receipt)=retry_startup_read(deadline, ||journal.managed_project(project))? {
         let marker=receipt.request.namespace.repository.join(".rudder/engine/fresh-project.json");
         match std::fs::symlink_metadata(marker){Ok(_)=>anyhow::bail!("fresh marker refuses unguarded agent access"),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.into())}

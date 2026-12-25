@@ -111,10 +111,22 @@ impl Journal {
         consumer: &str,
         limit: usize,
     ) -> Result<Vec<CompletionDelivery>> {
+        self.completion_outbox_after(owner, consumer, 0, limit)
+    }
+
+    /// `known` is an event through which the caller saw every completion
+    /// acknowledged, so only later events are read.
+    pub(in crate::journal) fn completion_outbox_after(
+        &self,
+        owner: &OwnerFence,
+        consumer: &str,
+        known: u64,
+        limit: usize,
+    ) -> Result<Vec<CompletionDelivery>> {
         assert_owner(&self.conn, owner)?;
         valid_id(consumer)?;
         ensure!((1..=256).contains(&limit), "completion page must be 1..256");
-        let after = completion_cursor(&self.conn, &owner.project_id, consumer)?;
+        let after = completion_cursor(&self.conn, &owner.project_id, consumer, known)?;
         let mut statement = self.conn.prepare("SELECT sequence,payload_json FROM events WHERE project_id=?1 AND kind='command-result-ready' AND sequence>?2 ORDER BY sequence LIMIT ?3")?;
         let rows = statement
             .query_map(
@@ -150,7 +162,7 @@ impl Journal {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         assert_owner(&tx, owner)?;
-        let previous = completion_cursor(&tx, &owner.project_id, consumer)?;
+        let previous = completion_cursor(&tx, &owner.project_id, consumer, 0)?;
         if through <= previous {
             return Ok(());
         }
@@ -299,8 +311,9 @@ impl Journal {
 }
 
 /// Acknowledgments only move forward, so the newest one is the cursor.
-fn completion_cursor(conn: &rusqlite::Connection, project: &str, consumer: &str) -> Result<u64> {
-    Ok(conn.query_row("SELECT CAST(json_extract(payload_json,'$.through') AS INTEGER) FROM events WHERE project_id=?1 AND kind='command-results-acknowledged' AND json_extract(payload_json,'$.consumer')=?2 ORDER BY sequence DESC LIMIT 1", params![project,consumer], |row| db_u64(row,0)).optional()?.unwrap_or(0))
+/// Everything through `known` is already acknowledged.
+fn completion_cursor(conn: &rusqlite::Connection, project: &str, consumer: &str, known: u64) -> Result<u64> {
+    Ok(conn.query_row("SELECT CAST(json_extract(payload_json,'$.through') AS INTEGER) FROM events WHERE project_id=?1 AND kind='command-results-acknowledged' AND json_extract(payload_json,'$.consumer')=?2 AND sequence>?3 ORDER BY sequence DESC LIMIT 1", params![project,consumer,sql_u64(known)?], |row| db_u64(row,0)).optional()?.unwrap_or(known))
 }
 
 fn require_runtime_observation_census(conn: &rusqlite::Connection, project: &str) -> Result<()> {

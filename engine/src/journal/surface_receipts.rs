@@ -61,12 +61,13 @@ impl Journal {
     pub fn apply_surface_completions(&mut self, owner: &OwnerFence, consumer: &str,
         limit: usize, now_ms: i64) -> Result<Vec<CompletionDelivery>> {
         // Every completion now commits with its outbox event, so an older
-        // engine's receipts need one full pass per open journal, not per poll.
-        if self.adopted_completions.as_deref()!=Some(owner.project_id.as_str())
-            && self.backfill_completion_outbox(owner,limit,now_ms)?<limit {
-            self.adopted_completions=Some(owner.project_id.clone());
-        }
-        let deliveries=self.completion_outbox(owner,consumer,limit)?;
+        // engine's receipts need one full pass per owner, not per poll.
+        let mut after=self.history_position.as_ref()
+            .filter(|(known,name,_)|known==owner && name==consumer).map(|(_,_,after)|*after);
+        if after.is_none() && self.backfill_completion_outbox(owner,limit,now_ms)?<limit {after=Some(0);}
+        // Read before the page: a later completion has a later sequence.
+        let head=self.project_state(&owner.project_id)?.sequence;
+        let deliveries=self.completion_outbox_after(owner,consumer,after.unwrap_or(0),limit)?;
         for delivery in &deliveries {
             let request=serde_json::json!({"consumer":consumer,"command_id":delivery.receipt.command_id});
             // Full result remains in the authoritative command receipt. Keep
@@ -95,6 +96,10 @@ impl Journal {
             }
             tx.commit()?;
             self.acknowledge_completions(owner,consumer,delivery.sequence,now_ms)?;
+        }
+        if after.is_some() {
+            let through=deliveries.last().map_or(head,|last|last.sequence);
+            self.history_position=Some((owner.clone(),consumer.into(),through));
         }
         Ok(deliveries)
     }
@@ -211,6 +216,11 @@ mod tests {
         }
         let id=f.complete(json!(3));
         assert_eq!(f.journal.apply_surface_completions(&f.owner,"history",1,10).unwrap()[0].receipt.command_id,id);
+        // The same open journal looks again after an owner handover.
+        let handed=f.complete(json!(4));
+        f.journal.conn.execute("DELETE FROM events WHERE kind='command-result-ready' AND json_extract(payload_json,'$.command_id')=?1",[&handed]).unwrap();
+        let next=f.journal.transfer_owner(&f.owner,"replacement",11).unwrap();
+        assert_eq!(f.journal.apply_surface_completions(&next,"history",1,12).unwrap()[0].receipt.command_id,handed);
     }
 
     #[test]

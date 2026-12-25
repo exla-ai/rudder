@@ -628,6 +628,8 @@ fn is_opaque(path: &Path) -> bool {
 
 struct Walk<'a> {
     base: &'a MergedTree,
+    /// The working copy's tree: what jj tracks now.
+    current: &'a MergedTree,
     builder: MergedTreeBuilder,
     options: &'a SnapshotOptions<'a>,
     stats: SnapshotStats,
@@ -708,7 +710,14 @@ impl Walk<'_> {
         if base_value.is_tree() {
             self.remove_subtree(path)?;
         }
-        let tracked = base_value.is_present() && !base_value.is_tree();
+        // The current commit decides, not the lower: it can hold ignored or large
+        // files the lower lacks (force-tracked here, or from the commit a fork
+        // was moved onto), and leaving those out would delete them from it.
+        let current = self.current.path_value(path).await?;
+        let tracked = current.is_present() && !current.is_tree();
+        if !tracked && base_value.is_present() && !base_value.is_tree() {
+            self.builder.set_or_remove(path.to_owned(), Merge::absent());
+        }
         if !tracked && !self.options.force_tracking_matcher.matches(path) {
             if ignored || ignores.matches_file(path) {
                 return Ok(());
@@ -771,6 +780,7 @@ impl LockedOverlayWorkingCopy {
         let base = self.wc.lower_tree.clone();
         let mut walk = Walk {
             base: &base,
+            current: &self.wc.tree,
             builder: MergedTreeBuilder::new(base.clone()),
             options,
             stats: SnapshotStats::default(),

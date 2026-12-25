@@ -273,13 +273,17 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   for (const name of ["with space.txt", 'quote"d.txt', "single'q.txt", "new\nline.txt", "-dash.txt", "back\\slash.txt", "ünï 文.txt", "$x*?.txt"]) put(`odd/${name}`, `${name}\n`);
   put(".gitattributes", "*.txt text eol=crlf ident\n");
   put("ident.txt", "$Id$\n");
+  // Files jj would not start tracking on its own: ignored, and over its 1 MiB limit.
+  put("kept.log", "tracked\n");
+  put("large.bin", "x".repeat(1_100_000));
+  sh(repo, "jj", ["--config", "snapshot.max-new-file-size=2000000", "file", "track", "--include-ignored", "kept.log", "large.bin"]);
   sh(repo, "jj", ["commit", "-m", "main moved"]);
   const base = await currentBaseCommit(repo);
   assert.notEqual(base, snapshot.commit);
 
   // The main checkout holds the base as jj wrote it.
   const manifest = (cwd, command, args = []) => {
-    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8" });
+    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8", maxBuffer: 4_000_000 });
     assert.equal(ran.status, 0, ran.stderr);
     return JSON.parse(ran.stdout);
   };
@@ -338,7 +342,7 @@ test("refreshes stack on the previous snapshot, follow the base, compact when de
     sh(repo, "jj", ["commit", "-m", `move ${n}`]);
   };
   const manifest = (cwd, command, args = []) => {
-    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8" });
+    const ran = spawnSync(command, [...args, "-e", MANIFEST], { cwd, env, encoding: "utf8", maxBuffer: 4_000_000 });
     assert.equal(ran.status, 0, ran.stderr);
     return JSON.parse(ran.stdout);
   };

@@ -134,11 +134,16 @@ test("flushEventSpool: sends each spooled dashboard event once, its root only as
   // beside it sends them. Telemetry goes to a local stand-in for PostHog here.
   const home = await mkdtemp(path.join(tmpdir(), "rudder-event-spool-"));
   const bodies = [];
+  let requests = 0;
+  let refuse = false;
   const server = http.createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += chunk));
     request.on("end", () => {
-      bodies.push(JSON.parse(body));
+      requests += 1;
+      assert.equal(request.url, "/batch/");
+      if (refuse) response.statusCode = 503;
+      bodies.push(...JSON.parse(body).batch);
       response.end("{}");
     });
   });
@@ -173,6 +178,20 @@ test("flushEventSpool: sends each spooled dashboard event once, its root only as
 
   await flushEventSpool();
   assert.equal(bodies.length, 1, "a sent spool is gone");
+
+  // A long spool goes out in a few requests. A refused one is not retried, and
+  // what was not sent yet waits for the next flush: nothing twice.
+  const names = Array.from({ length: 250 }, (_, i) => `event-${i}`);
+  await writeFile(spool, names.map((event) => `${JSON.stringify({ event, properties: {}, root: "/repo/one", at })}\n`).join(""));
+  bodies.length = requests = 0;
+  refuse = true;
+  await flushEventSpool();
+  assert.equal(requests, 1);
+  refuse = false;
+  await flushEventSpool();
+  assert.equal(requests, 3);
+  assert.deepEqual(bodies.map((body) => body.event), names);
+  assert.equal(new Set(bodies.map((body) => body.distinct_id)).size, 1);
 });
 
 test("an unknown internal command is inert, not a task", () => {

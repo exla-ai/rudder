@@ -1075,12 +1075,17 @@ pub(crate) fn push_codex_interactive_orchestrator_args(
 /// desktop-app notification hooks that expect the official signed launch chain.
 /// Compaction and the output cap come from the v4 session measurement (PLAN.md
 /// section 20): context ran to about 451K of a 475K window before compacting,
-/// and tokens above 150K per request were 44% of all input. No update check:
-/// Codex's "Update available" screen at startup stops an unattended agent.
+/// and tokens above 150K per request were 44% of all input. The summary is
+/// written in the background from 48% of the window, while the agent works.
+/// No update check: Codex's "Update available" screen at startup stops an
+/// unattended agent.
 pub(crate) const CODEX_COMMON_CONFIG: &[&str] = &[
     "notify=[]",
     "model_reasoning_summary=\"detailed\"",
     "model_auto_compact_token_limit=150000",
+    "features.async_compaction.enabled=true",
+    "features.async_compaction.model_async_compact_threshold_percent=48",
+    "suppress_unstable_features_warning=true",
     "tool_output_token_limit=6000",
     "check_for_update_on_startup=false",
 ];

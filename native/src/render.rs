@@ -1106,10 +1106,12 @@ pub(crate) fn drawer_members(agents: &[AgentRun], bucket: Bucket) -> Vec<usize> 
 
 /// Is this run tucked inside a collapsed drawer (and so not its own sidebar row)?
 pub(crate) fn in_drawer(agents: &[AgentRun], agent: &AgentRun) -> bool {
-    !agent.is_main()
-        && !agent.pinned
-        && !agent.is_pinned_planner()
-        && bucket_is_drawer(agents, status_bucket(agent))
+    in_status_section(agent) && bucket_is_drawer(agents, status_bucket(agent))
+}
+
+/// Main, pinned and planner rows render above the status sections.
+fn in_status_section(agent: &AgentRun) -> bool {
+    !agent.is_main() && !agent.pinned && !agent.is_pinned_planner()
 }
 
 /// Map an agent to its status section. The words are the app's (cloud/app).
@@ -1294,12 +1296,7 @@ fn bucket_members(agents: &[AgentRun], bucket: Bucket) -> Vec<usize> {
     agents
         .iter()
         .enumerate()
-        .filter(|(_, agent)| {
-            !agent.is_main()
-                && !agent.pinned
-                && !agent.is_pinned_planner()
-                && status_bucket(agent) == bucket
-        })
+        .filter(|(_, agent)| in_status_section(agent) && status_bucket(agent) == bucket)
         .map(|(index, _)| index)
         .collect()
 }
@@ -2672,12 +2669,14 @@ pub(crate) fn visible_agent_indices(agents: &[AgentRun]) -> Vec<usize> {
 /// The sectioned view's navigable rows: everything except the runs that a collapsed
 /// drawer holds.
 pub(crate) fn sidebar_agent_indices(agents: &[AgentRun]) -> Vec<usize> {
+    // Which sections are collapsed is the same for every row, and finding out
+    // counts the whole fleet. `in_drawer` per row made each frame quadratic.
+    let drawers = drawer_buckets(agents);
     visible_agent_indices(agents)
         .into_iter()
         .filter(|&index| {
-            agents
-                .get(index)
-                .is_none_or(|agent| !in_drawer(agents, agent))
+            let agent = &agents[index];
+            !in_status_section(agent) || !drawers.contains(&status_bucket(agent))
         })
         .collect()
 }

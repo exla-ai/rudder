@@ -342,7 +342,7 @@ async function inspectGitWorkspace(workspaceDir) {
   };
 }
 
-async function inspectJjWorkspace(workspaceDir) {
+async function inspectJjWorkspace(workspaceDir, listCommitted) {
   const jj = jjProgram();
   const dirtyRaw = await execQuiet(jj, ["diff", "--name-only", "-r", "@"], workspaceDir);
   const dirtyFiles = uniqueCleanPaths(dirtyRaw.split("\n"));
@@ -382,7 +382,7 @@ async function inspectJjWorkspace(workspaceDir) {
   }
 
   const touched = [...dirtyFiles];
-  if (unpushedCommits > 0) {
+  if (listCommitted && unpushedCommits > 0) {
     const unpushedDiff = await tryExec(
       jj,
       ["diff", "--name-only", "-r", "mutable() & ancestors(@-) & ~::remote_bookmarks()"],
@@ -391,7 +391,7 @@ async function inspectJjWorkspace(workspaceDir) {
     if (unpushedDiff) {
       touched.push(...unpushedDiff.split("\n"));
     }
-  } else if (dirtyFiles.length === 0 && parentCommit) {
+  } else if (listCommitted && dirtyFiles.length === 0 && parentCommit) {
     const parentDiff = await tryExec(jj, ["diff", "--name-only", "-r", "@-"], workspaceDir);
     if (parentDiff) {
       touched.push(...parentDiff.split("\n"));
@@ -418,11 +418,12 @@ async function inspectJjWorkspace(workspaceDir) {
 const inspections = new Map(); // jj repo -> its last inspection
 
 /** One at a time in a repo: `jj diff` first records the working copy, and
- * workspaces of one repo share its operation log. */
-export async function inspectWorkspaceDefault(workspaceDir) {
+ * workspaces of one repo share its operation log. `listCommitted: false` leaves
+ * committed files out of touchedFiles: jj takes 12 s to list 100,000. */
+export async function inspectWorkspaceDefault(workspaceDir, { listCommitted = true } = {}) {
   const dir = validateRepoDir(workspaceDir);
   const repo = jjRepo(dir) ?? dir;
-  const turn = (inspections.get(repo) ?? Promise.resolve()).then(() => inspectWorkspace(dir));
+  const turn = (inspections.get(repo) ?? Promise.resolve()).then(() => inspectWorkspace(dir, listCommitted));
   const done = turn.catch(() => {});
   inspections.set(repo, done);
   try {
@@ -440,15 +441,15 @@ function jjRepo(dir) {
   return fs.realpathSync(stat.isFile() ? path.resolve(path.join(dir, ".jj"), fs.readFileSync(repo, "utf8").trim()) : repo);
 }
 
-async function inspectWorkspace(dir) {
+async function inspectWorkspace(dir, listCommitted) {
   if (fs.existsSync(path.join(dir, ".jj"))) {
-    return inspectJjWorkspace(dir);
+    return inspectJjWorkspace(dir, listCommitted);
   }
   if (await tryExec("git", ["rev-parse", "--show-toplevel"], dir) !== null) {
     return inspectGitWorkspace(dir);
   }
   if (await tryExec(jjProgram(), ["root"], dir) !== null) {
-    return inspectJjWorkspace(dir);
+    return inspectJjWorkspace(dir, listCommitted);
   }
   throw new Error(`Cannot inspect workspace "${dir}": not a git or jj repository`);
 }

@@ -254,7 +254,7 @@ function captureTurnBaseline(project, runId, text, startedAt = Date.now()) {
     // The tree hash as the turn began, or null when it can't be told: the
     // agent already has the message, and an edit it made before the inspection
     // read the file must not count as there from the start.
-    baseline: inspectWorkspaceDefault(workspaceDir).then((ws) => (ws.lastEditAt >= startedAt ? null : ws.treeHash), () => null),
+    baseline: inspectWorkspaceDefault(workspaceDir, { listCommitted: false }).then((ws) => (ws.lastEditAt >= startedAt ? null : ws.treeHash), () => null),
   });
 }
 

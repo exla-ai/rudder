@@ -95,7 +95,8 @@ test("the chat poll is kept until a file it read or the agent's process changes"
   fs.writeFileSync(path.join(runDir, "run.json"), JSON.stringify({ ...record, process: { pid: process.pid } }));
   const working = poll();
   assert.equal(working.body.status, "working");
-  const hold = (etag) => holdPoll((kept) => ({ ...transcriptPoll(repo, "run_p", { home, kept }), receipts: [] }), etag);
+  let checks = 0;
+  const hold = (etag, signal) => holdPoll((kept) => { checks += 1; return { ...transcriptPoll(repo, "run_p", { home, kept }), receipts: [] }; }, etag, signal);
   const held = hold(working.etag);
   let answered = false;
   void held.then(() => { answered = true; });
@@ -115,6 +116,15 @@ test("the chat poll is kept until a file it read or the agent's process changes"
   const from = Date.now();
   assert.equal((await replied).body.messages.at(-2).text, "Shipped.");
   assert.ok(Date.now() - from < 400, "words did not wait for tool steps");
+
+  // Taken back by an app that left: it ends at once and looks at no more files.
+  const left = new AbortController();
+  const dropped = hold(poll().etag, left.signal);
+  left.abort();
+  await assert.rejects(dropped, { name: "AbortError" });
+  const seen = checks;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(checks, seen);
 });
 
 test("a reopened chat fetches only the selected tool image, without polling image bytes", (t) => {

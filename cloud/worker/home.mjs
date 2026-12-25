@@ -239,6 +239,7 @@ const modelReconnect = createModelReconnect({
 });
 
 const prevAgentStatus = new Map(); // `${workspaceId}:${runId}` -> status
+const heldPolls = new Map(); // rpc id -> AbortController of a held chat poll
 const completionGateInFlight = new Set(); // `${workspaceId}:${runId}`
 const activeTurnContext = new Map(); // `${workspaceId}:${runId}` -> { text, startedAt, baselineTreeHash }
 
@@ -1232,10 +1233,19 @@ function connectControl() {
       return;
     }
     if (message?.type === "rpc" && typeof message.id === "string") {
-      void projectControl.rpc(message.method, message.params ?? {})
-        .then((result) => sendControl({ type: "rpc-result", id: message.id, result: result ?? null }, socket))
-        .catch((error) => sendControl({ type: "rpc-result", id: message.id, error: error?.message || String(error) }, socket));
+      // Cloud can take back a held chat poll (holdPoll) when the app that asked is gone.
+      const hold = message.method === "transcript" && message.params?.wait === true ? new AbortController() : null;
+      if (hold) heldPolls.set(message.id, hold);
+      const reply = (answer) => {
+        heldPolls.delete(message.id);
+        if (!hold?.signal.aborted) sendControl({ type: "rpc-result", id: message.id, ...answer }, socket);
+      };
+      void projectControl.rpc(message.method, message.params ?? {}, hold?.signal)
+        .then((result) => reply({ result: result ?? null }))
+        .catch((error) => reply({ error: error?.message || String(error) }));
+      return;
     }
+    if (message?.type === "rpc-cancel") heldPolls.get(message.id)?.abort();
   });
   socket.on("pong", (data) => {
     if (socket === controlSocket) machineShell.pong(String(data));
@@ -1356,8 +1366,8 @@ function transcriptPage(params) {
   };
 }
 
-function handleRpc(method, params) {
-  return selfRsiActions.observeRpc(method, params, () => dispatchRpc(method, params));
+function handleRpc(method, params, signal) {
+  return selfRsiActions.observeRpc(method, params, () => dispatchRpc(method, params, signal));
 }
 
 function observeUsageSwitch(project, method, params, source, dispatch) {
@@ -1365,7 +1375,7 @@ function observeUsageSwitch(project, method, params, source, dispatch) {
     () => dispatch(project, params), source);
 }
 
-async function dispatchRpc(method, params) {
+async function dispatchRpc(method, params, signal) {
   if (method === "shell-open") {
     return machineShell.open(params);
   }
@@ -1686,7 +1696,7 @@ async function dispatchRpc(method, params) {
       const { body, etag, read } = transcriptPoll(project.dir, String(params.runId || ""), { ...transcriptPage(params), kept });
       return { body, receipts, etag: transcriptEtag(etag, receipts), read };
     };
-    const { body, receipts, etag } = params.wait === true ? await holdPoll(poll, params.etag) : poll(null);
+    const { body, receipts, etag } = params.wait === true ? await holdPoll(poll, params.etag, signal) : poll(null);
     if (params.etag === etag) return { notModified: true, etag };
     return { ...body, receipts, etag };
   }

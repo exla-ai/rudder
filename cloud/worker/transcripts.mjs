@@ -11,6 +11,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { attachToolImages, findToolImage, MAX_RESULT_BYTES } from "./tool-images.mjs";
 import { statOrNull, toMillis } from "./utils.mjs";
 import { statusFields, pidAlive } from "./agent-status.mjs";
@@ -3832,9 +3833,10 @@ const TOOL_STEPS_MS = 500;
  * HOLD_MS. Words are answered at once. Tool steps come in bursts and each answer
  * is the whole page, so those of half a second go together. A check stats the
  * few files the chat was read from, and a session that keeps growing is read
- * again at most a tenth of the time.
+ * again at most a tenth of the time. Aborting `signal` ends it with an error.
  */
-export async function holdPoll(poll, etag) {
+export async function holdPoll(poll, etag, signal) {
+  signal?.throwIfAborted();
   const until = Date.now() + HOLD_MS;
   let answer = poll(null);
   const words = answer.etag === etag ? newestWords(answer.body) : null;
@@ -3848,7 +3850,7 @@ export async function holdPoll(poll, etag) {
       changedAt ??= Date.now();
       if (Date.now() - changedAt >= TOOL_STEPS_MS) break;
     }
-    await new Promise((resolve) => setTimeout(resolve, pause));
+    await sleep(pause, undefined, { signal });
     const { read } = answer;
     const at = performance.now();
     answer = poll(read);

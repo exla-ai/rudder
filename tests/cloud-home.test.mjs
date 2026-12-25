@@ -292,11 +292,25 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
   const waiting = Array.from({ length: 50 }, (_, i) => pollChat("held", i ? undefined : app.signal).catch((error) => error));
   await waitFor(() => heldRequests().length === 50);
   assert.equal((await (await pollChat("r1")).json()).params.wait, false);
+  const cancels = () => messages.filter((m) => m.type === "rpc-cancel").map((m) => m.id);
+  assert.deepEqual(cancels(), []);
   app.abort();
+  // The home is told to drop that one, and an answer that crosses with this is ignored.
+  await waitFor(() => cancels().length === 1);
+  const [cancelled] = cancels();
+  assert.ok(heldRequests().some((m) => m.id === cancelled));
   await waitFor(async () => (await (await pollChat("r1")).json()).params.wait);
   for (const { id } of heldRequests()) control.send(JSON.stringify({ type: "rpc-result", id, result: { messages: [], etag: "chat-2" } }));
   assert.equal((await waiting[0]).name, "AbortError");
   assert.ok((await Promise.all(waiting.slice(1))).every((res) => res.status === 200));
+  // An app that leaves any other request takes nothing back.
+  const leaving = new AbortController();
+  const left = fetch(`${base}/api/app/transcript?workspace=libra-test&run=held`, { headers: auth, signal: leaving.signal }).catch((error) => error);
+  await waitFor(() => messages.some((m) => m.method === "transcript" && m.params.runId === "held" && !m.params.wait));
+  leaving.abort();
+  assert.equal((await left).name, "AbortError");
+  await (await pollChat("r1")).json();
+  assert.deepEqual(cancels(), [cancelled]);
 
   // Add project: the repo list and creating a repo run on the home machine.
   const repoList = await (await fetch(`${base}/api/app/repos`, { headers: auth })).json();

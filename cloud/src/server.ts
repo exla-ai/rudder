@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { betterAuth } from "better-auth";
+import { createAuthMiddleware } from "better-auth/api";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import Database from "better-sqlite3";
 import { toNodeHandler } from "better-auth/node";
@@ -5648,6 +5649,24 @@ function createBetterAuth() {
     // has no errorCallbackURL to go to; without this it fell through to the
     // server root, the old CLI login page.
     onAPIError: { errorURL: `${baseURL.replace(/\/$/, "")}/app/signin-error` },
+    // The session cookie is HttpOnly. Every answer that sets or clears it does
+    // the same to `rudder_viewer`, an opaque id of that session the page can
+    // read, so the app knows whose project list it kept (app/last-seen.js). It
+    // signs in nobody and nothing here reads it.
+    hooks: {
+      after: createAuthMiddleware(async (ctx) => {
+        const { authCookies, newSession, responseHeaders, sessionConfig } = ctx.context;
+        const { name, attributes } = authCookies.sessionToken;
+        if (!responseHeaders?.getSetCookie().some((cookie) => cookie.startsWith(`${name}=`))) {
+          return;
+        }
+        ctx.setCookie("rudder_viewer", newSession ? tokenHash(newSession.session.id) : "", {
+          ...attributes,
+          httpOnly: false,
+          maxAge: newSession ? sessionConfig.expiresIn : 0,
+        });
+      }),
+    },
   });
 }
 

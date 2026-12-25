@@ -1,10 +1,9 @@
-import fs from "node:fs";
 import { assertLegacyWriterAllowed } from "./engine-authority.js";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
 import { processAlive } from "./git.js";
-import { loadConfig, projectStateDir, registerProject, runsDir } from "./state.js";
+import { loadConfig, projectStateDir, registerProject } from "./state.js";
 import { DEFAULT_BOARD_PORT } from "./types.js";
 import { ensureDir, readJson, writeJson } from "./util.js";
 import { shortenHome } from "./util.js";
@@ -14,6 +13,7 @@ import { inspectBoardHostAccess, requestBoardOpen } from "./board/host-access.js
 import { RudderBus } from "./bus.js";
 import { createLogger } from "./logger.js";
 import { onRunTransition, scheduleTick } from "./scheduler.js";
+import { watchProjectState, type StateWatch } from "./state-watch.js";
 import { renderLiveRudderMd } from "./surfaces.js";
 
 const SCHEDULE_TICK_MS = 1000;
@@ -196,14 +196,8 @@ function startScheduler(repoRoot: string, bus: RudderBus): { stop: () => void } 
   }, SCHEDULE_TICK_MS);
   interval.unref?.();
 
-  // Watch .rudder/runs for run.json changes; map the path back to a run id and
+  // Watch for run.json changes; map the path back to a run id and
   // edge-trigger a transition. Per-run debounce so a write burst is one call.
-  const runs = runsDir(repoRoot);
-  try {
-    fs.mkdirSync(runs, { recursive: true });
-  } catch {
-    // ignore
-  }
   const runTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const trigger = (runId: string): void => {
     const existing = runTimers.get(runId);
@@ -226,22 +220,16 @@ function startScheduler(repoRoot: string, bus: RudderBus): { stop: () => void } 
     runTimers.set(runId, timer);
   };
 
-  let watcher: fs.FSWatcher | undefined;
+  let watcher: StateWatch | undefined;
   try {
-    watcher = fs.watch(runs, { recursive: true }, (_event, filename) => {
-      if (!filename) {
-        return;
-      }
-      const normalized = String(filename).replace(/\\/g, "/");
-      // Match runs/<id>/run.json or <id>/run.json.
-      const match = normalized.match(/(?:^|\/)([^/]+)\/run\.json$/);
+    watcher = watchProjectState(repoRoot, (file) => {
+      const match = file.match(/^runs\/([^/]+)\/run\.json$/);
       if (match?.[1]) {
         trigger(match[1]);
       }
     });
-    watcher.on("error", () => undefined);
-  } catch {
-    watcher = undefined;
+  } catch (error) {
+    logger.warn("scheduler cannot watch runs", { repoRoot, error: String(error) });
   }
 
   return {

@@ -9172,7 +9172,8 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
     });
     const { etag, notModified, body } = transcriptPollAnswer(home.id, result);
     if (url.searchParams.get("watch") === "1") {
-      res.setHeader(WATCH_HEADER, chatWatch.ticket({ homeId: home.id, workspaceId: repo.id, runId: url.searchParams.get("run") ?? "" }));
+      const ticket = chatWatch.ticket({ homeId: home.id, workspaceId: repo.id, runId: url.searchParams.get("run") ?? "" });
+      if (ticket) res.setHeader(WATCH_HEADER, ticket);
     }
     if (notModified) {
       sendAppNotModified(res, etag);

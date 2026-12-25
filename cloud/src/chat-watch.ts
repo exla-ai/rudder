@@ -9,11 +9,18 @@
 // only frame back is { workspace, run }, a chat that changed. The page then
 // reads that chat as it does every second anyway, so nothing is lost with a
 // socket that dies, and no request is ever left waiting for an answer.
+//
+// Each socket takes one of the 200 requests Fly lets through to Cloud at once
+// (fly.toml), so only so many are open, in all and per home. When they are
+// taken a chat read brings no ticket: that page opens no socket, reads every
+// second as before, and gets a ticket with a later read once there is room.
 import { randomBytes } from "node:crypto";
 import type { WebSocket } from "ws";
 
 export const WATCH_HEADER = "x-rudder-watch";
 const TICKET_MS = 30_000;
+const MAX_SOCKETS = 80;
+const MAX_SOCKETS_PER_HOME = 20;
 
 type Chat = { homeId: string; workspaceId: string; runId: string };
 const name = ({ workspaceId, runId }: Pick<Chat, "workspaceId" | "runId">) => `${workspaceId} ${runId}`;
@@ -23,13 +30,18 @@ export class ChatWatch {
   #post: (homeId: string, message: Record<string, string | boolean>) => void;
   #tickets = new Map<string, { chat: Chat; expires: number }>();
   #homes = new Map<string, Map<string, Set<WebSocket>>>();
+  /** Every open socket, with the home of its first chat. */
+  #sockets = new Map<WebSocket, string>();
 
   constructor(post: (homeId: string, message: Record<string, string | boolean>) => void) {
     this.#post = post;
   }
 
-  ticket(chat: Chat, now = Date.now()): string {
+  /** Null when every place is taken. A ticket holds one until it is used or expires. */
+  ticket(chat: Chat, now = Date.now()): string | null {
     for (const [ticket, { expires }] of this.#tickets) if (expires <= now) this.#tickets.delete(ticket);
+    const homes = [...this.#sockets.values(), ...[...this.#tickets.values()].map((held) => held.chat.homeId)];
+    if (homes.length >= MAX_SOCKETS || homes.filter((homeId) => homeId === chat.homeId).length >= MAX_SOCKETS_PER_HOME) return null;
     const ticket = randomBytes(24).toString("base64url");
     this.#tickets.set(ticket, { chat, expires: now + TICKET_MS });
     return ticket;
@@ -44,6 +56,7 @@ export class ChatWatch {
 
   /** A page's socket, opened for its first chat. */
   attach(first: Chat, ws: WebSocket): void {
+    this.#sockets.set(ws, first.homeId);
     const chats = new Map<string, Chat>();
     const join = (chat: Chat) => {
       chats.set(name(chat), chat);
@@ -63,7 +76,10 @@ export class ChatWatch {
       chats.delete(name(chat));
       this.#leave(chat, ws);
     });
-    ws.on("close", () => { for (const chat of chats.values()) this.#leave(chat, ws); });
+    ws.on("close", () => {
+      this.#sockets.delete(ws);
+      for (const chat of chats.values()) this.#leave(chat, ws);
+    });
     ws.on("error", () => undefined);
   }
 

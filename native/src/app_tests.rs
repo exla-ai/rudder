@@ -31449,14 +31449,26 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
     let mut app = App::new();
     app.cwd = repo.clone();
     app.agents.clear();
-    let ids = ["stopped", "continued", "to-claude", "closed", "reopened"];
+    // Both sit silent at a menu; only the first one's turn is over.
+    let (at_menu, mid_turn) = ("01a1ee6a-3b51-76e1-a874-79be9920f609", "01a1ee6a-3b51-76e1-a874-79be9920f60a");
+    let started = serde_json::json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "one"}});
+    let refused = serde_json::json!({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "one", "last_agent_message": null, "error": {"message": "usage limit"}}});
+    fs::write(sessions.join(format!("rollout-2026-12-25T00-00-01-{at_menu}.jsonl")), format!("{started}\n{refused}\n")).unwrap();
+    fs::write(sessions.join(format!("rollout-2026-12-25T00-00-02-{mid_turn}.jsonl")), format!("{started}\n")).unwrap();
+    let ids = ["stopped", "continued", "to-claude", "at-menu", "mid-turn", "closed", "reopened"];
     for id in ids {
         let mut run = test_agent_run(id, "review lib/");
         run.cwd = repo.clone();
         run.backend = Backend::Codex;
         run.status = AgentStatus::Running;
         run.parent_run = Some("main".into());
-        run.session_id = (id == "closed").then(|| thread.to_string());
+        run.session_id = match id {
+            "closed" => Some(thread.to_string()),
+            "at-menu" => Some(at_menu.to_string()),
+            "mid-turn" => Some(mid_turn.to_string()),
+            _ => None,
+        };
+        run.needs_user_input = matches!(id, "at-menu" | "mid-turn");
         app.agents.push(run);
         let record = crate::helpers::helper_record_path(&repo, id);
         fs::create_dir_all(record.parent().unwrap()).unwrap();
@@ -31471,7 +31483,10 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
     app.agents[1].status = AgentStatus::Stopped;
     app.agents[2].backend = Backend::Claude;
     let reopened = app.agents.pop().unwrap();
-    app.close_agent_now(3).unwrap();
+    app.close_agent_now(5).unwrap();
+    for run in &mut app.agents[3..5] {
+        run.last_output_at = Instant::now().checked_sub(IDLE_WITHOUT_SIGNAL).unwrap();
+    }
     app.report_unreported_helper_ends();
     app.agents[1].status = AgentStatus::Running;
     app.agents.push(reopened);
@@ -31485,7 +31500,7 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
 
     let replies = |id: &str| crate::helpers::read_helper_record(&repo, id).unwrap().replies;
     let deadline = Instant::now() + Duration::from_secs(10);
-    while (replies("stopped").is_empty() || replies("closed").len() < 2) && Instant::now() < deadline {
+    while (replies("stopped").is_empty() || replies("at-menu").is_empty() || replies("closed").len() < 2) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
     // The dashboard restarts: a stop it had not reported yet is still known.
@@ -31508,8 +31523,9 @@ fn a_codex_helper_that_stops_without_a_hook_is_reported_once_unless_it_carries_o
     let said: Vec<Vec<String>> = ids.iter().map(|id| replies(id).into_iter().filter_map(|reply| reply.error).collect()).collect();
     let _ = fs::remove_dir_all(&repo);
     assert_eq!(said[0], ["the user stopped the helper before its turn ended"]);
-    assert_eq!(said[3], ["the user closed the helper before its turn ended"]);
-    for carried_on in [1, 2, 4] {
+    assert_eq!(said[3], ["the helper's turn failed: usage limit"]);
+    assert_eq!(said[5], ["the user closed the helper before its turn ended"]);
+    for carried_on in [1, 2, 4, 6] {
         assert!(said[carried_on].is_empty(), "{}: {:?}", ids[carried_on], said[carried_on]);
     }
 }

@@ -8413,8 +8413,10 @@ async function serveAppFile(req: IncomingMessage, res: ServerResponse, pathname:
   };
   // The iPhone and Mac apps have no service worker to keep the shell. WebKit
   // opens the copy it has and asks for the current one at the same time, so a
-  // deploy shows on the open after, and no build is ever kept for longer.
-  if (target === shell && /\bRudder(iOS|Mac)\//.test(req.headers["user-agent"] ?? "")) {
+  // deploy shows on the open after, and no build is ever kept for longer. Only
+  // at /app: WebKit keeps a copy per address, and one under a chat opened days
+  // ago would bring that day's build back.
+  if (pathname === "/app" && /\bRudder(iOS|Mac)\//.test(req.headers["user-agent"] ?? "")) {
     headers["cache-control"] = "private, max-age=0, stale-while-revalidate=604800";
   }
   if (path.basename(target) === "sw.js") {

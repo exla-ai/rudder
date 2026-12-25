@@ -125,6 +125,8 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
   for (const app of ["RudderiOS/6.10.0", "RudderMac/6.10.0"]) {
     const inApp = await fetch(`${base}/app`, { headers: { "user-agent": `Mozilla/5.0 AppleWebKit/605.1.15 (KHTML, like Gecko) ${app}` } });
     assert.equal(inApp.headers.get("cache-control"), "private, max-age=0, stale-while-revalidate=604800", "the apps open the copy they have");
+    const chat = await fetch(`${base}/app/p/libra-test/a/some-run`, { headers: { "user-agent": `Mozilla/5.0 AppleWebKit/605.1.15 (KHTML, like Gecko) ${app}` } });
+    assert.equal(chat.headers.get("cache-control"), "no-cache", "a page kept under a chat's address could be builds old");
   }
   const shellHtml = await shell.text();
   assert.match(shellHtml, /<html/i);

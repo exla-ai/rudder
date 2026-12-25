@@ -59,6 +59,8 @@ pub(crate) struct HelperReply {
     /// The category (or, unnamed, "unspecified") when Claude's safety classifier
     /// stopped a response in this turn. `text` is then what the helper said after.
     pub(crate) refusal: Option<String>,
+    /// The Codex turn this reports: two turns may end in the same words.
+    pub(crate) turn: Option<String>,
 }
 
 /// A run id that is safe as a file name.
@@ -99,15 +101,19 @@ fn write_helper_record(repo: &Path, record: &HelperRecord) -> Result<(), String>
 /// Serializes read-modify-write of helper records within this process.
 static RECORD_LOCK: Mutex<()> = Mutex::new(());
 
-/// Append one finished turn and wake the agent that asked. The same message
-/// twice in a row is one turn reported twice, so it is kept, and sent, once.
+/// Append one finished turn and wake the agent that asked. One turn reported
+/// twice is kept, and sent, once: the same turn id or, where the backend names
+/// no turn, the same message twice in a row.
 pub(crate) fn append_helper_reply(repo: &Path, run_id: &str, reply: HelperReply) -> Result<(), String> {
     let _guard = RECORD_LOCK.lock().map_err(|_| "helper record lock failed".to_string())?;
     let mut record = read_helper_record(repo, run_id)?;
     let repeated = record
         .replies
         .last()
-        .is_some_and(|last| last.text == reply.text && last.error == reply.error && last.refusal == reply.refusal);
+        .is_some_and(|last| match (&last.turn, &reply.turn) {
+            (Some(last), Some(turn)) => last == turn,
+            _ => last.text == reply.text && last.error == reply.error && last.refusal == reply.refusal,
+        });
     if repeated {
         return Ok(());
     }
@@ -402,7 +408,7 @@ pub(crate) fn spawn_helper_failure(run: &AgentRun, detail: &str) {
                 Backend::Claude => job.claude_transcript().ok().and_then(|raw| claude_turn_refusal(&raw)),
                 _ => None,
             };
-            let reply = HelperReply { at: now_stamp(), text: None, error: Some(error), refusal };
+            let reply = HelperReply { at: now_stamp(), text: None, error: Some(error), refusal, turn: None };
             let _ = append_helper_reply(&job.repo, &job.run_id, reply);
         });
 }
@@ -416,6 +422,7 @@ pub(crate) fn spawn_lost_helper(repo: &Path, run_id: &str) {
         text: None,
         error: Some("Rudder restarted during its turn and could not resume it. Start another helper if you still need the answer.".to_string()),
         refusal: None,
+        turn: None,
     };
     let _ = thread::Builder::new()
         .name("rudder-helper-reply".to_string())
@@ -431,6 +438,8 @@ pub(crate) struct HelperReplyJob {
     pub(crate) session: Option<String>,
     pub(crate) cwd: PathBuf,
     pub(crate) account: Option<String>,
+    /// Its process has exited, so no hook reported this end.
+    pub(crate) exited: bool,
 }
 
 impl HelperReplyJob {
@@ -442,20 +451,28 @@ impl HelperReplyJob {
             session: run.session_id.clone(),
             cwd: run.cwd.clone(),
             account: run.account.clone(),
+            exited: run.terminal.as_ref().is_some_and(|terminal| terminal.exit_observed()),
         }
     }
 
     pub(crate) fn run(self) {
         let deadline = Instant::now() + REPLY_WAIT;
+        // Read once, before waiting: a queued message can start and end another
+        // turn meanwhile, and that turn sends its own reply.
+        let turn = match self.backend {
+            Backend::Codex if !self.exited => signals::read_codex_turn(&self.run_id),
+            _ => None,
+        };
         let reply = loop {
-            match self.final_text() {
-                Ok((text, refusal)) => break HelperReply { at: now_stamp(), text: Some(text), error: None, refusal },
+            match self.turn_reply(turn.as_deref()) {
+                Ok(reply) => break reply,
                 Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_secs(1)),
                 Err(reason) => break HelperReply {
                     at: now_stamp(),
                     text: None,
                     error: Some(format!("the helper's turn ended, but its final message could not be read: {reason}")),
                     refusal: None,
+                    turn,
                 },
             }
         };
@@ -475,9 +492,9 @@ impl HelperReplyJob {
         fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
     }
 
-    /// The turn's final message from the backend's own session record, and the
-    /// category when Claude's safety classifier stopped a response in the turn.
-    pub(crate) fn final_text(&self) -> Result<(String, Option<String>), String> {
+    /// How the turn ended, from the backend's own session record: its final
+    /// message, or why there is none. `Err` when the record does not say yet.
+    pub(crate) fn turn_reply(&self, turn: Option<&str>) -> Result<HelperReply, String> {
         let session = match (&self.session, self.backend) {
             (Some(session), _) => session.clone(),
             // Antigravity names its conversation through its SessionStart hook.
@@ -503,12 +520,13 @@ impl HelperReplyJob {
                 .join("sessions");
                 let path = crate::chat_edit::codex_rollout_file(&sessions, &session)?;
                 let raw = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-                codex_final_text(&raw)
+                return if self.exited { codex_exit_reply(&raw) } else { codex_turn_reply(&raw, turn) };
             }
             Backend::Opencode => crate::opencode::final_assistant_text(&session),
             Backend::Antigravity => crate::antigravity::final_assistant_text(&session),
         };
-        text.map(|text| (text, refusal)).ok_or_else(|| format!("{} session {session} has no final message yet", self.backend.as_str()))
+        text.map(|text| HelperReply { at: now_stamp(), text: Some(text), error: None, refusal, turn: None })
+            .ok_or_else(|| format!("{} session {session} has no final message yet", self.backend.as_str()))
     }
 }
 
@@ -543,19 +561,49 @@ pub(crate) fn claude_turn_refusal(raw: &str) -> Option<String> {
     refusal
 }
 
-/// The last finished turn's message in a Codex rollout (`task_complete`).
-pub(crate) fn codex_final_text(raw: &str) -> Option<String> {
+/// A rollout's turn boundaries: `task_started`, then `task_complete` or
+/// `turn_aborted`, each naming its `turn_id`.
+fn codex_turn_events(raw: &str) -> impl DoubleEndedIterator<Item = serde_json::Value> + '_ {
     raw.lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|value| value.get("type").and_then(serde_json::Value::as_str) == Some("event_msg"))
-        .filter_map(|value| {
-            let payload = value.get("payload")?;
-            (payload.get("type")?.as_str()? == "task_complete")
-                .then(|| payload.get("last_agent_message")?.as_str().map(str::to_string))
-                .flatten()
-        })
-        .filter(|text| !text.trim().is_empty())
-        .last()
+        .filter(|value| value["type"] == "event_msg")
+        .map(|mut value| value["payload"].take())
+        .filter(|event| matches!(event["type"].as_str(), Some("task_started" | "task_complete" | "turn_aborted")))
+}
+
+/// How turn `turn` ended. Codex writes that 0.2 to 0.6 s after the hook that
+/// reports the end (0.170), so until then the newest message in the rollout is
+/// the turn before's. A turn can also end with an error, an interrupt or
+/// no message, and a later turn may already have started.
+pub(crate) fn codex_turn_reply(raw: &str, turn: Option<&str>) -> Result<HelperReply, String> {
+    let turn = turn.ok_or("Codex did not say which turn ended")?;
+    let end = codex_turn_events(raw)
+        .rfind(|event| event["type"] != "task_started" && event["turn_id"] == turn)
+        .ok_or_else(|| format!("Codex has not recorded the end of turn {turn}"))?;
+    let text = end["last_agent_message"].as_str().filter(|text| !text.trim().is_empty()).map(str::to_string);
+    let error = if end["type"] == "turn_aborted" {
+        Some("the helper's turn was interrupted before it answered".to_string())
+    } else if let Some(message) = end["error"]["message"].as_str() {
+        Some(format!("the helper's turn failed: {message}"))
+    } else {
+        text.is_none().then(|| "the helper's turn ended without a final message".to_string())
+    };
+    Ok(HelperReply { at: now_stamp(), text, error, refusal: None, turn: Some(turn.to_string()) })
+}
+
+/// The same once Codex has exited: no hook reported that end, so it is the end
+/// of the last turn Codex started, and one not recorded by now never will be.
+fn codex_exit_reply(raw: &str) -> Result<HelperReply, String> {
+    let turn = codex_turn_events(raw)
+        .rfind(|event| event["type"] == "task_started")
+        .and_then(|event| event["turn_id"].as_str().map(str::to_string));
+    Ok(codex_turn_reply(raw, turn.as_deref()).unwrap_or_else(|_| HelperReply {
+        at: now_stamp(),
+        text: None,
+        error: Some("the helper exited before its turn ended".to_string()),
+        refusal: None,
+        turn,
+    }))
 }
 
 #[cfg(test)]
@@ -602,12 +650,17 @@ mod tests {
             replies: Vec::new(),
         };
         write_helper_record(&repo, &record).unwrap();
-        let reply = |text: &str| HelperReply { at: "1".into(), text: Some(text.into()), error: None, refusal: None };
+        let reply = |text: &str| HelperReply { at: "1".into(), text: Some(text.into()), error: None, refusal: None, turn: None };
         append_helper_reply(&repo, "review-1a2b", reply("first")).unwrap();
         append_helper_reply(&repo, "review-1a2b", reply("first")).unwrap();
         append_helper_reply(&repo, "review-1a2b", reply("second")).unwrap();
+        // Codex names its turns: the same words from two of them are two replies.
+        let turn = |id: &str| HelperReply { turn: Some(id.into()), ..reply("same") };
+        for id in ["a", "a", "b"] {
+            append_helper_reply(&repo, "review-1a2b", turn(id)).unwrap();
+        }
         let texts: Vec<_> = read_helper_record(&repo, "review-1a2b").unwrap().replies.into_iter().filter_map(|r| r.text).collect();
-        assert_eq!(texts, ["first", "second"]);
+        assert_eq!(texts, ["first", "second", "same", "same"]);
         // Each kept reply wakes the agent that asked, once, as a steer.
         let mut wakes: Vec<serde_json::Value> = fs::read_dir(repo.join(".rudder/steer"))
             .unwrap()
@@ -617,14 +670,16 @@ mod tests {
         let sent: Vec<_> = wakes.iter().map(|wake| (wake["kind"].as_str().unwrap(), wake["taskId"].as_str().unwrap(), wake["instruction"].as_str().unwrap())).collect();
         assert_eq!(sent, [
             ("steer", "main", "Rudder: your helper review-1a2b (antigravity gemini-4-neon-xhigh) replied.\n\nfirst"),
+            ("steer", "main", "Rudder: your helper review-1a2b (antigravity gemini-4-neon-xhigh) replied.\n\nsame"),
+            ("steer", "main", "Rudder: your helper review-1a2b (antigravity gemini-4-neon-xhigh) replied.\n\nsame"),
             ("steer", "main", "Rudder: your helper review-1a2b (antigravity gemini-4-neon-xhigh) replied.\n\nsecond"),
         ]);
         // A long reply is cut on a character and says where the rest is.
         let mut long = read_helper_record(&repo, "review-1a2b").unwrap();
         long.replies.push(reply(&"é".repeat(WAKE_REPLY_BYTES)));
         let message = wake_message(&long);
-        assert!(message.ends_with("[Cut at 16000 of 32000 bytes. Call agents_result with run_id review-1a2b and after 2 for all of it.]"), "{}", &message[message.len() - 120..]);
-        long.replies.push(HelperReply { at: "2".into(), text: None, error: Some("the helper's turn failed: usage limit".into()), refusal: None });
+        assert!(message.ends_with("[Cut at 16000 of 32000 bytes. Call agents_result with run_id review-1a2b and after 4 for all of it.]"), "{}", &message[message.len() - 120..]);
+        long.replies.push(HelperReply { at: "2".into(), text: None, error: Some("the helper's turn failed: usage limit".into()), refusal: None, turn: None });
         assert_eq!(wake_message(&long), "Rudder: your helper review-1a2b (antigravity gemini-4-neon-xhigh) sent no reply: the helper's turn failed: usage limit");
         long.replies.push(HelperReply { refusal: Some("cryptanalysis".into()), ..reply("Partly done.") });
         assert_eq!(wake_message(&long), "Rudder: your helper review-1a2b (antigravity gemini-4-neon-xhigh) was stopped by Claude's safety classifier (cryptanalysis). \
@@ -653,16 +708,36 @@ mod tests {
     }
 
     #[test]
-    fn a_codex_reply_is_the_last_finished_turns_message() {
+    fn a_codex_reply_is_the_ended_turns_own_message() {
+        let started = |id: &str| format!(r#"{{"type":"event_msg","payload":{{"type":"task_started","turn_id":"{id}"}}}}"#);
+        let done = |id: &str, rest: &str| format!(r#"{{"type":"event_msg","payload":{{"type":"task_complete","turn_id":"{id}",{rest}}}}}"#);
+        let aborted = r#"{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"c","reason":"interrupted"}}"#.to_string();
+        let one = done("a", r#""last_agent_message":"one""#);
+        let read = |lines: &[&String], turn: &str| {
+            let raw = lines.iter().map(|line| line.as_str()).collect::<Vec<_>>().join("\n");
+            codex_turn_reply(&raw, Some(turn)).map(|reply| (reply.text, reply.error))
+        };
+        let text = |text: &str| Ok((Some(text.to_string()), None));
+        let error = |error: &str| Ok((None, Some(error.to_string())));
+        // The turn before's message is never this turn's: it waits.
+        assert_eq!(read(&[&started("a"), &one, &started("b")], "b"), Err("Codex has not recorded the end of turn b".into()));
+        let two = done("b", r#""last_agent_message":"two""#);
+        assert_eq!(read(&[&one, &started("b"), &two], "b"), text("two"));
+        assert_eq!(read(&[&one, &two, &started("c")], "b"), text("two"), "the next turn already started");
+        assert_eq!(read(&[&one, &two, &aborted], "c"), error("the helper's turn was interrupted before it answered"));
+        let failed = done("b", r#""last_agent_message":null,"error":{"message":"usage limit reached"}"#);
+        assert_eq!(read(&[&one, &failed], "b"), error("the helper's turn failed: usage limit reached"));
+        let empty = done("b", r#""last_agent_message":null"#);
+        assert_eq!(read(&[&one, &empty], "b"), error("the helper's turn ended without a final message"));
+        assert!(codex_turn_reply(&one, None).is_err(), "no turn was named");
+        // Codex exited: the last turn it started is the one that ended.
+        let exited = |lines: &[&String]| {
+            let raw = lines.iter().map(|line| line.as_str()).collect::<Vec<_>>().join("\n");
+            codex_exit_reply(&raw).map(|reply| (reply.text, reply.error))
+        };
+        assert_eq!(exited(&[&started("a"), &one, &started("b")]), error("the helper exited before its turn ended"));
+        assert_eq!(exited(&[&started("a"), &one]), text("one"));
         let raw = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/codex-0.170-rollout.jsonl")).unwrap();
-        // The fixture's later turn ended with no message; the reply is the one before.
-        assert_eq!(codex_final_text(&raw).as_deref(), Some("hello"));
-        let turns = [
-            r#"{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"one"}}"#,
-            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"draft"}}"#,
-            r#"{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"two"}}"#,
-        ];
-        assert_eq!(codex_final_text(&turns.join("\n")).as_deref(), Some("two"));
-        assert_eq!(codex_final_text(""), None);
+        assert_eq!(codex_turn_reply(&raw, Some("01a1ee6a-3b51-76e1-a874-79be9920f608")).unwrap().text.as_deref(), Some("hello"));
     }
 }

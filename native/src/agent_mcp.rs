@@ -999,7 +999,7 @@ mod tests {
             model: "gemini-4-neon-xhigh".into(),
             effort: None,
             round: None,
-            replies: vec![HelperReply { at: "1".into(), text: Some("1. lib/router.js:40 drops errors".into()), error: None, refusal: None }],
+            replies: vec![HelperReply { at: "1".into(), text: Some("1. lib/router.js:40 drops errors".into()), error: None, refusal: None, turn: None }],
         };
         let path = crate::helpers::helper_record_path(&dir, "review-1a2b");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

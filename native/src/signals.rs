@@ -745,6 +745,13 @@ pub(crate) fn antigravity_session_path(run_id: &str) -> Option<PathBuf> {
     Some(signals_dir()?.join(format!("{run_id}.agy-session")))
 }
 
+/// The turn the Codex signal script last reported ended (`done_once`).
+pub(crate) fn read_codex_turn(run_id: &str) -> Option<String> {
+    let text = std::fs::read_to_string(format!("{}.turn", signal_path(run_id)?.display())).ok()?;
+    let id = text.trim().to_string();
+    (!id.is_empty()).then_some(id)
+}
+
 /// The conversation id the run's Antigravity hooks last reported, if any.
 pub(crate) fn read_antigravity_session(run_id: &str) -> Option<String> {
     let text = std::fs::read_to_string(antigravity_session_path(run_id)?).ok()?;

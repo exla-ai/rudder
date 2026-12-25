@@ -150,15 +150,34 @@ fn child_layers(layers: &[PathBuf], name: &str) -> Vec<PathBuf> {
     out
 }
 
-/// The `.gitignore` the overlay shows in a directory: the topmost entry in the
-/// upper directory or the layers. A whiteout is returned as well: it is not a
-/// file, so it adds no patterns and hides the ones below.
-fn ignore_file(upper: &Path, layers: &[PathBuf]) -> PathBuf {
+/// The entry `name` the overlay shows in a directory: the topmost one in the
+/// upper directory or the layers. A whiteout is returned as well.
+fn topmost(upper: &Path, layers: &[PathBuf], name: &str) -> Option<PathBuf> {
     std::iter::once(upper)
         .chain(layers.iter().map(PathBuf::as_path))
-        .map(|dir| dir.join(".gitignore"))
+        .map(|dir| dir.join(name))
         .find(|path| fs::symlink_metadata(path).is_ok())
-        .unwrap_or_else(|| upper.join(".gitignore"))
+}
+
+/// The `.gitignore` the overlay shows in a directory. A whiteout is not a
+/// file, so it adds no patterns and hides the ones below.
+fn ignore_file(upper: &Path, layers: &[PathBuf]) -> PathBuf {
+    topmost(upper, layers, ".gitignore").unwrap_or_else(|| upper.join(".gitignore"))
+}
+
+/// Whether the overlay shows a directory as a Git or jj repo of its own.
+fn is_nested_repo(upper: &Path, layers: &[PathBuf]) -> bool {
+    [".git", ".jj"].iter().any(|name| {
+        topmost(upper, layers, name)
+            .and_then(|path| fs::symlink_metadata(path).ok())
+            .is_some_and(|meta| !(meta.file_type().is_char_device() && meta.rdev() == 0))
+    })
+}
+
+/// Submodules are not files: as in jj's local working copy, what is on disk at
+/// one never changes its entry, so only the current commit's value counts.
+fn is_submodule(value: &MergedTreeValue) -> bool {
+    value.iter().any(|side| matches!(side, Some(TreeValue::GitSubmodule(_))))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -627,14 +646,16 @@ fn is_opaque(path: &Path) -> bool {
 
 struct Walk<'a> {
     base: &'a MergedTree,
+    /// The working copy's tree: what jj tracks now.
+    current: &'a MergedTree,
     builder: MergedTreeBuilder,
     options: &'a SnapshotOptions<'a>,
     stats: SnapshotStats,
 }
 
 impl Walk<'_> {
-    /// Removes every base entry at or under `path`.
-    fn remove_subtree(&mut self, path: &RepoPath) -> anyhow::Result<()> {
+    /// Removes every base entry at or under `path`, submodules aside.
+    async fn remove_subtree(&mut self, path: &RepoPath) -> anyhow::Result<()> {
         let matcher = PrefixMatcher::new([path]);
         let removed: Vec<RepoPathBuf> = self
             .base
@@ -642,19 +663,24 @@ impl Walk<'_> {
             .map(|(entry, _)| entry)
             .collect();
         for entry in removed {
-            self.builder.set_or_remove(entry, Merge::absent());
+            if !is_submodule(&self.current.path_value(&entry).await?) {
+                self.builder.set_or_remove(entry, Merge::absent());
+            }
         }
         Ok(())
     }
 
     /// `lowers` are this directory in each read-only layer that shows through
-    /// (used for `.gitignore` lookups only).
+    /// (used for `.gitignore` and nested repo lookups only). `in_tree` is
+    /// whether the base or the current commit holds this directory: nothing in
+    /// one they lack, such as `node_modules`, needs looking up.
     async fn dir(
         &mut self,
         upper: &Path,
         dir: &RepoPath,
         lowers: &[PathBuf],
         ignores: Arc<GitIgnoreFile>,
+        in_tree: bool,
     ) -> anyhow::Result<()> {
         for entry in fs::read_dir(upper)? {
             let entry = entry?;
@@ -662,27 +688,42 @@ impl Walk<'_> {
             let Some(name) = name.to_str() else {
                 return Err(SnapshotErrorBox(SnapshotError::InvalidUtf8Path { path: entry.file_name() }).into());
             };
-            if dir.is_root() && (name == ".jj" || name == ".git") {
+            // At any depth: Git refuses a tree that holds one.
+            if name == ".jj" || name == ".git" {
                 continue;
             }
             let path = RepoPathBuf::from_internal_string(format!("{}{}", dir.to_internal_dir_string(), name))?;
+            let (base_value, current) = if in_tree {
+                (self.base.path_value(&path).await?, self.current.path_value(&path).await?)
+            } else {
+                (Merge::absent(), Merge::absent())
+            };
+            if is_submodule(&current) {
+                continue;
+            }
             let disk = entry.path();
             let meta = fs::symlink_metadata(&disk)?;
             let file_type = meta.file_type();
             if file_type.is_char_device() && meta.rdev() == 0 {
-                self.remove_subtree(&path)?;
+                self.remove_subtree(&path).await?;
             } else if file_type.is_dir() {
                 let opaque = is_opaque(&disk);
-                let base_value = self.base.path_value(&path).await?;
                 if opaque || (base_value.is_present() && !base_value.is_tree()) {
-                    self.remove_subtree(&path)?;
+                    self.remove_subtree(&path).await?;
                 }
                 let child_lowers = if opaque { Vec::new() } else { child_layers(lowers, name) };
+                // A repo cloned here is left out, as jj does. jj also drops the
+                // tracked files of a directory someone runs `git init` in;
+                // those stay.
+                if !current.is_tree() && is_nested_repo(&disk, &child_lowers) {
+                    continue;
+                }
                 let gitignore = ignore_file(&disk, &child_lowers);
                 let child_ignores = ignores.chain_with_file(&path.to_internal_dir_string(), gitignore)?;
-                Box::pin(self.dir(&disk, &path, &child_lowers, child_ignores)).await?;
+                let child_in_tree = base_value.is_tree() || current.is_tree();
+                Box::pin(self.dir(&disk, &path, &child_lowers, child_ignores, child_in_tree)).await?;
             } else if file_type.is_file() || file_type.is_symlink() {
-                self.file(&disk, &path, &meta, &ignores).await?;
+                self.file(&disk, &path, &meta, &ignores, &base_value, &current).await?;
             }
         }
         Ok(())
@@ -694,15 +735,22 @@ impl Walk<'_> {
         path: &RepoPath,
         meta: &fs::Metadata,
         ignores: &GitIgnoreFile,
+        base_value: &MergedTreeValue,
+        current: &MergedTreeValue,
     ) -> anyhow::Result<()> {
         if let Some(progress) = self.options.progress {
             progress(path);
         }
-        let base_value: MergedTreeValue = self.base.path_value(path).await?;
         if base_value.is_tree() {
-            self.remove_subtree(path)?;
+            self.remove_subtree(path).await?;
         }
-        let tracked = base_value.is_present() && !base_value.is_tree();
+        // The current commit decides, not the lower: it can hold ignored or large
+        // files the lower lacks (force-tracked here, or from the commit a fork
+        // was moved onto), and leaving those out would delete them from it.
+        let tracked = current.is_present() && !current.is_tree();
+        if !tracked && base_value.is_present() && !base_value.is_tree() {
+            self.builder.set_or_remove(path.to_owned(), Merge::absent());
+        }
         if !tracked && !self.options.force_tracking_matcher.matches(path) {
             if ignores.matches(path.as_internal_file_string()) {
                 return Ok(());
@@ -765,13 +813,25 @@ impl LockedOverlayWorkingCopy {
         let base = self.wc.lower_tree.clone();
         let mut walk = Walk {
             base: &base,
+            current: &self.wc.tree,
             builder: MergedTreeBuilder::new(base.clone()),
             options,
             stats: SnapshotStats::default(),
         };
+        // The lower may hold other submodule versions than the current commit.
+        let mut diff = base.diff_stream(&self.wc.tree, &EverythingMatcher);
+        while let Some(entry) = diff.next().await {
+            let values = entry.values?;
+            if is_submodule(&values.after) {
+                walk.builder.set_or_remove(entry.path, values.after);
+            } else if is_submodule(&values.before) {
+                walk.builder.set_or_remove(entry.path, Merge::absent());
+            }
+        }
+        drop(diff);
         let lowers = lower_layers(&mount.lower);
         let ignores = options.base_ignores.chain_with_file("", ignore_file(&mount.upper, &lowers))?;
-        walk.dir(&mount.upper, RepoPath::root(), &lowers, ignores).await?;
+        walk.dir(&mount.upper, RepoPath::root(), &lowers, ignores, true).await?;
         // Conflicted paths have no file on disk: one the agent has not written
         // stays conflicted. A lower leaves it out; a live check-out removed it
         // through the mount, which left a whiteout in the upper.
@@ -848,6 +908,10 @@ impl LockedOverlayWorkingCopy {
         let mut diff = self.wc.tree.diff_stream(new_tree, &EverythingMatcher);
         while let Some(entry) = diff.next().await {
             let values = entry.values?;
+            // A submodule's directory is not ours to replace or remove.
+            if is_submodule(&values.before) && (values.after.is_absent() || is_submodule(&values.after)) {
+                continue;
+            }
             match values.after.as_resolved() {
                 Some(Some(value)) => written.push((entry.path, value.clone(), values.before.is_absent())),
                 Some(None) => {

@@ -121,15 +121,18 @@ RUN apt-get update \
 # to a host leaves its connection open for 10 minutes and later calls reuse it:
 # 0.1 to 0.2 s each instead of 0.6 s over Tailscale. The keepalives drop a dead one
 # within 45 seconds. `ssh -F <file>` reads only that file and is not affected.
+# Not for Git hosts: a shared connection keeps the first call's key, and there
+# the key decides the account.
 RUN printf '%s\n' \
-    'Host *' \
+    'Match host *,!github.com,!gitlab.com,!bitbucket.org' \
     '  ControlMaster auto' \
     '  ControlPath /tmp/ssh-%C' \
     '  ControlPersist 10m' \
     '  ServerAliveInterval 15' \
     '  ServerAliveCountMax 3' \
     > /etc/ssh/ssh_config.d/rudder.conf \
-  && ssh -G example.com | grep -qx 'controlpersist 600'
+  && ssh -G example.com | grep -qx 'controlpersist 600' \
+  && ssh -G github.com | grep -qx 'controlmaster false'
 
 # Debian marks its Python as externally managed; agents run `pip install` as a
 # non-root user on a disposable machine, so let it install into ~/.local.

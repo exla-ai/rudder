@@ -207,7 +207,7 @@ pub(crate) fn mark_run_done(run: &mut AgentRun) {
 }
 
 /// A turn that only answered a `/sync` ended: the same bookkeeping, but no
-/// review ping and no jj description change. Nothing new is ready for review.
+/// review ping. Nothing new is ready for review.
 pub(crate) fn mark_run_done_quietly(run: &mut AgentRun) {
     finish_turn(run, false);
 }
@@ -248,12 +248,6 @@ fn finish_turn(run: &mut AgentRun, announce: bool) {
             } else {
                 announce_finished_run(run);
             }
-        }
-        // Reflect the transition in the workspace's jj description so `jj log`
-        // (and any agent reading it) sees this turn end. Best-effort,
-        // jj runs only; skipped for the main agent and in tests (no workspace).
-        if announce {
-            describe_workspace_status(run, "done");
         }
     }
 }

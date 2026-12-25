@@ -80,7 +80,7 @@ import { collectFleetMetrics } from "./fleet-metrics.mjs";
 import { createEvalsManager } from "./evals.mjs";
 import { createSelfRsiActions, RSI_RECEIPT } from "./self-rsi-actions.mjs";
 import { createSelfRsiObserver } from "./self-rsi-observer.mjs";
-import { sleep, toMillis } from "./utils.mjs";
+import { sleep, toMillis, writeFileAtomic } from "./utils.mjs";
 
 // Rudder's own build, which the home loads its shared modules from: the
 // image's /opt/rudder/dist (RUDDER_DIST in the worker Dockerfile), or a
@@ -101,7 +101,6 @@ const accounts = await import(fromDist("accounts.js"));
 const { writeJson } = await import(fromDist("util.js"));
 // The shared tool cache's and warm snapshots' pruners, for the hourly cleanup run.
 const toolCache = await import(fromDist("tool-cache.js"));
-const warmSnapshot = await import(fromDist("warm-snapshot.js"));
 // Each project's dashboard is rudder-native, started here with the env `rudder`
 // would give it. Not `rudder` itself: that left a ~70 MB Node process above
 // every dashboard for a board daemon nothing on a home reads (one bound its
@@ -162,6 +161,8 @@ const HOME = os.homedir() || process.env.HOME || "/home/rudder";
 // "Update now" (Alt+r in a dashboard here): status.json and request, home-host.mjs.
 const HOME_UPDATE_DIR = path.join(HOME, ".rudder", "home-update");
 const TS_SOCKET = process.env.RUDDER_TAILSCALE_SOCKET || path.join(os.tmpdir(), "tailscaled.sock");
+// This home's tailnet name, which agents' Vite servers answer to (native pty_terminal.rs).
+const TAILNET_NAME_FILE = path.join(PERSIST_HOME, ".rudder", "tailnet-name");
 const TS_HOSTNAME = (process.env.RUDDER_TAILSCALE_HOSTNAME || "rudder-home").trim();
 // 1.5s: a prompt an agent is blocked on should reach the phone quickly.
 const STATE_INTERVAL_MS = 1500;
@@ -240,22 +241,21 @@ const modelReconnect = createModelReconnect({
 
 const prevAgentStatus = new Map(); // `${workspaceId}:${runId}` -> status
 const completionGateInFlight = new Set(); // `${workspaceId}:${runId}`
-const activeTurnContext = new Map(); // `${workspaceId}:${runId}` -> { text, startedAt, baselineTreeHash }
+const activeTurnContext = new Map(); // `${workspaceId}:${runId}` -> { text, startedAt, baseline }
 
-function captureTurnBaseline(project, runId, text) {
+function captureTurnBaseline(project, runId, text, startedAt = Date.now()) {
   const key = `${project.workspaceId}:${runId}`;
   const record = /^[A-Za-z0-9._-]+$/.test(runId)
     ? readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json"))
     : null;
   const workspaceDir = record?.workspace?.path || project.dir;
-  let baselineTreeHash = null;
-  try {
-    baselineTreeHash = inspectWorkspaceDefault(workspaceDir)?.treeHash ?? null;
-  } catch {}
   activeTurnContext.set(key, {
     text: typeof text === "string" && text.trim() ? text.trim() : null,
-    startedAt: Date.now(),
-    baselineTreeHash,
+    startedAt,
+    // The tree hash as the turn began, or null when it can't be told: the
+    // agent already has the message, and an edit it made before the inspection
+    // read the file must not count as there from the start.
+    baseline: inspectWorkspaceDefault(workspaceDir, { listCommitted: false }).then((ws) => (ws.lastEditAt >= startedAt ? null : ws.treeHash), () => null),
   });
 }
 
@@ -332,7 +332,7 @@ function observeCompletionTransition(project, agent) {
         task: latestPrompt,
         policy,
         commandReceipts,
-        baselineTreeHash: turnCtx?.baselineTreeHash ?? null,
+        baselineTreeHash: turnCtx ? await turnCtx.baseline : null,
         // A newly scheduled agent can finish before a baseline was observed.
         workspaceChanged: record.workspace?.enabled ? record.workspace.hasChanges : null,
       });
@@ -349,7 +349,9 @@ function observeCompletionTransition(project, agent) {
           } : {}),
         });
       }
-      if (gate.action === "continue" && gate.prompt && project.term) {
+      // A message sent during the inspection has started the next turn, which
+      // gets its own gate: this one must not steer it.
+      if (gate.action === "continue" && gate.prompt && project.term && prevAgentStatus.get(key) !== "working") {
         log(`completion-gate ${agent.id}: continuing (${gate.missing.join("; ")})`);
         await deliveryQueue.send(project, {
           kind: "steer",
@@ -470,6 +472,8 @@ const tailscale = createTailscale({
   hostname: TS_HOSTNAME,
   log,
   onChange: () => {
+    const { dnsName } = tailscale.snapshot();
+    if (dnsName) writeFileAtomic(TAILNET_NAME_FILE, dnsName);
     lastStateJson = "";
     scheduleStateSoon();
   },
@@ -715,8 +719,8 @@ createCleanupJob({
   env: cleanupEnv,
   log,
   onRun: (run) => telemetry.recordCleanupRun(run),
-  toolCache,
-  warm: warmSnapshot,
+  toolCacheRoot: toolCache.toolCacheRoot(cleanupEnv),
+  dist: rudderDist,
   tailnet: (args) => runTailnetCommand(args, { socket: TS_SOCKET, timeoutMs: 15_000 }),
   ownedLinks: readPreviewPorts,
 }).start();
@@ -990,7 +994,7 @@ class Project {
       }
       watchRelayLink(socket, this.name);
       try { socket._socket?.setNoDelay?.(true); } catch { /* ignore */ }
-      socket.send(JSON.stringify({ type: "hello", cols: this.cols, rows: this.rows, sessionKind: "workspace", sessionId: this.workspaceId }));
+      socket.send(JSON.stringify({ type: "hello", cols: this.cols, rows: this.rows, sessionKind: "workspace", sessionId: this.workspaceId, watch: true }));
       this.io.attach(socket);
       // The relay starts a fresh replay buffer for this socket: begin it with
       // a whole picture, so the next laptop to attach sees one.
@@ -1007,6 +1011,13 @@ class Project {
         payload = JSON.parse(Buffer.isBuffer(data) ? data.toString("utf8") : String(data));
       } catch {
         return;
+      }
+      // Cloud says when the last viewer leaves and the first one comes. A
+      // viewer's own resize or repaint is proof of one too.
+      if (payload?.type === "watched") {
+        this.io.setWatched(payload.watched !== false);
+      } else if (payload?.type === "resize" || payload?.type === "repaint") {
+        this.io.setWatched(true);
       }
       if (payload?.type === "resize" && Number.isFinite(payload.cols) && Number.isFinite(payload.rows)) {
         this.cols = clamp(Math.floor(payload.cols), 20, 500);
@@ -1763,12 +1774,13 @@ async function dispatchRpc(method, params) {
     // A message the dashboard refused is an answer about the message, not a
     // failed call: the app keeps it on its bubble, with the receipt's `code`
     // (menu_open, permission_prompt, ...) saying what it waited on.
+    const startedAt = Date.now();
     const sent = await deliveryQueue.send(project, { kind, taskId: runId, instruction: text, requestId: params.requestId, from: "user" });
     if (sent.status === "failed") return { ok: false, status: "refused", error: sent.error, code: sent.code };
     // A new request: a used-up model it ran out on before may carry on again,
     // and the completion gate starts fresh for this user turn.
     usageFallback.userSent(project.dir, runId);
-    captureTurnBaseline(project, runId, text);
+    captureTurnBaseline(project, runId, text, startedAt);
     try { resetCompletionGate(project.dir, runId); } catch {}
     return sent;
   }
@@ -1803,13 +1815,14 @@ async function dispatchRpc(method, params) {
       requestId: params.requestId,
       from: "user",
     });
+    const startedAt = Date.now();
     const sent = runId
       ? await selfRsiActions.observeRpc("send", { ...params, runId }, send, "thread_router")
       : await send();
     if (sent.status === "failed") return { ...sent, status: "refused", decision };
     if (runId && sent.status === "delivered") {
       usageFallback.userSent(project.dir, runId);
-      captureTurnBaseline(project, runId, params.text);
+      captureTurnBaseline(project, runId, params.text, startedAt);
       try { resetCompletionGate(project.dir, runId); } catch {}
     }
     return { ...sent, ...(runId && { run: runId }), decision };
@@ -4049,6 +4062,7 @@ function buildChildEnv(vaultEnv) {
     RUDDER_DISABLE_ONBOARD_INSTALL: "1",
     RUDDER_BURST_SOCKET: BURST_SOCKET,
     RUDDER_TAILSCALE_SOCKET: TS_SOCKET,
+    RUDDER_TAILNET_NAME_FILE: TAILNET_NAME_FILE,
     RUDDER_HOME_UPDATE_DIR: HOME_UPDATE_DIR,
   };
   // Nothing an agent runs should be able to read the machine's own credentials.

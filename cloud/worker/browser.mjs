@@ -38,6 +38,8 @@ const COOKIE_SYNC_MS = 30_000;
 const START_MS = 20_000;
 const MCP_RESTART_MS = 5_000;
 const OUTPUT_MAX_BYTES = 512 * 1024 * 1024;
+// Frames of the live view sent but not yet known to have arrived.
+const FRAMES_ON_THE_WAY = 2;
 const WINDOW = { width: 1280, height: 860 };
 
 export const BROWSER_INSTRUCTIONS = [
@@ -371,6 +373,25 @@ export function createBrowser({ dir, browsersDir, workerDir, home, log, onChange
     let frame = { w: WINDOW.width, h: WINDOW.height };
     const { defaultBrowserContextId: own } = await cdp.call("Target.getBrowserContexts");
     const out = (msg) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(msg));
+    // Only the newest frame waits for a viewer whose link is slower than the
+    // page repaints. Each frame is followed by a numbered ping; a pong means
+    // that frame and all before it arrived (a client may answer several pings
+    // with one pong, or send one nobody asked for).
+    let newest = null;
+    let sent = 0;
+    let arrived = 0;
+    const sendFrame = () => {
+      if (!newest || sent - arrived >= FRAMES_ON_THE_WAY || socket.readyState !== WebSocket.OPEN) return;
+      out(newest);
+      newest = null;
+      socket.ping(String(++sent));
+    };
+    socket.on("pong", (payload) => {
+      const upTo = Number(payload);
+      if (!(upTo > arrived && upTo <= sent)) return;
+      arrived = upTo;
+      sendFrame();
+    });
     const sendTabs = () => out({
       t: "tabs",
       current: target,
@@ -383,6 +404,7 @@ export function createBrowser({ dir, browsersDir, workerDir, home, log, onChange
         await cdp.call("Target.detachFromTarget", { sessionId: old }).catch(() => {});
       }
       target = targetId;
+      newest = null;
       ({ sessionId: session } = await cdp.call("Target.attachToTarget", { targetId, flatten: true }));
       await cdp.call("Page.enable", {}, session);
       await cdp.call("Page.startScreencast", { format: "jpeg", quality: 65, maxWidth: 1600, maxHeight: 1200 }, session);
@@ -393,7 +415,8 @@ export function createBrowser({ dir, browsersDir, workerDir, home, log, onChange
       if (ev.method === "Page.screencastFrame" && ev.sessionId === session) {
         frame = { w: p.metadata.deviceWidth, h: p.metadata.deviceHeight };
         cdp.send("Page.screencastFrameAck", { sessionId: p.sessionId }, ev.sessionId);
-        out({ t: "frame", data: p.data, ...frame });
+        newest = { t: "frame", data: p.data, ...frame };
+        sendFrame();
       } else if (ev.method === "Target.targetCreated" || ev.method === "Target.targetInfoChanged") {
         const info = p.targetInfo;
         if (info.type !== "page") return;

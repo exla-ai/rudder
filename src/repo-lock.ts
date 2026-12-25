@@ -68,6 +68,7 @@ export async function withRepoWriteLock<T>(repoRoot: string, fn: () => Promise<T
         continue;
       }
       const current = holderOf(lock);
+      if (!current) continue; // Let go since the check above: take it now.
       if (current !== holder) {
         holder = current;
         holderSince = Date.now();

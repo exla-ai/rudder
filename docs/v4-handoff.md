@@ -1,11 +1,16 @@
 # Rudder v4 handoff (2026-11-04)
 
-Speed release 6.9.0, what is left (2026-12-25)
+Speed release 6.10.0, what is left (2026-12-25)
 
-- #84 (turn baseline inspection off the main loop) waits for a stress test of concurrent jj snapshots in one repo.
-- #90 (compressed `rudder cloud` stream) waits for a bigger Cloud machine: it averages about 6.7% CPU and shared-cpu-1x sustains about 6.25%.
-- Local MCP servers now start on first use (`cloud/worker/mcp-lazy.mjs`). Checked with real Claude and Codex sessions, not with Antigravity or OpenCode.
+- #113 (RUDDER.md written off the App loop) was taken out of this release: killing Rudder mid-write and another dashboard taking over were not tested. To ship it, revert the "Hold the RUDDER.md writer thread" commit after those tests.
+- #110 (Codex compacts in the background) waits for one real long Codex chat. It turns on a Codex feature OpenAI still marks "under development" and has only run against a fake service.
+- `jj workspace update-stale`, which Rudder runs by itself on a stale workspace, can put older files back on disk. The newer edits survive in a side commit. Four callers; the fix is on its own branch.
+- Sleeping Fly homes now get a new image before anyone wakes them (#100). The first release with it is the first real run: look for `asleep on ... gave it ...` in Cloud's log and check those machines stay stopped.
+- #93 (chat polls held until the reply changes) was taken out of this release: after repeated 60 s spells away, WebKit on Linux got stuck in 4 of 16 tries, main in 0 of 16. Every connection to the server was dead and nothing opened a new one. To ship it, revert the "Hold held chat polls" commit, which also brings back a 30 s limit for a lost poll, and fix that first.
+- `livePoll` on main: a poll answered right after sleep can raise the silence limit from 12 s to 80 s, and one whose body dies partway is not ended while the state poll still answers.
+- Local MCP servers start on first use (`cloud/worker/mcp-lazy.mjs`). Checked with real Claude and Codex sessions, not with Antigravity or OpenCode.
 - Agents on a home share one SSH connection per host for 10 minutes. Git hosts are left out, because a shared connection keeps the first key used.
+- GitHub issue #56 (500 on login/start, 12-23) has no known cause: Cloud's log from that day is gone.
 
 Shared helper research notes (2026-12-24)
 
@@ -1178,10 +1183,12 @@ matches are highlighted with CSS highlights, stepping older loads earlier
 pages, and other screens keep the browser's find. Cmd+Shift+F opens Search
 everything (`cloud/app/global-search.js`): agents and projects by name from app
 state, and messages from `GET /api/app/search`, which calls the worker's
-`searchChats` (`cloud/worker/transcript-search.mjs`). It scans Claude, Codex
-and Antigravity session files raw and parses only the lines that hit: user and
-assistant text only, 50 results, 5 per chat, 4 seconds. An older worker shows
-the update sheet. In the Mac app, Edit > Find opens the chat's find on a chat,
+`searchChats` (`cloud/worker/transcript-search.mjs`). It keeps what
+users and assistants said in Claude, Codex and Antigravity session files in
+memory (at most about 96 MB, never on disk). The first search after a
+worker start reads the files, later ones only what they gained: 50 results, 5
+per chat, 4 seconds. Out of time it answers `partial`, and with `more` the app
+asks again until every chat was searched. An older worker shows the update sheet. In the Mac app, Edit > Find opens the chat's find on a chat,
 and Edit > Search Everything opens the panel.
 
 The iPhone app carries Rudder's version (`scripts/version.mjs` writes

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { betterAuth } from "better-auth";
+import { createAuthMiddleware } from "better-auth/api";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import Database from "better-sqlite3";
 import { toNodeHandler } from "better-auth/node";
@@ -1310,6 +1311,35 @@ function disposeChannelIfEmpty(kind: ChannelKind, id: string): void {
   }
 }
 
+// A home worker whose hello has `watch` sends its dashboard's output only while
+// someone is attached. The value is what it was last told; a worker that is not
+// in here (a sail, an older home) streams all the time and is never told.
+const toldWatched = new WeakMap<WebSocket, boolean>();
+
+function tellWatched(channel: Channel): void {
+  const worker = channel.worker;
+  const watched = channel.clients.size > 0;
+  if (!isOpen(worker) || !toldWatched.has(worker) || toldWatched.get(worker) === watched) {
+    return;
+  }
+  toldWatched.set(worker, watched);
+  if (!watched) {
+    // The next viewer gets a new whole picture, never these old frames.
+    channel.buffer = [];
+    channel.bufferBytes = 0;
+  }
+  sendSocket(worker, JSON.stringify({ type: "watched", watched }));
+}
+
+function isWatchHello(text: string): boolean {
+  try {
+    const value = JSON.parse(text) as { type?: unknown; watch?: unknown } | null;
+    return value?.type === "hello" && value.watch === true;
+  } catch {
+    return false;
+  }
+}
+
 function attachWorker(kind: ChannelKind, id: string, ws: WebSocket): void {
   const channel = getChannel(kind, id);
   if (channel.worker && channel.worker.readyState === WebSocket.OPEN) {
@@ -1334,15 +1364,23 @@ function attachWorker(kind: ChannelKind, id: string, ws: WebSocket): void {
     if (channel.worker !== ws) {
       return;
     }
+    // Sent before the worker heard that the last viewer left.
+    if (isBinary && toldWatched.get(ws) === false) {
+      return;
+    }
     if (isBinary && data instanceof Buffer) {
       pushBuffer(channel, data);
       for (const client of channel.clients) {
-        sendSocket(client, data, true);
+        sendOutput(client, data);
       }
       return;
     }
     if (data instanceof Buffer) {
       const text = data.toString("utf8");
+      if (isWatchHello(text)) {
+        toldWatched.set(ws, true);
+        tellWatched(channel);
+      }
       forwardTextToClients(channel, text);
     }
   });
@@ -1401,6 +1439,13 @@ function attachClient(kind: ChannelKind, id: string, ws: WebSocket, clientId?: s
     channel.controller = ws;
   }
   enableSocketLiveness(ws);
+  // Each ping this viewer answers says again that someone is watching, so a
+  // home that stopped sending for any reason starts again within one ping.
+  ws.on("pong", () => {
+    if (channel.clients.has(ws) && channel.worker && toldWatched.get(channel.worker)) {
+      sendSocket(channel.worker, JSON.stringify({ type: "watched", watched: true }));
+    }
+  });
   if (kind === "workspace") {
     touchWorkspaceActivity(id);
   }
@@ -1413,6 +1458,7 @@ function attachClient(kind: ChannelKind, id: string, ws: WebSocket, clientId?: s
   if (channel.bufferBytes > 0) {
     sendSocket(ws, Buffer.concat(channel.buffer, channel.bufferBytes), true);
   }
+  tellWatched(channel);
 
   ws.on("message", (data, isBinary) => {
     if (channel.controller !== ws) {
@@ -1456,6 +1502,7 @@ function attachClient(kind: ChannelKind, id: string, ws: WebSocket, clientId?: s
 
   ws.on("close", () => {
     channel.clients.delete(ws);
+    tellWatched(channel);
     if (channel.controller === ws) {
       // Buffered input and geometry belong to the controller that produced
       // them. Never hand those bytes to a different terminal after promotion.
@@ -1571,7 +1618,61 @@ function isOpen(ws: WebSocket | undefined): ws is WebSocket {
   return Boolean(ws && ws.readyState === WebSocket.OPEN);
 }
 
-function sendSocket(ws: WebSocket | undefined, data: string | Buffer, binary = false): boolean {
+// Live dashboard output goes out raw, because compressing it for everyone costs
+// this one shared CPU too much. A viewer whose link is behind gets it
+// compressed (about 10x smaller), or every key would wait behind the backlog.
+// `bufferedAmount` cannot tell: the kernel and Fly's edge hold megabytes before
+// it moves. So a ping goes out behind the output, and the link is behind when
+// SLOW_LINK_BYTES more follow before its pong. After SLOW_LINK_MS the link is
+// tried raw again.
+const SLOW_LINK_BYTES = 128 * 1024;
+const LINK_PING_MS = 250;
+const SLOW_LINK_MS = 5 * 60_000;
+
+type ClientLink = { pingedAt: number; waiting: boolean; sentSincePing: number; slowUntil: number };
+const clientLinks = new WeakMap<WebSocket, ClientLink>();
+
+function clientLink(ws: WebSocket): ClientLink {
+  const known = clientLinks.get(ws);
+  if (known) {
+    return known;
+  }
+  const link: ClientLink = { pingedAt: 0, waiting: false, sentSincePing: 0, slowUntil: 0 };
+  clientLinks.set(ws, link);
+  ws.on("pong", () => { link.waiting = false; });
+  return link;
+}
+
+function sendOutput(ws: WebSocket, data: Buffer): void {
+  // This viewer did not negotiate compression.
+  if (!ws.extensions) {
+    sendSocket(ws, data, true);
+    return;
+  }
+  const link = clientLink(ws);
+  const now = performance.now();
+  if (link.slowUntil > now) {
+    sendSocket(ws, data, true);
+    return;
+  }
+  if (!sendSocket(ws, data, true, false)) {
+    return;
+  }
+  if (link.waiting) {
+    link.sentSincePing += data.length;
+    if (link.sentSincePing > SLOW_LINK_BYTES) {
+      link.slowUntil = now + SLOW_LINK_MS;
+      link.waiting = false;
+    }
+  } else if (now - link.pingedAt >= LINK_PING_MS) {
+    link.pingedAt = now;
+    link.waiting = true;
+    link.sentSincePing = 0;
+    ws.ping();
+  }
+}
+
+function sendSocket(ws: WebSocket | undefined, data: string | Buffer, binary = false, compress = true): boolean {
   if (!isOpen(ws)) {
     return false;
   }
@@ -1580,7 +1681,7 @@ function sendSocket(ws: WebSocket | undefined, data: string | Buffer, binary = f
     return false;
   }
   if (binary) {
-    ws.send(data, { binary: true });
+    ws.send(data, { binary: true, compress });
   } else {
     ws.send(data);
   }
@@ -2915,7 +3016,9 @@ async function handleAdminWorkspaceGc(
         continue;
       }
       reclaimedWorkspaces.push({ id, machineId, previousStatus: status });
-      const volumeId = optionalString(row.volume_id);
+      // A home's volume is the user's disk. A home without a machine gets a new
+      // one on that volume at its next wake, so only other volumes go.
+      const volumeId = optionalString(row.source_kind) === "home" ? undefined : optionalString(row.volume_id);
       if (volumeId) {
         reclaimedVolumes.push({ id, volumeId });
       }
@@ -4350,25 +4453,59 @@ async function warmRestartWorkspaceMachine(params: {
   // the worker image digest they were originally created with forever.
   void params.snapshotKey;
   try {
-    await refreshWorkspaceMachineImage(params.machineId);
-    return await startFlyMachine(params.machineId, `workspace ${params.machineId}`);
+    return await wakeFlyMachine(params.machineId, `workspace ${params.machineId}`);
   } catch (error) {
     console.warn(`warm restart ${params.machineId}: start failed: ${error instanceof Error ? error.message : String(error)}`);
     throw error;
   }
 }
 
-async function refreshWorkspaceMachineImage(machineId: string): Promise<void> {
+// Machines being woken, and the image updates sent to asleep ones that Fly has
+// not answered yet (prepareSleepingHomes). A wake or a delete waits for that
+// answer first, at most 2 s.
+const machinesWaking = new Set<string>();
+const machinesPreparing = new Map<string, Promise<unknown>>();
+
+/** False when Fly still has not answered. */
+async function machinePrepared(machineId: string): Promise<boolean> {
+  const update = machinesPreparing.get(machineId);
+  return !update || await Promise.race([update.then(() => true, () => true), sleep(2000).then(() => false)]);
+}
+
+async function wakeFlyMachine(machineId: string, label: string): Promise<FlyMachine> {
+  machinesWaking.add(machineId);
+  try {
+    // Without an answer the image is already on its way: start the machine
+    // rather than send a second update on top of the first.
+    const sent = await machinePrepared(machineId) && await refreshWorkspaceMachineImage(machineId);
+    return await startFlyMachine(machineId, label, !sent);
+  } finally {
+    machinesWaking.delete(machineId);
+  }
+}
+
+// A tag like `latest` can move to another image; a version or digest cannot.
+const workerImageFixed = /(?::\d+\.\d+\.\d+[\w.-]*|@sha256:[0-9a-f]{64})$/.test(flyWorkerImage);
+// Machines whose last start failed, or whose update Fly did not confirm: the
+// next wake sends the image again.
+const machinesToRefresh = new Set<string>();
+
+/** Whether an update was sent. */
+async function refreshWorkspaceMachineImage(machineId: string): Promise<boolean> {
   const machine = await flyRequest<FlyMachine>(
     `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
     { method: "GET" },
   );
   if (!machine.config) {
-    return;
+    return false;
   }
-  // Re-submit even when the configured tag text is unchanged. Fly resolves a
-  // mutable tag such as `latest` when the machine config is updated, not when
-  // an already-created machine is merely started.
+  // Everything else sent below is the machine's own config, so with the same
+  // image this update changes nothing, and Fly takes seconds over it before the
+  // machine can start. A mutable tag such as `latest` is sent every time: Fly
+  // resolves it when the config is updated, not when the machine starts.
+  if (workerImageFixed && machine.config.image === flyWorkerImage && !machinesToRefresh.has(machineId)) {
+    return false;
+  }
   await flyRequest<FlyMachine>(
     `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
     {
@@ -4376,9 +4513,15 @@ async function refreshWorkspaceMachineImage(machineId: string): Promise<void> {
       body: { config: { ...machine.config, image: flyWorkerImage } },
     },
   );
+  machinesToRefresh.delete(machineId);
+  return true;
 }
 
-async function startFlyMachine(machineId: string, label: string): Promise<FlyMachine> {
+// `resend`: no update was sent before this start. The machine names the right
+// image, but Fly may never have finished its disk, so a start that fails sends
+// the image once and tries again. A 412 can also mean Fly is still at work on
+// it, so that one waits out the attempts first.
+async function startFlyMachine(machineId: string, label: string, resend = false): Promise<FlyMachine> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 12; attempt += 1) {
     try {
@@ -4407,11 +4550,21 @@ async function startFlyMachine(machineId: string, label: string): Promise<FlyMac
       if (machine?.state === "started" || machine?.state === "starting") {
         return machine;
       }
+      const reason = error as { flyStatus?: number; message?: string };
+      if (resend && reason.message !== FLY_HOST_FULL && (reason.flyStatus !== 412 || attempt === 12)) {
+        resend = false;
+        console.warn(`Fly start failed for ${label} (${reason.message}); sending its image again`);
+        machinesToRefresh.add(machineId);
+        await refreshWorkspaceMachineImage(machineId);
+        attempt = 0;
+        continue;
+      }
       if (attempt < 12) {
         await sleep(Math.min(5000, attempt * 2000));
       }
     }
   }
+  machinesToRefresh.add(machineId);
   const message = lastError instanceof Error ? lastError.message : String(lastError);
   if (message === FLY_HOST_FULL) {
     throw lastError;
@@ -4574,6 +4727,7 @@ async function createWorkspaceVolumeNamed(name: string, region: string, sizeGb =
 
 /** Force-destroy a Fly machine. A machine that is already gone counts as done. */
 async function destroyFlyMachine(machineId: string): Promise<void> {
+  await machinePrepared(machineId);
   try {
     await flyRequest<FlyMachine>(
       `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}?force=true`,
@@ -4678,8 +4832,7 @@ async function mutateWorkspace(workspace: Workspace, action: string): Promise<Wo
       { method: "POST", body: { signal: "SIGTERM", timeout: "10s" } },
     );
   } else if (action === "resume") {
-    await refreshWorkspaceMachineImage(workspace.machineId);
-    machine = await startFlyMachine(workspace.machineId, `workspace ${workspace.id}`);
+    machine = await wakeFlyMachine(workspace.machineId, `workspace ${workspace.id}`);
   } else {
     throw badRequest(`unsupported workspace action: ${action}`);
   }
@@ -4882,7 +5035,7 @@ async function flyRequest<T>(pathname: string, init: { method: string; body?: Js
       console.warn(`Fly host full: ${init.method} ${pathname}: ${message}`);
       throw httpError(503, FLY_HOST_FULL);
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { flyStatus: response.status });
   }
   return parsed as T;
 }
@@ -5498,6 +5651,24 @@ function createBetterAuth() {
     // has no errorCallbackURL to go to; without this it fell through to the
     // server root, the old CLI login page.
     onAPIError: { errorURL: `${baseURL.replace(/\/$/, "")}/app/signin-error` },
+    // The session cookie is HttpOnly. Every answer that sets or clears it does
+    // the same to `rudder_viewer`, an opaque id of that session the page can
+    // read, so the app knows whose project list it kept (app/last-seen.js). It
+    // signs in nobody and nothing here reads it.
+    hooks: {
+      after: createAuthMiddleware(async (ctx) => {
+        const { authCookies, newSession, responseHeaders, sessionConfig } = ctx.context;
+        const { name, attributes } = authCookies.sessionToken;
+        if (!responseHeaders?.getSetCookie().some((cookie) => cookie.startsWith(`${name}=`))) {
+          return;
+        }
+        ctx.setCookie("rudder_viewer", newSession ? tokenHash(newSession.session.id) : "", {
+          ...attributes,
+          httpOnly: false,
+          maxAge: newSession ? sessionConfig.expiresIn : 0,
+        });
+      }),
+    },
   });
 }
 
@@ -6419,6 +6590,83 @@ async function homeMachineImage(machineId: string): Promise<{ image: string | nu
   return { image: typeof config?.image === "string" ? config.image : null, config };
 }
 
+// A sleeping Fly home gets a new release's image while nobody waits for it, so
+// its next wake only has to start the machine. Fly leaves a stopped machine
+// stopped when its config is updated. It starts only once some Fly home has
+// booted this image and reported in, so an image that cannot boot never spreads
+// to the sleeping ones. One home at a time and one try per image: after a
+// failure the wake sends the image itself. A home on its own host has no Fly
+// machine, and a mutable tag is sent on every wake anyway.
+const homeImagesPrepared = new Set<string>();
+let preparingHomes = false;
+async function prepareSleepingHomes(): Promise<void> {
+  if (preparingHomes || !workerImageFixed || !flyApiToken || !flyAppName) {
+    return;
+  }
+  const homes = (listHomeRows.all() as Record<string, unknown>[]).map(rowToWorkspace).filter((home) => home.hostKind !== "external");
+  if (!homes.some((home) => homeBootedWorkerImage(home.id))) {
+    return;
+  }
+  preparingHomes = true;
+  try {
+    for (const { id, machineId } of homes) {
+      if (!machineId || homeImagesPrepared.has(machineId) || !homeAsleep(id, machineId)) {
+        continue;
+      }
+      await prepareSleepingHome(id, machineId);
+      // Fly's Machines API allows about one update a second.
+      await sleep(1000);
+    }
+  } finally {
+    preparingHomes = false;
+  }
+}
+
+// The home reports the image its machine booted (FLY_IMAGE_REF, which can carry
+// a digest after the tag).
+function homeBootedWorkerImage(homeId: string): boolean {
+  const image = optionalString(homeStates.get(homeId)?.host?.image);
+  return image === flyWorkerImage || image?.split("@")[0] === flyWorkerImage;
+}
+
+function homeAsleep(homeId: string, machineId: string): boolean {
+  const row = findWorkspaceById.get(homeId) as Record<string, unknown> | undefined;
+  return row?.status === "stopped" && homeHostKind(row.host_kind) !== "external" && row.machine_id === machineId && !machinesWaking.has(machineId);
+}
+
+async function prepareSleepingHome(homeId: string, machineId: string): Promise<void> {
+  const started = Date.now();
+  try {
+    const machine = await flyRequest<FlyMachine>(
+      `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
+      { method: "GET" },
+    );
+    // Someone may have woken or deleted the home while the GET waited. One that
+    // is still stopping is looked at again on the next sweep.
+    if (machine.state === "stopping" || !homeAsleep(homeId, machineId)) {
+      return;
+    }
+    homeImagesPrepared.add(machineId);
+    if (machine.state !== "stopped" || !machine.config || machine.config.image === flyWorkerImage) {
+      return;
+    }
+    // Until Fly says yes, the next wake sends the image too: Fly may have saved
+    // the new name and nothing else.
+    machinesToRefresh.add(machineId);
+    const update = flyRequest<FlyMachine>(
+      `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
+      { method: "POST", body: { config: { ...machine.config, image: flyWorkerImage } } },
+    );
+    machinesPreparing.set(machineId, update);
+    await update.finally(() => machinesPreparing.delete(machineId));
+    machinesToRefresh.delete(machineId);
+    console.log(`[home] ${homeId} asleep on ${String(machine.config.image)}; gave it ${flyWorkerImage} in ${Date.now() - started} ms`);
+  } catch (error) {
+    homeImagesPrepared.add(machineId);
+    console.log(`[home] ${homeId} asleep; could not give it ${flyWorkerImage}, its next wake will: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 async function sweepIdleHomeUpdates(): Promise<void> {
   const flyReady = Boolean(flyApiToken && flyAppName);
   const now = Date.now();
@@ -6715,6 +6963,7 @@ void startControlTelemetry({
 const homeUpdateSweepMs = Number(process.env.RUDDER_HOME_UPDATE_SWEEP_MS || 60 * 1000);
 if (homeUpdateSweepMs >= 1000) {
   setInterval(() => void sweepIdleHomeUpdates().catch(() => undefined), homeUpdateSweepMs).unref?.();
+  setInterval(() => void prepareSleepingHomes().catch((error) => console.error("[home] preparing sleeping homes failed", error)), homeUpdateSweepMs).unref?.();
 }
 
 // ---------------------------------------------------------------------------

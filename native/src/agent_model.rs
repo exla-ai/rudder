@@ -92,7 +92,7 @@ impl App {
             .unwrap_or(MAIN_ACCOUNT);
         let spec = format!("{model} {} {account}", effort.map(EffortLevel::as_str).unwrap_or("auto"));
         match self.deliver_model_request(&id, &spec) {
-            SteerDelivery::Delivered | SteerDelivery::Awaiting(_) => {
+            SteerDelivery::Delivered | SteerDelivery::Awaiting(_) | SteerDelivery::Preparing(_) => {
                 if let Some(index) = self.agent_index_for_token(&id) {
                     let run = &self.agents[index];
                     let (verb, model, effort) = if run.pending_model_switch.is_some() {

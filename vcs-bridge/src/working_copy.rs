@@ -288,6 +288,7 @@ impl RudderWorkingCopy {
         })
     }
 }
+#[async_trait(?Send)]
 impl WorkingCopy for RudderWorkingCopy {
     fn name(&self) -> &str {
         TYPE_NAME
@@ -304,7 +305,7 @@ impl WorkingCopy for RudderWorkingCopy {
     fn sparse_patterns(&self) -> std::result::Result<&[RepoPathBuf], WorkingCopyStateError> {
         Ok(&self.sparse_patterns)
     }
-    fn start_mutation(
+    async fn start_mutation(
         &self,
     ) -> std::result::Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
         let result = (|| {

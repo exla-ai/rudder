@@ -62,6 +62,7 @@ import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
 import { createBuildCheck } from "/app/build-check.js";
+import { forgetLastSeen, lastSeen, lastSeenLabel, seeing } from "/app/last-seen.js";
 import { unsavedFileEdits } from "/app/file-view.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
 import { FlowScreen } from "/app/flow-screen.js";
@@ -84,6 +85,9 @@ function dayLabel(ms) {
 
 const store = {
   state: null,
+  // The project list this browser last saw (last-seen.js), only until the first
+  // state arrives and only drawn by the home screen: never a source of status.
+  lastSeen: null,
   stateError: null,
   signedOut: false,
   transcripts: new Map(),   // `${ws}|${run}` -> transcript
@@ -424,6 +428,7 @@ async function refreshState({ poll = false } = {}) {
   stateInflight = (async () => {
     let changed = true;
     stateQuiet = false;
+    const keep = seeing();
     try {
       const { data, etag } = await livePoll("/api/app/state", { etag: stateTag.state && stateTag.state === store.state ? stateTag.etag : null });
       changed = !poll || !!data || !!store.stateError || store.signedOut;
@@ -434,6 +439,8 @@ async function refreshState({ poll = false } = {}) {
         applyAgentEdits(store.state);
         for (const check of launchWaiters) check();
       }
+      store.lastSeen = null;
+      keep(store.state, hasTeam(store.state));
       restorePending(store.state?.home?.id ?? null);
       store.stateError = null;
       store.signedOut = false;
@@ -476,6 +483,8 @@ let nativeSignInRequested = false;
 function handleSignedOut() {
   const was = store.signedOut;
   store.signedOut = true;
+  store.lastSeen = null;
+  forgetLastSeen();
   restorePending(null);
   if (NATIVE && !nativeSignInRequested) { nativeSignInRequested = true; postNative({ type: "signIn" }); }
   if (!was) mountScreen();
@@ -791,6 +800,7 @@ app.openMcp = openMcpPanel;
 // (its org scope, last screen, drafts, the tour seen), so a different account
 // signed in next on this device starts clean instead of on the old one's.
 function forgetAccount() {
+  forgetLastSeen();
   restorePending(null);
   try {
     sessionStorage.removeItem(PENDING_STORAGE_KEY);
@@ -4029,19 +4039,28 @@ function HomeScreen() {
     const s = store.state;
     setText(avatarBtn.querySelector(".avatar"), (s?.email || "?").slice(0, 1));
     allBtn.paint(s, false);
-    teamBtn.hidden = !hasTeam(s);
+    teamBtn.hidden = !(s ? hasTeam(s) : store.lastSeen?.team);
     if (!s) {
       if (!machineSlot.firstElementChild) {
         machineSlot.innerHTML = `<div class="sk sk-card" style="height:66px;margin-top:6px"></div>`;
-        projectsEl.innerHTML = `<div class="sk sk-card"></div><div class="sk sk-card"></div><div class="sk sk-card" style="opacity:.6"></div>`;
+        if (!store.lastSeen) projectsEl.innerHTML = `<div class="sk sk-card"></div><div class="sk sk-card"></div><div class="sk sk-card" style="opacity:.6"></div>`;
       }
-      if (store.stateError && !projectsEl.dataset.err) {
+      if (store.lastSeen) {
+        const label = lastSeenLabel(store.lastSeen);
+        setText(projectsSec.querySelector(".count"), label);
+        projectsEl.classList.add("last-seen");
+        reconcile(projectsEl, sortProjects(store.lastSeen.projects), (p) => p.workspaceId, createProjectCard, (card, p) => {
+          updateProjectCard(card, p);
+          card.setAttribute("aria-label", `${p.name || p.repo || "Project"}, ${label.toLowerCase()}`);
+        });
+      } else if (store.stateError && !projectsEl.dataset.err) {
         projectsEl.dataset.err = "1";
         projectsEl.replaceChildren(emptyState({ ic: "alert", title: "Can't reach Rudder", body: escapeHtml(store.stateError) }));
       }
       return;
     }
     delete projectsEl.dataset.err;
+    projectsEl.classList.remove("last-seen");
     projectsEl.querySelectorAll(".sk, .empty").forEach((n) => n.remove());
     setup.update(s);
     digestCard.update(s);
@@ -7304,6 +7323,8 @@ const checkBuild = createBuildCheck({
   reload: () => location.reload(),
   holds: unsavedFileEdits,
 });
+// The saved copy of the shell checks itself when it opens (sw.js).
+addEventListener("rudder-new-build", (e) => { if (unsavedFileEdits()) e.preventDefault(); });
 let lastWindowFocusRefreshAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { lastWindowFocusRefreshAt = Date.now(); refreshState(); void checkBuild(); }
@@ -7553,6 +7574,7 @@ if (pairFromLink && !NATIVE) {
 } else if (!approveFromLink) {
   restoreLastRoute();
 }
+store.lastSeen = lastSeen();
 mountScreen();
 refreshState().then(() => {
   pollState();

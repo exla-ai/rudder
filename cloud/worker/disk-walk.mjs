@@ -1,7 +1,6 @@
-// Walks that list every file of a big folder, in a process of their own: on the
-// home's main thread one takes seconds to minutes, and no chat or terminal is
-// served meanwhile. Takes a JSON list of jobs on stdin and prints one JSON line
-// {index, value, ms} per job, in order. cache-stats.mjs starts it.
+// Walks that list every file of a big folder (background-process.mjs), for
+// cache-stats.mjs. Takes a list of jobs and prints {index, value, ms} per job,
+// in order.
 
 import fs from "node:fs";
 import os from "node:os";

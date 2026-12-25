@@ -2,13 +2,14 @@
 // agents said in every chat on this machine. Tool calls and their output,
 // which the chat folds away, are left out.
 //
-// A session file can be gigabytes. Each is read in chunks of whole lines and
-// a chunk is searched raw, for the query as a JSON string holds it (Claude
-// Code, Codex and agy all write UTF-8 as is). Only the newest lines that hit
-// are read into messages, by the chat's own reader, so a message found here
-// has the id the chat gives it (chat-find.js opens the chat at it) and its
-// text as the chat shows it. Chats are searched newest first until the time
-// runs out; `partial` says the oldest were not reached.
+// A session file can be gigabytes, and what was said is a small part of it.
+// So the words are kept in memory: each file is read once, a chunk at a time,
+// by the chat's own reader, so a message found here has the id the chat gives
+// it (chat-find.js opens the chat at it) and its text as the chat shows it.
+// A later search reads only what a file has gained, and all of a file that
+// was rewritten. Chats are searched newest first until the time runs out:
+// `partial` says the oldest were not reached, and `more` that the same search
+// asked again goes on from there. Nothing is written to disk.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -17,12 +18,19 @@ import { codexLineage } from "./session-lineage.mjs";
 
 const RESULTS = 50;
 const PER_CHAT = 5;
-// Of the lines that hit in one chat, the newest this many are read into
-// messages: a common word hits in tool output on most lines.
-const LINES_READ = 200;
 const BUDGET_MS = 4_000;
-// A chunk, and the longest line searched: a longer one (a pasted image) holds no words.
-const CHUNK = 8 * 1024 * 1024;
+// Read at once, and the longest line read: a longer one (a pasted image) holds no words.
+const CHUNK = 1024 * 1024;
+const LONGEST_LINE = 8 * 1024 * 1024;
+// How long a search runs before other work on this machine gets a turn.
+const TURN_MS = 5;
+// Memory the kept words may take. Past this the oldest chats are not kept, and every search reads them again.
+const KEEP_BYTES = 96 * 1024 * 1024;
+// What a message takes besides its text.
+const MESSAGE_BYTES = 300;
+// A file that grew is the one read before if these bytes at its start and
+// before the new part are the same.
+const EDGE = 1024;
 const BEFORE = 50;
 const AFTER = 110;
 
@@ -30,9 +38,9 @@ const AFTER = 110;
 const READERS = { claude: claudeReader, codex: codexReader, antigravity: antigravityReader };
 // Whether a line can hold something the user or an agent said, from its
 // first HEAD bytes. The others repeat words (Claude's copies of its API
-// requests, Codex's events) or hold tool calls and output, and would crowd
-// the lines that matter out of LINES_READ. Claude Code writes each block of
-// a message on a line of its own, so a call or a result is the first block.
+// requests, Codex's events) or hold tool calls and output. Claude Code writes
+// each block of a message on a line of its own, so a call or a result is the
+// first block.
 const HEAD = 1000;
 const SAYS = {
   claude: (head) => !/^\{"type":"(?!(?:user|assistant|attachment)")/.test(head)
@@ -41,39 +49,69 @@ const SAYS = {
   antigravity: (head) => /"type":"(?:USER_INPUT|PLANNER_RESPONSE)"/.test(head),
 };
 
-// The newest search: one the person typed past stops at its next chunk.
-let latest = 0;
+// Session file -> what was said in it (readSaid).
+const kept = new Map();
+// Session file -> the read of it under way, which a second search waits for.
+const reading = new Map();
 
 /**
  * Messages matching `query` in the chats of `projects` ({ workspaceId, dir }),
  * newest first: `{ results: [{ workspaceId, runId, messageId, role, ts,
- * snippet }], partial }`.
+ * snippet }], partial, more }`.
  */
 export async function searchChats(projects, { home, query, budgetMs = BUDGET_MS }) {
   const words = String(query ?? "").replace(/\s+/g, " ").trim();
   if (words.length < 2) {
     throw new Error("Type at least 2 characters to search messages");
   }
-  const mine = ++latest;
   const deadline = Date.now() + budgetMs;
-  const search = { pattern: rawPattern(words), needle: words.toLowerCase(), deadline, mine };
+  const turn = turns();
+  const pattern = wordsPattern(words);
+  const needle = words.toLowerCase();
+  const chats = await listChats(projects, home, turn);
+  const used = new Set();
   const results = [];
   let partial = false;
-  for (const chat of listChats(projects, home)) {
-    const found = await searchChat(chat, home, search);
-    if (!found) {
+  let dropped = false;
+  const progress = { read: 0 };
+  for (const chat of chats) {
+    if (turn.over()) await turn.next();
+    const before = progress.read;
+    const said = Date.now() > deadline ? null : await readChat(chat, home, { deadline, turn, used, progress });
+    if (progress.read > before) {
+      dropped = dropOldest() || dropped;
+    }
+    if (!said) {
       partial = true;
       break;
     }
-    results.push(...found);
+    results.push(...matches(chat, said, pattern, needle));
+  }
+  if (!partial) {
+    for (const file of kept.keys()) {
+      if (!used.has(file)) kept.delete(file); // its chat is gone
+    }
   }
   results.sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
-  return { results: results.slice(0, RESULTS), partial };
+  return { results: results.slice(0, RESULTS), partial, more: partial && progress.read > 0 && !dropped };
+}
+
+// Asked between pieces of work: once TURN_MS has passed, `over()` is true and
+// `next()` lets other work in.
+function turns() {
+  let since = performance.now();
+  return {
+    over: () => performance.now() - since >= TURN_MS,
+    next: async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      since = performance.now();
+    },
+  };
 }
 
 // Every chat with a session file, the most recently written first. Runs that
 // share a session (a branch that has not said anything yet) are searched once.
-function listChats(projects, home) {
+async function listChats(projects, home, turn) {
   const chats = [];
   const files = new Set();
   for (const project of projects) {
@@ -87,6 +125,7 @@ function listChats(projects, home) {
       throw error;
     }
     for (const runId of runIds) {
+      if (turn.over()) await turn.next();
       const record = readRunRecord(project.dir, runId);
       if (!record || !READERS[record.backend || "claude"]) {
         continue;
@@ -102,147 +141,199 @@ function listChats(projects, home) {
   return chats.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
-// A chat's newest PER_CHAT matching messages, or null when the time ran out.
-async function searchChat(chat, home, { pattern, needle, deadline, mine }) {
-  const backend = chat.record.backend || "claude";
-  // A Codex fork shows its parent's history first; message ids count bytes across both.
-  const segments = backend === "codex" ? codexLineage(chat.file, home) : [{ file: chat.file, end: fs.statSync(chat.file).size }];
-  // The newest LINES_READ lines that hit, in a ring: { file, offset, length, at (in the conversation) }.
-  const ring = [];
-  const says = SAYS[backend];
-  let hits = 0;
-  let base = 0;
-  for (const segment of segments) {
-    for await (const { at, text } of wholeLines(segment.file, segment.end)) {
-      if (mine !== latest) {
-        throw new Error("A newer search replaced this one");
-      }
-      if (Date.now() > deadline) {
-        return null;
-      }
-      pattern.lastIndex = 0;
-      for (let hit = pattern.exec(text); hit; hit = pattern.exec(text)) {
-        const start = text.lastIndexOf("\n", hit.index) + 1;
-        const newline = text.indexOf("\n", hit.index);
-        const end = newline < 0 ? text.length : newline;
-        pattern.lastIndex = end + 1;
-        if (!says(text.slice(start, Math.min(end, start + HEAD)))) {
-          continue;
-        }
-        ring[hits % LINES_READ] = { file: segment.file, offset: at + start, length: end - start, at: base + at + start };
-        hits += 1;
-      }
-    }
-    base += segment.end;
-  }
+// A chat's newest PER_CHAT matching messages. `said` is its lines, by file.
+function matches(chat, said, pattern, needle) {
   const found = [];
   const seen = new Set();
-  for (let index = hits - 1; index >= Math.max(0, hits - LINES_READ) && found.length < PER_CHAT; index -= 1) {
-    const hit = ring[index % LINES_READ];
-    const reader = READERS[backend]({});
-    reader.addLine(readLine(hit.file, hit.offset, hit.length), hit.at);
-    const messages = showAttachments(showUserTask(reader.messages, chat.record));
-    for (const message of messages.reverse()) {
-      if ((message.role !== "user" && message.role !== "assistant") || seen.has(message.id) || found.length >= PER_CHAT) {
+  for (const { lines, end } of said.reverse()) {
+    for (let index = lines.length - 1; index >= 0 && found.length < PER_CHAT; index -= 1) {
+      const { at, messages } = lines[index];
+      if (at >= end || !messages.some((message) => pattern.test(message.text))) {
         continue;
       }
-      const flat = String(message.text || "").replace(/\s+/g, " ").trim();
-      const at = flat.toLowerCase().indexOf(needle);
-      if (at < 0) {
-        continue;
+      for (const message of showAttachments(showUserTask(messages, chat.record)).reverse()) {
+        if ((message.role !== "user" && message.role !== "assistant") || seen.has(message.id) || found.length >= PER_CHAT) {
+          continue;
+        }
+        const flat = message.text.replace(/\s+/g, " ").trim();
+        const hit = flat.toLowerCase().indexOf(needle);
+        if (hit < 0) {
+          continue;
+        }
+        seen.add(message.id);
+        found.push({
+          workspaceId: chat.workspaceId,
+          runId: chat.record.id,
+          messageId: message.id,
+          role: message.role,
+          ts: message.ts ?? null,
+          snippet: snippet(flat, hit, needle.length),
+        });
       }
-      seen.add(message.id);
-      found.push({
-        workspaceId: chat.workspaceId,
-        runId: chat.record.id,
-        messageId: message.id,
-        role: message.role,
-        ts: message.ts ?? null,
-        snippet: snippet(flat, at, needle.length),
-      });
     }
   }
   return found;
 }
 
 /**
- * The query as a session line holds it: inside a JSON string, its UTF-8
- * bytes read one per character (latin1), so a match's index is its byte
- * offset. ASCII letters match in either case, as does any other letter in the
- * cases the query's own has; what that lets through, the messages read after
- * it check.
+ * The query as a message holds it. ASCII letters match in either case, as
+ * does any other letter in the cases the query's own has.
  */
-export function rawPattern(query) {
+function wordsPattern(query) {
   let source = "";
-  for (const char of JSON.stringify(query).slice(1, -1)) {
-    if (char.charCodeAt(0) < 0x80) {
-      source += char.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-      continue;
-    }
+  for (const char of query) {
     const forms = new Set([char, char.toLowerCase(), char.toUpperCase()].filter((form) => [...form].length === 1));
-    source += `(?:${[...forms].map((form) => Buffer.from(form, "utf8").toString("latin1")).join("|")})`;
+    source += `(?:${[...forms].map((form) => form.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("|")})`;
   }
-  return new RegExp(source, "gi");
+  return new RegExp(source);
+}
+
+// What was said in a chat, oldest file first: `[{ lines, end }]`, or null when
+// the time ran out. A Codex fork shows its parent's history up to `end` first;
+// message ids count bytes across both.
+async function readChat(chat, home, { deadline, turn, used, progress }) {
+  const backend = chat.record.backend || "claude";
+  let segments = [{ file: chat.file, end: Infinity }];
+  if (backend === "codex") {
+    // Where a rollout forked from never changes.
+    segments = kept.get(chat.file)?.segments ?? codexLineage(chat.file, home).map((segment) => (segment.file === chat.file ? segments[0] : segment));
+  }
+  const said = [];
+  let base = 0;
+  for (const { file, end } of segments) {
+    used.add(file);
+    while (reading.has(file)) {
+      await reading.get(file);
+    }
+    const read = readSaid(file, { backend, base, deadline, turn, progress, segments: file === chat.file ? segments : undefined });
+    reading.set(file, read.catch(() => {})); // a second search reads it again and gets the error itself
+    let entry;
+    try {
+      entry = await read;
+    } finally {
+      reading.delete(file);
+    }
+    if (!entry.whole) {
+      return null;
+    }
+    said.push({ lines: entry.open ? [...entry.lines, entry.open] : entry.lines, end });
+    base += end;
+  }
+  return said;
 }
 
 /**
- * A session's bytes up to `end` as latin1 text, a chunk of whole lines at a
- * time: `{ at, text }`, `at` being where the text starts in the file. A line
- * longer than a chunk is passed over. The last piece may be a line still
- * being written.
+ * Brings `kept` up to date with a session file: `lines` ({ at, messages }) hold
+ * what the user and the agent said, `next` is the first byte not read yet,
+ * `open` the last line while it has no newline, and `whole` is false when the
+ * time ran out first.
  */
-async function* wholeLines(file, end) {
+async function readSaid(file, { backend, base, deadline, turn, progress, segments }) {
+  const stat = fs.statSync(file);
+  let entry = kept.get(file);
+  if (entry?.whole && entry.ino === stat.ino && entry.size === stat.size && entry.mtimeMs === stat.mtimeMs) {
+    return entry;
+  }
   const handle = await fs.promises.open(file, "r");
   try {
-    const buffer = Buffer.allocUnsafe(CHUNK);
-    let at = 0; // where buffer[0] is in the file
-    let filled = 0;
-    let skipping = false;
-    while (at + filled < end) {
-      const { bytesRead } = await handle.read(buffer, filled, Math.min(CHUNK - filled, end - at - filled), at + filled);
-      if (bytesRead === 0) {
-        throw new Error(`${file} is shorter than the ${end} bytes it had`);
-      }
-      filled += bytesRead;
-      let from = 0;
-      if (skipping) {
-        const newline = buffer.subarray(0, filled).indexOf(0x0a);
-        if (newline < 0) {
-          at += filled;
-          filled = 0;
-          continue;
-        }
-        from = newline + 1;
-        skipping = false;
-      }
-      const cut = at + filled >= end ? filled : buffer.subarray(0, filled).lastIndexOf(0x0a) + 1;
-      if (cut > from) {
-        yield { at: at + from, text: buffer.latin1Slice(from, cut) };
-      } else if (from === 0 && filled === CHUNK) {
-        skipping = true;
-        at += filled;
-        filled = 0;
-        continue;
-      }
-      const keep = Math.max(cut, from);
-      buffer.copy(buffer, 0, keep, filled);
-      at += keep;
-      filled -= keep;
+    const rewritten = !entry || entry.ino !== stat.ino || stat.size < entry.size
+      || (stat.size === entry.size && stat.mtimeMs !== entry.mtimeMs)
+      || !(await edges(handle, entry.next)).equals(entry.edges);
+    if (rewritten) {
+      entry = { lines: [], bytes: 0, next: 0, passing: false, segments };
+      kept.set(file, entry);
     }
+    Object.assign(entry, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, open: null, whole: false });
+    entry.segments ??= segments;
+    let buffer = Buffer.allocUnsafe(Math.min(CHUNK, stat.size - entry.next));
+    let filled = 0;
+    const add = (from, to) => {
+      const line = saidIn(buffer.subarray(from, to), entry.next + from, { backend, base });
+      if (line) {
+        entry.bytes += line.messages.reduce((sum, { text }) => sum + MESSAGE_BYTES + text.length * (/[^\0-\xff]/.test(text) ? 2 : 1), 0);
+      }
+      return line;
+    };
+    while (entry.next + filled < stat.size && Date.now() <= deadline) {
+      if (filled === buffer.length) { // one line longer than the buffer
+        buffer = Buffer.concat([buffer], Math.min(buffer.length * 2, LONGEST_LINE));
+      }
+      const { bytesRead } = await handle.read(buffer, filled, Math.min(buffer.length - filled, stat.size - entry.next - filled), entry.next + filled);
+      if (bytesRead === 0) {
+        throw new Error(`${file} is shorter than the ${stat.size} bytes it had`);
+      }
+      let search = filled;
+      filled += bytesRead;
+      let start = 0;
+      for (let newline; (newline = buffer.subarray(0, filled).indexOf(0x0a, search)) >= 0; search = start) {
+        const line = entry.passing ? null : add(start, newline);
+        if (line) {
+          entry.lines.push(line);
+        }
+        entry.passing = false;
+        start = newline + 1;
+        if (turn.over()) await turn.next();
+      }
+      if (entry.passing || (start === 0 && filled === LONGEST_LINE)) {
+        entry.passing = true;
+        start = filled;
+      }
+      buffer.copy(buffer, 0, start, filled);
+      entry.next += start;
+      progress.read += start;
+      filled -= start;
+    }
+    entry.whole = entry.next + filled >= stat.size;
+    if (entry.whole && filled) {
+      entry.open = add(0, filled);
+    }
+    entry.edges = await edges(handle, entry.next);
+    return entry;
+  } catch (error) {
+    kept.delete(file); // half read: the next search starts it over
+    throw error;
   } finally {
     await handle.close();
   }
 }
 
-function readLine(file, offset, length) {
-  const buffer = Buffer.allocUnsafe(length);
-  const fd = fs.openSync(file, "r");
-  try {
-    const read = fs.readSync(fd, buffer, 0, length, offset);
-    return buffer.toString("utf8", 0, read);
-  } finally {
-    fs.closeSync(fd);
+// The bytes at a file's start and just before `end`.
+async function edges(handle, end) {
+  const length = Math.min(EDGE, end);
+  const buffer = Buffer.alloc(length * 2);
+  await handle.read(buffer, 0, length, 0);
+  await handle.read(buffer, length, length, end - length);
+  return buffer;
+}
+
+// What the user or the agent said on one line, or null.
+function saidIn(bytes, at, { backend, base }) {
+  if (!SAYS[backend](bytes.latin1Slice(0, Math.min(HEAD, bytes.length)))) {
+    return null;
   }
+  const reader = READERS[backend]({});
+  reader.addLine(bytes.toString("utf8"), base + at);
+  const messages = reader.messages
+    .filter((message) => message.role === "user" || message.role === "assistant")
+    .map(({ id, role, ts, text }) => ({ id, role, ts, text: String(text || "") }));
+  return messages.length ? { at, messages } : null;
+}
+
+// Drops the oldest files past KEEP_BYTES. True when it dropped any.
+function dropOldest() {
+  let bytes = 0;
+  for (const entry of kept.values()) {
+    bytes += entry.bytes;
+  }
+  if (bytes <= KEEP_BYTES) {
+    return false;
+  }
+  for (const [file, entry] of [...kept].sort(([, a], [, b]) => a.mtimeMs - b.mtimeMs)) {
+    if (bytes <= KEEP_BYTES) break;
+    bytes -= entry.bytes;
+    kept.delete(file);
+  }
+  return true;
 }
 
 // The words around the match, cut at spaces.

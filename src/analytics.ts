@@ -160,29 +160,26 @@ export function sanitizeProperties(properties: EventProperties): EventProperties
   return clean;
 }
 
-/**
- * Send one event. Resolves whether or not it worked: a failed capture is never
- * worth surfacing, and never worth retrying (the next session will tell the
- * same story). Returns true only when PostHog accepted it, for tests.
- */
-export async function capture(event: string, properties: EventProperties = {}, at = new Date()): Promise<boolean> {
-  if (!(await telemetryEnabled())) {
-    return false;
-  }
-  const payload = {
-    api_key: posthogKey(),
+/** Who every event of one send comes from: read once, so a first send mints one install id. */
+async function eventSender(): Promise<(event: string, properties: EventProperties, at: Date) => Record<string, unknown>> {
+  const distinctId = await installId();
+  const base = await baseProperties();
+  return (event, properties, at) => ({
     event,
-    distinct_id: await installId(),
-    properties: { ...(await baseProperties()), ...sanitizeProperties(properties) },
+    distinct_id: distinctId,
+    properties: { ...base, ...sanitizeProperties(properties) },
     timestamp: at.toISOString(),
-  };
+  });
+}
+
+async function post(endpoint: string, body: Record<string, unknown>): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CAPTURE_TIMEOUT_MS);
   try {
-    const response = await fetch(`${posthogHost()}/i/v0/e/`, {
+    const response = await fetch(`${posthogHost()}${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ api_key: posthogKey(), ...body }),
       signal: controller.signal,
     });
     return response.ok;
@@ -193,16 +190,33 @@ export async function capture(event: string, properties: EventProperties = {}, a
   }
 }
 
+/**
+ * Send one event. Resolves whether or not it worked: a failed capture is never
+ * worth surfacing, and never worth retrying (the next session will tell the
+ * same story). Returns true only when PostHog accepted it, for tests.
+ */
+export async function capture(event: string, properties: EventProperties = {}): Promise<boolean> {
+  if (!(await telemetryEnabled())) {
+    return false;
+  }
+  return post("/i/v0/e/", (await eventSender())(event, properties, new Date()));
+}
+
 /** The spool native dashboards append their events to (native/src/telemetry.rs). */
 export function eventSpoolPath(home = rudderHome()): string {
   return path.join(home, "telemetry", "events.jsonl");
 }
 
+/** Events per request. A machine whose dashboards had no CLI beside them has
+ *  over a thousand waiting, and quitting `rudder` waits for them. */
+const SPOOL_BATCH_EVENTS = 100;
+
 /**
  * Send the events native dashboards spooled, then forget them: like `capture`,
- * a failed send is never retried. The spool is claimed by rename first, so two
- * senders never send one event twice, and a line a dashboard appends meanwhile
- * starts the next spool.
+ * a failed send is never retried. It ends this flush, and the events not sent
+ * yet go back to the spool for the next one. The spool is claimed by rename
+ * first, so two senders never send one event twice, and a line a dashboard
+ * appends meanwhile starts the next spool.
  */
 export async function flushEventSpool(spool = eventSpoolPath()): Promise<void> {
   const claimed = `${spool}.${process.pid}.sending`;
@@ -216,10 +230,19 @@ export async function flushEventSpool(spool = eventSpoolPath()): Promise<void> {
   }
   const raw = await fsp.readFile(claimed, "utf8");
   await fsp.rm(claimed);
-  for (const line of raw.split("\n")) {
+  if (!(await telemetryEnabled())) {
+    return;
+  }
+  const toEvent = await eventSender();
+  const waiting = raw.split("\n").flatMap((line) => {
     const event = spooledEvent(line);
-    if (event) {
-      await capture(event.name, event.properties, event.at);
+    return event ? [{ line, event: toEvent(event.name, event.properties, event.at) }] : [];
+  });
+  while (waiting.length > 0) {
+    const batch = waiting.splice(0, SPOOL_BATCH_EVENTS).map(({ event }) => event);
+    if (!(await post("/batch/", { batch })) && waiting.length > 0) {
+      await fsp.appendFile(spool, waiting.map(({ line }) => `${line}\n`).join(""));
+      return;
     }
   }
 }

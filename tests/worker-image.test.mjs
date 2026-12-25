@@ -28,7 +28,7 @@ test("the worker image installs what headless Chromium needs to start", async ()
 // monitors.mjs. The image now copies them all with one glob.
 test("the worker image copies every module its worker modules import", async () => {
   const dockerfile = await fs.readFile(new URL("../cloud/worker/Dockerfile", import.meta.url), "utf8");
-  assert.match(dockerfile, /^COPY cloud\/worker\/\*\.mjs \.\/$/m, "the image copies every worker module");
+  assert.match(dockerfile, /^COPY --chown=rudder:rudder cloud\/worker\/\*\.mjs \.\/$/m, "the image copies every worker module");
   const modules = (await fs.readdir(new URL("../cloud/worker/", import.meta.url))).filter((name) => name.endsWith(".mjs"));
   const copied = new Set(modules);
   assert.ok(copied.has("home.mjs"), "no worker modules found");

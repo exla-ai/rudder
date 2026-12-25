@@ -233,7 +233,7 @@ export function updateJson<T>(
 let cachedRudderJj: string | null | undefined;
 
 /**
- * Packaged `rudder-jj` (jj 0.40 plus Rudder's content-store backend and
+ * Packaged `rudder-jj` (jj 0.41 plus Rudder's content-store backend and
  * overlay working copy), next to rudder-native. `RUDDER_JJ_BIN` overrides it;
  * an empty value disables it. Null means use stock `jj` from PATH.
  */

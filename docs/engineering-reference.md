@@ -1002,7 +1002,9 @@ plane every delete there, so removing an account's fabric objects is an operator
 ### 9.7 WebSocket streaming
 Each sail/workspace has a `Channel`: one worker WS + N client WS + a ~256KB ring buffer
 replayed on attach. The worker pipes PTY bytes as binary frames; the control plane
-broadcasts them to clients (permessage-deflate for frames over ~1KB). A channel is
+broadcasts them to clients: raw, except to a viewer whose link is over 128 KB behind,
+which gets them compressed for 5 minutes (`sendOutput`; the replay on attach is always
+compressed). Compressing for every viewer costs Cloud's shared CPU too much. A channel is
 disposed when the worker and all clients disconnect. (This is a WebSocket bridge, not an
 SSH tunnel: no key distribution, simpler firewall traversal, but Fly must not strip the
 `Upgrade` header.)
@@ -1149,6 +1151,14 @@ brain lives in the cloud, and the phone is a first-class client.
   replay is only the tail of the output. The supervisors also repaint when their
   own socket reconnects, so the relay's fresh replay buffer starts with a whole
   frame.
+- **A dashboard nobody watches sends nothing.** A home's `hello` carries
+  `watch: true`, and the relay then sends it `{type:"watched",watched}` when the
+  first terminal attaches and when the last one leaves, and `true` again at each
+  ping a viewer answers. Unwatched, the home drops
+  the output and the relay empties its replay buffer, so an attach gets one new
+  whole frame instead of up to 256 KB of old ones. A viewer's own `resize` or
+  `repaint` turns output on too. With each whole frame a cloud dashboard sends
+  its tab title and terminal modes again (`CLOUD_VIEWER_MODES`). Sails and older homes stream all the time.
 - **Opening the app wakes the home.** `/api/app/state` starts a sleeping or
   disconnected home in the background (`wakeHomeInBackground`, 60s cooldown after
   a failed wake). Polled reads (transcript, screen) answer `503 {waking:true}`
@@ -1183,7 +1193,11 @@ brain lives in the cloud, and the phone is a first-class client.
   below the shell its tools run in) is never published; 16 Gmail MCP ports
   were;
   if HTTPS certs are off on the tailnet the link falls back to plain http (userspace
-  mode forwards tailnet connections to 127.0.0.1).
+  mode forwards tailnet connections to 127.0.0.1). The dev server is asked for the
+  home's tailnet name, which Vite 6.1 and later answers because every agent
+  launch sets `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` to it (`agent_tool_env`).
+  Older Vite, Next 16, Nuxt, Storybook and webpack-dev-server need the name in
+  the project's own config.
 - **Remote Control.** `RUDDER_REMOTE_CONTROL=1` (set by the supervisor) makes
   `augment_worker_command` add `--remote-control "<repo> · <id>"` to every Claude
   worker/main pane. The one-time consent is `remoteDialogSeen: true` in
@@ -2203,7 +2217,7 @@ rudder.viraat.dev 308-redirects there (site/vercel.json).
   `~/.rudder/bin/jj/<version>/` from the npm postinstall (skipped as root, so a
   `sudo npm i -g` cannot leave a root-owned `~/.rudder`) and again from `main()`
   when jj is not on PATH, then prepends that dir to PATH so the dashboard,
-  workers and agents inherit it. A user's own jj wins. The pin stays at 0.40.0:
+  workers and agents inherit it. A user's own jj wins. The pin stays at 0.41.0:
   jj 0.46 `workspace add` needs git >= 2.42 and stock macOS / Debian 12 have
   2.39. Only when that fails does `ensureJj` throw `MissingToolError("jj")`,
   carrying the reason. The jj driver is `src/jj.ts` (all commands via
@@ -2324,7 +2338,8 @@ screen), off via `rudder telemetry off` or `RUDDER_TELEMETRY=0`.
 - **The dashboard has no HTTP client and must not grow one.** Rust appends one
   line per event to `<rudder home>/telemetry/events.jsonl`
   (`native/src/telemetry.rs`), and the `rudder` CLI that launched the dashboard
-  sends the spool every minute and at exit (`flushEventSpool`), so one
+  sends the spool every minute and at exit, 100 events per request
+  (`flushEventSpool`), so one
   implementation owns transport, redaction, and the off switch, and an event
   costs no process. A stalled POST inside the render loop would be a worse bug
   than a missing metric.

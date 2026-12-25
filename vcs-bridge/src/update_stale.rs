@@ -51,7 +51,7 @@ async fn update(ui: &mut Ui, helper: &CommandHelper) -> Result<bool, CommandErro
     let mut repo = workspace.repo().clone();
     let tracked = workspace.auto_tracking_matcher(ui)?;
     let options = workspace.snapshot_options_with_start_tracking_matcher(&tracked)?;
-    let (mut locked, new) = workspace.unchecked_start_working_copy_mutation()?;
+    let (mut locked, new) = workspace.unchecked_start_working_copy_mutation().await?;
     match WorkingCopyFreshness::check_stale(locked.locked_wc(), &new, &repo).await? {
         WorkingCopyFreshness::Fresh | WorkingCopyFreshness::Updated(_) => return Ok(true),
         WorkingCopyFreshness::WorkingCopyStale => {}

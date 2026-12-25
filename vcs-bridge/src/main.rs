@@ -1,5 +1,6 @@
 use std::io::Write;
 
+use pollster::FutureExt as _;
 use jj_cli::cli_util::{CliRunner, CommandHelper};
 use jj_cli::command_error::CommandError;
 use jj_cli::ui::Ui;
@@ -118,7 +119,7 @@ async fn clone_add(ui: &mut Ui, helper: &CommandHelper, args: &CloneAddArgs) -> 
     let root = std::fs::canonicalize(&destination).map_err(internal_error)?;
     let repo = old.repo().clone();
     let wc = LocalWorkingCopy::load(repo.store().clone(), root.clone(), jj_dir.join("working_copy"), old.settings())?;
-    let mut locked = wc.start_mutation()?;
+    let mut locked = wc.start_mutation().block_on()?;
     locked.rename_workspace(name.clone());
     if let Some(local) = locked.downcast_mut::<LockedLocalWorkingCopy>() {
         local.reset_watchman()?;
@@ -224,7 +225,7 @@ async fn command(
             writeln!(
                 ui.stdout_formatter(),
                 "{}",
-                serde_json::json!({"format_version":1,"jj_version":"0.40.0","vfs_default":false,"vfs_provider_required":true,"local_development":cfg!(feature="local-development"),"automatic_jj_replacement":false})
+                serde_json::json!({"format_version":1,"jj_version":"0.41.0","vfs_default":false,"vfs_provider_required":true,"local_development":cfg!(feature="local-development"),"automatic_jj_replacement":false})
             )?;
         }
         #[cfg(feature = "local-development")]

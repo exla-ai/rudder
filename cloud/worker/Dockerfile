@@ -35,7 +35,8 @@ FROM ${WORKER_NODE_IMAGE} AS release-package
 ARG RUDDER_VERSION
 COPY .release/exla-rudder-${RUDDER_VERSION}.tgz /tmp/rudder.tgz
 RUN mkdir /pkg && tar xzf /tmp/rudder.tgz -C /pkg --strip-components=1 && rm /tmp/rudder.tgz \
-  && test -x /pkg/dist/native/linux-x64/rudder-native && test -x /pkg/dist/native/linux-x64/rudder-jj
+  && test -x /pkg/dist/native/linux-x64/rudder-native && test -x /pkg/dist/native/linux-x64/rudder-jj \
+  && mv /pkg/dist/native/linux-x64 /native && rm -r /pkg/dist/native
 
 # Self-RSI exercises the same pure Voice code as the control plane. Build
 # these two modules in isolation, without installing Cloud on the home.
@@ -47,9 +48,11 @@ COPY cloud/src/voice.ts cloud/src/agent-status.ts ./src/
 RUN ./node_modules/.bin/tsc -p tsconfig.json
 
 FROM scratch AS native-release
-COPY --from=release-package /pkg/dist/native/linux-x64/rudder-native /rudder-native
-COPY --from=release-package /pkg/dist/native/linux-x64/rudder-jj /rudder-jj
+COPY --from=release-package /native/rudder-native /rudder-native
+COPY --from=release-package /native/rudder-jj /rudder-jj
 
+# dist without native/: worker-common adds the builder's linux pair itself.
+# (.dockerignore drops dist/native from a checkout.)
 FROM scratch AS dist-checkout
 COPY dist /dist
 FROM scratch AS dist-release
@@ -59,7 +62,7 @@ FROM native-${RUDDER_SOURCE} AS native-builder
 FROM dist-${RUDDER_SOURCE} AS dist-source
 
 FROM debian:bookworm-slim AS git-builder
-# Git 2.41 introduced fetch --porcelain, required by pinned jj0.40. Build the
+# Git 2.41 introduced fetch --porcelain, required by pinned jj 0.41. Build the
 # current upstream release against this same Debian ABI; no foreign apt suites.
 ARG GIT_VERSION=2.56.0
 ARG GIT_SHA256=26c56c296b38c0695b26fa95f475f1d01704d2d38e73465ca30b0b2f5dc789d3
@@ -201,7 +204,7 @@ RUN set -eux; \
       arm64) JJ_ARCH=aarch64-unknown-linux-musl ;; \
       *) echo "unsupported TARGETARCH=${TARGETARCH}"; exit 1 ;; \
     esac; \
-    JJ_VERSION=v0.40.0; \
+    JJ_VERSION=v0.41.0; \
     curl -fsSL "https://github.com/jj-vcs/jj/releases/download/${JJ_VERSION}/jj-${JJ_VERSION}-${JJ_ARCH}.tar.gz" -o /tmp/jj.tar.gz; \
     mkdir -p /tmp/jjx; \
     tar -xzf /tmp/jj.tar.gz -C /tmp/jjx; \
@@ -262,59 +265,50 @@ RUN export NPM_CONFIG_PREFIX=/home/rudder/.npm-global \
   && opencode --version | grep -qx "${OPENCODE_VERSION}"
 USER root
 
-# Backend archives depend on this tool layer, independently of Rudder's native
-# build and package. A code change must not download the same backends again.
+# A home downloads every layer from the first changed one down, on every
+# release. So this stage goes from what rarely changes to what always does:
+# nothing above "Changes every release" may read package.json (its version) or
+# Rudder's own code. Set owners and modes on COPY, or in the RUN that writes the
+# files: a later chown or chmod stores those files a second time.
 FROM worker-tools AS worker-common
+COPY --from=buck2-tools /usr/local/bin/bazel-remote /usr/local/bin/bazel-remote
+COPY --from=buck2-tools /usr/local/bin/buck2 /usr/local/bin/buck2
+
+WORKDIR /opt/rudder-worker
+COPY --chmod=0644 cloud/worker/package.json cloud/worker/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund \
+  && npm cache clean --force \
+  && mkdir -p /workspace \
+  && chown -R rudder:rudder /workspace /opt/rudder-worker
+# The Rudder browser's Chrome (browser.mjs): the build its Playwright MCP
+# expects, in one fixed place agents' own Playwright installs never touch.
+RUN PLAYWRIGHT_BROWSERS_PATH=/opt/rudder-browsers node node_modules/playwright-core/cli.js install --no-shell chromium \
+  && /opt/rudder-browsers/chromium-*/chrome-linux64/chrome --version
+RUN printf '#!/bin/sh\nexec node /opt/rudder-worker/burst.mjs "$@"\n' > /usr/local/bin/rudder-burst \
+  && printf '#!/bin/sh\nexec node /opt/rudder-worker/tailnet-link.mjs "$@"\n' > /usr/local/bin/tailnet-link \
+  && chmod 0755 /usr/local/bin/rudder-burst /usr/local/bin/tailnet-link
+
 WORKDIR /opt/rudder
+COPY assets ./assets
+# rudder-jj is often byte-identical from one release to the next.
+COPY --chmod=0755 --from=native-builder /rudder-jj ./dist/native/rudder-jj
+
+# Changes every release from here on.
 # Copy scripts BEFORE npm ci so the package's postinstall hook (scripts/postinstall.mjs)
 # resolves; RUDDER_SKIP_POSTINSTALL makes it a no-op since jj is installed above.
 COPY --chmod=0644 package.json package-lock.json ./
 COPY scripts ./scripts
-RUN RUDDER_SKIP_POSTINSTALL=1 npm ci --omit=dev
+RUN RUDDER_SKIP_POSTINSTALL=1 npm ci --omit=dev \
+  && npm cache clean --force
 COPY --from=dist-source /dist ./dist
 COPY --from=voice-policy /voice/dist ./cloud/dist
 RUN node scripts/self-rsi-voice.mjs
 # The home loads Rudder's shared modules from here (cloud/worker/home.mjs).
 ENV RUDDER_DIST=/opt/rudder/dist
-COPY assets ./assets
-# Local npm builds can contain platform-keyed binaries that the resolver would
-# prefer over our fresh container build. Install exactly the builder's pair.
-RUN rm -rf ./dist/native && mkdir -p ./dist/native
 # Link only the already copied JS package here. Its postinstall immediately
 # returns under RUDDER_SKIP_POSTINSTALL; no native executable is needed yet.
 RUN RUDDER_SKIP_POSTINSTALL=1 npm link
-
-WORKDIR /opt/rudder-worker
-COPY cloud/worker/package.json ./package.json
-RUN npm install --omit=dev --no-audit --no-fund \
-  && npm cache clean --force
-# The Rudder browser's Chrome (browser.mjs): the build its Playwright MCP
-# expects, in one fixed place agents' own Playwright installs never touch.
-RUN PLAYWRIGHT_BROWSERS_PATH=/opt/rudder-browsers node node_modules/playwright-core/cli.js install --no-shell chromium \
-  && /opt/rudder-browsers/chromium-*/chrome-linux64/chrome --version
-# Every worker module, so a new one cannot be left out of the image (5.1.23
-# shipped home.mjs importing a monitors.mjs it lacked and never started).
-COPY cloud/worker/*.mjs ./
-COPY cloud/app/mcp-catalog.mjs /opt/app/mcp-catalog.mjs
-COPY cloud/worker/cache-env.sh ./cache-env.sh
-RUN printf '#!/bin/sh\nexec node /opt/rudder-worker/burst.mjs "$@"\n' > /usr/local/bin/rudder-burst \
-  && printf '#!/bin/sh\nexec node /opt/rudder-worker/tailnet-link.mjs "$@"\n' > /usr/local/bin/tailnet-link \
-  && chmod 0755 /usr/local/bin/rudder-burst /usr/local/bin/tailnet-link
-
-COPY cloud/worker/entrypoint.sh /usr/local/bin/rudder-worker
-COPY cloud/worker/root-bootstrap.sh /usr/local/bin/rudder-worker-root-bootstrap
-RUN chmod 0755 /usr/local/bin/rudder-worker /usr/local/bin/rudder-worker-root-bootstrap
-
-RUN mkdir -p /workspace \
-  && chown -R rudder:rudder /workspace /opt/rudder-worker
-
-# Native-only source changes must not reinstall the unchanged worker packages
-# or recreate the worker account. Install the SAME exact builder outputs after
-# those stable preparations, preserving worker-common's final working directory.
-WORKDIR /opt/rudder
-COPY --from=native-builder /rudder-native ./dist/native/rudder-native
-COPY --from=native-builder /rudder-jj ./dist/native/rudder-jj
-RUN chmod +x ./dist/native/rudder-native ./dist/native/rudder-jj
+COPY --chmod=0755 --from=native-builder /rudder-native ./dist/native/rudder-native
 # Bind deployed executable observations to the actual image build output.
 RUN set -eu; \
     for executable in /opt/rudder/dist/native/rudder-native /opt/rudder/dist/native/rudder-jj; do \
@@ -324,8 +318,13 @@ RUN set -eu; \
     done
 
 WORKDIR /opt/rudder-worker
-COPY --from=buck2-tools /usr/local/bin/bazel-remote /usr/local/bin/bazel-remote
-COPY --from=buck2-tools /usr/local/bin/buck2 /usr/local/bin/buck2
+# Every worker module, so a new one cannot be left out of the image (5.1.23
+# shipped home.mjs importing a monitors.mjs it lacked and never started).
+COPY --chown=rudder:rudder cloud/worker/*.mjs ./
+COPY --chown=rudder:rudder cloud/worker/cache-env.sh ./cache-env.sh
+COPY cloud/app/mcp-catalog.mjs /opt/app/mcp-catalog.mjs
+COPY --chmod=0755 cloud/worker/entrypoint.sh /usr/local/bin/rudder-worker
+COPY --chmod=0755 cloud/worker/root-bootstrap.sh /usr/local/bin/rudder-worker-root-bootstrap
 
 # Last target stays the legacy/default worker, with unchanged backend updater
 # paths/install behavior. Current deploys that omit --target still use this.

@@ -668,9 +668,10 @@ function runJj(cwd, args) {
 }
 
 /**
- * Save the files of the workspace at `dir` in its jj change and return the
- * change id, or null for a folder with no files. Throws when anything jj should
- * keep is not saved: forgetting and deleting the workspace would lose it.
+ * Save the files of the workspace at `dir` in jj and return the commit that
+ * holds them, or null for a folder with no files. Never changes a file there.
+ * Throws when anything jj should keep is not saved: forgetting and deleting the
+ * workspace would lose it.
  */
 function saveWorkspace(dir) {
   // `-R .`: without a .jj here jj would snapshot the project's own checkout.
@@ -679,23 +680,19 @@ function saveWorkspace(dir) {
     if (done.error) throw done.error;
     return done;
   };
+  const refusal = ({ stderr }) => new Error(stderr.split("\nHint:")[0].replace(/\s+/g, " ").trim());
   if (!fs.existsSync(path.join(dir, ".jj")) && !sourceFileNewerThan(dir, -Infinity)) return null;
   const missing = missingLayer(dir);
   if (missing) throw new Error(`its warm snapshot ${missing} is gone`);
-  let snapshot = jj("util", "snapshot");
-  if (snapshot.status !== 0) {
-    // Its change was rewritten elsewhere. This saves the files beside the
-    // rewritten change, under the same change id, before moving to that one.
-    jj("workspace", "update-stale");
-    snapshot = jj("util", "snapshot");
-  }
-  if (snapshot.status !== 0) throw new Error(snapshot.stderr.trim());
-  // jj leaves out new files over its size limit and still exits 0.
-  if (snapshot.stderr.includes("Refused to snapshot")) throw new Error(snapshot.stderr.split("\nHint:")[0].replace(/\s+/g, " ").trim());
+  // Refused for a stale workspace. Not `jj workspace update-stale`: it takes
+  // unsaved edits off the disk. jj also leaves out new files over its size
+  // limit, and still exits 0.
+  const snapshot = jj("util", "snapshot");
+  if (snapshot.status !== 0 || snapshot.stderr.includes("Refused to snapshot")) throw refusal(snapshot);
   // In a workspace the repo has forgotten, a snapshot saves nothing and exits 0.
-  const change = jj("log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "change_id");
-  if (change.status !== 0) throw new Error(change.stderr.trim());
-  return change.stdout.trim();
+  const commit = jj("log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id");
+  if (commit.status !== 0) throw refusal(commit);
+  return commit.stdout.trim();
 }
 
 /**
@@ -998,8 +995,8 @@ function readProjectRuns(projectDir, alive) {
  * cancelled, with the fork files next to each. Never removes a workspace of a
  * chat the dashboard lists or can reopen (running, paused, completed, closed),
  * of a live run, used by a process, or with a file edited within `maxAgeMs`
- * (editedSince). Saves its files in jj first (saveWorkspace), so `jj log` still
- * has the work, and keeps the workspace when that fails. Then runs `jj workspace
+ * (editedSince). Saves its files in jj first (saveWorkspace) and logs the commit
+ * (`jj show <commit>`), and keeps the workspace when that fails. Then runs `jj workspace
  * forget <name>` best-effort and removes the directory.
  */
 export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
@@ -1121,19 +1118,19 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
             const runs = readProjectRuns(projectDir, alive);
             return mayRemove(runs, readInUse(), entry, runOf(runs, entry, resolvedWs, realWs));
           };
-          let change;
+          let commit;
           let withFork = false; // A leftover's fork files are judged on their own, above.
           beforeChange();
           if (!leftover) {
             // Judged again after the save: an agent may have started meanwhile.
             if (stillUnused()) {
               try {
-                change = save(wsDir);
+                commit = save(wsDir);
               } catch (error) {
                 throw new Error(`kept, its files could not be saved in jj: ${error.message}`);
               }
             }
-            if (change === undefined || !stillUnused()) {
+            if (commit === undefined || !stillUnused()) {
               result.skipped += 1;
               continue;
             }
@@ -1157,7 +1154,7 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
             project,
             path: wsDir,
             workspaceName,
-            change,
+            commit,
             runId: run?.id ?? entry,
             reason: run ? `run ${run.status}, stale workspace` : "run missing, stale workspace",
             bytes,

@@ -308,13 +308,38 @@ test("a fork moved onto a newer base matches it byte for byte, symlinks and mode
   assert.deepEqual(manifest(ws, enter, [process.execPath]), want);
 
   // The hourly cleanup removes a finished fork nobody mounts any more, and the
-  // edits jj had not seen stay in the repo.
+  // edits jj had not seen are in the commit it logs. A workspace jj refuses to
+  // snapshot keeps every file as it is.
   sh(ws, enter, ["sh", "-ec", "echo edited > new.txt; rm ident.txt"]);
+  const refused = (name) => {
+    const dir = path.join(path.dirname(ws), name);
+    sh(repo, "jj", ["workspace", "add", dir, "--name", `rudder-${name}`, "-m", name]);
+    fs.writeFileSync(path.join(dir, "new.txt"), "unsaved\n");
+    fs.writeFileSync(path.join(dir, "src", "f2.txt"), "unsaved\n");
+    fs.rmSync(path.join(dir, "ident.txt"));
+    return { dir, files: manifest(dir, process.execPath) };
+  };
   const machine = { codeDir: root, rudderHome: path.join(root, "rudder-home") };
-  const swept = sweepStaleWorkspaces(machine, { now: Date.now() + 25 * 3_600_000 });
-  assert.deepEqual([swept.errors, fs.existsSync(ws)], [[], false]);
-  const { change } = JSON.parse(fs.readFileSync(path.join(root, "rudder-home", "cleanup", "actions.jsonl"), "utf8").trim().split("\n").at(-1));
-  assert.equal(sh(repo, "jj", ["--ignore-working-copy", "diff", "--summary", "-r", change]), "D ident.txt\nA new.txt\n");
+  const sweep = () => sweepStaleWorkspaces(machine, { now: Date.now() + 25 * 3_600_000 });
+  const keptAsIs = ({ dir, files }, errors, why) => {
+    assert.ok(errors.some((error) => error.startsWith(`${dir}: kept`) && why.test(error)), errors.join("\n"));
+    assert.deepEqual(manifest(dir, process.execPath), files);
+  };
+
+  const stale = refused("stale");
+  sh(repo, "jj", ["--ignore-working-copy", "rebase", "-r", '"rudder-stale"@', "-d", "root()"]);
+  const swept = sweep();
+  assert.deepEqual([swept.removed, swept.errors.length], [[ws], 1]);
+  keptAsIs(stale, swept.errors, /working copy is stale/);
+  const { commit } = JSON.parse(fs.readFileSync(path.join(root, "rudder-home", "cleanup", "actions.jsonl"), "utf8").trim().split("\n").at(-1));
+  assert.equal(sh(repo, "jj", ["--ignore-working-copy", "show", "--summary", "-T", "", commit]), "D ident.txt\nA new.txt\n");
+
+  const stuck = refused("stuck");
+  sh(repo, "jj", ["--ignore-working-copy", "op", "abandon", "..@-"]);
+  const again = sweep();
+  assert.deepEqual([again.removed, again.errors.length], [[], 2]);
+  keptAsIs(stuck, again.errors, /sibling/);
+  keptAsIs(stale, again.errors, /./);
 });
 
 test("refreshes stack on the previous snapshot, follow the base, compact when deep, and keep what forks use", { skip: process.platform !== "linux" || !rudderJjPath() }, async (t) => {

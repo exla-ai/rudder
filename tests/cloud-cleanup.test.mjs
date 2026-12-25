@@ -634,7 +634,7 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
     const save = (dir) => {
       if (dir === unsavedWs) throw new Error("big.bin is too large");
       saved.push(path.basename(dir));
-      return "change";
+      return "commit";
     };
     const result = sweepStaleWorkspaces(paths, {
       maxAgeMs: 24 * HOUR,
@@ -680,7 +680,7 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
       now: NOW,
       alive: (pid) => pid === 81004 || pid === 81005 || pid === 81006,
       jj,
-      save: () => makeRun("run-started", "running", { pid: 81006, wsPath: startedWs }) ?? "change",
+      save: () => makeRun("run-started", "running", { pid: 81006, wsPath: startedWs }) ?? "commit",
     });
     assert.deepEqual([second.removed, second.errors], [[], []]);
     assert.ok(fs.existsSync(path.join(startedWs, "src", "index.ts")));

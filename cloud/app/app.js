@@ -62,7 +62,7 @@ import { MachineScreen, WarmChip } from "/app/machine-panel.js";
 import { openMcpPanel } from "/app/mcp-panel.js";
 import { autoReportUiError, feedbackButton, openFeedbackModal, recordUiDiag } from "/app/feedback.js";
 import { createBuildCheck } from "/app/build-check.js";
-import { forgetLastSeen, lastSeen, lastSeenLabel, seeing } from "/app/last-seen.js";
+import { forgetLastSeen, keepLastSeen, lastSeen, lastSeenLabel, seeing } from "/app/last-seen.js";
 import { unsavedFileEdits } from "/app/file-view.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
 import { FlowScreen } from "/app/flow-screen.js";
@@ -7574,6 +7574,7 @@ if (pairFromLink && !NATIVE) {
 }
 store.lastSeen = lastSeen();
 mountScreen();
+if (store.lastSeen) keepLastSeen(store.lastSeen);
 refreshState().then(() => {
   pollState();
   approvePendingComputer();

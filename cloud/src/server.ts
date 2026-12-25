@@ -821,7 +821,9 @@ let authHandler = toNodeHandler(auth.handler);
 const server = http.createServer({ noDelay: true }, async (req, res) => {
   const requestStartedAt = performance.now();
   res.once("finish", () => {
-    schedulePersistDatabase();
+    if (countChanges.get() !== persistedChanges) {
+      schedulePersistDatabase(req.url?.startsWith("/api/auth") ? PERSIST_SOON_MS : PERSIST_WINDOW_MS);
+    }
     telemetry.recordRequest(req.method, req.url || "/", res.statusCode, (performance.now() - requestStartedAt) / 1000);
   });
   try {
@@ -2112,9 +2114,19 @@ async function sweepIdleWorkspaces(): Promise<void> {
   }
 }
 
+// How long a save waits for more writes to join it. Most requests write only
+// bookkeeping (when a token was last used) and take the long window. Sign-ins,
+// worker tokens, machine ids and other explicit saves take the short one.
+const PERSIST_SOON_MS = 750;
+const PERSIST_WINDOW_MS = 15_000;
 let persistTimer: NodeJS.Timeout | undefined;
-let persistInFlight = false;
-let persistAgain = false;
+let persistDueAt = 0;
+let persistInFlight: Promise<void> | undefined;
+// total_changes() as of the last upload S3 accepted. Every write, Better Auth's
+// included, goes through this one connection, so an equal count means S3
+// already has these rows. Undefined until the first upload.
+let persistedChanges: number | undefined;
+const countChanges = database.prepare("select total_changes()").pluck();
 
 // S3 holds the only copy of the state, and the first write after boot uploads
 // over it. So only a missing object may start empty: any other failure throws,
@@ -2143,17 +2155,24 @@ async function restoreDatabaseFromS3(): Promise<void> {
   await fs.writeFile(dbPath, buffer, { mode: 0o600 });
 }
 
-function schedulePersistDatabase(): void {
+function schedulePersistDatabase(withinMs = PERSIST_SOON_MS): void {
   if (!snapshotBucket || !persistStateToS3) {
     return;
   }
+  // A pending save only ever moves sooner. Pushing it back let steady traffic
+  // hold off the upload forever.
+  const dueAt = performance.now() + withinMs;
   if (persistTimer) {
+    if (persistDueAt <= dueAt) {
+      return;
+    }
     clearTimeout(persistTimer);
   }
+  persistDueAt = dueAt;
   persistTimer = setTimeout(() => {
     persistTimer = undefined;
     void persistDatabaseToS3();
-  }, 750);
+  }, withinMs);
   persistTimer.unref?.();
 }
 
@@ -2161,12 +2180,24 @@ async function persistDatabaseToS3(): Promise<void> {
   if (!snapshotBucket || !persistStateToS3) {
     return;
   }
-  if (persistInFlight) {
-    persistAgain = true;
+  // A running upload may have read the file before the caller's write. Wait for
+  // it, then upload whatever it missed.
+  while (persistInFlight) {
+    await persistInFlight;
+  }
+  if (countChanges.get() === persistedChanges) {
     return;
   }
-  persistInFlight = true;
+  persistInFlight = uploadDatabase().finally(() => {
+    persistInFlight = undefined;
+  });
+  await persistInFlight;
+}
+
+async function uploadDatabase(): Promise<void> {
   try {
+    // Counted before the read, so a write during the upload stays unsaved.
+    const changes = countChanges.get() as number;
     database.pragma("wal_checkpoint(FULL)");
     const body = await fs.readFile(dbPath);
     await s3.send(new PutObjectCommand({
@@ -2176,14 +2207,10 @@ async function persistDatabaseToS3(): Promise<void> {
       ContentType: "application/vnd.sqlite3",
       ServerSideEncryption: "AES256",
     }));
+    persistedChanges = changes;
   } catch (error) {
     console.warn(`rudder cloud state persist failed: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    persistInFlight = false;
-    if (persistAgain) {
-      persistAgain = false;
-      schedulePersistDatabase();
-    }
+    schedulePersistDatabase(PERSIST_WINDOW_MS);
   }
 }
 
@@ -2313,6 +2340,7 @@ function issueRudderToken(accountId: string, email?: string): { token: string; a
     createdAt: now,
     lastUsedAt: now,
   });
+  schedulePersistDatabase();
   return { token: rudderToken, accountId, email };
 }
 
@@ -3147,7 +3175,7 @@ async function handleSecretsApi(req: IncomingMessage, res: ServerResponse, url: 
     const body = await readJsonBody(req, 4 * 1024 * 1024);
     const saved = secretsVault().put(authContext.accountId, parseSecretItem(body));
     // Persist immediately: a secret acknowledged to the client must survive a
-    // control-plane crash, not wait out the 750ms debounce window.
+    // control-plane crash, not wait out the save window.
     await persistDatabaseToS3();
     sendJson(res, 200, { ok: true, secret: saved as unknown as Json });
     return;
@@ -3427,6 +3455,8 @@ async function createSail(
     updatedAt: now,
   });
 
+  schedulePersistDatabase();
+
   // Announce the new instance into the shared Slack channel so it is talk-able
   // from there. Fire-and-forget: a Slack hiccup must never fail a launch.
   void announceSailToSlack(id, task, repoName, runtime);
@@ -3478,6 +3508,7 @@ async function createSail(
     machineState: machine.state ?? null,
     updatedAt: new Date().toISOString(),
   });
+  schedulePersistDatabase();
   return getAccountSail(id, accountId) ?? {
     id,
     status,
@@ -3675,6 +3706,7 @@ async function refreshByoVmBootstrap(sail: Sail, accountId: string): Promise<Sai
     workerTokenHash: tokenHash(workerToken),
     updatedAt: now,
   });
+  schedulePersistDatabase();
   const next = getAccountSail(sail.id, accountId) ?? { ...sail, updatedAt: now };
   return {
     ...next,
@@ -3922,6 +3954,7 @@ async function createWorkspace(
     machineState: started.machineState,
     updatedAt: new Date().toISOString(),
   });
+  schedulePersistDatabase();
   const workspace = (findWorkspaceById.get(id) as Record<string, unknown> | undefined);
   const result = workspace ? rowToWorkspace(workspace) : {
     id,
@@ -4014,6 +4047,7 @@ async function ensureCloneWorkspace(accountId: string, body: Json): Promise<Json
     machineState: started.machineState,
     updatedAt: new Date().toISOString(),
   });
+  schedulePersistDatabase();
   const next = findWorkspaceById.get(id) as Record<string, unknown> | undefined;
   return { ...(next ? rowToWorkspace(next) : { id, accountId, workspaceKey }), isNew: true } as unknown as JsonRecord;
 }
@@ -4225,6 +4259,7 @@ async function reuseOrRestartWorkspace(
     machineState: started.machineState,
     updatedAt: new Date().toISOString(),
   });
+  schedulePersistDatabase();
   updateWorkspaceActivity.run({ id: workspace.id, lastActivityAt: now, updatedAt: now });
   const next = findWorkspaceById.get(workspace.id) as Record<string, unknown> | undefined;
   return { ...(next ? rowToWorkspace(next) : workspace), isNew: true } as unknown as JsonRecord;
@@ -4276,6 +4311,7 @@ async function recreateCloneWorkspaceMachine(
     machineState: started.machineState,
     updatedAt: new Date().toISOString(),
   });
+  schedulePersistDatabase();
   updateWorkspaceActivity.run({ id: workspace.id, lastActivityAt: now, updatedAt: now });
   const next = findWorkspaceById.get(workspace.id) as Record<string, unknown> | undefined;
   return { ...(next ? rowToWorkspace(next) : workspace), isNew: true } as unknown as JsonRecord;
@@ -5421,6 +5457,7 @@ function requireWorkerBearer(req: IncomingMessage, sailRow: Record<string, unkno
     // The home booted with the token its idle update gave it. From now on that
     // is the only one: the token it replaced stops working.
     promoteWorkerToken(next, new Date().toISOString());
+    schedulePersistDatabase();
     return;
   }
   if (!hash || !expected || hash !== expected) {
@@ -6087,6 +6124,7 @@ async function createHome(accountId: string, region: string | null): Promise<Wor
     const machine = await createFlyWorkspaceMachine(homeMachineParams({ id, accountId }, workerToken, regionToUse, volume.id));
     const started = workspaceStartResult(machine.state);
     updateWorkspaceMachine.run({ id, status: started.status, machineId: machine.id ?? null, machineState: started.machineState, updatedAt: new Date().toISOString() });
+    schedulePersistDatabase();
   } catch (error) {
     recordStartFailure("workspace", id, error);
     throw error;
@@ -6203,6 +6241,7 @@ function rotateHomeWorkerToken(homeId: string, updatedAt: string): string {
   const hash = tokenHash(workerToken);
   updateWorkspaceWorkerToken.run({ id: homeId, workerTokenHash: hash, updatedAt });
   setHomeRepoTokens.run({ homeId, workerTokenHash: hash, updatedAt });
+  schedulePersistDatabase();
   return workerToken;
 }
 
@@ -6437,6 +6476,7 @@ async function updateFlyHome(home: Workspace, raw: Record<string, unknown>, now:
     // lock the home out.
     const workerToken = `rdrw_${randomBytes(32).toString("base64url")}`;
     setNextWorkerToken.run({ homeId: home.id, nextHash: tokenHash(workerToken), updatedAt: new Date().toISOString() });
+    schedulePersistDatabase();
     const env = config.env && typeof config.env === "object" ? config.env as JsonRecord : {};
     await flyRequest<FlyMachine>(
       `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
@@ -6525,6 +6565,7 @@ async function updateExternalHome(home: Workspace, now: number, reason: "idle" |
   try {
     console.log(`[home] ${home.id} ${reason} on ${reportedImage} (external host); updating to ${targetImage}`);
     setNextWorkerToken.run({ homeId: home.id, nextHash, updatedAt: new Date().toISOString() });
+    schedulePersistDatabase();
     await homeRpc(home.id, "update", { image: targetImage, workerToken, whenIdle: reason === "idle" }, 30_000);
     return null;
   } catch (error) {
@@ -6841,6 +6882,7 @@ async function recreateHomeMachine(home: Workspace): Promise<Workspace> {
   updateWorkspaceMachine.run({ id: home.id, status: started.status, machineId: machine.id ?? null, machineState: started.machineState, updatedAt: new Date().toISOString() });
   setHomeRepoStatus.run({ homeId: home.id, status: started.status, updatedAt: now });
   updateWorkspaceActivity.run({ id: home.id, lastActivityAt: now, updatedAt: now });
+  schedulePersistDatabase();
   return rowToWorkspace(findWorkspaceById.get(home.id));
 }
 

@@ -889,7 +889,8 @@ rudder-cloud/rudder-cloud.sqlite` locally, or restored from S3 at
 `rudder_workspaces` (unique on `account_id + workspace_key`), `rudder_settings` (OAuth
 client ids/secrets), plus the Better Auth tables. **Stateless control plane:** when
 `RUDDER_CLOUD_PERSIST_STATE=1` and `RUDDER_S3_BUCKET` is set, SQLite is restored from S3
-on boot and persisted after each request (debounced), so the Fly app can restart without
+on boot and saved when a row changed (within 750 ms for sign-ins, worker tokens and
+machine ids, otherwise within 15 s of a request), so the Fly app can restart without
 losing sails/workspaces. Deploy config: `cloud/fly.toml` + `cloud/Dockerfile`.
 
 ### 9.6 Runtimes: Fly Machines + BYOC

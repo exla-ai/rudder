@@ -102,7 +102,8 @@ export async function api(path, { method = "GET", body, raw, signal } = {}) {
 /**
  * A poll (the app's state, a chat) with the ETag of the copy the caller has:
  * `{ data, etag }`, where `data` is null when that copy is still current (a
- * 304, no body). `heard` is called as the answer and each part of it arrives.
+ * 304, no body). `watch` is the ticket a `watch=1` read brings (chat-watch.js).
+ * `heard` is called as the answer and each part of it arrives.
  */
 export async function pollApi(path, { etag = null, signal, heard } = {}) {
   const headers = authHeaders();
@@ -110,9 +111,10 @@ export async function pollApi(path, { etag = null, signal, heard } = {}) {
   const res = await request(path, { method: "GET", headers, signal });
   heard?.();
   const tag = (res.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, "") || null;
-  if (res.status === 304) return { data: null, etag: tag };
+  const watch = res.headers.get("X-Rudder-Watch");
+  if (res.status === 304) return { data: null, etag: tag, watch };
   const parts = heard && res.body?.pipeThrough(new TransformStream({ transform(part, out) { heard(); out.enqueue(part); } }));
-  return { data: await answer(parts ? new Response(parts, res) : res), etag: tag };
+  return { data: await answer(parts ? new Response(parts, res) : res), etag: tag, watch };
 }
 
 /*

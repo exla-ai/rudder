@@ -30,6 +30,7 @@ import { NOTES_ICON, followNotes, notesButton, openNotes } from "/app/notes.js";
 import { btwButton, followBtw, openBtw } from "/app/btw-panel.js";
 import { followTerminal, setTerminal, terminalOpen } from "/app/terminal-panel.js";
 import { followShell, setShell, shellOpen } from "/app/shell-panel.js";
+import { chatWatch } from "/app/chat-watch.js";
 import { followFileLink, mountFileRefs } from "/app/file-link.js";
 import { sideHasFocus, sideOccupant, wirePaneDividers } from "/app/side-panel.js";
 import { mountCommandPalette, openPicker } from "/app/command-palette.js";
@@ -6375,6 +6376,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     inflight?.abort();
     const controller = new AbortController();
     inflight = controller;
+    changed = false;
     // With earlier pages loaded, the newest page starts where they end (its
     // `after` cursor), so messages that scroll out of its last 300 stay shown.
     const pin = store.earlier.get(key)?.pin ?? null;
@@ -6387,10 +6389,12 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       }
       // Edits the home answered "queued" (chat-edit.js): their receipts too.
       for (const id of editAction.queued()) page.append("pending", id);
+      if (!ro && shown() && watch.wanted()) page.set("watch", "1");
       const query = page.toString();
       const have = store.transcripts.get(key);
-      const { data: t, etag } = await livePoll(transcriptUrl(query ? `&${query}` : ""), { etag: have && have === tag.t ? tag.etag : null, signal: controller.signal });
+      const { data: t, etag, watch: ticket } = await livePoll(transcriptUrl(query ? `&${query}` : ""), { etag: have && have === tag.t ? tag.etag : null, signal: controller.signal });
       if (controller.signal.aborted) return;
+      if (ticket && shown()) watch.open(ticket);
       // Asked for before the first earlier page pinned it: the next poll asks again.
       if ((store.earlier.get(key)?.pin ?? null) !== pin) return;
       const hadNotice = !!transcriptNotice;
@@ -6429,6 +6433,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       }
     } catch (err) {
       if (controller.signal.aborted) return;
+      // No answer at all: the socket is likely dead too.
+      if (!err.status) watch.close();
       // The state poll says so (refreshState), and one toast is enough for the
       // same outage; the chat stays as it is.
       if (err.quiet) { lastErr = err.message; return; }
@@ -7131,7 +7137,8 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   // waits on an answer or a message of yours is on its way (fastPoll), else
   // every CHAT_IDLE_MS, and at once when the app's state shows the agent
   // changed (noteState). An unchanged chat is a 304 with no body, so a
-  // working agent's reply shows within a second of its write.
+  // working agent's step shows within a second of its write, and its words
+  // usually at once: `watch` hears of them (chat-watch.js).
   const CHAT_LIVE_MS = 1000;
   const CHAT_IDLE_MS = 10000;
   // After a send, how long the state and the chat stay fast until the agent
@@ -7140,6 +7147,19 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   const BOOST_MS = 45000;
   let timer = null;
   let ticking = false;
+  let changed = false; // since the read on its way was asked for
+  // The machine says the chat has news: read it now, not at the next poll.
+  const shown = () => !destroyed && !document.hidden && !el.classList.contains("tab-off");
+  const watch = chatWatch(ws, run, () => {
+    if (!shown()) { watch.close(); return; }
+    if (inflight) { changed = true; return; }
+    clearTimeout(timer);
+    void tick();
+  });
+  const nextRead = () => {
+    if (changed && !inflight) return 0;
+    return ro ? (waking ? 10000 : 3000) : waking ? 5000 : chatLive() ? CHAT_LIVE_MS : CHAT_IDLE_MS;
+  };
   const chatLive = () => fastPoll() || (store.pending.get(key) || []).some((p) => p.state !== "failed");
   const tick = async () => {
     if (destroyed || document.hidden) return;
@@ -7153,7 +7173,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     }
     // A foreground refresh can overlap an outstanding poll. Keep one timer.
     clearTimeout(timer);
-    if (!destroyed && !document.hidden) timer = setTimeout(tick, ro ? (waking ? 10000 : 3000) : waking ? 5000 : chatLive() ? CHAT_LIVE_MS : CHAT_IDLE_MS);
+    if (!destroyed && !document.hidden) timer = setTimeout(tick, nextRead());
   };
   // A message just went: the state at once, and the state and the chat fast
   // until the agent is seen working (noteState) or BOOST_MS passes.
@@ -7195,7 +7215,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       void loadTranscript({ replace: true }).finally(() => {
         if (!destroyed && !document.hidden) {
           clearTimeout(timer);
-          timer = setTimeout(tick, ro ? (waking ? 10000 : 3000) : waking ? 5000 : chatLive() ? CHAT_LIVE_MS : CHAT_IDLE_MS);
+          timer = setTimeout(tick, nextRead());
         }
       });
       return;
@@ -7204,6 +7224,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   };
   const onVis = () => {
     clearTimeout(timer);
+    watch.close();
     if (document.hidden) resetInput();
     else wakeChat(true);
   };
@@ -7256,6 +7277,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       destroyed = true;
       resetInput();
       clearTimeout(timer);
+      watch.close();
       inflight?.abort();
       for (const k of store.details.keys()) if (k.startsWith(`${key}|`)) store.details.delete(k);
       stopMarkdownReady();

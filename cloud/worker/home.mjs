@@ -45,6 +45,7 @@ import { discoverProjectPreviewProcesses, ignoredPreviewProcess, probeTailnetUrl
 import { createTailscale } from "./tailscale-login.mjs";
 import { createTerminalTransport } from "./terminal-transport.mjs";
 import { createMachineShell } from "./machine-shell.mjs";
+import { createChatWatch } from "./chat-watch.mjs";
 import { createProjectControl } from "./project-control.mjs";
 import { RUN_WATCH_MS, createRunWatch, runSignature } from "./run-watch.mjs";
 import { queueSteer, readSteerReceipt, waitRunWorking, waitSteerReceipt, withdrawSteer } from "./steer-inbox.mjs";
@@ -1226,6 +1227,10 @@ function connectControl() {
       }
       return;
     }
+    if (message?.type === "chat-watch") {
+      chatWatch.set(message);
+      return;
+    }
     if (message?.type === "shell-input") {
       machineShell.input(message.data);
       return;
@@ -1255,6 +1260,7 @@ function connectControl() {
     if (controlSocket === socket) {
       controlSocket = null;
       machineShell.linkDown();
+      chatWatch.clear();
     }
     if (code === 4410 || code === 1008) {
       log(`control closed (${code}); not reconnecting`);
@@ -1347,6 +1353,12 @@ function restartFields(record, options) {
 
 // The app's Terminal (machine-shell.mjs): a shell with what agents here get.
 const machineShell = createMachineShell({ spawn: pty.spawn, cwd: HOME, env: baseChildEnv, send: (message) => sendControl(message), ping: (data) => controlSocket.ping(data) });
+
+const chatWatch = createChatWatch({
+  poll: (workspaceId, runId) => transcriptPoll(projects.get(workspaceId).dir, runId, { limit: 300, home: HOME }),
+  send: (message) => sendControl(message),
+  log,
+});
 
 function sendControl(message, socket = controlSocket) {
   if (socket === controlSocket && controlSocket?.readyState === WebSocket.OPEN) {

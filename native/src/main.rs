@@ -13280,7 +13280,7 @@ impl App {
         if text.ends_with('\n') {
             rewritten.push('\n');
         }
-        let _ = std::fs::write(&path, rewritten);
+        let _ = replace_rudder_md(&path, &rewritten);
         drop(lock);
         for action in actions {
             // The handlers report through self.notice on BOTH paths (push_activity
@@ -23201,8 +23201,7 @@ fn clear_orchestrator_plan_markers(repo_root: &Path) -> Result<()> {
     if text.ends_with('\n') {
         rewritten.push('\n');
     }
-    std::fs::write(path, rewritten.as_bytes())?;
-    Ok(())
+    replace_rudder_md(&path, &rewritten)
 }
 
 fn is_orchestrator_skill_marker(line: &str) -> bool {

@@ -2359,14 +2359,18 @@ pub(crate) fn forget_jj_workspace(
             );
         }
     }
-    // An update rendered before this must not put a file back in the folder.
-    context_written().insert(path.to_path_buf(), next_context_sequence());
+    // No update may put a file in the folder while it is being deleted.
+    context_written().insert(path.to_path_buf(), u64::MAX);
     remove_fork_state(path);
-    if path.exists() {
+    let removed = if path.exists() {
         unlock_overlay_work(&path.join(".jj").join("working_copy").join("work"));
-        fs::remove_dir_all(path)?;
-    }
-    Ok(())
+        fs::remove_dir_all(path)
+    } else {
+        Ok(())
+    };
+    // A folder that could not be deleted gets updates again.
+    context_written().insert(path.to_path_buf(), next_context_sequence());
+    Ok(removed?)
 }
 
 /// Record a workspace's on-disk edits in its jj working-copy commit. Forgetting
@@ -3384,17 +3388,19 @@ impl ContextUpdate {
                 RUDDER_SHARED_CONTEXT_FILE,
                 &format!("{AGENT_WORKSPACES_DIR}/"),
                 &format!("{LEGACY_AGENT_WORKSPACES_DIR}/"),
+                // Left behind when Rudder is killed in the middle of a write.
+                "RUDDER.md.*.tmp",
             ],
         )?;
         let push_status = self.push_status.unwrap_or_else(|| git_push_status(&self.repo_root));
         let body = (self.body)(&push_status);
         for workspace in &self.workspaces {
-            if fenced.load(std::sync::atomic::Ordering::SeqCst) {
-                return Ok(());
-            }
             // Locked per file (the TS side takes the same lock), so the App loop
             // never waits for more than one of them.
             let mut lock = acquire_rudder_md_lock(&self.repo_root);
+            if fenced.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(());
+            }
             // A newer update got here first, or the workspace is being removed.
             if lock.written.get(workspace).is_some_and(|newest| *newest > self.sequence) || !workspace.exists() {
                 continue;
@@ -3402,7 +3408,7 @@ impl ContextUpdate {
             write_merged_rudder_md(&workspace.join("RUDDER.md"), &body, self.plan_retention)?;
             lock.written.insert(workspace.clone(), self.sequence);
         }
-        copy_shared_context(&self.repo_root, &self.workspaces, self.sequence)
+        copy_shared_context(&self.repo_root, &self.workspaces, self.sequence, fenced)
     }
 }
 
@@ -3411,6 +3417,11 @@ impl ContextUpdate {
 /// thread, so an older one must not land on a newer one or in a folder that is
 /// being deleted. Also keeps this process's own writers apart.
 static CONTEXT_WRITTEN: std::sync::Mutex<BTreeMap<PathBuf, u64>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Returns once no write is in progress, so a flag set before it stops them all.
+pub(crate) fn wait_for_context_write() {
+    drop(context_written());
+}
 
 fn context_written() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, u64>> {
     CONTEXT_WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3822,10 +3833,16 @@ pub(crate) fn sync_shared_context_surfaces(
         repo_root,
         &rudder_context_workspaces(repo_root, agents, pending),
         next_context_sequence(),
+        &Default::default(),
     )
 }
 
-fn copy_shared_context(repo_root: &Path, targets: &[PathBuf], sequence: u64) -> Result<()> {
+fn copy_shared_context(
+    repo_root: &Path,
+    targets: &[PathBuf],
+    sequence: u64,
+    fenced: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     let source = shared_context_path(repo_root);
     if !source.exists() {
         return Ok(());
@@ -3834,14 +3851,17 @@ fn copy_shared_context(repo_root: &Path, targets: &[PathBuf], sequence: u64) -> 
 
     for workspace in targets {
         let target = workspace.join(RUDDER_SHARED_CONTEXT_FILE);
-        if target == source || !workspace.exists() {
+        if target == source {
             continue;
         }
-        exclude_shared_context_in_workspace(workspace);
         let written = context_written();
+        if fenced.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
         if written.get(workspace).is_some_and(|newest| *newest > sequence) || !workspace.exists() {
             continue;
         }
+        exclude_shared_context_in_workspace(workspace);
         // Read with the lock held, so a copy never carries what `/share` just replaced.
         let content = fs::read(&source)?;
         match fs::read(&target) {
@@ -4016,13 +4036,15 @@ impl Drop for RudderMdLock {
 }
 
 pub(crate) fn acquire_rudder_md_lock(repo_root: &Path) -> RudderMdLock {
-    let written = context_written();
     let lock = repo_root.join(".rudder").join("rudder-md.lock");
     if let Some(parent) = lock.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let deadline = Instant::now() + RUDDER_MD_LOCK_WAIT;
     loop {
+        // Let go again before sleeping: while another process has the folder, the
+        // App loop must not also wait for the writer thread.
+        let written = context_written();
         if fs::create_dir(&lock).is_ok() {
             return RudderMdLock { dir: Some(lock), written };
         }
@@ -4038,6 +4060,7 @@ pub(crate) fn acquire_rudder_md_lock(repo_root: &Path) -> RudderMdLock {
         if Instant::now() >= deadline {
             return RudderMdLock { dir: None, written };
         }
+        drop(written);
         std::thread::sleep(RUDDER_MD_LOCK_RETRY);
     }
 }
@@ -4056,10 +4079,14 @@ fn write_merged_rudder_md(
     if merged == existing {
         return Ok(());
     }
-    // Atomic temp+rename so a concurrent reader (a worker re-reading shared
-    // context mid-task) never sees a half-written file.
+    replace_rudder_md(path, &merged)
+}
+
+/// Atomic temp+rename so a concurrent reader (a worker re-reading shared
+/// context mid-task) never sees a half-written file, and a kill never leaves one.
+pub(crate) fn replace_rudder_md(path: &Path, text: &str) -> Result<()> {
     let temp = path.with_extension(format!("md.{}.tmp", std::process::id()));
-    fs::write(&temp, merged.as_bytes())?;
+    fs::write(&temp, text)?;
     fs::rename(&temp, path)?;
     Ok(())
 }
@@ -4271,10 +4298,7 @@ pub(crate) fn replace_rudder_plan_block(repo_root: &Path, plan_block: &str) -> R
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temp = path.with_extension(format!("md.{}.tmp", std::process::id()));
-    fs::write(&temp, preserved.as_bytes())?;
-    fs::rename(&temp, path)?;
-    Ok(())
+    replace_rudder_md(&path, &preserved)
 }
 
 /// Rudder's own files (RUDDER.md, the agent workspaces, generated skills) are

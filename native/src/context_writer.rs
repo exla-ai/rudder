@@ -48,9 +48,10 @@ impl ContextWriter {
         rx.recv().map_err(|_| anyhow::anyhow!("the RUDDER.md writer stopped"))?
     }
 
-    /// Another dashboard owns the project now: write nothing more.
+    /// Another dashboard owns the project now: write nothing more once this returns.
     pub(crate) fn fence(&self) {
         self.fenced.store(true, Ordering::SeqCst);
+        wait_for_context_write();
     }
 
     fn send(&self, job: Job) -> Result<()> {

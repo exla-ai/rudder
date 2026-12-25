@@ -278,9 +278,8 @@ fn shutdown_app_until(
         }
     }
     if let Err(error) = if can_publish {
-        app.write_rudder_context_timed(None).and_then(|()| app.context_writer.flush())
+        app.write_rudder_context_timed(None)
     } else {
-        app.context_writer.fence();
         Ok(())
     } {
         failures.push(format!("context: {error:#}"));

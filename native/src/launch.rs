@@ -253,7 +253,7 @@ pub(crate) fn codex_fork_command(
         "--dangerously-bypass-approvals-and-sandbox".to_string(),
     ];
     push_codex_resume_cwd_current(&mut args);
-    push_codex_worker_config_overrides(&mut args, effort);
+    push_codex_worker_config_overrides(&mut args, model, effort);
     if !model.trim().is_empty() {
         args.push("-m".to_string());
         args.push(live_codex_model(model).to_string());
@@ -276,7 +276,7 @@ pub(crate) fn codex_resume_command(run: &AgentRun, session_id: &str) -> Terminal
             args.push("--enable".to_string());
             args.push("goals".to_string());
             args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
-            push_codex_worker_config_overrides(&mut args, run.effort);
+            push_codex_worker_config_overrides(&mut args, &run.model, run.effort);
         }
         AgentMode::RudderPlan if run.interactive_orchestrator => {
             // A live conductor must be able to update RUDDER.md/RUDDER_SHARED.md.
@@ -640,7 +640,7 @@ pub(crate) fn agent_command_with_orchestrator_mode_for_policy(
             }
             match mode {
                 AgentMode::Execute | AgentMode::ReviewAll | AgentMode::Main | AgentMode::OneOff => {
-                    push_codex_worker_config_overrides(&mut args, effort);
+                    push_codex_worker_config_overrides(&mut args, model, effort);
                 }
                 AgentMode::Plan | AgentMode::RudderPlan => {
                     push_codex_planner_config_overrides(&mut args, effort);
@@ -1075,17 +1075,12 @@ pub(crate) fn push_codex_interactive_orchestrator_args(
 /// desktop-app notification hooks that expect the official signed launch chain.
 /// Compaction and the output cap come from the v4 session measurement (PLAN.md
 /// section 20): context ran to about 451K of a 475K window before compacting,
-/// and tokens above 150K per request were 44% of all input. The summary is
-/// written in the background from 48% of the window, while the agent works.
-/// No update check: Codex's "Update available" screen at startup stops an
-/// unattended agent.
+/// and tokens above 150K per request were 44% of all input. No update check:
+/// Codex's "Update available" screen at startup stops an unattended agent.
 pub(crate) const CODEX_COMMON_CONFIG: &[&str] = &[
     "notify=[]",
     "model_reasoning_summary=\"detailed\"",
     "model_auto_compact_token_limit=150000",
-    "features.async_compaction.enabled=true",
-    "features.async_compaction.model_async_compact_threshold_percent=48",
-    "suppress_unstable_features_warning=true",
     "tool_output_token_limit=6000",
     "check_for_update_on_startup=false",
 ];
@@ -1132,15 +1127,33 @@ fn push_codex_tool_cache_env(args: &mut Vec<String>) {
     }
 }
 
+/// Codex writes its compaction summary in the background from about 130K tokens,
+/// so the agent keeps working instead of stopping for a minute at the 150K limit
+/// in `CODEX_COMMON_CONFIG`. Codex takes the start as a share of the model's
+/// window: 48% of 272K, 26% of 500K. A failed summary leaves the ordinary
+/// compaction at 150K.
+pub(crate) fn push_codex_background_compaction(args: &mut Vec<String>, window: u64) {
+    const START_TOKENS: u64 = 130_000;
+    let percent = (START_TOKENS * 100).div_ceil(window);
+    args.push("-c".to_string());
+    args.push("features.async_compaction.enabled=true".to_string());
+    args.push("-c".to_string());
+    args.push(format!("features.async_compaction.model_async_compact_threshold_percent={percent}"));
+}
+
 /// Implementation, review, and shipping agents match a direct Codex session:
 /// user-installed plugins and Computer Use are available inside the already
 /// unrestricted worker. Explicit true values prevent a stale global setting from
 /// silently removing capabilities Rudder promises to workers.
 pub(crate) fn push_codex_worker_config_overrides(
     args: &mut Vec<String>,
+    model: &str,
     effort: Option<EffortLevel>,
 ) {
     push_codex_common_config_overrides(args, effort);
+    if let Some(window) = crate::models::codex_context_window(live_codex_model(model)) {
+        push_codex_background_compaction(args, window);
+    }
     args.push("-c".to_string());
     args.push("features.plugins=true".to_string());
     args.push("-c".to_string());

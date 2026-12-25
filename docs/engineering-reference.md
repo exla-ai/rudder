@@ -1981,10 +1981,11 @@ functional but less battle-tested than the local dashboard; treat it as beta.
   `model_auto_compact_token_limit=150000` and `tool_output_token_limit=6000`,
   `check_for_update_on_startup=false` (Codex's "Update available" screen held a
   resumed agent at startup),
-  background compaction from 48% of the model's window
-  (`features.async_compaction`, under development in Codex, off if the
-  connection falls back from WebSocket to HTTP; a failed background summary
-  leaves the ordinary compaction at 150K),
+  for workers background compaction from about 130K tokens
+  (`features.async_compaction`, under development in Codex; the share of the
+  window comes from the model's entry in Codex's `models_cache.json`, and a
+  model that is not listed keeps only the 150K compaction; it does not start
+  when Codex falls back from WebSocket to HTTP),
   and an effort is always sent: the chosen one, else `DEFAULT_EFFORT` (`high`).
   An unset effort used to fall through to `~/.codex/config.toml`, which ran a
   whole v4 session at `max`. The acpx backend has no Codex config passthrough;

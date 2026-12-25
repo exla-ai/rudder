@@ -186,8 +186,8 @@ async fn fork_add(ui: &mut Ui, helper: &CommandHelper, args: &ForkAddArgs) -> Re
         .clone();
     let parent = old.repo().store().get_commit(&parent_id)?;
     let tree = parent.tree();
-    link_lower(&args.lowers_root, &tree, &args.lower).map_err(internal_error)?;
-    let factory = OverlayWorkingCopyFactory { lowers_root: Some(args.lowers_root.clone()) };
+    let lowers_root = link_lower(&args.lowers_root, &tree, &args.lower).map_err(internal_error)?;
+    let factory = OverlayWorkingCopyFactory { lowers_root: Some(lowers_root) };
     let (workspace, repo) =
         Workspace::init_workspace_with_existing_repo(&destination, old.repo_path(), old.repo(), &factory, name)
             .await?;

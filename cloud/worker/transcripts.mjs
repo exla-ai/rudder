@@ -3826,12 +3826,12 @@ export function transcriptPoll(repoDir, runId, { limit = 300, home, before = nul
 
 const HOLD_MS = 8_000;
 const HOLD_CHECK_MS = 100;
-const TOOL_STEPS_MS = 500;
+const TOOL_STEPS_MS = 200;
 
 /**
  * A live chat's poll: `poll(kept)` once its ETag is no longer `etag`, or after
  * HOLD_MS. Words are answered at once. Tool steps come in bursts and each answer
- * is the whole page, so those of half a second go together. A check stats the
+ * is the whole page, so those of 200 ms go together. A check stats the
  * few files the chat was read from, and a session that keeps growing is read
  * again at most a tenth of the time. Aborting `signal` ends it with an error.
  */

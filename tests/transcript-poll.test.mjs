@@ -105,7 +105,7 @@ test("the chat poll is kept until a file it read or the agent's process changes"
   assert.equal(answered, false);
   const step = (uuid, parentUuid) => fs.appendFileSync(file, line({ type: "assistant", uuid, parentUuid, timestamp: at(30), message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: `toolu_${uuid}`, name: "Bash", input: { command: "ls" } }] } }));
   step("t1", "a3");
-  await new Promise((resolve) => setTimeout(resolve, 250));
+  await new Promise((resolve) => setTimeout(resolve, 120));
   assert.equal(answered, false);
   step("t2", "t1");
   const stepped = await held;

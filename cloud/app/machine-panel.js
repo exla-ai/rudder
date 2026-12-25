@@ -1385,7 +1385,12 @@ export function MachineScreen({ navigate, store, onOpenProject } = {}) {
       return;
     }
 
-    cachesSec.setMeta(formatBytes(tc.totalBytes));
+    const measured = ago(tc.measuredAt);
+    cachesSec.setMeta(
+      num(tc.totalBytes) == null
+        ? (tc.measuring ? "Measuring sizes" : "Sizes not available")
+        : `${formatBytes(tc.totalBytes)}${measured ? ` · measured ${measured}` : ""}${tc.measuring ? ", updating" : ""}`
+    );
     rootEl.hidden = !tc.root;
     if (tc.root) setText(rootEl, `Root: ${tc.root}`);
 
@@ -1410,6 +1415,7 @@ export function MachineScreen({ navigate, store, onOpenProject } = {}) {
         <div class="mp-cache-sub"></div>
       </div>`),
       (row, e) => {
+        const known = num(e.bytes) != null;
         const bytes = num(e.bytes) ?? 0;
         const limit = num(e.limitBytes);
         const hasLimit = limit != null && limit > 0;
@@ -1418,7 +1424,9 @@ export function MachineScreen({ navigate, store, onOpenProject } = {}) {
         setText(row.querySelector(".mp-cache-title"), e.name);
         setText(
           row.querySelector(".mp-cache-nums"),
-          hasLimit
+          !known
+            ? (tc.measuring ? "Measuring" : "--")
+            : hasLimit
             ? `${formatBytes(bytes)} / ${formatBytes(limit)} (${Math.round(pct)}%)`
             : `${formatBytes(bytes)} (no limit)`
         );
@@ -1428,7 +1436,7 @@ export function MachineScreen({ navigate, store, onOpenProject } = {}) {
         if (num(e.fileCount) != null) subParts.push(`${formatCount(e.fileCount)} ${e.fileCount === 1 ? "object" : "objects"}`);
         if (num(e.recentFiles24h) != null) subParts.push(`${formatCount(e.recentFiles24h)} written in 24h`);
         const lw = ago(e.lastWriteAt);
-        subParts.push(lw ? `Last write ${lw}` : "No recent writes");
+        if (known) subParts.push(lw ? `Last write ${lw}` : "No recent writes");
         setText(row.querySelector(".mp-cache-sub"), subParts.join(" · "));
       }
     );

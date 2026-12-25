@@ -7224,8 +7224,13 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   };
   const onVis = () => {
     clearTimeout(timer);
-    if (document.hidden) { resetInput(); inflight?.abort(); }
-    else wakeChat(true);
+    if (document.hidden) {
+      resetInput();
+      // End a held read by asking once without holding. WebKit on Linux tells the
+      // server of a dropped request only when it next sends on that connection,
+      // and never closes a dead connection that still owes an answer.
+      if (inflight?.held) void loadTranscript({ replace: true });
+    } else wakeChat(true);
   };
   const onWinFocus = () => {
     if (Date.now() - lastWakeAt < 1000) return;

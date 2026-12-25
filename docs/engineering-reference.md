@@ -1183,7 +1183,11 @@ brain lives in the cloud, and the phone is a first-class client.
   below the shell its tools run in) is never published; 16 Gmail MCP ports
   were;
   if HTTPS certs are off on the tailnet the link falls back to plain http (userspace
-  mode forwards tailnet connections to 127.0.0.1).
+  mode forwards tailnet connections to 127.0.0.1). The dev server is asked for the
+  home's tailnet name, which Vite 6.1 and later answers because every agent
+  launch sets `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` to it (`agent_tool_env`).
+  Older Vite, Next 16, Nuxt, Storybook and webpack-dev-server need the name in
+  the project's own config.
 - **Remote Control.** `RUDDER_REMOTE_CONTROL=1` (set by the supervisor) makes
   `augment_worker_command` add `--remote-control "<repo> · <id>"` to every Claude
   worker/main pane. The one-time consent is `remoteDialogSeen: true` in

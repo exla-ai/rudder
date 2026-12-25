@@ -1108,10 +1108,7 @@ fn push_codex_common_config_overrides(args: &mut Vec<String>, effort: Option<Eff
 /// not reach them (src/codex-config.ts `codexShellEnvConfigArgs` does the same
 /// for TS launches). Claude passes its environment through unchanged.
 fn push_codex_tool_cache_env(args: &mut Vec<String>) {
-    let Some(vars) = env::var("RUDDER_AGENT_TOOL_ENV")
-        .ok()
-        .and_then(|json| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&json).ok())
-    else {
+    let Some(vars) = rudder_native::pty_terminal::agent_tool_env() else {
         return;
     };
     for (name, value) in vars {

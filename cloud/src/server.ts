@@ -8411,6 +8411,12 @@ async function serveAppFile(req: IncomingMessage, res: ServerResponse, pathname:
     "content-type": APP_CONTENT_TYPES[path.extname(target)] ?? "application/octet-stream",
     "cache-control": asset ? "public, max-age=31536000, immutable" : "no-cache",
   };
+  // The iPhone and Mac apps have no service worker to keep the shell. WebKit
+  // opens the copy it has and asks for the current one at the same time, so a
+  // deploy shows on the open after, and no build is ever kept for longer.
+  if (target === shell && /\bRudder(iOS|Mac)\//.test(req.headers["user-agent"] ?? "")) {
+    headers["cache-control"] = "private, max-age=0, stale-while-revalidate=604800";
+  }
   if (path.basename(target) === "sw.js") {
     headers["service-worker-allowed"] = "/app";
   }

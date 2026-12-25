@@ -122,6 +122,10 @@ serverTest("a home machine's repos, state and phone requests flow over its contr
   const shell = await fetch(`${base}/app/p/libra-test/a/some-run`);
   assert.equal(shell.status, 200, "client routes fall back to the app shell");
   assert.equal(shell.headers.get("cache-control"), "no-cache", "a deploy shows on the next open");
+  for (const app of ["RudderiOS/6.10.0", "RudderMac/6.10.0"]) {
+    const inApp = await fetch(`${base}/app`, { headers: { "user-agent": `Mozilla/5.0 AppleWebKit/605.1.15 (KHTML, like Gecko) ${app}` } });
+    assert.equal(inApp.headers.get("cache-control"), "private, max-age=0, stale-while-revalidate=604800", "the apps open the copy they have");
+  }
   const shellHtml = await shell.text();
   assert.match(shellHtml, /<html/i);
   // The bundle the shell names never changes under its name; one this build lacks is a 404, not the shell.

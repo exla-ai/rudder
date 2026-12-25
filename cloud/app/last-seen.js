@@ -7,14 +7,25 @@
 // Cloud pairs it with `rudder_viewer`, a readable id of the same session, set
 // and cleared in the same answers (createBetterAuth): the copy names the viewer
 // it was saved for and is erased, never drawn, for any other or none. The
-// iPhone and Mac apps and a paired browser sign in with a token of their own,
-// not that cookie, and keep nothing.
+// iPhone and Mac apps hand the page a token instead of that cookie, a new one
+// at every sign-in: their copy names a mark of it. A paired browser keeps
+// nothing.
 import { NATIVE, ls } from "/app/core.js";
 import { rel } from "./time.js";
 
 const KEY = "rudder.lastSeen";
 const MAX_AGE_MS = 7 * 86400_000;
-const viewer = () => (NATIVE || ls.get("rudder.token") ? null : /(?:^|; )rudder_viewer=([\w-]+)/.exec(document.cookie)?.[1] ?? null);
+// Tells the app's tokens apart without holding any of one.
+function tokenMark(token) {
+  let a = 5381, b = 52711;
+  for (let i = 0; i < token.length; i += 1) {
+    a = Math.imul(a, 33) ^ token.charCodeAt(i);
+    b = Math.imul(b, 31) ^ token.charCodeAt(i);
+  }
+  return `app-${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`;
+}
+const NATIVE_VIEWER = NATIVE?.token ? tokenMark(NATIVE.token) : null;
+const viewer = () => (NATIVE ? NATIVE_VIEWER : ls.get("rudder.token") ? null :/(?:^|; )rudder_viewer=([\w-]+)/.exec(document.cookie)?.[1] ?? null);
 
 let latest = null; // { viewer, at, team, projects }: written when the page is left
 let epoch = 0;

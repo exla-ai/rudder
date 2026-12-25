@@ -684,11 +684,26 @@ export function startWarmBuild(repoRoot: string): string | null {
  * does not wait for its build. An idle builder would only poll the base.
  */
 export async function warmStart(repoRoot: string): Promise<void> {
+  await updateEnterScripts(repoRoot);
   if (warmCommands(repoRoot).length === 0) return;
   const base = await currentBaseCommit(repoRoot);
   if (!base || (await baseDistance(repoRoot, base)) === 0) return;
   const skipped = startWarmBuild(repoRoot);
   if (skipped) process.stderr.write(`[rudder] ${skipped}\n`);
+}
+
+/**
+ * Gives forks an earlier Rudder made the current enter script, which is read
+ * at each entry. Renamed into place: an entry sees one script or the other.
+ */
+async function updateEnterScripts(repoRoot: string): Promise<void> {
+  const dir = workspacesDir(repoRoot);
+  for (const name of fs.existsSync(dir) ? await fsp.readdir(dir) : []) {
+    const enter = path.join(dir, name, "enter");
+    if (!name.endsWith(".fork") || !fs.existsSync(enter) || await fsp.readFile(enter, "utf8") === ENTER_SCRIPT) continue;
+    await fsp.writeFile(`${enter}.tmp`, ENTER_SCRIPT, { mode: 0o755 });
+    await fsp.rename(`${enter}.tmp`, enter);
+  }
 }
 
 /** Takes the project's builder lock (pid written atomically). False when a live builder holds it. */
@@ -914,15 +929,56 @@ async function pruneUnusedLowers(repoRoot: string, kept: WarmSnapshot[], graceMs
 const ENTER_SCRIPT = `#!/bin/sh
 # Runs "$@" inside this Rudder fork: private user+mount namespace, overlay of
 # the warm snapshot mounted at the workspace path, .jj bound back, real uid.
+# Everything running in the fork shares one mount. Two mounts of the same upper
+# layer miss each other's edits, and a second mount given the first one's work
+# folder empties it: the agent could then no longer edit, delete or rename a
+# file it had not touched yet. "holder" names the process that keeps the mount
+# for the next command, until the last one in the fork has ended.
 F="$(dirname "$(readlink -f "$0")")"; M="\${F%.fork}"; U="$(id -u)"; G="$(id -g)"
+mounted() { grep -qsF " $(printf %s "$M" | sed 's/ /\\\\040/g') overlay " "$@"; }
+# Already inside, as when an agent lands its own work: just run it.
+if mounted /proc/self/mounts; then cd "$M"; PATH="$F/bin:$PATH"; export PATH; exec "$@"; fi
+exec 8<"$F"; flock 8
+RUN='F="$1"; M="$2"; U="$3"; G="$4"; shift 4; unset RUN HOLD N
+exec 9<"$F/live"; flock -s 9; exec 8<&-
+cd "$M"
+PATH="$F/bin:$PATH"; export PATH
+# A sccache server for this fork alone (see SCCACHE_IN_NAMESPACE); it exits when idle.
+SCCACHE_SERVER_UDS="\\x00${SCCACHE_IN_NAMESPACE}-$(printf %s "$F" | cksum | cut -d" " -f1)"; export SCCACHE_SERVER_UDS
+exec unshare -U --map-user="$U" --map-group="$G" -- "$@"'
+H="$(cat "$F/holder" 2>/dev/null || true)"
+N="$F/holder"
+if [ -n "$H" ] && mounted "/proc/$H/mounts"; then
+  if nsenter -t "$H" -U -m --preserve-credentials true 2>/dev/null; then
+    exec nsenter -t "$H" -U -m --preserve-credentials sh -ec "$RUN" sh "$F" "$M" "$U" "$G" "$@"
+  fi
+  # From inside another fork the kernel refuses to join. This command gets a
+  # mount of its own, and the holder stays the one others join.
+  N="$F/holder.$$"
+fi
+: >"$F/live"
+HOLD='F="$1"; D="$2"; N="$3"; cd /
+mine() { printf "%s\\n" "$R" | grep -cxF "$(readlink "/proc/$$/ns/$1")"; }
+while flock "$F/live" true; do
+  exec 8<"$F"; flock 8
+  R="$(readlink /proc/[0-9]*/ns/mnt /proc/[0-9]*/ns/user 2>/dev/null)"
+  if flock -n "$F/live" true && [ "$(mine mnt)" -le "$(mine user)" ]; then
+    [ "$(cat "$N")" != "$$" ] || rm -f "$N"
+    rm -rf "$D"; exit
+  fi
+  exec 8<&-; sleep 10
+done'
+export RUN HOLD N
 exec unshare -rm --propagation private sh -ec '
-F="$1"; M="$2"; U="$3"; G="$4"; shift 4
+F="$1"; M="$2"
 mount --bind "$M/.jj" "$F/jjmnt"
 W="$F/jjmnt/working_copy"
 L="$(readlink -f "$(cat "$W/lower")")"
 # A stacked warm snapshot lists all its layers next to its top layer.
 if [ -f "$L.lowerdir" ]; then L="$(cat "$L.lowerdir")"; fi
-mount -t overlay overlay -o "lowerdir=$L,upperdir=$W/upper,workdir=$W/work,userxattr" "$M"
+D="$(mktemp -d "$W/work/XXXXXXXX")"
+mount -t overlay overlay -o "lowerdir=$L,upperdir=$W/upper,workdir=$D,userxattr" "$M"
+chmod 700 "$D/work"
 [ -d "$M/.jj" ] || mkdir "$M/.jj"
 mount --bind "$F/jjmnt" "$M/.jj"
 # Build output can name the path the snapshot was built at; show this fork there.
@@ -933,11 +989,12 @@ J="$(readlink -f "$F/bin/jj")"
 for d in $(printf %s "$PATH" | tr : " ") /usr/local/bin /usr/bin "$HOME/.local/bin"; do
   [ -f "$d/jj" ] && [ "$(readlink -f "$d/jj")" != "$J" ] && mount --bind "$J" "$d/jj" 2>/dev/null || true
 done
-cd "$M"
-PATH="$F/bin:$PATH"; export PATH
-# A sccache server for this fork alone (see SCCACHE_IN_NAMESPACE); it exits when idle.
-SCCACHE_SERVER_UDS="\\x00${SCCACHE_IN_NAMESPACE}-$(printf %s "$F" | cksum | cut -d" " -f1)"; export SCCACHE_SERVER_UDS
-exec unshare -U --map-user="$U" --map-group="$G" -- "$@"' sh "$F" "$M" "$U" "$G" "$@"
+# The holder. Commands keep a shared lock on "live"; background processes may
+# have closed it, so it then looks for any left in this mount namespace (they
+# are in a user namespace of their own, the holder is not).
+setsid sh -c "$HOLD" sh "$F" "$D" "$N" 8<&- </dev/null >/dev/null 2>&1 &
+echo "$!" >"$N"
+exec sh -ec "$RUN" sh "$@"' sh "$F" "$M" "$U" "$G" "$@"
 `;
 
 /**

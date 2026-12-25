@@ -6,6 +6,8 @@ use jj_cli::command_error::CommandError;
 use jj_cli::ui::Ui;
 use jj_lib::workspace::WorkingCopyFactories;
 
+mod update_stale;
+
 #[derive(clap::Parser, Clone, Debug)]
 enum BridgeCommand {
     /// Show qualified adapter capabilities; this does not enable a VFS profile.
@@ -21,6 +23,10 @@ enum BridgeCommand {
     /// between the snapshot's tree and the revision are written.
     #[command(hide = true)]
     RudderCloneAdd(CloneAddArgs),
+    /// Bring a stale workspace up to date like `jj workspace update-stale`, but
+    /// keep every edit that is on disk.
+    #[command(hide = true)]
+    RudderUpdateStale,
     #[cfg(feature = "local-development")]
     /// Explicit development scanner profile, using private colocated metadata.
     RudderInitLocal,
@@ -213,6 +219,7 @@ async fn command(
     match command {
         BridgeCommand::RudderForkAdd(args) => fork_add(ui, helper, &args).await?,
         BridgeCommand::RudderCloneAdd(args) => clone_add(ui, helper, &args).await?,
+        BridgeCommand::RudderUpdateStale => update_stale::run(ui, helper).await?,
         BridgeCommand::RudderCapabilities => {
             let _ = helper;
             writeln!(
@@ -321,6 +328,10 @@ fn run() -> anyhow::Result<u8> {
                 Ok(())
             })
             .run());
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "rudder-update-stale") {
+        update_stale::enter_fork()?;
     }
     // Behaves like stock jj for normal repos; additionally loads repos on the
     // Rudder content store and rudder-overlay (fork) working copies.

@@ -1,6 +1,7 @@
 //! Scoped semantic jj transport. Wire data never becomes host argv, config,
 //! cwd, editor, template or Git transport. The server builds fixed commands.
 
+use pollster::FutureExt as _;
 use crate::{atomic, rpc_view::*, vfs_provider, working_copy::*, *};
 use anyhow::{Context, Result, bail, ensure};
 use fs2::FileExt;
@@ -42,7 +43,7 @@ const MAX_RESPONSE: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = 128 * 1024;
 const HOST_CONTEXT_ENV: &str = "RUDDER_JJ_HOST_CONTEXT";
 const INHERITED_LOCK_ENV: &str = "RUDDER_JJ_WRITER_FD";
-pub const ADAPTER_VERSION: &str = "0.40.0-rudder-bridge-v1";
+pub const ADAPTER_VERSION: &str = "0.41.0-rudder-bridge-v1";
 const GUEST_HELP: &str = "Scoped workspace commands:\n  status\n  diff [--git]\n  log [--limit N] (1..100)\n  new -m MESSAGE\n  describe -m MESSAGE\n  edit FULL-COMMIT-ID (same source tree)\n  --version\n  --help\n";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,7 +468,7 @@ pub fn run_semantic_edit(context: &HostCommandContext) -> Result<()> {
             context.service.view.working_copy_state(),
             &settings,
         )?;
-        let mut locked = wc.start_mutation()?;
+        let mut locked = wc.start_mutation().block_on()?;
         let options = SnapshotOptions {
             base_ignores: GitIgnoreFile::empty(),
             progress: None,
@@ -481,8 +482,8 @@ pub fn run_semantic_edit(context: &HostCommandContext) -> Result<()> {
             "edit would change source; mounted checkout is unsupported"
         );
         let mut tx = repo.start_transaction();
-        tx.set_tag("rudder.command".into(), context.command_id.clone());
-        tx.set_tag(
+        tx.set_attribute("rudder.command".into(), context.command_id.clone());
+        tx.set_attribute(
             "rudder.semantic".into(),
             "edit-same-observed-tree-v1".into(),
         );

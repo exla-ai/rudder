@@ -2217,7 +2217,7 @@ rudder.viraat.dev 308-redirects there (site/vercel.json).
   `~/.rudder/bin/jj/<version>/` from the npm postinstall (skipped as root, so a
   `sudo npm i -g` cannot leave a root-owned `~/.rudder`) and again from `main()`
   when jj is not on PATH, then prepends that dir to PATH so the dashboard,
-  workers and agents inherit it. A user's own jj wins. The pin stays at 0.40.0:
+  workers and agents inherit it. A user's own jj wins. The pin stays at 0.41.0:
   jj 0.46 `workspace add` needs git >= 2.42 and stock macOS / Debian 12 have
   2.39. Only when that fails does `ensureJj` throw `MissingToolError("jj")`,
   carrying the reason. The jj driver is `src/jj.ts` (all commands via

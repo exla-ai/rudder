@@ -1,4 +1,4 @@
-// Packaged `rudder-jj` (jj 0.40 plus Rudder's content-store backend and
+// Packaged `rudder-jj` (jj 0.41 plus Rudder's content-store backend and
 // `rudder-overlay` working copy), matching `jjProgram()` in src/util.ts and
 // `resolveNativeBinaryPathFrom()` in src/native-binary.ts. `RUDDER_JJ_BIN`
 // overrides it; an empty value forces stock `jj` from PATH.

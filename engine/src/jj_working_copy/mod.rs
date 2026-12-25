@@ -486,6 +486,7 @@ impl OverlayWorkingCopy {
     }
 }
 
+#[async_trait(?Send)]
 impl WorkingCopy for OverlayWorkingCopy {
     fn name(&self) -> &str {
         Self::name()
@@ -507,7 +508,7 @@ impl WorkingCopy for OverlayWorkingCopy {
         Ok(ROOT_PATTERNS.as_slice())
     }
 
-    fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
+    async fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
         let lock_path = self.state_path.join(LOCK_FILE);
         let lock = File::options()
             .create(true)
@@ -723,8 +724,8 @@ impl Walk<'_> {
                     continue;
                 }
                 let gitignore = ignore_file(&disk, &child_lowers);
-                let child_ignores = ignores.chain_with_file(&path.to_internal_dir_string(), gitignore)?;
-                let child_ignored = ignored || ignores.matches(&path.to_internal_dir_string());
+                let child_ignores = ignores.chain_with_file(&path, gitignore)?;
+                let child_ignored = ignored || ignores.matches_dir(&path);
                 let child_in_tree = base_value.is_tree() || current.is_tree();
                 Box::pin(self.dir(&disk, &path, &child_lowers, child_ignores, child_ignored, child_in_tree)).await?;
             } else if file_type.is_file() || file_type.is_symlink() {
@@ -761,7 +762,7 @@ impl Walk<'_> {
             self.builder.set_or_remove(path.to_owned(), Merge::absent());
         }
         if !tracked && !self.options.force_tracking_matcher.matches(path) {
-            if ignored || ignores.matches(path.as_internal_file_string()) {
+            if ignored || ignores.matches_file(path) {
                 return Ok(());
             }
             if !self.options.start_tracking_matcher.matches(path) {
@@ -839,7 +840,7 @@ impl LockedOverlayWorkingCopy {
         }
         drop(diff);
         let lowers = lower_layers(&mount.lower);
-        let ignores = options.base_ignores.chain_with_file("", ignore_file(&mount.upper, &lowers))?;
+        let ignores = options.base_ignores.chain_with_file(RepoPath::root(), ignore_file(&mount.upper, &lowers))?;
         walk.dir(&mount.upper, RepoPath::root(), &lowers, ignores, false, true).await?;
         // Conflicted paths have no file on disk: one the agent has not written
         // stays conflicted. A lower leaves it out; a live check-out removed it

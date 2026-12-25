@@ -90,6 +90,7 @@ impl LocalDevelopmentWorkingCopy {
     }
 }
 
+#[async_trait(?Send)]
 impl WorkingCopy for LocalDevelopmentWorkingCopy {
     fn name(&self) -> &str {
         Self::type_name()
@@ -106,8 +107,8 @@ impl WorkingCopy for LocalDevelopmentWorkingCopy {
     fn sparse_patterns(&self) -> Result<&[RepoPathBuf], WorkingCopyStateError> {
         self.inner.sparse_patterns()
     }
-    fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
-        let inner = self.inner.start_mutation()?;
+    async fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
+        let inner = self.inner.start_mutation().await?;
 
         Ok(Box::new(LockedLocalDevelopmentWorkingCopy {
             inner,

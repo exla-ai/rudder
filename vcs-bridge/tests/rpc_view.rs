@@ -1,6 +1,7 @@
 #![cfg(feature = "jj")]
 mod common;
 
+use pollster::FutureExt as _;
 use anyhow::{Result, ensure};
 use jj_lib::git_backend::GitBackend;
 use jj_lib::gitignore::GitIgnoreFile;
@@ -506,7 +507,7 @@ fn real_owning_rpc_projects_nonempty_source_and_adopts_actual_fsynced_wc_without
                 &common::settings(),
             )
             .unwrap();
-        let mut locked = wc.start_mutation().unwrap();
+        let mut locked = wc.start_mutation().block_on().unwrap();
         f.write(b"export const n = 2;\n");
         let (tree, _) = locked.snapshot(&options()).await.unwrap();
         let baseline = f
@@ -690,7 +691,7 @@ fn lost_adoption_reply_reconciles_same_operation_after_restart_and_old_attempt_n
                 &common::settings(),
             )
             .unwrap();
-        let mut locked = wc.start_mutation().unwrap();
+        let mut locked = wc.start_mutation().block_on().unwrap();
         f.write(b"export const n = 9;\n");
         let (tree, _) = locked.snapshot(&options()).await.unwrap();
         let baseline = f

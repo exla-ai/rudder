@@ -724,7 +724,7 @@ fn collect_source(
                 let bytes = source.read_all_file(object, *logical_size)?;
                 let path = format!("{}.gitignore", prefix.to_internal_dir_string());
                 ignores =
-                    ignores.chain(&prefix.to_internal_dir_string(), Path::new(&path), &bytes)?;
+                    ignores.chain(prefix, Path::new(&path), &bytes)?;
             }
         }
     }
@@ -734,7 +734,7 @@ fn collect_source(
         if let EntryNode::Directory { object } = &entry.node {
             let ignored = options.is_some_and(|o| {
                 tracked_only
-                    || (ignores.matches(&path.to_internal_dir_string())
+                    || (ignores.matches_dir(&path)
                         && o.force_tracking_matcher.visit(&path).is_nothing())
             });
             collect_source(
@@ -754,7 +754,8 @@ fn collect_source(
         if !tracked.contains_key(&path) {
             if let Some(options) = options {
                 if tracked_only
-                    || (ignores.matches(path.as_internal_file_string())
+                    || ((ignores.matches_file(&path)
+                        || path.ancestors().skip(1).any(|dir| ignores.matches_dir(dir)))
                         && !options.force_tracking_matcher.matches(&path))
                 {
                     continue;

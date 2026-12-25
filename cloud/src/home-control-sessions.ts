@@ -112,7 +112,13 @@ export class HomeControlSessions<S extends object, V> {
       try {
         if (signal) {
           pending.signal = signal;
-          pending.cancel = () => { this.#fail(pending, "cancelled"); };
+          // Only a held chat poll is a wait the home can drop: anything else may have taken effect.
+          const held = method === "transcript" && (params as { wait?: unknown }).wait === true;
+          pending.cancel = () => {
+            if (this.#fail(pending, "cancelled") && held && this.isCurrent(session)) {
+              this.transport.send(socket, JSON.stringify({ type: "rpc-cancel", id }));
+            }
+          };
           signal.addEventListener("abort", pending.cancel, { once: true });
           if (signal.aborted) { pending.cancel(); return; }
         }

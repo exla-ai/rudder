@@ -101,8 +101,9 @@ export async function api(path, { method = "GET", body, raw, signal } = {}) {
 
 /**
  * A poll (the app's state, a chat) with the ETag of the copy the caller has:
- * `{ data, etag }`, where `data` is null when that copy is still current (a
- * 304, no body). `heard` is called as the answer and each part of it arrives.
+ * `{ data, etag, heldMs }`, where `data` is null when that copy is still current
+ * (a 304, no body) and `heldMs` is how long it waited for news. `heard` is
+ * called as the answer and each part of it arrives.
  */
 export async function pollApi(path, { etag = null, signal, heard } = {}) {
   const headers = authHeaders();
@@ -110,9 +111,10 @@ export async function pollApi(path, { etag = null, signal, heard } = {}) {
   const res = await request(path, { method: "GET", headers, signal });
   heard?.();
   const tag = (res.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, "") || null;
-  if (res.status === 304) return { data: null, etag: tag };
+  const heldMs = Number(res.headers.get("X-Rudder-Held-Ms"));
+  if (res.status === 304) return { data: null, etag: tag, heldMs };
   const parts = heard && res.body?.pipeThrough(new TransformStream({ transform(part, out) { heard(); out.enqueue(part); } }));
-  return { data: await answer(parts ? new Response(parts, res) : res), etag: tag };
+  return { data: await answer(parts ? new Response(parts, res) : res), etag: tag, heldMs };
 }
 
 /*
@@ -132,6 +134,10 @@ export async function pollApi(path, { etag = null, signal, heard } = {}) {
  */
 const QUIET_MS = 12_000;
 const QUIET_MAX_MS = 80_000;
+// Cloud answers a held poll within 28 s, with an error at worst (server.ts). One
+// that has nothing by now was lost with its connection, though the state's own
+// answers, arriving on another, say the link is fine.
+const HELD_LOST_MS = 30_000;
 const livePolls = new Set();
 let quietLimit = null; // until the first answer
 let quietBefore = false; // the last polls were ended for silence too
@@ -166,9 +172,21 @@ export function checkQuiet() {
   for (const end of ended) end(untold);
 }
 
+// Whether this connection carries many requests at once (HTTP/2 or 3). Over
+// HTTP/1.1, which a company proxy can bring back, the browser opens six for
+// all its tabs, and polls the machine holds would leave none for a send.
+let sharesConnection = false;
+new PerformanceObserver((list) => {
+  for (const { name, nextHopProtocol } of list.getEntries()) {
+    if (nextHopProtocol && new URL(name).pathname === "/api/app/state") sharesConnection = nextHopProtocol !== "http/1.1";
+  }
+}).observe({ type: "resource", buffered: true });
+export const canHoldPolls = () => sharesConnection;
+
 /** pollApi for a live poll. One ended for silence throws an error marked
- * `quiet`, and `untold` when there is nothing to tell the user yet. */
-export async function livePoll(path, { etag, signal } = {}) {
+ * `quiet`, and `untold` when there is nothing to tell the user yet. A `held` one
+ * is answered when there is news, so how long that took says nothing about the link. */
+export async function livePoll(path, { etag, signal, held = false } = {}) {
   const life = new AbortController();
   const asked = Date.now();
   let ended = null;
@@ -183,11 +201,12 @@ export async function livePoll(path, { etag, signal } = {}) {
     if (worker?.state === "redundant") worker = null;
     const first = !quietLimit;
     // A link this slow to answer gets twice that long next time.
-    if (!answered) quietLimit = Math.min(Math.max(QUIET_MS, (heardAt - asked) * 2), QUIET_MAX_MS);
+    if (!answered && !held) quietLimit = Math.min(Math.max(QUIET_MS, (heardAt - asked) * 2), QUIET_MAX_MS);
     answered = true;
     if (first) checkQuiet();
   };
   signal?.addEventListener("abort", () => life.abort());
+  const lost = held && setTimeout(() => { if (!answered) end(true); }, HELD_LOST_MS);
   livePolls.add(end);
   if (livePolls.size === 1) { heardAt = asked; checkQuiet(); }
   try {
@@ -198,6 +217,7 @@ export async function livePoll(path, { etag, signal } = {}) {
   } catch (err) {
     throw ended || err;
   } finally {
+    clearTimeout(lost);
     livePolls.delete(end);
   }
 }

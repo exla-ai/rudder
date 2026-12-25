@@ -41,7 +41,7 @@ import { createLoginRunner, stripAnsi } from "./logins.mjs";
 import { collectDigestRuns } from "./digest.mjs";
 import { readProjectPlan } from "./plan.mjs";
 import { readClosedChats } from "./closed-chats.mjs";
-import { discoverProjectPreviewProcesses, ignoredPreviewProcess, probeTailnetUrl, runTailnetCommand } from "./tailscale-previews.mjs";
+import { createListenerWatch, discoverProjectPreviewProcesses, ignoredPreviewProcess, probeTailnetUrl, runTailnetCommand } from "./tailscale-previews.mjs";
 import { createTailscale } from "./tailscale-login.mjs";
 import { createTerminalTransport } from "./terminal-transport.mjs";
 import { createMachineShell } from "./machine-shell.mjs";
@@ -376,6 +376,8 @@ let githubCredentials = null;
 // The JJ_CONFIG for agents of the dashboards one project list starts (bootDashboardEnv).
 let bootJjConfig = null;
 const PORT_SCAN_INTERVAL_MS = 5000;
+const LISTENER_CHECK_MS = 250;
+let portScans = 0; // running now
 const OUTSIDE_AGENTS_MS = 3000;
 // All module state lives up here, above the boot sequence below: boot calls
 // into functions that read it, and a `let` declared further down is not
@@ -687,6 +689,21 @@ setInterval(() => {
   }
 }, RUN_WATCH_MS);
 setInterval(() => void scanPorts().catch((error) => log(`ports: ${error.message}`)), PORT_SCAN_INTERVAL_MS);
+// A server that just started listening gets its preview now, not at the next
+// scan. One already running may have looked before it started, so wait it out.
+const serverStarted = createListenerWatch();
+let serverWaiting = false;
+const listenerWatch = setInterval(() => {
+  try {
+    if (serverStarted()) serverWaiting = true;
+  } catch (error) {
+    clearInterval(listenerWatch);
+    log(`ports: new servers now wait for the regular scan: ${error.message}`);
+  }
+  if (!serverWaiting || portScans > 0) return;
+  serverWaiting = false;
+  void scanPorts().catch((error) => log(`ports: ${error.message}`));
+}, LISTENER_CHECK_MS);
 // Reviews and second opinions agents launch from their shells (codex exec,
 // agy -p, claude -p), for the subagent tray.
 setInterval(() => {
@@ -2966,6 +2983,15 @@ const TAILNET_STATUS_MS = 60_000;
 let tailnetReadAt = 0;
 
 async function scanPorts() {
+  portScans += 1;
+  try {
+    await readPorts();
+  } finally {
+    portScans -= 1;
+  }
+}
+
+async function readPorts() {
   const before = tailscale.snapshot();
   const pendingJoin = before.backendState === "Starting" || before.backendState === "NeedsMachineAuth";
   if (pendingJoin || Date.now() - tailnetReadAt >= TAILNET_STATUS_MS) {

@@ -150,6 +150,8 @@ export function createDurableDeliveryQueue({
     writeJsonAtomic(recordFile(storeDir, record.requestId), record);
   }
 
+  // Saved receipts are read one at a time, when their request comes again.
+  // Reading them all at start held a home with 65,000 up for most of a minute.
   function getRecord(requestId) {
     const cached = records.get(requestId);
     if (cached) return cached;
@@ -160,21 +162,6 @@ export function createDurableDeliveryQueue({
       return disk;
     }
     return null;
-  }
-
-  // Hydrate previously persisted queue records so restarts preserve idempotency.
-  if (storeDir && fs.existsSync(storeDir)) {
-    try {
-      for (const name of fs.readdirSync(storeDir)) {
-        if (!name.endsWith(".json")) continue;
-        const disk = readJsonOrNull(path.join(storeDir, name));
-        if (disk && typeof disk.requestId === "string" && disk.requestId) {
-          remember(disk);
-        }
-      }
-    } catch (error) {
-      log(`delivery-queue: could not preload store (${error instanceof Error ? error.message : String(error)})`);
-    }
   }
 
   async function waitMs(ms) {

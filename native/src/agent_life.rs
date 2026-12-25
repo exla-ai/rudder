@@ -565,7 +565,7 @@ pub(crate) fn untouched_agents(
         .collect()
 }
 
-fn agent_label(run: &AgentRun) -> String {
+pub(crate) fn agent_label(run: &AgentRun) -> String {
     if run.task_summary.trim().is_empty() {
         short_task(&run.task)
     } else {

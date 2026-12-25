@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -64,6 +64,25 @@ test("one server goes into each chosen harness and out of the others", async (t)
   assert.deepEqual(listed.servers.map((s) => [s.name, s.harnesses, s.headerKeys]), [["docs", ["opencode"], ["X-Key"]]]);
   assert.deepEqual(listed.found, [], "Rudder's own server is never offered");
   await assert.rejects(hub.handle({ op: "save", name: "rudder_agents", server: { command: "x", harnesses: ["opencode"] } }), /Rudder's own server/);
+});
+
+test("a local server is written behind the lazy starter, and an edit forgets its saved answers", async (t) => {
+  const { root, hub } = await machine(t);
+  const opencode = path.join(root, ".config", "opencode", "opencode.json");
+  const answers = path.join(root, ".rudder", "mcp", "answers");
+  await mkdir(answers, { recursive: true });
+  for (const name of ["mail.aa.json", "mail-2.bb.json"]) await writeFile(path.join(answers, name), "{}");
+  await hub.handle({ op: "save", name: "mail", server: { command: "mail-mcp", args: ["--x"], env: { KEY: "v" }, harnesses: ["opencode"] } });
+  const entry = JSON.parse(await readFile(opencode, "utf8")).mcp.mail;
+  assert.equal(entry.command[0], process.execPath);
+  assert.match(entry.command[1], /mcp-lazy\.mjs$/);
+  assert.deepEqual(entry.command.slice(2), ["--cache", answers, "--name", "mail", "--", "mail-mcp", "--x"]);
+  assert.deepEqual(entry.environment, { KEY: "v" });
+  assert.deepEqual(await readdir(answers), ["mail-2.bb.json"]);
+  const listed = await hub.handle({ op: "list" });
+  assert.equal(listed.servers[0].command, "mail-mcp --x", "Settings shows the server's own command");
+  await hub.handle({ op: "remove", name: "mail" });
+  assert.equal(JSON.parse(await readFile(opencode, "utf8")).mcp.mail, undefined);
 });
 
 test("the hub signs requests in, refreshes an expired token and hides the server's own challenge", async (t) => {

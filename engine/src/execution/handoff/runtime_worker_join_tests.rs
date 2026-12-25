@@ -1,6 +1,6 @@
 //! Actual threads and TLS destructors. No helper/backend exit is fabricated.
 use super::*;
-use std::{cell::RefCell, sync::atomic::{AtomicBool, AtomicUsize, Ordering}};
+use std::{cell::RefCell, sync::{atomic::{AtomicUsize, Ordering}, mpsc, Arc}, time::{Duration, Instant}};
 
 struct ExitGate {
     entered: mpsc::SyncSender<()>,
@@ -70,69 +70,3 @@ fn original_panic_is_joined_through_tls_and_retained_as_one_cached_failure() {
     assert_eq!(payload_drops.load(Ordering::Acquire), 1);
 }
 
-fn managed_pair(worker: OwnedWorkerJoin, result: mpsc::Receiver<std::result::Result<(), String>>) ->
-    (ManagedExecutionHandle, HandoffReceipt) {
-    let binding = readiness_tests::binding();
-    let helper = Arc::new(helper_process::HelperProcessWitness::pending(
-        pidfd(std::process::id()).unwrap(), std::process::id(), unsafe { libc::geteuid() }, binding.clone()));
-    let closed = Arc::new(AtomicBool::new(false));
-    let (commands, _) = mpsc::sync_channel(1); let (_, events) = mpsc::sync_channel(1);
-    (ManagedExecutionHandle { helper_process: helper.clone(), binding, commands, events,
-        pending: std::cell::RefCell::new(None), stop_v4: std::cell::RefCell::new(None),
-        authenticated: std::cell::Cell::new(false), closed: closed.clone(), worker: worker.clone() },
-     HandoffReceipt { helper_process: Some(helper), result, completed: std::cell::Cell::new(false), closed, worker })
-}
-
-#[test]
-fn managed_control_and_receipt_concurrently_join_the_same_original_worker_once() {
-    let (send, result) = mpsc::sync_channel(1);
-    let (worker, entered, release, dropped) = held_worker(move || { send.send(Ok(())).unwrap(); });
-    let owner = OwnedWorkerJoin::new(worker);
-    let (mut control, mut receipt) = managed_pair(owner.clone(), result);
-    entered.recv_timeout(Duration::from_secs(1)).unwrap();
-    assert_eq!(receipt.try_result(), Some(Ok(()))); // Descriptor completion precedes TLS exit.
-    control.close(); receipt.close();
-    assert!(control.closed.load(Ordering::Acquire));
-    assert!(receipt.closed.load(Ordering::Acquire));
-    let (joined_send, joined_receive) = mpsc::channel();
-    let left_send = joined_send.clone();
-    let left = std::thread::spawn(move || {
-        let joined = control.await_closed(Duration::from_secs(2)).unwrap();
-        left_send.send(()).unwrap(); (control, joined)
-    });
-    let right = std::thread::spawn(move || {
-        let joined = receipt.await_closed(Duration::from_secs(2)).unwrap();
-        joined_send.send(()).unwrap(); (receipt, joined)
-    });
-    assert!(joined_receive.recv_timeout(Duration::from_millis(30)).is_err());
-    assert_eq!(dropped.load(Ordering::Acquire), 0);
-    release.send(()).unwrap();
-    let (_control, control_joined) = left.join().unwrap();
-    let (_receipt, receipt_joined) = right.join().unwrap();
-    assert!(control_joined.same_worker(&receipt_joined));
-    assert!(control_joined.same_worker(&owner.try_joined().unwrap().unwrap()));
-    assert_eq!(dropped.load(Ordering::Acquire), 1);
-    assert!(!exited(&pidfd(std::process::id()).unwrap()).unwrap(), "a worker join does not prove helper process exit");
-}
-
-#[test]
-fn standalone_receipt_wait_borrows_and_keeps_original_worker_after_early_result() {
-    let (send, result) = mpsc::sync_channel(1);
-    let (worker, entered, release, dropped) = held_worker(move || { send.send(Ok(())).unwrap(); });
-    let mut receipt = HandoffReceipt { helper_process: None, result, completed: std::cell::Cell::new(false),
-        closed: Arc::new(AtomicBool::new(false)), worker: OwnedWorkerJoin::new(worker) };
-    receipt.wait(Duration::from_secs(1)).unwrap();
-    entered.recv_timeout(Duration::from_secs(1)).unwrap();
-    assert!(receipt.await_closed(Duration::from_millis(20)).is_err());
-    assert_eq!(dropped.load(Ordering::Acquire), 0);
-    release.send(()).unwrap();
-    let joined = receipt.await_closed(Duration::from_secs(1)).unwrap();
-    assert!(joined.same_worker(&receipt.await_closed(Duration::from_secs(1)).unwrap()));
-    assert_eq!(dropped.load(Ordering::Acquire), 1);
-}
-
-#[test]
-fn worker_join_tokens_and_shared_custody_are_send_without_serialization() {
-    fn send<T: Send + 'static>() {}
-    send::<OwnedWorkerJoin>(); send::<WorkerJoined>();
-}

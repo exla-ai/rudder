@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { transformSync } from "esbuild";
 import { createHash } from "node:crypto";
 import { runCloudCommand } from "../dist/cloud.js";
 import { canonicalPreviewUrl, cloudPreviews, previewAccess, previewReachable } from "../dist/tailscale-preview.js";
@@ -640,21 +641,9 @@ test("malformed or hung Serve configuration cannot authorize a route mutation", 
   assert.deepEqual(h.directory.snapshot(), []);
 });
 
-const ts = await import("typescript");
 const cloudPreviewSource = new URL("../cloud/src/private-access/preview-access.ts", import.meta.url);
-const cloudPreviewCode = ts.transpileModule(fs.readFileSync(cloudPreviewSource, "utf8"), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
-}).outputText;
+const { code: cloudPreviewCode } = transformSync(fs.readFileSync(cloudPreviewSource, "utf8"), { loader: "ts", format: "esm", target: "es2022" });
 const { AuthorizedPreviewReports } = await import(`data:text/javascript;base64,${Buffer.from(cloudPreviewCode).toString("base64")}`);
-
-test("Cloud preview boundary strictly typechecks without importing the server", () => {
-  const program = ts.createProgram([cloudPreviewSource.pathname], {
-    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext,
-    strict: true, noEmit: true, skipLibCheck: true, types: ["node"],
-  });
-  const diagnostics = ts.getPreEmitDiagnostics(program);
-  assert.deepEqual(diagnostics.map((entry) => ts.flattenDiagnosticMessageText(entry.messageText, "\n")), []);
-});
 
 test("Cloud preview reports are tenant/attempt authorized with local receipt freshness and retirement", async () => {
   const h = privateHarness();

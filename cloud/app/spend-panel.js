@@ -68,7 +68,7 @@ export function SpendDashboardCard() {
   let range = "30d";
   let report = null;
   let error = null;
-  let loading = false;
+  let loading = 0; // counts up per load: an answer to an earlier one is dropped
   let destroyed = false;
 
   for (const [id, label] of RANGES) {
@@ -78,6 +78,7 @@ export function SpendDashboardCard() {
     b.addEventListener("click", () => {
       if (range === id) return;
       range = id;
+      report = null; // Another range's numbers must not stand under this tab.
       paintTabs();
       void load(false);
     });
@@ -92,26 +93,32 @@ export function SpendDashboardCard() {
     }
   }
 
-  refreshBtn.addEventListener("click", () => void load(true));
+  refreshBtn.addEventListener("click", () => {
+    if (!refreshBtn.classList.contains("spinning")) void load(true);
+  });
 
   async function load(force = false) {
-    if (loading || destroyed) return;
-    loading = true;
+    if (destroyed) return;
+    const mine = ++loading;
     refreshBtn.classList.add("spinning");
     if (!report) {
       bodyEl.replaceChildren(h(`<div class="card sp-loading">Scanning session logs across Claude, Codex, Gemini, and OpenCode…</div>`));
     }
     try {
-      report = await api(`/api/app/spend?range=${encodeURIComponent(range)}${force ? "&refresh=1" : ""}`);
+      const next = await api(`/api/app/spend?range=${encodeURIComponent(range)}${force ? "&refresh=1" : ""}`);
+      if (mine !== loading) return;
+      report = next;
       error = null;
     } catch (err) {
+      if (mine !== loading) return;
       error = err.status === 503
         ? "Your cloud machine is currently asleep. Spend & token analytics appear as soon as it wakes."
         : (err.message || "Could not load spend report.");
     } finally {
-      loading = false;
-      refreshBtn.classList.remove("spinning");
-      if (!destroyed) paint();
+      if (mine === loading) {
+        refreshBtn.classList.remove("spinning");
+        if (!destroyed) paint();
+      }
     }
   }
 
@@ -187,7 +194,14 @@ export function SpendDashboardCard() {
     const foot = h(`<div class="sp-footnote"></div>`);
     setText(foot, report.pricingNote || "");
 
-    bodyEl.replaceChildren(kpis, chartCard, acctCard, modelCard, foot);
+    // A harness whose usage could not be read is missing from every number below.
+    const missing = (report.unread || []).map(({ provider, error: why }) => {
+      const note = h(`<div class="card sp-unread" role="alert"></div>`);
+      setText(note, `${HARNESS_LABEL[provider]} usage could not be read, so these numbers leave it out. ${why}`);
+      return note;
+    });
+
+    bodyEl.replaceChildren(...missing, kpis, chartCard, acctCard, modelCard, foot);
   }
 
   function renderDailyChart(days) {

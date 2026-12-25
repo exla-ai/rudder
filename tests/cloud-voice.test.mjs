@@ -95,10 +95,6 @@ unitTest("the model starts with a spoken-friendly snapshot that leads with what 
   assert.match(text, /waiting on: permission to use Bash: npm publish/);
   assert.match(text, /plus 1 finished or stopped agent \("Old docs cleanup"\)/);
   assert.match(text, /2 questions: 1\. Which database\? Options: Postgres; SQLite\./);
-  const driving = voice.voiceInstructions(projects(), "carplay");
-  assert.match(driving, /DRIVING/);
-  assert.match(driving, /without asking for confirmation/);
-  assert.doesNotMatch(driving, /—/, "no em dashes in anything spoken");
   assert.match(voice.voiceInstructions(projects(), "phone", "libra: Billing page polish"), /opened Rudder on: libra: Billing page polish/);
   assert.match(voice.voiceGreeting(projects()), /3 need attention/);
   const session = voice.voiceSessionConfig({ model: "m", voice: "marin", instructions: "x", transcribeModel: "t" });

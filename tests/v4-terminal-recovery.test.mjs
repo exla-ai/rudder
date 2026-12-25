@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import test from "node:test";
-import ts from "typescript";
+import { transformSync } from "esbuild";
 import xterm from "@xterm/headless";
 import { WebSocket, WebSocketServer } from "ws";
 import { once } from "node:events";
@@ -9,11 +10,8 @@ import { once } from "node:events";
 // Compile only the owned, otherwise unregistered modules. No dist/shared
 // manifest changes are required to execute these local fault tests.
 async function source(file) {
-  const result = ts.transpileModule(fs.readFileSync(new URL(file, import.meta.url), "utf8"), {
-    fileName: file, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }, reportDiagnostics: true,
-  });
-  assert.deepEqual(result.diagnostics, []);
-  return import(`data:text/javascript;base64,${Buffer.from(result.outputText).toString("base64")}`);
+  const { code } = transformSync(fs.readFileSync(new URL(file, import.meta.url), "utf8"), { loader: "ts", format: "esm", target: "es2022" });
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 }
 const { TerminalScreenSession } = await source("../cloud/src/private-access/terminal-session.ts");
 const { TerminalRecovery, terminalLatencyBounds } = await source("../cloud/src/private-access/terminal-recovery.ts");
@@ -50,13 +48,9 @@ function session(options = {}) {
 
 test("owned terminal modules pass strict type checks including browser and Cloud adapters", () => {
   const files = ["cloud/src/private-access/terminal-session.ts", "src/board/ui/terminal-transport/recovery.ts"];
-  const program = ts.createProgram(files, { noEmit: true, strict: true, target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, skipLibCheck: true,
-    lib: ["lib.es2022.d.ts", "lib.dom.d.ts"], types: ["node"] });
-  const diagnostics = ts.getPreEmitDiagnostics(program);
-  assert.equal(diagnostics.length, 0, ts.formatDiagnosticsWithColorAndContext(diagnostics, {
-    getCanonicalFileName: (file) => file, getCurrentDirectory: () => process.cwd(), getNewLine: () => "\n",
-  }));
+  const { status, stdout } = spawnSync("node_modules/.bin/tsc", ["--ignoreConfig", "--noEmit", "--strict", "--target", "es2022",
+    "--module", "nodenext", "--moduleResolution", "nodenext", "--skipLibCheck", "--lib", "es2022,dom", "--types", "node", ...files], { encoding: "utf8" });
+  assert.equal(status, 0, stdout);
 });
 
 test("coalescing retains complete screen, history, geometry and a sequenced resume cursor", () => {

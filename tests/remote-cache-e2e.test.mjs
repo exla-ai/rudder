@@ -103,7 +103,7 @@ test("full remote cache pipeline: rustc -> sccache multilevel -> home cache-prox
     for (const k of Object.keys(base)) {
       if (k.startsWith("SCCACHE_")) delete base[k];
     }
-    const tc = toolCacheEnv("agent", { root: cacheRoot, env: base, workspace: ws });
+    const tc = toolCacheEnv("builder", { root: cacheRoot, env: base, workspace: ws, remoteSccache: true });
     assert.equal(tc.SCCACHE_MULTILEVEL_CHAIN, "disk,webdav");
     assert.equal(tc.SCCACHE_WEBDAV_ENDPOINT, `${proxyInfo.url}/sccache`);
     assert.equal(tc.TURBO_API, `${proxyInfo.url}/turbo`);

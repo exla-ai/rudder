@@ -7,7 +7,6 @@ use jj_lib::backend::Backend;
 use jj_lib::commit::Commit;
 use jj_lib::git_backend::GitBackend;
 use jj_lib::merged_tree::MergedTree;
-use jj_lib::object_id::ObjectId;
 use jj_lib::ref_name::WorkspaceName;
 use jj_lib::repo::Repo;
 use jj_lib::repo_path::RepoPathBuf;

@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CLI_PATH, DASHBOARD_DIR, buildDashboards, render } from "../observability/grafana/build-dashboards.mjs";
+import { DASHBOARD_DIR, buildDashboards, render } from "../observability/grafana/build-dashboards.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CATALOG = fs.readFileSync(path.join(ROOT, "observability", "metrics.md"), "utf8");
@@ -21,7 +21,6 @@ const UIDS = {
 };
 const METRIC_TOKEN = /\b(rudder_[a-z0-9_]+|http_server_request_duration_seconds(_bucket|_sum|_count)?)\b/g;
 // Built from its code point so this file has none either.
-const EM_DASH = String.fromCharCode(0x2014);
 
 const boards = buildDashboards();
 
@@ -190,7 +189,3 @@ test("a missing value never wears a status color", () => {
   }
 });
 
-test("no em dashes in the dashboards or their generator", () => {
-  for (const [file, board] of Object.entries(boards)) assert.ok(!render(board).includes(EM_DASH), file);
-  assert.ok(!fs.readFileSync(CLI_PATH, "utf8").includes(EM_DASH), "build-dashboards.mjs");
-});

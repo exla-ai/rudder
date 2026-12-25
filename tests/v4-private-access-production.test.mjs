@@ -8,7 +8,7 @@ import { registerHooks } from 'node:module';
 import { EventEmitter, once } from 'node:events';
 import { fork } from 'node:child_process';
 import { createServer } from 'node:http';
-import ts from 'typescript';
+import {transformSync} from 'esbuild';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 registerHooks({resolve(specifier,context,next) {
@@ -20,7 +20,7 @@ registerHooks({resolve(specifier,context,next) {
   return next(specifier,context);
 },load(url,context,next) {
   if(url.startsWith(pathToFileURL(root).href) && url.endsWith('.ts')) return {format:'module',shortCircuit:true,
-    source:ts.transpileModule(readFileSync(fileURLToPath(url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText};
+    source:transformSync(readFileSync(fileURLToPath(url),'utf8'),{loader:'ts',format:'esm',target:'es2022'}).code};
   return next(url,context);
 }});
 const {HomePrivatePreviews}=await import('../src/private-access/home.ts');

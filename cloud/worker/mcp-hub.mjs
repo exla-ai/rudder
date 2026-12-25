@@ -12,7 +12,8 @@
 //     hub's URL (http://127.0.0.1:HUB_PORT/mcp/<name>), so one sign-in serves
 //     them all. Streamable HTTP only: the old two-endpoint SSE transport
 //     would need its endpoint event rewritten.
-//   - A local (stdio) server is written as its command, args and env.
+//   - A local (stdio) server is written as its command, args and env, behind
+//     mcp-lazy.mjs, which starts it at its first tool call.
 // Sign-in is OAuth 2.1 (protected resource metadata, dynamic client
 // registration, PKCE) with the redirect at Cloud (/api/mcp/callback), which
 // hands the code back here (signinFinish).
@@ -28,10 +29,12 @@ import http from "node:http";
 import https from "node:https";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./utils.mjs";
 import { DIRECTORY } from "../app/mcp-catalog.mjs";
 
 export const HUB_PORT = 47391;
+const LAZY_PATH = fileURLToPath(new URL("./mcp-lazy.mjs", import.meta.url));
 export const HARNESSES = [
   { id: "claude", name: "Claude Code", bin: "claude" },
   { id: "codex", name: "Codex", bin: "codex" },
@@ -458,6 +461,7 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
   const hubUrl = (name) => `http://127.0.0.1:${port}/mcp/${name}`;
   const registryFile = path.join(stateDir, "servers.json");
   const authDir = path.join(stateDir, "auth");
+  const answersDir = path.join(stateDir, "answers"); // mcp-lazy.mjs's saved answers
   const harness = adapters({ home, accountsOf, hubUrl });
   const pending = new Map(); // state -> sign-in in progress
   const checks = new Map(); // name -> { ok, tools, error, needsSignIn, at }
@@ -475,6 +479,19 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
   const authFile = (name) => path.join(authDir, `${name}.json`);
   const readAuth = (name) => readJsonFile(authFile(name));
   const writeAuth = (name, value) => writeFileAtomic(authFile(name), `${JSON.stringify(value, null, 2)}\n`);
+  // A registry server as the harnesses get it: a local one starts on first use.
+  const lazy = (name, entry) => (entry.url ? entry : {
+    ...entry,
+    command: process.execPath,
+    args: [LAZY_PATH, "--cache", answersDir, "--name", name, "--", entry.command, ...entry.args],
+  });
+  // An edited server may offer other tools: forget what it answered before.
+  const forgetAnswers = (name) => {
+    if (!fs.existsSync(answersDir)) return;
+    for (const file of fs.readdirSync(answersDir)) {
+      if (file.startsWith(`${name}.`)) fs.rmSync(path.join(answersDir, file), { force: true });
+    }
+  };
   const installed = () => HARNESSES.filter((h) => binExists(h.bin)).map((h) => h.id);
 
   // Every registry server (plus built-in Rudder global servers like rudder_memory)
@@ -482,7 +499,7 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
   // should not (only where the entry is Rudder's).
   async function applyNow() {
     const installedIds = installed();
-    const servers = { ...registry().servers };
+    const servers = Object.fromEntries(Object.entries(registry().servers).map(([name, entry]) => [name, lazy(name, entry)]));
     for (const [name, entry] of Object.entries(builtins || {})) {
       if (!entry) continue;
       servers[name] = {
@@ -524,7 +541,7 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
       const adapter = harness[id];
       for (const env of await adapter.envs(baseEnv)) {
         const have = await adapter.current(env, name);
-        if (have && sameJson(have, adapter.entry(entry, name))) await adapter.remove(env, name);
+        if (have && sameJson(have, adapter.entry(lazy(name, entry), name))) await adapter.remove(env, name);
       }
     }
   }
@@ -594,6 +611,7 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
       reg.servers[name] = { ...existing, harnesses: checkServer({ ...existing, harnesses }).harnesses };
     }
     saveRegistry(reg);
+    forgetAnswers(name);
     checks.delete(name);
     await apply();
     return list();
@@ -616,6 +634,7 @@ export function createMcpHub({ home, stateDir, baseEnv, accountsOf, log, port = 
     delete reg.servers[name];
     saveRegistry(reg);
     fs.rmSync(authFile(name), { force: true });
+    forgetAnswers(name);
     checks.delete(name);
     await removeEverywhere(name, entry);
     return list();

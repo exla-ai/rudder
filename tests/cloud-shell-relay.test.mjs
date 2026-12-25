@@ -10,6 +10,7 @@ function socket() {
   ws.readyState = 1;
   ws.sent = [];
   ws.send = (text) => ws.sent.push(JSON.parse(text));
+  ws.ping = () => {};
   ws.close = (code) => { ws.readyState = 3; ws.closed = code; ws.emit("close"); };
   return ws;
 }
@@ -41,6 +42,7 @@ test("typing reaches the account's home only once its shell is open, and output 
   assert.deepEqual(posted[1], ["home-of-a", { type: "shell-input", data: "ls\r" }]);
   assert.equal(relay.fromHome("home-of-a", { type: "shell-output", data: "file" }), true);
   assert.equal(relay.fromHome("home-of-b", { type: "shell-output", data: "other" }), true);
+  assert.deepEqual(posted[2], ["home-of-b", { type: "shell-unwatched" }], "a home nobody watches keeps its output");
   assert.equal(relay.fromHome("home-of-a", { type: "state" }), false);
   assert.deepEqual(ws.sent[1], { type: "output", data: "file" });
   assert.equal(ws.sent.length, 2);

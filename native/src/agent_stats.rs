@@ -148,7 +148,7 @@ fn anthropic_windows() -> Option<serde_json::Value> {
             return Some(value.clone());
         }
     }
-    let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).ok()?).ok()?;
+    let data = crate::models::read_models_dev(&path)?;
     let mut models = serde_json::Map::new();
     for (id, entry) in data.pointer("/anthropic/models").and_then(|m| m.as_object()).into_iter().flatten() {
         if let Some(context) = entry.pointer("/limit/context").and_then(serde_json::Value::as_u64) {

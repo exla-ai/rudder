@@ -188,18 +188,35 @@ pub(crate) fn asks_dir_in(signals: &Path, run_id: &str) -> PathBuf {
 
 pub(crate) const PERMISSION_HOOK_JS: &str = include_str!("permission_hook.mjs");
 
-/// Write the shared hook script (only when it changed) and return it with the
-/// run's asks dir.
-fn install_permission_hook(signals: &Path, run_id: &str) -> Result<(PathBuf, PathBuf)> {
-    let script = signals.join("permission-hook.mjs");
-    if std::fs::read_to_string(&script).ok().as_deref() != Some(PERMISSION_HOOK_JS) {
-        let tmp = signals.join(format!("permission-hook.mjs.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, PERMISSION_HOOK_JS)
-            .with_context(|| format!("could not write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &script)
-            .with_context(|| format!("could not install {}", script.display()))?;
+const WAIT_HOOK_JS: &str = include_str!("wait_hook.mjs");
+
+/// Write a hook script every run shares (only when it changed).
+fn install_hook_script(signals: &Path, name: &str, source: &str) -> Result<PathBuf> {
+    let script = signals.join(name);
+    if std::fs::read_to_string(&script).ok().as_deref() != Some(source) {
+        let tmp = signals.join(format!("{name}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, source).with_context(|| format!("could not write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &script).with_context(|| format!("could not install {}", script.display()))?;
     }
-    Ok((script, asks_dir_in(signals, run_id)))
+    Ok(script)
+}
+
+/// Add the `PreToolUse` hook that refuses a long foreground sleep (see
+/// wait_hook.mjs) to a Claude settings JSON. `if` makes Claude start it only for
+/// a Bash call that runs `sleep`, so no other tool call pays for it. Teammates
+/// get it too: it reports nothing about the chat.
+fn with_wait_hook(settings_json: &str, script: &Path) -> Result<String> {
+    let mut settings: serde_json::Value = serde_json::from_str(settings_json)?;
+    settings["hooks"]["PreToolUse"] = serde_json::json!([{
+        "matcher": "Bash",
+        "hooks": [{
+            "type": "command",
+            "if": "Bash(sleep *)",
+            "command": format!("node {}", shell_quote(&script.display().to_string())),
+            "timeout": 10
+        }]
+    }]);
+    Ok(settings.to_string())
 }
 
 /// Add the `PermissionRequest` hook (see permission_hook.mjs) to a Claude
@@ -745,6 +762,13 @@ pub(crate) fn antigravity_session_path(run_id: &str) -> Option<PathBuf> {
     Some(signals_dir()?.join(format!("{run_id}.agy-session")))
 }
 
+/// The turn the Codex signal script last reported ended (`done_once`).
+pub(crate) fn read_codex_turn(run_id: &str) -> Option<String> {
+    let text = std::fs::read_to_string(format!("{}.turn", signal_path(run_id)?.display())).ok()?;
+    let id = text.trim().to_string();
+    (!id.is_empty()).then_some(id)
+}
+
 /// The conversation id the run's Antigravity hooks last reported, if any.
 pub(crate) fn read_antigravity_session(run_id: &str) -> Option<String> {
     let text = std::fs::read_to_string(antigravity_session_path(run_id)?).ok()?;
@@ -840,20 +864,15 @@ pub(crate) const ANTIGRAVITY_MCP_ENV: &str = "RUDDER_AGY_MCP";
 /// The `rudder_agents` entry of Antigravity's global MCP file. agy starts
 /// every configured server with the session's environment and has no launch
 /// flag for one, so the entry runs the script `RUDDER_AGY_MCP` names (a
-/// Rudder agent's own server, `antigravity_mcp_script`). An Antigravity
-/// session Rudder did not launch gets a server with no tools.
+/// Rudder agent's own server, `antigravity_mcp_script`). In a session Rudder
+/// did not launch it exits, so agy has no such server there. It must not serve
+/// an empty tool list: every session shares one folder of tool schemas
+/// (`antigravity-cli/mcp/rudder_agents/<tool>.json`), which agents read before
+/// a call, and agy deletes from it each tool a connected server does not list.
 pub(crate) fn antigravity_mcp_entry() -> serde_json::Value {
-    let outside = concat!(
-        r#"while IFS= read -r line; do id=$(printf '%s' "$line" | sed -n 's/.*"id":\("[^"]*"\|[0-9]*\).*/\1/p'); "#,
-        r#"case "$line" in "#,
-        r#"*'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"rudder_agents","version":"0"}}}\n' "$id";; "#,
-        r#"*'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id";; "#,
-        r#"*'"id"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id";; "#,
-        r#"esac; done"#,
-    );
     serde_json::json!({
         "command": "sh",
-        "args": ["-c", format!("if [ -n \"${0}\" ]; then exec \"${0}\"; fi; {1}", ANTIGRAVITY_MCP_ENV, outside)],
+        "args": ["-c", format!("exec \"${{{ANTIGRAVITY_MCP_ENV}:?is set only for agents Rudder starts}}\"")],
     })
 }
 
@@ -1072,10 +1091,11 @@ pub(crate) fn prepare_worker_signals(run_id: &str, backend: Backend) -> Result<W
             // fast mode is a settings flag, not a launch flag, so this is how it
             // reaches a spawned worker).
             let fast_mode = crate::config::fast_mode_enabled();
-            let mut json = claude_settings_json(&signal, fast_mode);
+            let wait_hook = install_hook_script(&dir, "wait-hook.mjs", WAIT_HOOK_JS)?;
+            let mut json = with_wait_hook(&claude_settings_json(&signal, fast_mode), &wait_hook)?;
             if remote_asks_enabled() {
-                let (script, asks) = install_permission_hook(&dir, run_id)?;
-                json = with_permission_hook(&json, &script, &asks);
+                let script = install_hook_script(&dir, "permission-hook.mjs", PERMISSION_HOOK_JS)?;
+                json = with_permission_hook(&json, &script, &asks_dir_in(&dir, run_id));
             }
             let suggestion = crate::prompt_suggestion::ClaudeWiring::prepare(&dir, run_id)
                 .context("could not install the prompt suggestion plugin")?;

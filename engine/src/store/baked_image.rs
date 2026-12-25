@@ -368,6 +368,3 @@ impl BakedImageRead {
 #[path="baked_image_tests.rs"]
 mod tests;
 
-#[path="baked_original_versions.rs"]
-mod original_versions;
-pub use original_versions::BakedVersionSweep;

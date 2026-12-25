@@ -1,5 +1,4 @@
 use rudder_engine::journal::*;
-use rudder_engine::protocol::{ObjectKind, ObjectRef};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -110,42 +109,6 @@ fn mail(key: &str) -> MessageRequest {
         supersedes: None,
         topic_versions: Default::default(),
         artifacts: vec![],
-    }
-}
-fn decision(key: &str, version: u64) -> DecisionRequest {
-    DecisionRequest {
-        idempotency_key: key.into(),
-        topic: "api".into(),
-        expected_version: version,
-        scope: "project".into(),
-        statement: json!({"contract":"v2"}),
-    }
-}
-fn integration(key: &str, head: &str) -> IntegrationRequest {
-    let source = ObjectRef::from_bytes(ObjectKind::SourceRoot, b"verified source metadata");
-    let environment = ObjectRef::from_bytes(
-        ObjectKind::EnvironmentRoot,
-        b"verified environment metadata",
-    );
-    IntegrationRequest {
-        idempotency_key: key.into(),
-        expected_head: "base".into(),
-        new_head: head.into(),
-        proposed_source_root: source.clone(),
-        proposed_environment_root: environment.clone(),
-        versions: [("api".into(), 0), ("policy:build".into(), 0)]
-            .into_iter()
-            .collect(),
-        evidence: IntegrationEvidence {
-            tested_head: "base".into(),
-            tested_source_root: source,
-            tested_environment_root: environment,
-            action_results: vec![ObjectRef::from_bytes(
-                ObjectKind::ActionResult,
-                b"passed action",
-            )],
-            checks: json!({"canonical-tests":"passed"}),
-        },
     }
 }
 
@@ -526,10 +489,6 @@ fn capabilities_limit_scope_identity_discovery_and_epoch_on_every_agent_operatio
     request.scope = "project".into();
     request.recipient_run = "c".into();
     assert!(f.journal.send_message(&token, &request, NOW).is_err());
-    assert!(f
-        .journal
-        .accept_decision(&token, &decision("deny", 0), NOW)
-        .is_err());
     f.journal.advance_run_epoch(&f.owner, "b", 1, NOW).unwrap();
     working_runtime(&mut f.journal, &f.owner, "b", NOW);
     assert!(f
@@ -779,187 +738,6 @@ fn bounded_mailbox_counts_bytes_and_expired_queues_release_capacity() {
 }
 
 #[test]
-fn decision_acceptance_is_idempotent_versioned_and_delegated() {
-    let mut f = fixture();
-    let first = f
-        .journal
-        .accept_decision(&f.a, &decision("one", 0), NOW)
-        .unwrap();
-    assert_eq!(
-        f.journal
-            .accept_decision(&f.a, &decision("one", 0), NOW)
-            .unwrap(),
-        first
-    );
-    assert!(f
-        .journal
-        .accept_decision(&f.b, &decision("conflict", 0), NOW)
-        .is_err());
-    let second = f
-        .journal
-        .accept_decision(&f.b, &decision("two", 1), NOW)
-        .unwrap();
-    assert_eq!(second.supersedes, Some(first.decision_id));
-    assert_eq!(second.version, 2);
-    assert_eq!(
-        f.journal
-            .topic_versions("p", &set(&["api", "policy:build"]))
-            .unwrap(),
-        [("api".into(), 2), ("policy:build".into(), 0)]
-            .into_iter()
-            .collect()
-    );
-}
-
-#[test]
-fn two_connections_cannot_accept_incompatible_same_topic_version() {
-    let f = fixture();
-    let barrier = Arc::new(Barrier::new(2));
-    let handles: Vec<_> = (0..2)
-        .map(|i| {
-            let path = f.path.clone();
-            let token = f.a.clone();
-            let barrier = barrier.clone();
-            std::thread::spawn(move || {
-                let mut j = Journal::open(path).unwrap();
-                barrier.wait();
-                j.accept_decision(&token, &decision(&format!("r{i}"), 0), NOW)
-            })
-        })
-        .collect();
-    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-    assert_eq!(
-        f.journal
-            .current_decision("p", "api")
-            .unwrap()
-            .unwrap()
-            .version,
-        1
-    );
-}
-
-#[test]
-fn final_integration_checks_base_owner_relevant_versions_and_exact_roots() {
-    let mut f = fixture();
-    let original = integration("landing", "new-head");
-    for field in ["head", "source", "environment", "result-kind"] {
-        let mut invalid = original.clone();
-        match field {
-            "head" => invalid.evidence.tested_head = "another-base".into(),
-            "source" => {
-                invalid.evidence.tested_source_root =
-                    ObjectRef::from_bytes(ObjectKind::SourceRoot, b"wrong tree")
-            }
-            "environment" => {
-                invalid.evidence.tested_environment_root =
-                    ObjectRef::from_bytes(ObjectKind::EnvironmentRoot, b"wrong dependencies")
-            }
-            _ => invalid.evidence.action_results[0].kind = ObjectKind::Blob,
-        }
-        assert!(f.journal.integrate(&f.owner, &invalid, NOW).is_err());
-    }
-    let mut build = decision("build-policy", 0);
-    build.topic = "policy:build".into();
-    f.journal.accept_decision(&f.a, &build, NOW).unwrap();
-    assert!(f.journal.integrate(&f.owner, &original, NOW).is_err());
-    let mut current = original.clone();
-    current.versions.insert("policy:build".into(), 1);
-    let receipt = f.journal.integrate(&f.owner, &current, NOW).unwrap();
-    assert_eq!(receipt.new_head, "new-head");
-    assert_eq!(
-        f.journal.integrate(&f.owner, &current, NOW).unwrap(),
-        receipt
-    );
-    assert_eq!(
-        f.journal.project_state("p").unwrap().integration_head,
-        "new-head"
-    );
-    current.evidence.checks = json!({"conflicting":true});
-    assert!(f.journal.integrate(&f.owner, &current, NOW).is_err());
-}
-
-#[test]
-fn irrelevant_topic_updates_do_not_block_integration_but_owner_changes_do() {
-    let mut f = fixture();
-    let mut request = integration("relevant", "new");
-    request.versions.remove("api");
-    f.journal
-        .accept_decision(&f.a, &decision("irrelevant", 0), NOW)
-        .unwrap();
-    let next = f
-        .journal
-        .transfer_owner(&f.owner, "new-owner", NOW)
-        .unwrap();
-    assert!(f.journal.integrate(&f.owner, &request, NOW).is_err());
-    f.journal.integrate(&next, &request, NOW).unwrap();
-}
-
-#[test]
-fn integration_head_race_has_one_commit_and_one_reverification_failure() {
-    let f = fixture();
-    let barrier = Arc::new(Barrier::new(2));
-    let handles: Vec<_> = (0..2)
-        .map(|i| {
-            let path = f.path.clone();
-            let owner = f.owner.clone();
-            let barrier = barrier.clone();
-            std::thread::spawn(move || {
-                let mut j = Journal::open(path).unwrap();
-                barrier.wait();
-                j.integrate(
-                    &owner,
-                    &integration(&format!("r{i}"), &format!("head{i}")),
-                    NOW,
-                )
-            })
-        })
-        .collect();
-    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-    assert!(f
-        .journal
-        .project_state("p")
-        .unwrap()
-        .integration_head
-        .starts_with("head"));
-}
-
-#[test]
-fn decision_invalidation_racing_integration_is_serialized_at_final_commit() {
-    let f = fixture();
-    let barrier = Arc::new(Barrier::new(2));
-    let path = f.path.clone();
-    let token = f.a.clone();
-    let ready = barrier.clone();
-    let changed = std::thread::spawn(move || {
-        let mut j = Journal::open(path).unwrap();
-        ready.wait();
-        j.accept_decision(&token, &decision("invalidate", 0), NOW)
-            .unwrap()
-    });
-    let path = f.path.clone();
-    let owner = f.owner.clone();
-    let ready = barrier.clone();
-    let landed = std::thread::spawn(move || {
-        let mut j = Journal::open(path).unwrap();
-        ready.wait();
-        j.integrate(&owner, &integration("land", "candidate"), NOW)
-    });
-    let changed = changed.join().unwrap();
-    match landed.join().unwrap() {
-        Ok(receipt) => assert!(
-            receipt.sequence < changed.sequence,
-            "old decision evidence can only commit before invalidation"
-        ),
-        Err(_) => assert_eq!(
-            f.journal.project_state("p").unwrap().integration_head,
-            "base"
-        ),
-    }
-}
-
-#[test]
 fn command_utf8_byte_quota_is_bounded_and_old_epoch_backlog_does_not_stall_new_attempt() {
     let mut f = fixture();
     for index in 0..17 {
@@ -1095,14 +873,11 @@ fn authenticated_identity_receipts_and_topics_are_bound_to_exact_sender_attempt(
         .journal
         .agent_command_receipt(&f.b, &receipt.command_id, NOW)
         .is_err());
-    f.journal
-        .accept_decision(&f.a, &decision("accepted", 0), NOW)
-        .unwrap();
     let topics = f
         .journal
         .read_topics(&f.a, &set(&["api", "policy:build"]), NOW)
         .unwrap();
-    assert_eq!(topics["api"].as_ref().unwrap().version, 1);
+    assert!(topics["api"].is_none());
     assert!(topics["policy:build"].is_none());
     assert!(f
         .journal

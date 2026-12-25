@@ -90,7 +90,7 @@ bodyEl.appendChild(view.el);
 $(".fp-close").addEventListener("click", () => { void closePanel(); });
 $(".fp-refresh").addEventListener("click", () => {
   if (!state.scope) { if (!view.dirty()) void retarget({ ...state.target }); return; }
-  state.scopesAt = 0; void state.tree?.refresh(); void view.refresh(); void state.editor?.refresh();
+  state.scopesAt = 0; void state.tree?.refreshNow(); void view.refresh(); void state.editor?.refresh();
 });
 wsSelect.addEventListener("change", async () => {
   const next = state.scopes.find((s) => scopeKey(s) === wsSelect.value);

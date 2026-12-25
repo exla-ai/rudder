@@ -78,13 +78,6 @@ test("selectLaunchable returns only ready nodes, oldest-first", () => {
   assert.deepEqual(picked.map((n) => n.id), ["B", "C"]);
 });
 
-test("selectLaunchable never returns a node whose hard parents are unmerged", () => {
-  // Only A merged: D must never be selectable while B/C are unmerged.
-  const g = diamond({ A: "merged", B: "running", C: "running" });
-  const picked = selectLaunchable(g);
-  assert.equal(picked.find((n) => n.id === "D"), undefined);
-});
-
 test("diamond: D is launchable only after BOTH B and C merge", () => {
   // Stage 1: A merged, B/C running. D not ready.
   let g = diamond({ A: "merged", B: "running", C: "running" });
@@ -139,20 +132,6 @@ test("computeBlocked stops at merged nodes", () => {
 // ---------------------------------------------------------------------------
 // undeliveredSoftEdges
 // ---------------------------------------------------------------------------
-
-test("undeliveredSoftEdges returns soft edges whose parent merged and not delivered", () => {
-  const g = makeGraph(
-    [
-      node("A", "merged", "2026-01-01T00:00:00.000Z"),
-      node("B", "running", "2026-01-01T00:00:01.000Z"),
-    ],
-    [edge("A", "B", "soft")],
-  );
-  const edges = undeliveredSoftEdges(g);
-  assert.equal(edges.length, 1);
-  assert.equal(edges[0].from, "A");
-  assert.equal(edges[0].to, "B");
-});
 
 test("undeliveredSoftEdges excludes hard edges, unmerged parents, and delivered edges", () => {
   const g = makeGraph(

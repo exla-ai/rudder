@@ -43,7 +43,7 @@ jobs:
           OFFSTAGE_API_URL: https://api.offstage.cloud
           RUDDER_QA_TOKEN: ${{ secrets.RUDDER_QA_TOKEN }}
           GH_TOKEN: ${{ github.token }}
-        run: node .offstage/mac-qa.mjs
+        run: exec node .offstage/mac-qa.mjs
       - name: Encrypt the output
         env:
           PUBLIC_KEY: ${{ inputs.public_key }}

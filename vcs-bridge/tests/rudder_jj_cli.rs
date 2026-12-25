@@ -170,3 +170,51 @@ printf merged > f.txt
     assert_eq!(String::from_utf8_lossy(&output.stdout), "conflicted\nresolved\nconflicted\nresolved\n");
     assert_eq!(jj(&fork, &["file", "show", "-r", "@", "f.txt"]), "merged");
 }
+
+/// A bare tree already sits where the warm snapshot's link would go, and a live
+/// fork mounts it: new forks (two at once) still get the snapshot, and the old
+/// fork keeps its lower, its files and its writes.
+#[test]
+fn new_forks_get_the_warm_snapshot_beside_a_mounted_bare_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = repo_with_fork(dir.path());
+    // Outside its namespace this writes `next` as a bare tree.
+    jj(&old, &["new", "next"]);
+    let lower_of = |fork: &Path| std::fs::read_to_string(fork.join(".jj/working_copy/lower")).unwrap();
+    let bare = lower_of(&old);
+    let warm = dir.path().join("warm");
+    std::fs::create_dir_all(warm.join("sub")).unwrap();
+    std::fs::create_dir_all(warm.join("node_modules/dep")).unwrap();
+    std::fs::create_dir(warm.join(".jj")).unwrap();
+    std::fs::write(warm.join("f.txt"), "two\n").unwrap();
+    std::fs::write(warm.join("sub/new.txt"), "new\n").unwrap();
+    std::fs::write(warm.join("node_modules/dep/index.js"), "ok\n").unwrap();
+    let root = dir.path().display();
+    let Some(output) = in_live_fork(
+        dir.path(),
+        &old,
+        &format!(
+            r#"echo mine > mine.txt
+add() {{ (cd {root}/repo && "$JJ" rudder-fork-add {root}/$1 --name $1 -r next --lower {root}/warm --lowers-root {root}/lowers); }}
+add a & first=$!
+add b
+wait $first
+test "$(cat sub/new.txt)" = new
+echo more >> f.txt
+test ! -e node_modules"#
+        ),
+    ) else {
+        return;
+    };
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(lower_of(&old), bare);
+    assert!(!Path::new(&bare).is_symlink() && Path::new(&bare).is_dir());
+    assert_eq!(jj(&old, &["diff", "--summary"]), "M f.txt\nA mine.txt\n");
+    for name in ["a", "b"] {
+        let fork = dir.path().join(name);
+        assert_eq!(std::fs::canonicalize(lower_of(&fork)).unwrap(), warm.canonicalize().unwrap());
+        // A later command that rewrites the state keeps the snapshot.
+        jj(&fork, &["describe", "-m", "work"]);
+        assert!(Path::new(&lower_of(&fork)).join("node_modules/dep/index.js").exists());
+    }
+}

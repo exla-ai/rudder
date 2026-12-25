@@ -1,11 +1,11 @@
 # Rudder v4 handoff (2026-11-04)
 
-Speed release 6.10.0, what is left (2026-12-25)
+Releases 6.10.0 and 6.10.1, what is left (2026-12-25)
 
-- #113 (RUDDER.md written off the App loop) was taken out of this release: killing Rudder mid-write and another dashboard taking over were not tested. To ship it, revert the "Hold the RUDDER.md writer thread" commit after those tests.
 - #110 (Codex compacts in the background) waits for one real long Codex chat. It turns on a Codex feature OpenAI still marks "under development" and has only run against a fake service.
-- `jj workspace update-stale`, which Rudder runs by itself on a stale workspace, can put older files back on disk. The newer edits survive in a side commit. Four callers; the fix is on its own branch.
 - Sleeping Fly homes now get a new image before anyone wakes them (#100). The first release with it is the first real run: look for `asleep on ... gave it ...` in Cloud's log and check those machines stay stopped.
+- Held out of 6.10.1: #121 (iPhone and Mac apps open at once) and #130 (files upload when attached) need a try on a real iPhone or Mac. #132 (chats hear of new words over a socket) needs its dead network runs repeated on its last commit. #134 and #135 only matter with `RUDDER_ENGINE=fabric`, which is off by default.
+- #128 makes Cloud save its state when it is stopped. The deploy of 6.10.1 still stops the old server the old way: look for `state saved, stopping` in the log of the deploy after it.
 - #93 (chat polls held until the reply changes) was taken out of this release: after repeated 60 s spells away, WebKit on Linux got stuck in 4 of 16 tries, main in 0 of 16. Every connection to the server was dead and nothing opened a new one. To ship it, revert the "Hold held chat polls" commit, which also brings back a 30 s limit for a lost poll, and fix that first.
 - `livePoll` on main: a poll answered right after sleep can raise the silence limit from 12 s to 80 s, and one whose body dies partway is not ended while the state poll still answers.
 - Local MCP servers start on first use (`cloud/worker/mcp-lazy.mjs`). Checked with real Claude and Codex sessions, not with Antigravity or OpenCode.

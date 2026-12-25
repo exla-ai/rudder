@@ -143,6 +143,12 @@ test("Codex cumulative token counters are turned into per-response deltas", asyn
 
 test("the scan buckets by local day, prices at list rates, and maps cwd onto registered projects", async (t) => {
   const root = await tmpdir(t, "scan");
+  const home = process.env.RUDDER_HOME;
+  process.env.RUDDER_HOME = path.join(root, "rudder-home");
+  t.after(() => {
+    if (home === undefined) delete process.env.RUDDER_HOME;
+    else process.env.RUDDER_HOME = home;
+  });
   const claudeRoot = path.join(root, "claude-projects", "-repo");
   const codexRoot = path.join(root, "codex-sessions", "2026", "09", "09");
   await fsp.mkdir(claudeRoot, { recursive: true });
@@ -172,12 +178,13 @@ test("the scan buckets by local day, prices at list rates, and maps cwd onto reg
     ].join("\n"),
   );
 
-  const report = await scanTokenUsage({
+  const scan = (scanLogs = scanTokenUsage) => scanLogs({
     range: "7d",
     claudeProjectsRoot: path.join(root, "claude-projects"),
     codexSessionsRoot: path.join(root, "codex-sessions"),
     projects: [{ slug: "repo", name: "Repo", repoRoot: "/repo" }],
   });
+  const report = await scan();
 
   assert.equal(report.range, "7d");
   assert.equal(report.days.length, 7, "one bucket per day in range, including empty ones");
@@ -204,6 +211,21 @@ test("the scan buckets by local day, prices at list rates, and maps cwd onto reg
   assert.equal(repo.sessions[0].id, "s-a");
   const other = report.projects.find((p) => p.slug === null);
   assert.equal(other.name, "thing", "unregistered cwd falls back to its basename");
+
+  // A new dashboard session starts from the saved scan, reads a log that changed
+  // again, and does not use a damaged saved scan.
+  const saved = path.join(root, "rudder-home", "usage-scan.json");
+  const restarted = async (n) => scan((await import(`../src/usage.ts?restart=${n}`)).scanTokenUsage);
+  const same = (actual) => assert.deepEqual({ ...actual, generatedAt: "" }, { ...report, generatedAt: "" });
+  const kept = (await fsp.stat(saved)).ino;
+  same(await restarted(1));
+  assert.equal((await fsp.stat(saved)).ino, kept, "nothing changed, so nothing was written");
+  const text = await fsp.readFile(saved, "utf8");
+  await fsp.writeFile(saved, text.replace("1000000", "2000000"));
+  same(await restarted(2));
+  assert.equal(await fsp.readFile(saved, "utf8"), text);
+  await fsp.appendFile(path.join(claudeRoot, "a.jsonl"), `\n${claudeLine({ ts: recent, id: "m4", requestId: "r4", model: "claude-opus-5", cwd: "/repo", session: "s-a", input: 1_000_000, output: 0, cw: 0, cr: 0 })}`);
+  assert.equal((await restarted(3)).total.calls, report.total.calls + 1);
 });
 
 test("rangeSince starts at local midnight N-1 days back so a 7d range holds seven calendar days", () => {

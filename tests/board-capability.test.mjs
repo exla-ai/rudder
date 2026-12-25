@@ -1,5 +1,6 @@
 import "./board-source.mjs";
 import assert from "node:assert/strict";
+import { renameSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -133,6 +134,16 @@ test("authenticated SSE admission is bounded and revocation drains actual stream
     const reader = response.body.getReader(); assert.ok(!(await reader.read()).done); readers.push(reader);
   }
   assert.equal((await fetch(`${server.url}/api/projects/${project.slug}/events`, { headers })).status, 429);
+  // Every save of a run reaches the open board, not only the first. The dashboard
+  // writes a new file and renames it over the record at once.
+  const record = path.join(repo, ".rudder", "runs", "peer", "run.json");
+  const saved = JSON.parse(await fs.readFile(record, "utf8"));
+  const decoder = new TextDecoder(); let seen = "";
+  for (const title of ["First save", "Second save", "Third save"]) {
+    writeFileSync(`${record}.tmp`, JSON.stringify({ ...saved, taskSummary: title }));
+    renameSync(`${record}.tmp`, record);
+    while (!seen.includes(title)) { const next = await readers[0].read(); assert.ok(!next.done); seen += decoder.decode(next.value, { stream: true }); }
+  }
   await server.close();
   for (const reader of readers) { try { while (!(await reader.read()).done) {} } catch { /* Revocation may close the socket with an error. */ } finally { reader.releaseLock(); } }
 });

@@ -25,6 +25,7 @@ import { writeFileAtomic } from "./utils.mjs";
 const MAX_AGE_MS = 24 * 60 * 60_000;
 const OPENING = new Set(["server/discover", "initialize", "tools/list", "prompts/list"]);
 const METHOD_NOT_FOUND = -32601;
+const INVALID_PARAMS = -32602;
 const INIT_ID = "rudder-lazy-initialize";
 
 const split = process.argv.indexOf("--");
@@ -68,8 +69,14 @@ function answerKey(message) {
   return JSON.stringify([message.method, client]);
 }
 
+/** An error that says the server does not have the request, so it will say so again. */
+function isRefusal(at, { code }) {
+  // The Python SDK's servers answer INVALID_PARAMS to a method they do not know.
+  return code === METHOD_NOT_FOUND || (code === INVALID_PARAMS && JSON.parse(at)[0] === "server/discover");
+}
+
 function save(at, { result, error }) {
-  if (error ? error.code !== METHOD_NOT_FOUND : result?.nextCursor) return;
+  if (error ? !isRefusal(at, error) : result?.nextCursor) return;
   const until = Date.now() + Math.min(MAX_AGE_MS, result?.ttlMs ?? MAX_AGE_MS);
   writeFileAtomic(file, JSON.stringify({ ...load(), [at]: error ? { until, error } : { until, result } }));
 }

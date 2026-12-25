@@ -24,7 +24,7 @@ if (args[0] === "diff") {
     process.stdout.write(fixture.stdout);
     process.exitCode = fixture.code ?? 0;
   }
-} else if (args.join(" ") === "workspace update-stale") {
+} else if (args.join(" ") === "rudder-update-stale") {
   fs.writeFileSync("recovered", "yes");
 } else {
   process.exitCode = 2;
@@ -39,8 +39,8 @@ test("verifier uses one status decision without requesting a patch", async (t) =
   const previousPath = process.env.PATH;
   const previousJj = process.env.RUDDER_JJ_BIN;
   process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ""}`;
-  // Route `jj` to the fake on PATH, not a packaged rudder-jj next to the native binary.
-  process.env.RUDDER_JJ_BIN = "";
+  // The fake, not a packaged rudder-jj next to the native binary.
+  process.env.RUDDER_JJ_BIN = path.join(bin, "jj");
   t.after(() => {
     if (previousJj === undefined) delete process.env.RUDDER_JJ_BIN;
     else process.env.RUDDER_JJ_BIN = previousJj;
@@ -81,7 +81,7 @@ test("verifier uses one status decision without requesting a patch", async (t) =
       const result = await verifyRun(run);
       const commands = fs.readFileSync(path.join(repo, "commands.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
       assert.deepEqual(commands, fixture.stale
-        ? [["status"], ["workspace", "update-stale"], ["status"]]
+        ? [["status"], ["rudder-update-stale"], ["status"]]
         : [["status"]]);
       assert.equal(result.hasChanges, fixture.changed);
       assert.equal(result.shouldContinue, Boolean(fixture.skipped || fixture.missingChecks));

@@ -10812,7 +10812,7 @@ fn a_slow_workspace_is_prepared_off_the_app_loop_behind_a_preparing_row() {
 
     app.plan_mut().awaiting_approval = false;
     // A task whose workspace cannot be made does not start in the user's
-    // checkout, not even when a message or a restart follows.
+    // checkout, not even when a message follows.
     let receipt = |id: &str| -> serde_json::Value {
         serde_json::from_slice(&fs::read(repo.join(format!(".rudder/steer-receipts/{id}.json"))).unwrap()).unwrap()
     };
@@ -10825,27 +10825,27 @@ fn a_slow_workspace_is_prepared_off_the_app_loop_behind_a_preparing_row() {
     }).to_string()).unwrap();
     app.poll_steer_inbox();
     assert_eq!(receipt("failed-task-1")["status"], "failed");
-    assert_eq!(receipt("failed-task-1")["error"], "its own workspace could not be set up: disk is full");
+    assert_eq!(receipt("failed-task-1")["error"], "its own workspace could not be set up: disk is full. Send it a message to try again");
     let index = app.agents.len() - 1;
     assert_eq!(app.agents[index].status, AgentStatus::Failed);
-    fs::write(inbox.join("failed-steer-1.json"), serde_json::json!({
-        "requestId": "failed-steer-1", "taskId": app.agents[index].id, "instruction": "try again"
-    }).to_string()).unwrap();
-    app.poll_steer_inbox();
+    let mut steer = |id: &str, text: &str| {
+        fs::write(inbox.join(format!("{id}.json")), serde_json::json!({
+            "requestId": id, "taskId": app.agents[index].id, "instruction": text
+        }).to_string()).unwrap();
+        app.poll_steer_inbox();
+        (app.agents[index].status, app.agents[index].terminal.is_some())
+    };
+    // A message sets the workspace up again, and says so when that fails too.
+    assert_eq!(steer("failed-steer-1", "try again"), (AgentStatus::Failed, false));
     assert_eq!(receipt("failed-steer-1")["status"], "failed");
-    assert!(app.agents[index].terminal.is_none());
-    // Restart sets the workspace up again.
-    app.selected_agent = index;
-    app.restart_selected_agent();
-    assert_eq!(app.agents[index].status, AgentStatus::Failed);
-    assert!(app.agents[index].terminal.is_none());
     write_fake_bin(&fake_cli, &format!(
         "#!/bin/sh\necho '{{\"path\":\"{ws}\",\"workspaceName\":\"retried\",\"jjChangeId\":\"xxxx\"}}'\n",
         ws = scheduled.display()
     ));
-    app.restart_selected_agent();
+    assert_eq!(steer("failed-steer-2", "try again"), (AgentStatus::Running, true));
+    assert_eq!(receipt("failed-steer-2")["status"], "delivered");
+    assert_eq!(app.agents[index].task, "fix the login page\n\ntry again");
     assert_eq!(app.agents[index].workspace_path.as_deref(), Some(scheduled.as_path()));
-    assert!(app.agents[index].terminal.is_some());
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -26243,7 +26243,7 @@ fn a_phone_message_is_refused_with_a_reason_when_the_pane_has_a_menu_open() {
 
     match result {
         SteerDelivery::Failed(_, reason) => assert!(reason.contains("menu is open"), "{reason}"),
-        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) => panic!("the message was typed into the menu"),
+        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) | SteerDelivery::Preparing(_) => panic!("the message was typed into the menu"),
     }
     assert_eq!(app.agents[0].turns.len(), 1, "no phantom turn was recorded");
     app.agents[0].terminal = None;
@@ -30265,7 +30265,7 @@ fn chat_harness_switch_moves_the_row_to_the_new_harness_with_the_handoff() {
     // must belong to the harness named, and the handoff is required.
     let refused = |app: &mut App, spec: &str| match app.deliver_harness_request("chat-run", spec) {
         SteerDelivery::Failed(_, reason) => reason,
-        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) => panic!("{spec} moved the chat"),
+        SteerDelivery::Delivered | SteerDelivery::Awaiting(_) | SteerDelivery::Preparing(_) => panic!("{spec} moved the chat"),
     };
     assert!(refused(&mut app, &format!("claude sonnet auto main\n{handoff}")).contains("already runs on claude"));
     assert!(refused(&mut app, &format!("codex opus auto main\n{handoff}")).contains("claude model"));

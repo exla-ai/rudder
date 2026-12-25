@@ -2120,6 +2120,9 @@ enum SteerDelivery {
     /// Typed into the agent or given to it at launch: the pending delivery
     /// (delivery.rs) that answers once the agent's transcript records it.
     Awaiting(u64),
+    /// The run named here is setting its own workspace up again to take the
+    /// message: answered when it starts or fails.
+    Preparing(String),
     Failed(FailCode, String),
 }
 
@@ -9191,8 +9194,11 @@ impl App {
             (_, error) => {
                 // Never start in the user's checkout instead: they asked for an
                 // isolated agent and would not see that it edits their files.
-                let reason = format!("its own workspace could not be set up: {}", error.unwrap_or_default());
                 let run = &mut self.agents[index];
+                let mut reason = format!("its own workspace could not be set up: {}", error.unwrap_or_default());
+                if run.parent_run.is_none() {
+                    reason.push_str(". Send it a message to try again");
+                }
                 run.status = AgentStatus::Failed;
                 run.last_error = Some(reason.clone());
                 let _ = save_native_run_record(&self.cwd, run);
@@ -9271,8 +9277,12 @@ impl App {
                 // user's files without them realising nothing could ever be
                 // merged or undone (field report: job-nikita).
                 self.notice = Some(
-                    "no git repo here: this worker edits your checkout directly, with no isolation and nothing to merge · run `git init` for isolated workspaces"
-                        .to_string(),
+                    if is_git_repo(&self.cwd) {
+                        "Rudder does not manage this folder: this worker edits it directly, with no isolation and nothing to merge · open Rudder inside one project for isolated workspaces"
+                    } else {
+                        "no git repo here: this worker edits your checkout directly, with no isolation and nothing to merge · run `git init` for isolated workspaces"
+                    }
+                    .to_string(),
                 );
             }
         }
@@ -9291,6 +9301,33 @@ impl App {
             let reason = run.last_error.as_deref().unwrap_or("its own workspace was never set up");
             format!("This agent never started, {reason}. Start a new agent instead.")
         })
+    }
+
+    /// A message for a row whose workspace could not be made: set it up again
+    /// and start the agent on its task with the message added. Failing again
+    /// keeps both on the row for the next try.
+    fn retry_missing_workspace(&mut self, index: usize, message: &str) -> SteerDelivery {
+        let run = &mut self.agents[index];
+        if !run.task.ends_with(message) {
+            run.task = format!("{}\n\n{message}", run.task);
+        }
+        // Recorded while still failed: a restart in the middle of this must
+        // not find a running agent whose folder is the checkout.
+        self.record_user_turn(index, message, "user");
+        let run = &mut self.agents[index];
+        run.status = AgentStatus::Running;
+        run.last_error = None;
+        let (run_id, label, single_run) = (run.id.clone(), run.task_summary.clone(), run.node_id.is_none());
+        let job = WorkspacePrepJob {
+            cwd: self.cwd.clone(),
+            label,
+            base_change: None,
+            stage_claude_session: None,
+            branch: None,
+            files_of: None,
+        };
+        self.begin_workspace_prep(run_id.clone(), PendingLaunchKind::Task { single_run, request: None }, job);
+        SteerDelivery::Preparing(run_id)
     }
 
     // A refresh on the submission alone races workspace preparation and can
@@ -10988,7 +11025,7 @@ impl App {
     }
 
     fn restart_selected_agent(&mut self) {
-        let Some(run) = self.agents.get(self.selected_agent) else {
+        let Some(run) = self.agents.get_mut(self.selected_agent) else {
             self.notice = Some("no agent selected".to_string());
             return;
         };
@@ -10996,30 +11033,7 @@ impl App {
             self.notice = Some("selected agent is already running".to_string());
             return;
         }
-        let index = self.selected_agent;
-        if let Some(refusal) = self.missing_workspace_refusal(index) {
-            if self.agents[index].parent_run.is_some() {
-                // Its parent was told it failed and starts another.
-                self.notice = Some(refusal);
-                return;
-            }
-            let run = &mut self.agents[index];
-            run.status = AgentStatus::Running;
-            run.last_error = None;
-            let (run_id, label, single_run) = (run.id.clone(), run.task_summary.clone(), run.node_id.is_none());
-            let job = WorkspacePrepJob {
-                cwd: self.cwd.clone(),
-                label,
-                base_change: None,
-                stage_claude_session: None,
-                branch: None,
-                files_of: None,
-            };
-            self.begin_workspace_prep(run_id, PendingLaunchKind::Task { single_run, request: None }, job);
-            return;
-        }
 
-        let run = &mut self.agents[index];
         let prompt = run.task.clone();
         let session_id = mint_session_id_for(run.backend);
         let orchestrator_interactive =
@@ -14906,6 +14920,13 @@ impl App {
             SteerDelivery::Failed(code, error) => {
                 let _ = self.write_steer_receipt(request_id, Err((code, &error)));
             }
+            SteerDelivery::Preparing(run_id) => {
+                if let Some(PendingLaunch { kind: PendingLaunchKind::Task { request, .. }, .. }) = self.pending_launches.get_mut(&run_id) {
+                    *request = Some(TaskRequest { id: request_id.to_string(), scheduled: false });
+                } else if let Some(index) = self.agents.iter().position(|run| run.id == run_id) {
+                    self.answer_task_launch(request_id, index);
+                }
+            }
             SteerDelivery::Awaiting(id) => {
                 match self.pending_deliveries.iter_mut().find(|pending| pending.id == id) {
                     Some(pending) => pending.request_id = Some(request_id.to_string()),
@@ -15414,7 +15435,11 @@ impl App {
             return SteerDelivery::Failed(FailCode::Refused, "This chat is already interrupting to send a message.".to_owned());
         }
         if let Some(refusal) = self.missing_workspace_refusal(index) {
-            return SteerDelivery::Failed(FailCode::Refused, refusal);
+            // A helper's parent was told it failed and starts another.
+            if self.agents[index].parent_run.is_some() || instruction.starts_with('/') {
+                return SteerDelivery::Failed(FailCode::Refused, refusal);
+            }
+            return self.retry_missing_workspace(index, &instruction);
         }
         if opencode_prompt && self.agents[index].backend != Backend::Opencode {
             return SteerDelivery::Failed(FailCode::Refused, "the agent is no longer running OpenCode".to_string());
@@ -19511,6 +19536,9 @@ impl App {
         new_goal: &str,
         target: Option<(Backend, String, Option<EffortLevel>)>,
     ) -> Option<SteerDelivery> {
+        if target.is_none() && self.agents.get(index)?.parent_run.is_none() && self.missing_workspace_refusal(index).is_some() {
+            return Some(self.retry_missing_workspace(index, new_goal));
+        }
         let resting = resting_status(self.agents.get(index)?.status);
         self.restart_agent_at(index, Some(new_goal), target)
             .then(|| self.take_or_record(index, new_goal, true, "regoal", Some(resting)))

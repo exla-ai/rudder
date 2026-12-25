@@ -2020,7 +2020,7 @@ pub(crate) fn prepare_jj_workspace_as(
             .lines()
             .filter(|line| !line.starts_with("[rudder]"))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join(" ")
             .trim()
             .trim_start_matches("rudder: ")
             .to_string();
@@ -2039,6 +2039,11 @@ pub(crate) fn prepare_jj_workspace_as(
         .context("rudder __launch-node printed no JSON line")?;
     let value: serde_json::Value =
         serde_json::from_str(line.trim()).context("could not parse rudder __launch-node output")?;
+    if value["unmanaged"] == true {
+        let mut info = WorkspaceInfo::current(cwd.to_path_buf());
+        info.id = id;
+        return Ok(info);
+    }
     let path = value
         .get("path")
         .and_then(serde_json::Value::as_str)

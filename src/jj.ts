@@ -948,7 +948,7 @@ function ensureJjRepo(cwd: string): void {
   }
 }
 
-function hasLocalJjMarker(cwd: string): boolean {
+export function hasLocalJjMarker(cwd: string): boolean {
   const marker = path.join(path.resolve(cwd), ".jj");
   try {
     return fs.statSync(marker).isDirectory();

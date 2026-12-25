@@ -1438,6 +1438,13 @@ function attachClient(kind: ChannelKind, id: string, ws: WebSocket, clientId?: s
     channel.controller = ws;
   }
   enableSocketLiveness(ws);
+  // Each ping this viewer answers says again that someone is watching, so a
+  // home that stopped sending for any reason starts again within one ping.
+  ws.on("pong", () => {
+    if (channel.clients.has(ws) && channel.worker && toldWatched.get(channel.worker)) {
+      sendSocket(channel.worker, JSON.stringify({ type: "watched", watched: true }));
+    }
+  });
   if (kind === "workspace") {
     touchWorkspaceActivity(id);
   }

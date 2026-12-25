@@ -1151,7 +1151,8 @@ brain lives in the cloud, and the phone is a first-class client.
   frame.
 - **A dashboard nobody watches sends nothing.** A home's `hello` carries
   `watch: true`, and the relay then sends it `{type:"watched",watched}` when the
-  first terminal attaches and when the last one leaves. Unwatched, the home drops
+  first terminal attaches and when the last one leaves, and `true` again at each
+  ping a viewer answers. Unwatched, the home drops
   the output and the relay empties its replay buffer, so an attach gets one new
   whole frame instead of up to 256 KB of old ones. A viewer's own `resize` or
   `repaint` turns output on too. With each whole frame a cloud dashboard sends

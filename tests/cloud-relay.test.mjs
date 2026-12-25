@@ -403,6 +403,13 @@ test("input is injected into the worker and output is read back", async (t) => {
   await waitFor(() => two.seen.includes("one viewer left"));
   assert.deepEqual(told, [false, true], "told only when the first comes and the last leaves");
 
+  // The home stopped sending although someone watches: the next ping that
+  // viewer answers turns it on again.
+  io.setWatched(false);
+  two.seen = "";
+  two.ws.pong();
+  await waitFor(() => two.seen.includes("WHOLE"));
+
   // The link to the relay drops while someone watches: output carries on.
   told = [];
   two.seen = "";

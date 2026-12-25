@@ -1,10 +1,14 @@
 # Rudder v4 handoff (2026-11-04)
 
-Speed release 6.9.0, what is left (2026-12-25)
+Speed release 6.10.0, what is left (2026-12-25)
 
-- #84 (turn baseline inspection off the main loop) waits for a stress test of concurrent jj snapshots in one repo.
-- Local MCP servers now start on first use (`cloud/worker/mcp-lazy.mjs`). Checked with real Claude and Codex sessions, not with Antigravity or OpenCode.
+- #110 (Codex compacts in the background) waits for one real long Codex chat. It turns on a Codex feature OpenAI still marks "under development" and has only run against a fake service.
+- `jj workspace update-stale`, which Rudder runs by itself on a stale workspace, can put older files back on disk. The newer edits survive in a side commit. Four callers; the fix is on its own branch.
+- Sleeping Fly homes now get a new image before anyone wakes them (#100). The first release with it is the first real run: look for `asleep on ... gave it ...` in Cloud's log and check those machines stay stopped.
+- Chats use held polls (#93). Not tried on a real iPhone going to the background or changing networks.
+- Local MCP servers start on first use (`cloud/worker/mcp-lazy.mjs`). Checked with real Claude and Codex sessions, not with Antigravity or OpenCode.
 - Agents on a home share one SSH connection per host for 10 minutes. Git hosts are left out, because a shared connection keeps the first key used.
+- GitHub issue #56 (500 on login/start, 12-23) has no known cause: Cloud's log from that day is gone.
 
 Shared helper research notes (2026-12-24)
 

@@ -1603,7 +1603,7 @@ function sendOutput(ws: WebSocket, data: Buffer): void {
     return;
   }
   const link = clientLink(ws);
-  const now = Date.now();
+  const now = performance.now();
   if (link.slowUntil > now) {
     sendSocket(ws, data, true);
     return;

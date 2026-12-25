@@ -12,7 +12,8 @@
 // they arrived. The window grows while pongs come back quickly and shrinks
 // once they queue, so a fast link stays fast. The shell also waits while Cloud
 // says a terminal is behind (`shell-hold`). cloud/src/shell-relay.ts does the
-// same for each terminal.
+// same for each terminal. Once Cloud says no terminal is open
+// (`shell-unwatched`), output is only kept here, at full speed.
 
 const REPLAY_CHARS = 256 * 1024;
 const BATCH_MS = 5;
@@ -37,6 +38,7 @@ export function createMachineShell({ spawn, cwd, env, send, ping }) {
   let pending = "";
   let timer = null;
   let flow = newFlow();
+  let watched = false;
   let held = false;
   let paused = false;
 
@@ -54,7 +56,7 @@ export function createMachineShell({ spawn, cwd, env, send, ping }) {
     if (!pending) return;
     const data = pending;
     pending = "";
-    if (!send({ type: "shell-output", data })) return;
+    if (!watched || !send({ type: "shell-output", data })) return;
     flow.sent += data.length;
     if (flow.sent - flow.marked >= MARK) {
       flow.marked = flow.sent;
@@ -93,6 +95,7 @@ export function createMachineShell({ spawn, cwd, env, send, ping }) {
         flush();
         term.resize(cols, rows);
       } else start(cols, rows);
+      watched = true;
       return { replay };
     },
     input(data) {
@@ -113,6 +116,10 @@ export function createMachineShell({ spawn, cwd, env, send, ping }) {
     hold(on) {
       held = on;
       balance();
+    },
+    /** Cloud: no terminal is open, until the next `open`. */
+    unwatched() {
+      watched = false;
     },
     /** The control socket closed: nothing is on its way, and nobody is behind. */
     linkDown() {

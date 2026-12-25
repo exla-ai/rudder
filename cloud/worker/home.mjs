@@ -1158,6 +1158,10 @@ function connectControl() {
       machineShell.hold(message.on === true);
       return;
     }
+    if (message?.type === "shell-unwatched") {
+      machineShell.unwatched();
+      return;
+    }
     if (message?.type === "shell-resize") {
       try { machineShell.resize(message); } catch { /* a size it cannot take changes nothing */ }
       return;

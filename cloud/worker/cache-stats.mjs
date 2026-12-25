@@ -18,7 +18,6 @@ import { pathToFileURL } from "node:url";
 
 import { pidAlive } from "./agent-status.mjs";
 import { runInBackground } from "./background-process.mjs";
-import { jjProgram } from "./jj-bin.mjs";
 import { readHostStats } from "./telemetry.mjs";
 
 const MAX_LAYERS = 8;
@@ -30,7 +29,6 @@ const WALK_REST = 50;
 const MAX_WALK_AGE_MS = 60 * 60_000;
 const EMPTY_LOCK_GRACE_MS = 10_000;
 const SCCACHE_TIMEOUT_MS = 2_000;
-const JJ_TIMEOUT_MS = 3_000;
 
 const ACTIVE_AGENT_STATUSES = new Set([
   "working",
@@ -497,7 +495,6 @@ function findListeningSccacheSockets(procRoot) {
 // ---------------------------------------------------------------------------
 
 function defaultRunCommand(command, args, { cwd, env, timeoutMs = 2_000 } = {}) {
-  const bin = command === "jj" ? jjProgram(env) : command;
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -509,7 +506,7 @@ function defaultRunCommand(command, args, { cwd, env, timeoutMs = 2_000 } = {}) 
       resolve(result);
     };
     try {
-      child = spawn(bin, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       finish({ code: -1, stdout: "", stderr: error?.message || String(error) });
       return;
@@ -879,29 +876,6 @@ export function createMachineStatsCollector({
     return sccacheInfoPromise;
   }
 
-  async function currentBaseCommitShort(repoDir) {
-    if (!repoDir || !fs.existsSync(repoDir)) return null;
-    const first = await runCommand(
-      "jj",
-      ["log", "--no-graph", "--ignore-working-copy", "-r", "@-", "-T", 'commit_id ++ "\\n"'],
-      { cwd: repoDir, env, timeoutMs: JJ_TIMEOUT_MS },
-    );
-    if (!first || first.code !== 0) return null;
-    const ids = String(first.stdout || "")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (ids.length === 1) return ids[0].slice(0, 12);
-    if (ids.length < 2) return null;
-    const merge = await runCommand(
-      "jj",
-      ["log", "--no-graph", "--ignore-working-copy", "-r", "@", "-T", 'commit_id ++ "\\n"'],
-      { cwd: repoDir, env, timeoutMs: JJ_TIMEOUT_MS },
-    );
-    const id = String(merge?.stdout || "").trim();
-    return merge?.code === 0 && id ? id.slice(0, 12) : null;
-  }
-
   function collectToolCacheDisk(due, tcRoot, nowMs, refresh) {
     const found = Object.entries(limits).map(([name, limitBytes]) => ({ name, limitBytes, size: sizeOf(due, "tool", path.join(tcRoot, name), nowMs, refresh) }));
     return {
@@ -1110,47 +1084,41 @@ export function createMachineStatsCollector({
     const due = [];
     const toolDisk = collectToolCacheDisk(due, tcRoot, nowMs, refresh);
 
-    const [sccache, projectStats] = await Promise.all([
-      collectSccache(),
-      Promise.all(
-        (Array.isArray(projects) ? projects : []).map(async (project) => {
-          const wsDir = repoWorkspacesDir(project.dir);
-          const warmDir = path.join(wsDir, ".warm");
-          const [baseCommit, warmState] = await Promise.all([
-            currentBaseCommitShort(project.dir),
-            Promise.resolve(readWarmState(warmDir, nowMs)),
-          ]);
-          const status = deriveWarmStatus(warmState, baseCommit);
-          const latest = warmState.ready[0] ?? null;
-          const latestKey =
-            latest?.key ??
-            (warmState.building.length > 0 ? warmState.building[0] : null) ??
-            (warmState.failed.length > 0 ? warmState.failed[0].key : null);
-          const warmBytes = sizeOf(due, "warm", warmDir, nowMs, refresh).value;
-          const { forks, plainWorkspaces } = collectProjectWorkspaces(due, nowMs, refresh, wsDir, project.agents);
+    const projectStats = (Array.isArray(projects) ? projects : []).map((project) => {
+      const wsDir = repoWorkspacesDir(project.dir);
+      const warmDir = path.join(wsDir, ".warm");
+      const baseCommit = readGitHeadShort(project.dir);
+      const warmState = readWarmState(warmDir, nowMs);
+      const status = deriveWarmStatus(warmState, baseCommit);
+      const latest = warmState.ready[0] ?? null;
+      const latestKey =
+        latest?.key ??
+        (warmState.building.length > 0 ? warmState.building[0] : null) ??
+        (warmState.failed.length > 0 ? warmState.failed[0].key : null);
+      const warmBytes = sizeOf(due, "warm", warmDir, nowMs, refresh).value;
+      const { forks, plainWorkspaces } = collectProjectWorkspaces(due, nowMs, refresh, wsDir, project.agents);
 
-          return {
-            workspaceId: project.workspaceId,
-            name: project.name,
-            repo: project.repo ?? null,
-            baseCommit,
-            status,
-            latestKey,
-            latestCommit: latest?.commit ?? null,
-            builtAt: latest?.builtAt || null,
-            buildSeconds: latest ? readBuildSeconds(warmDir, latest.key) : null,
-            layers: latest?.layers ?? 0,
-            maxLayers: MAX_LAYERS,
-            readyCount: warmState.ready.length,
-            failedCount: warmState.failed.length,
-            lastError: warmState.failed.length > 0 ? readLastError(warmDir, warmState.failed[0]) : null,
-            warmBytes,
-            forks,
-            plainWorkspaces,
-          };
-        }),
-      ),
-    ]);
+      return {
+        workspaceId: project.workspaceId,
+        name: project.name,
+        repo: project.repo ?? null,
+        baseCommit,
+        status,
+        latestKey,
+        latestCommit: latest?.commit ?? null,
+        builtAt: latest?.builtAt || null,
+        buildSeconds: latest ? readBuildSeconds(warmDir, latest.key) : null,
+        layers: latest?.layers ?? 0,
+        maxLayers: MAX_LAYERS,
+        readyCount: warmState.ready.length,
+        failedCount: warmState.failed.length,
+        lastError: warmState.failed.length > 0 ? readLastError(warmDir, warmState.failed[0]) : null,
+        warmBytes,
+        forks,
+        plainWorkspaces,
+      };
+    });
+    const sccache = await collectSccache();
 
     measure([...new Set(due)].filter((size) => !size.pending)); // Another viewer may have started one meanwhile.
 

@@ -7373,6 +7373,8 @@ function attachHomeControl(homeId: string, ws: WebSocket): void {
     const previous = homeControls.get(homeId);
     session = homeRpcSessions.attach(homeId, ws);
     homeControls.set(homeId, ws);
+    // It watches no chats yet, and its last socket may not have closed here: the pages ask again.
+    chatWatch.homeGone(homeId);
     if (previous && previous !== ws) {
       try { previous.close(4000, "replaced"); } catch { /* actual close observed separately */ }
     }

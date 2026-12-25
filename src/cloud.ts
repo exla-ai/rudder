@@ -3021,9 +3021,9 @@ async function runAttach(
   return await new Promise<AttachResult>((resolve, reject) => {
     const socket = new WebSocket(wsUrl, {
       headers: { authorization: `Bearer ${token}` },
-      // While an agent streams, the dashboard writes 160 KB/s and up. Raw, that
-      // fills a slow link and keys wait seconds behind it; it compresses 9x.
-      // Without context takeover, ws leaves messages under 1 KB (keys) raw.
+      // Cloud compresses the dashboard stream only while this link is behind
+      // (sendOutput in cloud/src). Without context takeover, ws leaves the
+      // messages sent from here under 1 KB (keys) raw.
       perMessageDeflate: { clientNoContextTakeover: true },
       // A connect into a dead network can otherwise sit for minutes.
       handshakeTimeout: ATTACH_HANDSHAKE_TIMEOUT_MS,

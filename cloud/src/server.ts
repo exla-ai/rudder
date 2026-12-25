@@ -1337,7 +1337,7 @@ function attachWorker(kind: ChannelKind, id: string, ws: WebSocket): void {
     if (isBinary && data instanceof Buffer) {
       pushBuffer(channel, data);
       for (const client of channel.clients) {
-        sendSocket(client, data, true);
+        sendOutput(client, data);
       }
       return;
     }
@@ -1571,7 +1571,61 @@ function isOpen(ws: WebSocket | undefined): ws is WebSocket {
   return Boolean(ws && ws.readyState === WebSocket.OPEN);
 }
 
-function sendSocket(ws: WebSocket | undefined, data: string | Buffer, binary = false): boolean {
+// Live dashboard output goes out raw, because compressing it for everyone costs
+// this one shared CPU too much. A viewer whose link is behind gets it
+// compressed (about 10x smaller), or every key would wait behind the backlog.
+// `bufferedAmount` cannot tell: the kernel and Fly's edge hold megabytes before
+// it moves. So a ping goes out behind the output, and the link is behind when
+// SLOW_LINK_BYTES more follow before its pong. After SLOW_LINK_MS the link is
+// tried raw again.
+const SLOW_LINK_BYTES = 128 * 1024;
+const LINK_PING_MS = 250;
+const SLOW_LINK_MS = 5 * 60_000;
+
+type ClientLink = { pingedAt: number; waiting: boolean; sentSincePing: number; slowUntil: number };
+const clientLinks = new WeakMap<WebSocket, ClientLink>();
+
+function clientLink(ws: WebSocket): ClientLink {
+  const known = clientLinks.get(ws);
+  if (known) {
+    return known;
+  }
+  const link: ClientLink = { pingedAt: 0, waiting: false, sentSincePing: 0, slowUntil: 0 };
+  clientLinks.set(ws, link);
+  ws.on("pong", () => { link.waiting = false; });
+  return link;
+}
+
+function sendOutput(ws: WebSocket, data: Buffer): void {
+  // This viewer did not negotiate compression.
+  if (!ws.extensions) {
+    sendSocket(ws, data, true);
+    return;
+  }
+  const link = clientLink(ws);
+  const now = Date.now();
+  if (link.slowUntil > now) {
+    sendSocket(ws, data, true);
+    return;
+  }
+  if (!sendSocket(ws, data, true, false)) {
+    return;
+  }
+  if (link.waiting) {
+    link.sentSincePing += data.length;
+    if (link.sentSincePing > SLOW_LINK_BYTES) {
+      link.slowUntil = now + SLOW_LINK_MS;
+      link.waiting = false;
+    }
+  } else if (now - link.pingedAt >= LINK_PING_MS) {
+    link.pingedAt = now;
+    link.waiting = true;
+    link.sentSincePing = 0;
+    ws.ping();
+  }
+}
+
+function sendSocket(ws: WebSocket | undefined, data: string | Buffer, binary = false, compress = true): boolean {
   if (!isOpen(ws)) {
     return false;
   }
@@ -1580,7 +1634,7 @@ function sendSocket(ws: WebSocket | undefined, data: string | Buffer, binary = f
     return false;
   }
   if (binary) {
-    ws.send(data, { binary: true });
+    ws.send(data, { binary: true, compress });
   } else {
     ws.send(data);
   }

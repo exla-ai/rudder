@@ -24,6 +24,7 @@ import { continueRun, stopRun } from "../run-manager.js";
 import type { RudderBus } from "../bus.js";
 import { createLogger } from "../logger.js";
 import { mergeNodeIntoIntegration, reconcileInjection, withSchedulerLock } from "../scheduler.js";
+import { watchProjectState, type StateWatch } from "../state-watch.js";
 import { nowIso, waitForFile } from "../util.js";
 import { fetchQuota, machineResources, scanTokenUsage, type UsageRange } from "../usage.js";
 import type {
@@ -69,7 +70,7 @@ type BoardProjection = {
   files: BoardProjectFiles;
   authority: BoardAuthority;
   sseClients: Map<string, Set<SseClient>>;
-  watchers: Map<string, fs.FSWatcher>;
+  watchers: Map<string, StateWatch>;
   decisionsWatchers: Map<string, fs.FSWatcher>;
   watchTimers: Map<string, ReturnType<typeof setTimeout>>;
   lastNodes: Map<string, Map<string, BoardNode>>;
@@ -1015,29 +1016,16 @@ function ensureWatcher(project: ProjectEntry, state: BoardProjection): void {
   if (state.watchers.has(project.slug)) {
     return;
   }
-  // Watch the whole .rudder dir recursively: this covers both runs/<id>/*.json
-  // (worker-owned execution state) and graph.json (daemon-owned DAG topology),
-  // so plan/edge changes broadcast a fresh snapshot just like run changes.
-  const dir = projectStateDir(project.repoRoot);
-  const runsPath = runsDir(project.repoRoot);
+  // This covers both runs/<id>/*.json (worker-owned execution state) and
+  // graph.json (daemon-owned DAG topology), so plan/edge changes broadcast a
+  // fresh snapshot just like run changes.
+  let watcher: StateWatch;
   try {
-    fs.mkdirSync(runsPath, { recursive: true });
-  } catch {
-    // ignore
+    watcher = watchProjectState(project.repoRoot, () => scheduleBroadcast(project, state));
+  } catch (error) {
+    logger.warn("board cannot watch the project", { repoRoot: project.repoRoot, error: String(error) });
+    return;
   }
-  let watcher: fs.FSWatcher;
-  try {
-    watcher = fs.watch(dir, { recursive: true }, () => scheduleBroadcast(project, state));
-  } catch {
-    try {
-      // Non-recursive fallback: watch the runs dir (most active) since some
-      // platforms reject recursive watches.
-      watcher = fs.watch(runsPath, () => scheduleBroadcast(project, state));
-    } catch {
-      return;
-    }
-  }
-  watcher.on("error", () => undefined);
   state.watchers.set(project.slug, watcher);
   ensureDecisionsWatcher(project, state);
 }

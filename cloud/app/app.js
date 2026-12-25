@@ -7323,8 +7323,6 @@ const checkBuild = createBuildCheck({
   reload: () => location.reload(),
   holds: unsavedFileEdits,
 });
-// The saved copy of the shell checks itself when it opens (sw.js).
-addEventListener("rudder-new-build", (e) => { if (unsavedFileEdits()) e.preventDefault(); });
 let lastWindowFocusRefreshAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { lastWindowFocusRefreshAt = Date.now(); refreshState(); void checkBuild(); }

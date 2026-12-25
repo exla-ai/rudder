@@ -14,13 +14,17 @@ function setup(options = {}) {
   return { predictor, out, tick: (ms) => { clock += ms; } };
 }
 
-test("no prediction until the round trip is worth hiding", async () => {
+test("predictions start with the first ping answer, however near the relay is", async () => {
   const { predictor, out } = setup();
   predictor.onServerData(frameWith("", 3));
   await settle();
-  predictor.noteRtt(5);
   predictor.onInput("a");
   assert.equal(out.length, 0);
+  predictor.onServerData(frameWith("a", 4));
+  await settle();
+  predictor.noteRtt(5);
+  predictor.onInput("b");
+  assert.equal(out.join(""), "\x1b[3;4H\x1b[0mb\x1b[0m");
 });
 
 test("a typed character shows at the caret at once and the cloud's echo confirms it", async () => {

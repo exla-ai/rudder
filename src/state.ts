@@ -26,6 +26,7 @@ import {
   shortHash,
   slugPrefix,
   slugify,
+  toMillis,
   updateJson,
   writeJson,
 } from "./util.js";
@@ -702,6 +703,11 @@ async function trimFileTail(file: string, maxBytes: number): Promise<void> {
   }
 }
 
+/** Sort runs newest first; a run whose date cannot be read goes last. */
+export function newestFirst(a: RunRecord, b: RunRecord): number {
+  return (toMillis(b.createdAt) ?? 0) - (toMillis(a.createdAt) ?? 0);
+}
+
 export async function listRuns(repoRoot: string): Promise<RunRecord[]> {
   await ensureDir(runsDir(repoRoot));
   const entries = await fsp.readdir(runsDir(repoRoot), { withFileTypes: true });
@@ -712,7 +718,7 @@ export async function listRuns(repoRoot: string): Promise<RunRecord[]> {
   );
   return runs
     .filter((run): run is RunRecord => Boolean(run))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .sort(newestFirst);
 }
 
 export async function resolveRun(repoRoot: string, runId?: string): Promise<RunRecord | null> {

@@ -413,7 +413,7 @@ test("a project with no remote lists its workspace's files: trunk() is jj's root
   assert.deepEqual(changes, { workspace: true, files: ["A mine.txt"], checkouts: [] });
 });
 
-test("workChanges snapshots a rudder-overlay fork with rudder-jj instead of stock jj on PATH", { skip: !rudderJjPath() ? "rudder-jj is not built" : false }, async (t) => {
+test("workChanges snapshots a rudder-overlay fork with rudder-jj instead of stock jj on PATH", { skip: process.platform !== "linux" ? "forks need Linux" : !rudderJjPath() ? "rudder-jj is not built" : false }, async (t) => {
   const rudderJj = rudderJjPath();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-handoff-overlay-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

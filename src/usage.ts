@@ -22,11 +22,15 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { ACCOUNT_ENV, listAccounts, MAIN_ACCOUNT, type AgentAccount } from "./accounts.js";
+import { createLogger } from "./logger.js";
 import { agyBin } from "./models.js";
+import { ensureDir, rudderHome } from "./util.js";
 
 const execFileAsync = promisify(execFile);
+const logger = createLogger("usage", { fileName: "daemon.log" });
 
 export type Provider = "claude" | "codex";
 export type UsageRange = "7d" | "30d" | "90d";
@@ -216,12 +220,13 @@ async function listJsonl(root: string, depth: number): Promise<string[]> {
 }
 
 // ---------------------------------------------------------------------------
-// Per-file parsing, cached by (mtime, size): the daemon is long-lived and the
-// logs are append-only, so a file is re-read only when it grows.
+// Per-file parsing. What a log adds up to only changes with the log, so each
+// parsed log is kept, in memory and in ~/.rudder/usage-scan.json: a new
+// dashboard session reads only the logs written since, not every log again.
 // ---------------------------------------------------------------------------
 
-type FileCacheEntry = { mtimeMs: number; size: number; events: UsageEvent[] };
-const fileCache = new Map<string, FileCacheEntry>();
+type ParsedLog = { id: string; events: UsageEvent[] };
+let parsedLogs: Promise<Map<string, ParsedLog>> | undefined;
 
 async function eachLine(file: string, onLine: (line: string) => void): Promise<void> {
   const stream = fs.createReadStream(file, { encoding: "utf8" });
@@ -352,18 +357,52 @@ export async function parseCodexLog(file: string): Promise<UsageEvent[]> {
   return events;
 }
 
-async function cachedEvents(file: string, parse: (f: string) => Promise<UsageEvent[]>): Promise<UsageEvent[]> {
-  let stat: fs.Stats;
+const MAX_LOG_AGE_MS = 91 * 24 * 3600_000; // The longest range is 90 days.
+
+/** Signs the saved logs together with this file: damaged ones, or ones another version parsed, are not used. */
+function signScan(body: Buffer): string {
+  return createHash("sha256").update(fs.readFileSync(fileURLToPath(import.meta.url))).update(body).digest("hex");
+}
+
+/** On disk an event is a row whose model, cwd and session are places in its log's `names`. */
+type SavedLog = { id: string; provider: Provider; names: string[]; rows: [string, ...number[]][] };
+
+async function loadParsedLogs(file: string): Promise<Map<string, ParsedLog>> {
+  let saved: Buffer;
   try {
-    stat = await fsp.stat(file);
-  } catch {
-    return [];
+    saved = await fsp.readFile(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map();
+    throw error;
   }
-  const hit = fileCache.get(file);
-  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.events;
-  const events = await parse(file);
-  fileCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, events });
-  return events;
+  const end = saved.indexOf(10);
+  const body = saved.subarray(end + 1);
+  if (saved.toString("latin1", 0, Math.max(0, end)) !== signScan(body)) return new Map();
+  const logs = Object.entries(JSON.parse(body.toString("utf8")) as Record<string, SavedLog>);
+  return new Map(logs.map(([log, { id, provider, names, rows }]) => [log, {
+    id,
+    events: rows.map(([ts, model, cwd, sessionId, input, output, cacheWrite, cacheRead]) => ({
+      ts, provider, model: names[model], cwd: names[cwd], sessionId: names[sessionId], input, output, cacheWrite, cacheRead,
+    })),
+  }]));
+}
+
+async function saveParsedLogs(file: string, logs: Map<string, ParsedLog>): Promise<void> {
+  const saved: Record<string, SavedLog> = {};
+  for (const [log, { id, events }] of logs) {
+    const names = new Map<string, number>();
+    const at = (name: string): number => names.get(name) ?? (names.set(name, names.size), names.size - 1);
+    const rows = events.map((e): SavedLog["rows"][number] => [
+      e.ts, at(e.model), at(e.cwd), at(e.sessionId), e.input, e.output, e.cacheWrite, e.cacheRead,
+    ]);
+    saved[log] = { id, provider: events[0]?.provider ?? "claude", names: [...names.keys()], rows };
+  }
+  const body = Buffer.from(JSON.stringify(saved));
+  await ensureDir(path.dirname(file));
+  // One temp name, so a killed save leaves at most one behind. Two dashboards
+  // writing it at once fail the signature, and the next scan reads the logs.
+  await fsp.writeFile(`${file}.tmp`, Buffer.concat([Buffer.from(`${signScan(body)}\n`), body]), { mode: 0o600 });
+  await fsp.rename(`${file}.tmp`, file);
 }
 
 export type ProjectLookup = { slug: string; name: string; repoRoot: string }[];
@@ -446,6 +485,14 @@ export async function scanTokenUsage(opts: {
   for (const file of await listJsonl(claudeRoot, 3)) files.push({ file, provider: "claude" });
   for (const file of await listJsonl(codexRoot, 4)) files.push({ file, provider: "codex" });
 
+  const scanPath = path.join(rudderHome(), "usage-scan.json");
+  parsedLogs ??= loadParsedLogs(scanPath).catch((error) => {
+    parsedLogs = undefined;
+    throw error;
+  });
+  const known = await parsedLogs;
+  const recent = new Set<string>();
+  let changed = false;
   const events: UsageEvent[] = [];
   let scanned = 0;
   for (const { file, provider } of files) {
@@ -455,16 +502,30 @@ export async function scanTokenUsage(opts: {
     } catch {
       continue;
     }
+    if (stat.mtimeMs >= now.getTime() - MAX_LOG_AGE_MS) recent.add(file);
     // A log's mtime is at or after its last event: older files cannot hold
     // events in range and are skipped without being read.
     if (stat.mtimeMs < sinceMs) continue;
     scanned += 1;
-    const parsed = await cachedEvents(file, provider === "claude" ? parseClaudeLog : parseCodexLog);
-    for (const event of parsed) {
+    const id = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    let log = known.get(file);
+    if (log?.id !== id) {
+      log = { id, events: await (provider === "claude" ? parseClaudeLog : parseCodexLog)(file) };
+      known.set(file, log);
+      changed = true;
+    }
+    for (const event of log.events) {
       const t = new Date(event.ts).getTime();
       if (Number.isNaN(t) || t < sinceMs) continue;
       events.push(event);
     }
+  }
+  for (const file of known.keys()) {
+    if (!recent.has(file)) changed = known.delete(file);
+  }
+  if (changed) {
+    // The report is right without it; the next dashboard session reads the logs again.
+    await saveParsedLogs(scanPath, known).catch((error) => logger.error("could not keep the parsed session logs", { error: String(error) }));
   }
 
   const days = new Map<string, DayBucket>();

@@ -105,6 +105,24 @@ test("computeIntralineRanges, pairSplitLines, and formatReviewPrompt produce cle
   assert.match(prompt, /Validate NaN before binding\./);
 });
 
+test("a failed agent diff rejects for its caller and leaves no unhandled rejection to end the home", async (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-diff-fail-"));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const workspace = path.join(repo, "ws");
+  const run = path.join(repo, ".rudder", "runs", "agent1");
+  for (const dir of [path.join(repo, ".jj"), path.join(workspace, ".jj"), run]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(run, "run.json"), JSON.stringify({ id: "agent1", status: "running", workspace: { path: workspace, workspaceName: "agent1" } }));
+  const jj = path.join(repo, "failing-jj");
+  fs.writeFileSync(jj, "#!/bin/sh\necho 'no space left' >&2\nexit 1\n", { mode: 0o755 });
+  const unhandled = [];
+  const seen = (error) => unhandled.push(error);
+  process.on("unhandledRejection", seen);
+  t.after(() => process.off("unhandledRejection", seen));
+  await assert.rejects(loadWorkspaceDiff(repo, { runId: "agent1", env: { ...process.env, RUDDER_JJ_BIN: jj } }), /no space left/);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(unhandled, []);
+});
+
 test("loadWorkspaceDiff reads isolated jj workspaces, scopes, ETag 304s, and merged runs", { skip: !rudderJjPath() ? "rudder-jj is not built" : false }, async (t) => {
   const rudderJj = rudderJjPath();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-diff-test-"));

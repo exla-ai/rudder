@@ -2,10 +2,10 @@
 // `BUILD` (this build's id) and `PRECACHE` (the shell, every hashed asset, the
 // icons and the manifest) in front of this file, so each build is a new
 // worker: it installs with its own cache and drops every earlier one.
-//   - The shell (navigations): from the cache, so an open never waits for the
-//     network to draw. The page then reads the served shell (app.js bootCheck)
-//     through this worker, which keeps it, and reloads onto a newer build
-//     before it uses any fresh state: a deploy still shows on the next open.
+//   - The shell (navigations): this build's own, saved with all its files, so
+//     an open never waits for the network to draw. That copy asks for the
+//     served shell and reloads onto a different build. The network's shell
+//     otherwise, as it comes: it is never saved apart from its files.
 //   - /app/assets/: content-hashed and immutable, so from the cache.
 //   - Other /app files (vendor bundles, icons): network first, cached copy
 //     when offline.
@@ -30,17 +30,30 @@ self.addEventListener("activate", (event) => {
 
 // Pages under /app that Cloud answers itself, and files opened by address: not the shell.
 const NOT_SHELL = /^\/app\/(login|native-done|signin-error|vendor\/|[^/]*\.[^/]+$)/;
-const cachedShell = async () => (await caches.open(CACHE)).match("/app");
+const SHELL_BUILD = /<meta name="rudder-build" content="([0-9a-f]{16})">/;
 
-// Keeps the served shell before the page hears of it, so a page that reloads
-// onto it gets it. When it cannot be stored the old one goes: the next open
-// then asks the network, instead of finding the same newer build forever.
-async function fetchShell(req) {
+// Put into the saved shell only, so it runs even when that build's app.js
+// cannot. The shell it reloads onto comes from the network without it: one
+// reload at most. app.js may hold it for unsaved work.
+const CHECK_SERVED_BUILD = `<script>fetch("/app", { cache: "no-cache", credentials: "same-origin" }).then((r) => r.ok ? r.text() : "").then((html) => {
+  const served = ${SHELL_BUILD}.exec(html);
+  if (served && served[1] !== "${BUILD}" && dispatchEvent(new Event("rudder-new-build", { cancelable: true }))) location.reload();
+}).catch(() => {});</script>`;
+
+async function savedShell() {
+  const hit = await (await caches.open(CACHE)).match("/app");
+  const html = await hit?.text();
+  // A deploy during install can leave the next build's shell here, without its files.
+  if (SHELL_BUILD.exec(html)?.[1] !== BUILD) return null;
+  return new Response(html.replace("<head>", () => `<head>${CHECK_SERVED_BUILD}`), { headers: hit.headers });
+}
+
+// A page asking which build is served. Once it is another one, the saved shell
+// goes before the page hears of it, so its reload reaches the network.
+async function servedShell(req) {
   const res = await fetch(req);
-  if (res.ok && res.type === "basic" && /<meta name="rudder-build"/.test(await res.clone().text())) {
-    const cache = await caches.open(CACHE);
-    await cache.put("/app", res.clone()).catch(() => cache.delete("/app"));
-  }
+  const served = res.ok && SHELL_BUILD.exec(await res.clone().text());
+  if (served && served[1] !== BUILD) await (await caches.open(CACHE)).delete("/app");
   return res;
 }
 
@@ -56,16 +69,11 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (req.mode === "navigate") {
-    if (NOT_SHELL.test(url.pathname)) return;
-    event.respondWith(cachedShell().then((hit) => hit || fetchShell(req)));
+    if (!NOT_SHELL.test(url.pathname)) event.respondWith(savedShell().then((saved) => saved || fetch(req)));
     return;
   }
   if (url.pathname === "/app") {
-    event.respondWith(fetchShell(req).catch(async (err) => {
-      const hit = await cachedShell();
-      if (hit) return hit;
-      throw err;
-    }));
+    event.respondWith(servedShell(req));
     return;
   }
 

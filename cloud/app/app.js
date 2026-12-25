@@ -422,10 +422,6 @@ async function finishLaunch({ ws, run, thread, title, reply, open, focus, select
 let stateTag = { state: null, etag: null };
 // The last read ended because the connection went silent (core.js livePoll): the next poll goes at once.
 let stateQuiet = false;
-// Set at boot when this page's shell came from the service worker's cache:
-// true once the served shell names a newer build and the page is reloading.
-// Fresh state waits for it, so an old build never reads a newer Cloud's state.
-let bootCheck = null;
 async function refreshState({ poll = false } = {}) {
   if (store.signedOut && !NATIVE) return;
   if (stateInflight) return stateInflight;
@@ -435,7 +431,6 @@ async function refreshState({ poll = false } = {}) {
     const keep = seeing();
     try {
       const { data, etag } = await livePoll("/api/app/state", { etag: stateTag.state && stateTag.state === store.state ? stateTag.etag : null });
-      if (await bootCheck) return;
       changed = !poll || !!data || !!store.stateError || store.signedOut;
       if (data) {
         store.state = data;
@@ -7319,8 +7314,7 @@ function pollState() {
 const checkBuild = createBuildCheck({
   current: document.querySelector('meta[name="rudder-build"]')?.content,
   fetchShell: async () => {
-    // The first state waits for this answer (bootCheck): never forever.
-    const res = await fetch("/app", { cache: "no-cache", credentials: "same-origin", signal: AbortSignal.timeout(10_000) });
+    const res = await fetch("/app", { cache: "no-cache", credentials: "same-origin" });
     if (!res.ok) throw new Error(`shell ${res.status}`);
     return res.text();
   },
@@ -7329,6 +7323,8 @@ const checkBuild = createBuildCheck({
   reload: () => location.reload(),
   holds: unsavedFileEdits,
 });
+// The saved copy of the shell checks itself when it opens (sw.js).
+addEventListener("rudder-new-build", (e) => { if (unsavedFileEdits()) e.preventDefault(); });
 let lastWindowFocusRefreshAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { lastWindowFocusRefreshAt = Date.now(); refreshState(); void checkBuild(); }
@@ -7580,7 +7576,6 @@ if (pairFromLink && !NATIVE) {
 }
 store.lastSeen = lastSeen();
 mountScreen();
-if (navigator.serviceWorker?.controller) bootCheck = checkBuild();
 refreshState().then(() => {
   pollState();
   approvePendingComputer();

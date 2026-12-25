@@ -1154,7 +1154,8 @@ brain lives in the cloud, and the phone is a first-class client.
   first terminal attaches and when the last one leaves. Unwatched, the home drops
   the output and the relay empties its replay buffer, so an attach gets one new
   whole frame instead of up to 256 KB of old ones. A viewer's own `resize` or
-  `repaint` turns output on too. Sails and older homes stream all the time.
+  `repaint` turns output on too. With each whole frame a cloud dashboard sends
+  its tab title and terminal modes again (`CLOUD_VIEWER_MODES`). Sails and older homes stream all the time.
 - **Opening the app wakes the home.** `/api/app/state` starts a sleeping or
   disconnected home in the background (`wakeHomeInBackground`, 60s cooldown after
   a failed wake). Polled reads (transcript, screen) answer `503 {waking:true}`

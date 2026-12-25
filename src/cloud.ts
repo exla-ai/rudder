@@ -3156,6 +3156,11 @@ async function runAttach(
         finish("exited", "\nDetached read-only cloud attachment.\n");
         return;
       }
+      // Looking at this terminal is not typing in it: focus reports never take
+      // control from the other one.
+      if (!hasControl && /^(?:\x1b\[[IO])+$/.test(buffer.toString("latin1"))) {
+        return;
+      }
       if (!hasControl) {
         if (socket.readyState !== WebSocket.OPEN) {
           session.showStatus("Read-only · another terminal has control");

@@ -352,6 +352,11 @@ fn load_task_history(cwd: &Path) -> Vec<String> {
 const HANDOFF_PICKER_LIMIT: usize = 8;
 const MOUSE_DEBUG_ENV: &str = "RUDDER_MOUSE_DEBUG";
 const RUDDER_MOUSE_ENABLE_SEQUENCES: &[u8] = b"\x1b[?1003l\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+/// What setup_terminal turned on, for a terminal that attached after it: the
+/// alternate screen, bar cursor, bracketed paste, focus reports and keyboard
+/// flags. The flags are set (`CSI = 5 ; 1 u`), not pushed, so sending them
+/// again never grows the terminal's stack.
+const CLOUD_VIEWER_MODES: &[u8] = b"\x1b[?1049h\x1b[6 q\x1b[?2004h\x1b[?1004h\x1b[=5;1u";
 const RUDDER_MOUSE_DISABLE_SEQUENCES: &[u8] = b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 /// Every exit gives the shell a plain keyboard, whatever pushed what meanwhile:
 /// pop the whole kitty flag stack and zero it, modifyOtherKeys and focus
@@ -22326,12 +22331,17 @@ fn run_app_loop(mut terminal: Option<&mut Tui>, mut ownership: EngineOwnership) 
                     let draw_started = Instant::now();
                     let mut render_build_us = 0_u64;
                     app.begin_view_frame(LOCAL_VIEW);
-                    if std::mem::take(&mut app.repaint_all) {
+                    let repaint_all = std::mem::take(&mut app.repaint_all);
+                    if repaint_all {
                         force_full_repaint(terminal);
                     }
                     // Synchronized output (view.rs): the terminal swaps the frame in
                     // whole instead of painting it as the bytes arrive.
                     let _ = terminal.backend_mut().write_all(SYNC_BEGIN.as_bytes());
+                    if repaint_all && is_cloud_workspace_session() {
+                        let _ = terminal.backend_mut().write_all(CLOUD_VIEWER_MODES);
+                        let _ = terminal.backend_mut().write_all(RUDDER_MOUSE_ENABLE_SEQUENCES);
+                    }
                     let drawn = terminal
                         .draw(|frame| {
                             let render_started = Instant::now();

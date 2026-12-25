@@ -4374,10 +4374,8 @@ async function wakeFlyMachine(machineId: string, label: string): Promise<FlyMach
   try {
     // Without an answer the image is already on its way: start the machine
     // rather than send a second update on top of the first.
-    if (await machinePrepared(machineId)) {
-      await refreshWorkspaceMachineImage(machineId);
-    }
-    return await startFlyMachine(machineId, label);
+    const sent = await machinePrepared(machineId) && await refreshWorkspaceMachineImage(machineId);
+    return await startFlyMachine(machineId, label, !sent);
   } finally {
     machinesWaking.delete(machineId);
   }
@@ -4385,23 +4383,25 @@ async function wakeFlyMachine(machineId: string, label: string): Promise<FlyMach
 
 // A tag like `latest` can move to another image; a version or digest cannot.
 const workerImageFixed = /(?::\d+\.\d+\.\d+[\w.-]*|@sha256:[0-9a-f]{64})$/.test(flyWorkerImage);
-// Machines whose last start failed: the next one sends the image again.
+// Machines whose last start failed, or whose update Fly did not confirm: the
+// next wake sends the image again.
 const machinesToRefresh = new Set<string>();
 
-async function refreshWorkspaceMachineImage(machineId: string): Promise<void> {
+/** Whether an update was sent. */
+async function refreshWorkspaceMachineImage(machineId: string): Promise<boolean> {
   const machine = await flyRequest<FlyMachine>(
     `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
     { method: "GET" },
   );
   if (!machine.config) {
-    return;
+    return false;
   }
   // Everything else sent below is the machine's own config, so with the same
   // image this update changes nothing, and Fly takes seconds over it before the
   // machine can start. A mutable tag such as `latest` is sent every time: Fly
   // resolves it when the config is updated, not when the machine starts.
   if (workerImageFixed && machine.config.image === flyWorkerImage && !machinesToRefresh.has(machineId)) {
-    return;
+    return false;
   }
   await flyRequest<FlyMachine>(
     `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
@@ -4411,9 +4411,14 @@ async function refreshWorkspaceMachineImage(machineId: string): Promise<void> {
     },
   );
   machinesToRefresh.delete(machineId);
+  return true;
 }
 
-async function startFlyMachine(machineId: string, label: string): Promise<FlyMachine> {
+// `resend`: no update was sent before this start. The machine names the right
+// image, but Fly may never have finished its disk, so a start that fails sends
+// the image once and tries again. A 412 can also mean Fly is still at work on
+// it, so that one waits out the attempts first.
+async function startFlyMachine(machineId: string, label: string, resend = false): Promise<FlyMachine> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 12; attempt += 1) {
     try {
@@ -4441,6 +4446,15 @@ async function startFlyMachine(machineId: string, label: string): Promise<FlyMac
       ).catch(() => null);
       if (machine?.state === "started" || machine?.state === "starting") {
         return machine;
+      }
+      const reason = error as { flyStatus?: number; message?: string };
+      if (resend && reason.message !== FLY_HOST_FULL && (reason.flyStatus !== 412 || attempt === 12)) {
+        resend = false;
+        console.warn(`Fly start failed for ${label} (${reason.message}); sending its image again`);
+        machinesToRefresh.add(machineId);
+        await refreshWorkspaceMachineImage(machineId);
+        attempt = 0;
+        continue;
       }
       if (attempt < 12) {
         await sleep(Math.min(5000, attempt * 2000));
@@ -4918,7 +4932,7 @@ async function flyRequest<T>(pathname: string, init: { method: string; body?: Js
       console.warn(`Fly host full: ${init.method} ${pathname}: ${message}`);
       throw httpError(503, FLY_HOST_FULL);
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { flyStatus: response.status });
   }
   return parsed as T;
 }
@@ -6496,7 +6510,7 @@ function homeBootedWorkerImage(homeId: string): boolean {
 
 function homeAsleep(homeId: string, machineId: string): boolean {
   const row = findWorkspaceById.get(homeId) as Record<string, unknown> | undefined;
-  return row?.status === "stopped" && row.machine_id === machineId && !machinesWaking.has(machineId);
+  return row?.status === "stopped" && homeHostKind(row.host_kind) !== "external" && row.machine_id === machineId && !machinesWaking.has(machineId);
 }
 
 async function prepareSleepingHome(homeId: string, machineId: string): Promise<void> {
@@ -6515,12 +6529,16 @@ async function prepareSleepingHome(homeId: string, machineId: string): Promise<v
     if (machine.state !== "stopped" || !machine.config || machine.config.image === flyWorkerImage) {
       return;
     }
+    // Until Fly says yes, the next wake sends the image too: Fly may have saved
+    // the new name and nothing else.
+    machinesToRefresh.add(machineId);
     const update = flyRequest<FlyMachine>(
       `/v1/apps/${encodeURIComponent(flyAppName)}/machines/${encodeURIComponent(machineId)}`,
       { method: "POST", body: { config: { ...machine.config, image: flyWorkerImage } } },
     );
     machinesPreparing.set(machineId, update);
     await update.finally(() => machinesPreparing.delete(machineId));
+    machinesToRefresh.delete(machineId);
     console.log(`[home] ${homeId} asleep on ${String(machine.config.image)}; gave it ${flyWorkerImage} in ${Date.now() - started} ms`);
   } catch (error) {
     homeImagesPrepared.add(machineId);

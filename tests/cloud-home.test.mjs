@@ -1464,13 +1464,13 @@ serverTest("waking a home on the current image starts it without updating the ma
 
 // After a release Cloud gives sleeping homes the new image one at a time. That
 // waits until one home has booted the image, must never start a machine or change
-// anything but its image, and a home that Fly refused, or that is opened
-// meanwhile, wakes as it did before.
+// anything but its image, and a home that Fly refused, that is opened meanwhile,
+// or whose disk Fly never finished, wakes as it did before.
 serverTest("a sleeping home gets a new image without starting, and its wake only starts it", async (t) => {
   const old = "registry.fly.io/workers:7.0.0";
   const image = "registry.fly.io/workers:7.0.1";
   const config = (name) => ({ image: name === "current" ? image : old, env: { SECRET: name }, guest: { cpus: 2 }, mounts: [{ volume: `vol_${name}`, path: "/workspace" }] });
-  const names = ["asleep", "refused", "opened", "current", "stopping", "awake", "external"];
+  const names = ["asleep", "refused", "half", "opened", "current", "stopping", "awake", "external"];
   const machines = Object.fromEntries(names.map((name) => [name, { state: { awake: "started", stopping: "stopping" }[name] ?? "stopped", config: config(name), calls: [] }]));
   let releaseOpened;
   const openedAnswer = new Promise((resolve) => { releaseOpened = resolve; });
@@ -1483,6 +1483,11 @@ serverTest("a sleeping home gets a new image without starting, and its wake only
     const machine = machines[name];
     if (start) {
       machine.calls.push("start");
+      if (name === "half" && machine.calls.length === 2) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: "machine disk is not ready" }));
+        return;
+      }
       machine.state = "started";
     } else if (req.method === "POST") {
       const body = JSON.parse(raw);
@@ -1550,10 +1555,10 @@ serverTest("a sleeping home gets a new image without starting, and its wake only
   assert.deepEqual(machines.opened.calls, [update("opened"), "start"], log());
 
   machines.stopping.state = "stopped";
-  await waitFor(() => machines.asleep.calls.length && machines.refused.calls.length && machines.stopping.calls.length, { timeout: 15_000 });
+  await waitFor(() => machines.asleep.calls.length && machines.refused.calls.length && machines.half.calls.length && machines.stopping.calls.length, { timeout: 15_000 });
   await sleep(2500);
   assert.deepEqual(Object.fromEntries(names.map((name) => [name, machines[name].calls])), {
-    asleep: [update("asleep")], refused: [update("refused")], opened: [update("opened"), "start"],
+    asleep: [update("asleep")], refused: [update("refused")], half: [update("half")], opened: [update("opened"), "start"],
     current: [], stopping: [update("stopping")], awake: [], external: [],
   }, "each once, and no machine started or touched without need");
   assert.equal(mostUpdating, 1);
@@ -1562,9 +1567,11 @@ serverTest("a sleeping home gets a new image without starting, and its wake only
 
   await wake("asleep");
   await wake("refused");
-  await waitFor(() => status("asleep") === "running" && status("refused") === "running");
+  await wake("half");
+  await waitFor(() => ["asleep", "refused", "half"].every((name) => status(name) === "running"));
   assert.deepEqual(machines.asleep.calls, [update("asleep"), "start"]);
   assert.deepEqual(machines.refused.calls, [update("refused"), update("refused"), "start"]);
+  assert.deepEqual(machines.half.calls, [update("half"), "start", update("half"), "start"]);
 });
 
 serverTest("a home whose Fly host is full answers 503 in plain words, then wakes once there is room", async (t) => {

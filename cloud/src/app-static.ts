@@ -87,8 +87,7 @@ let heldPolls = 0;
 
 /**
  * Asks the home for a chat poll, held until the chat changes when the app
- * wants that and there is room, and tells the app how long that took. Null when
- * the app went away while it waited.
+ * wants that and there is room. Null when the app went away while it waited.
  */
 export async function askChatPoll<T>(res: ServerResponse, wanted: boolean, ask: (wait: boolean, signal: AbortSignal) => Promise<T>): Promise<T | null> {
   const gone = new AbortController();
@@ -96,11 +95,8 @@ export async function askChatPoll<T>(res: ServerResponse, wanted: boolean, ask: 
   const wait = wanted && heldPolls < MAX_HELD_POLLS;
   if (wait) heldPolls += 1;
   res.on("close", onClose);
-  const asked = Date.now();
   try {
-    const answer = await ask(wait, gone.signal);
-    if (wait) res.setHeader("X-Rudder-Held-Ms", String(Date.now() - asked));
-    return answer;
+    return await ask(wait, gone.signal);
   } catch (error) {
     if (gone.signal.aborted) return null;
     throw error;

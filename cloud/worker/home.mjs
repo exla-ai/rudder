@@ -239,7 +239,6 @@ const modelReconnect = createModelReconnect({
 });
 
 const prevAgentStatus = new Map(); // `${workspaceId}:${runId}` -> status
-const heldPolls = new Map(); // rpc id -> AbortController of a held chat poll
 const completionGateInFlight = new Set(); // `${workspaceId}:${runId}`
 const activeTurnContext = new Map(); // `${workspaceId}:${runId}` -> { text, startedAt, baselineTreeHash }
 
@@ -1173,6 +1172,7 @@ function reconcileProjects(descriptors) {
 // ---------------------------------------------------------------------------
 
 function connectControl() {
+  const heldPolls = new Map(); // rpc id -> AbortController of a held chat poll
   const url = `${cloudUrl.replace(/^http/, "ws")}/api/rudder/home/${encodeURIComponent(homeId)}/control`;
   const socket = new WebSocket(url, { headers: { authorization: `Bearer ${workerToken}` } });
   socket.on("open", () => {
@@ -1261,7 +1261,10 @@ function connectControl() {
     }
     setTimeout(connectControl, 3000).unref();
   };
-  socket.on("close", (code) => retry(code));
+  socket.on("close", (code) => {
+    for (const hold of heldPolls.values()) hold.abort(); // nobody is left to answer
+    retry(code);
+  });
   socket.on("error", () => {
     try { socket.terminate(); } catch { /* ignore */ }
   });

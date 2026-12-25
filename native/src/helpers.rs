@@ -474,7 +474,8 @@ impl App {
                 self.working_helpers.remove(&run.id);
                 continue;
             }
-            let idle = run.wait_signal == Some(WaitSignal::Idle);
+            // A menu left open after the turn keeps the row from going idle.
+            let idle = run.wait_signal == Some(WaitSignal::Idle) || run.last_output_at.elapsed() >= IDLE_WITHOUT_SIGNAL;
             if run.status == AgentStatus::Running && !idle {
                 self.working_helpers.insert(run.id.clone(), WorkingHelper::default());
                 if std::mem::take(&mut run.resume_turn) {
@@ -504,8 +505,8 @@ impl App {
                 continue;
             }
             let why = match run.status {
-                // At its prompt, silent for a minute already: only what Codex
-                // recorded says its turn is over.
+                // At its prompt or a menu, silent for a minute already: only what
+                // Codex recorded says its turn is over.
                 AgentStatus::Running => {
                     if !std::mem::replace(&mut helper.maybe_told, true) {
                         spawn_unreported(HelperReplyJob::of(run), None, true);

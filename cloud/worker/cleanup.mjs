@@ -32,6 +32,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { statusFields, pidAlive } from "./agent-status.mjs";
+import { runInBackground } from "./background-process.mjs";
 import { readAsks, codexAsks, isAskId } from "./asks.mjs";
 import { transcriptFile, userTask } from "./transcripts.mjs";
 import { opencodeUpdatedAt } from "./opencode.mjs";
@@ -631,6 +632,48 @@ function removeTree(dir) {
   return bytes;
 }
 
+// Sweeps judge many folders and delete for minutes while agents keep starting,
+// so what they judged may be in use by the time its turn comes. Each folder is
+// first renamed, so nothing can start in it any more, then judged again, and
+// put back if something had.
+const ASIDE = ".removing";
+
+/**
+ * Delete `dir` if `stillUnused(<where it is now>)`. Returns the bytes freed, or
+ * null when it was put back. `prepare` runs between the two.
+ */
+function removeUnused(dir, stillUnused, { beforeChange, prepare = () => {} }) {
+  beforeChange();
+  const aside = `${dir}${ASIDE}`;
+  fs.renameSync(dir, aside);
+  try {
+    if (stillUnused(aside)) {
+      prepare();
+      return removeTree(aside);
+    }
+  } catch (error) {
+    if (fs.existsSync(aside)) fs.renameSync(aside, dir);
+    throw error;
+  }
+  fs.renameSync(aside, dir);
+  return null;
+}
+
+/** The names in `dir`, after putting back what a sweep that was killed had set aside. */
+function namesIn(dir) {
+  const names = fs.readdirSync(dir);
+  return names.map((name) => {
+    const original = name.slice(0, -ASIDE.length);
+    if (!name.endsWith(ASIDE) || names.includes(original)) return name;
+    fs.renameSync(path.join(dir, name), path.join(dir, original));
+    return original;
+  });
+}
+
+function isUsed(used, name) {
+  return used.has(name) || used.has(`${name}${ASIDE}`);
+}
+
 function runJj(cwd, args) {
   return execFileSync(jjProgram(), args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
 }
@@ -741,42 +784,63 @@ function scratchKind(volume, file) {
 }
 
 /** Delete scratch by the rules above. Returns { removed: [{ path, reason, bytes }], kept: [{ path, reason }], failed, freedBytes }. */
-export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = Date.now(), log = appendAction, jj = runJj } = {}) {
+export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = Date.now(), log = appendAction, jj = runJj, beforeChange = () => {} } = {}) {
   const volume = paths.volume ?? path.dirname(paths.codeDir);
   const scratchRoot = path.join(volume, "scratch");
-  const runs = readRunStates(paths.codeDir, alive);
-  const inUse = scratchInUse(paths.procRoot, scratchRoot);
+  const taskRoot = path.join(volume, "rudder-scratch");
   const result = { removed: [], kept: [], failed: [], freedBytes: 0 };
-  const candidates = [];
+  const candidates = []; // { file, reason, stillUnused(file), forget }
+
+  // Why an agent's scratch may go, or null.
+  const agentScratchReason = (name, file, runs, inUse) => {
+    const run = runs?.get(name);
+    if (isUsed(inUse, name) || run?.live) return null;
+    if (run && FINISHED_RUN.has(run.status) && run.finishedAt && now - run.finishedAt > 24 * HOUR_MS) return `run ${run.status} over 24 hours ago`;
+    if (runs && !run && RUN_ID_RE.test(name) && !touchedSince(file, now - 24 * HOUR_MS)) return "run deleted, untouched for 24 hours";
+    return touchedSince(file, now - 7 * 24 * HOUR_MS) ? null : "untouched for 7 days";
+  };
   if (isRealDir(scratchRoot)) {
-    for (const name of fs.readdirSync(scratchRoot)) {
-      const run = runs?.get(name);
-      if (inUse.has(name) || run?.live) continue;
+    const runs = readRunStates(paths.codeDir, alive);
+    const inUse = scratchInUse(paths.procRoot, scratchRoot);
+    for (const name of namesIn(scratchRoot)) {
       const file = path.join(scratchRoot, name);
-      if (run && FINISHED_RUN.has(run.status) && run.finishedAt && now - run.finishedAt > 24 * HOUR_MS) {
-        candidates.push({ file, reason: `run ${run.status} over 24 hours ago` });
-      } else if (runs && !run && RUN_ID_RE.test(name) && !touchedSince(file, now - 24 * HOUR_MS)) {
-        candidates.push({ file, reason: "run deleted, untouched for 24 hours" });
-      } else if (!touchedSince(file, now - 7 * 24 * HOUR_MS)) {
-        candidates.push({ file, reason: "untouched for 7 days" });
-      }
+      const reason = agentScratchReason(name, file, runs, inUse);
+      if (!reason) continue;
+      candidates.push({
+        file,
+        reason,
+        stillUnused: (at) => agentScratchReason(name, at, readRunStates(paths.codeDir, alive), scratchInUse(paths.procRoot, scratchRoot)) !== null,
+      });
     }
   }
-  const taskRoot = path.join(volume, "rudder-scratch");
+
+  const taskScratchUsed = (name, file, inUse) => isUsed(inUse, name) || touchedSince(file, now - TASK_SCRATCH_IDLE_MS);
+  const jjStates = (file) => (isRealDir(file) ? jjWorkspacesIn(file).map((dir) => ({ dir, state: workspaceState(dir, jj) })) : []);
   if (isRealDir(taskRoot)) {
     const taskInUse = scratchInUse(paths.procRoot, taskRoot);
-    for (const name of fs.readdirSync(taskRoot)) {
+    for (const name of namesIn(taskRoot)) {
       const file = path.join(taskRoot, name);
-      if (taskInUse.has(name) || touchedSince(file, now - TASK_SCRATCH_IDLE_MS)) continue;
+      if (taskScratchUsed(name, file, taskInUse)) continue;
       try {
-        const workspaces = isRealDir(file) ? jjWorkspacesIn(file).map((dir) => ({ dir, state: workspaceState(dir, jj) })) : [];
+        const workspaces = jjStates(file);
         const unsaved = workspaces.find((workspace) => workspace.state === "unsaved");
         if (unsaved) {
           result.kept.push({ path: file, reason: `jj workspace ${path.relative(taskRoot, unsaved.dir)} has edits jj has not snapshotted` });
         } else {
-          const forget = workspaces.filter((workspace) => workspace.state !== "forgotten").map((workspace) => workspace.dir);
           const work = workspaces.some((workspace) => workspace.state === "work");
-          candidates.push({ file, reason: work ? "task scratch untouched for 3 days; its jj changes stay in the repo" : "task scratch untouched for 3 days", forget });
+          candidates.push({
+            file,
+            reason: work ? "task scratch untouched for 3 days; its jj changes stay in the repo" : "task scratch untouched for 3 days",
+            stillUnused: (at) => !taskScratchUsed(name, at, scratchInUse(paths.procRoot, taskRoot)),
+            // Where it was judged: a workspace may name its repo by a path through this folder.
+            forget: () => {
+              if (taskScratchUsed(name, file, scratchInUse(paths.procRoot, taskRoot))) return false;
+              const states = jjStates(file);
+              if (states.some((workspace) => workspace.state === "unsaved")) return false;
+              for (const { dir, state } of states) if (state !== "forgotten") jj(dir, ["workspace", "forget", "--ignore-working-copy"]);
+              return true;
+            },
+          });
         }
       } catch (error) {
         result.failed.push({ path: file, error: error.message });
@@ -791,19 +855,21 @@ export function sweepScratch({ paths = cleanupPaths(), alive = pidAlive, now = D
   }
   for (const name of topLevel) {
     const file = path.join(volume, name);
-    if (name.startsWith(".tmp") && isRealDir(file) && !touchedSince(file, now - 24 * HOUR_MS)) {
-      candidates.push({ file, reason: "temp dir untouched for 24 hours" });
+    const stillUnused = (at) => !touchedSince(at, now - 24 * HOUR_MS);
+    if (name.startsWith(".tmp") && isRealDir(file) && stillUnused(file)) {
+      candidates.push({ file, reason: "temp dir untouched for 24 hours", stillUnused });
     }
   }
-  for (const { file, reason, forget = [] } of candidates) {
-    const bytes = unlockAndMeasure(file);
+  for (const { file, reason, stillUnused, forget = () => true } of candidates) {
+    let bytes = null;
     try {
-      for (const workspace of forget) jj(workspace, ["workspace", "forget", "--ignore-working-copy"]);
-      fs.rmSync(file, { recursive: true, force: true, maxRetries: 2 });
+      beforeChange();
+      if (forget()) bytes = removeUnused(file, stillUnused, { beforeChange });
     } catch (error) {
       result.failed.push({ path: file, error: error.message });
       continue;
     }
+    if (bytes === null) continue;
     result.removed.push({ path: file, reason, bytes });
     result.freedBytes += bytes;
     log(paths, { action: "scratch", kind: scratchKind(volume, file), path: file, reason, bytes });
@@ -863,8 +929,10 @@ function readProjectRuns(projectDir, alive) {
       if (runId !== id) byId.set(runId, entry);
       if (wsPath) {
         byWsPath.set(path.resolve(wsPath), entry);
-        const real = safe(() => fs.realpathSync(wsPath));
-        if (real) byWsPath.set(real, entry);
+        // Its folder may be gone, or set aside by removeUnused.
+        const real = safe(() => path.join(fs.realpathSync(path.dirname(wsPath)), path.basename(wsPath)));
+        const target = safe(() => fs.realpathSync(wsPath));
+        for (const file of [real, target]) if (file) byWsPath.set(file, entry);
       }
       if (wsName) {
         byWsName.set(wsName, entry);
@@ -896,6 +964,7 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
     alive = pidAlive,
     jj = runJj,
     log = appendAction,
+    beforeChange = () => {},
   } = opts;
   if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
     throw new Error(`sweepStaleWorkspaces maxAgeMs must be a non-negative finite number, got ${maxAgeMs}`);
@@ -921,6 +990,15 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
 
     const projectRuns = readProjectRuns(projectDir, alive);
     if (!projectRuns.runsReadable) continue;
+    const runOf = (runs, entry, resolvedWs, realWs) => runs.byWsPath.get(resolvedWs)
+      ?? (realWs ? runs.byWsPath.get(realWs) : undefined)
+      ?? runs.byId.get(entry)
+      ?? runs.byWsName.get(entry)
+      ?? runs.byWsName.get(`rudder-${entry}`)
+      ?? null;
+    const mayRemove = (runs, inUse, entry, run) => runs.runsReadable
+      && !isUsed(inUse, entry) && !isUsed(inUse, `${entry}.fork`) && !runs.unreadableIds.has(entry)
+      && (!run || (!run.live && REMOVABLE_WORKSPACE_STATUSES.has(run.status)));
 
     let groups;
     try {
@@ -939,12 +1017,13 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
 
       let entries;
       try {
-        entries = fs.readdirSync(groupDir);
+        entries = namesIn(groupDir);
       } catch {
         continue;
       }
 
-      const inUse = paths.procRoot ? scratchInUse(paths.procRoot, groupDir) : new Set();
+      const readInUse = () => (paths.procRoot ? scratchInUse(paths.procRoot, groupDir) : new Set());
+      const inUse = readInUse();
       for (const entry of entries) {
         const wsDir = path.join(groupDir, entry);
         // .warm is the project's warm snapshots: pruneWarmPools. Deleting it
@@ -956,9 +1035,11 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
         // is gone: removed alone (100 times) it broke a chat that still had
         // its workspace, and let pruning delete the snapshot under it.
         if (entry.endsWith(".fork")) {
-          if (isRealDir(wsDir.slice(0, -".fork".length)) || inUse.has(entry) || touchedSince(wsDir, cutoff)) continue;
+          const forkUsed = (at, used) => isRealDir(wsDir.slice(0, -".fork".length)) || isUsed(used, entry) || touchedSince(at, cutoff);
+          if (forkUsed(wsDir, inUse)) continue;
           try {
-            const bytes = removeTree(wsDir);
+            const bytes = removeUnused(wsDir, (at) => !forkUsed(at, readInUse()), { beforeChange });
+            if (bytes === null) continue;
             result.removed.push(wsDir);
             result.freed.fork += bytes;
             log(paths, { action: "workspace", kind: "fork", project, path: wsDir, reason: "fork files of a removed workspace", bytes });
@@ -968,45 +1049,37 @@ export function sweepStaleWorkspaces(paths = cleanupPaths(), opts = {}) {
           continue;
         }
 
-        if (inUse.has(entry) || inUse.has(`${entry}.fork`) || projectRuns.unreadableIds.has(entry)) {
-          result.skipped += 1;
-          continue;
-        }
-
         const resolvedWs = path.resolve(wsDir);
         const realWs = safe(() => fs.realpathSync(wsDir));
-        const run = projectRuns.byWsPath.get(resolvedWs)
-          ?? (realWs ? projectRuns.byWsPath.get(realWs) : undefined)
-          ?? projectRuns.byId.get(entry)
-          ?? projectRuns.byWsName.get(entry)
-          ?? projectRuns.byWsName.get(`rudder-${entry}`)
-          ?? null;
-
-        if (run) {
-          if (run.live || run.status === "running" || run.status === "paused" || !REMOVABLE_WORKSPACE_STATUSES.has(run.status)) {
-            result.skipped += 1;
-            continue;
-          }
-        }
-
-        if (editedSince(wsDir, cutoff)) {
+        const run = runOf(projectRuns, entry, resolvedWs, realWs);
+        if (!mayRemove(projectRuns, inUse, entry, run) || editedSince(wsDir, cutoff)) {
           result.skipped += 1;
           continue;
         }
 
         const workspaceName = run?.workspaceName
           || (entry.startsWith("rudder-") ? entry : `rudder-${entry}`);
-        if (workspaceName && workspaceName !== "default") {
-          try {
-            jj(projectDir, ["--ignore-working-copy", "workspace", "forget", workspaceName]);
-          } catch {
-            // Best-effort: workspace may already be forgotten or not a jj workspace.
-          }
-        }
-
         try {
           const forkDir = `${wsDir}.fork`;
-          const bytes = removeTree(wsDir) + (isRealDir(forkDir) ? removeTree(forkDir) : 0);
+          const freed = removeUnused(wsDir, (at) => {
+            const runs = readProjectRuns(projectDir, alive);
+            return mayRemove(runs, readInUse(), entry, runOf(runs, entry, resolvedWs, realWs)) && !editedSince(at, cutoff);
+          }, {
+            beforeChange,
+            prepare: () => {
+              if (!workspaceName || workspaceName === "default") return;
+              try {
+                jj(projectDir, ["--ignore-working-copy", "workspace", "forget", workspaceName]);
+              } catch {
+                // Best-effort: workspace may already be forgotten or not a jj workspace.
+              }
+            },
+          });
+          if (freed === null) {
+            result.skipped += 1;
+            continue;
+          }
+          const bytes = freed + (isRealDir(forkDir) ? removeTree(forkDir) : 0);
           result.removed.push(wsDir);
           result.freed.workspace += bytes;
           log(paths, {
@@ -1078,6 +1151,7 @@ export function reapZombieRuns(paths = cleanupPaths(), opts = {}) {
     now = Date.now(),
     alive = pidAlive,
     log = appendAction,
+    beforeChange = () => {},
   } = opts;
   if (!Number.isFinite(staleMs) || staleMs < 0) {
     throw new Error(`reapZombieRuns staleMs must be a non-negative finite number, got ${staleMs}`);
@@ -1137,6 +1211,11 @@ export function reapZombieRuns(paths = cleanupPaths(), opts = {}) {
       if (now - lastUpdatedAt < staleMs) continue;
 
       if (hasPendingAsk(record, runId, paths, alive)) continue;
+
+      // Its dashboard may have written the record, or started the agent, since.
+      beforeChange();
+      const current = safe(() => fs.statSync(runFile));
+      if (current?.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs || current.size !== stat.size) continue;
 
       const updated = {
         ...record,
@@ -1288,10 +1367,10 @@ Do not read files, run any other command, or work around a refusal. Start with i
  * Schedule the job: the first run some minutes after boot (after the boot
  * reopen has settled), then every `intervalMs`, plus an early run when memory
  * is short (at most every `pressureCooldownMs`). `RUDDER_HOME_CLEANUP=0` turns
- * it off. One run at a time. `toolCache` is Rudder's dist/tool-cache.js: the
- * hourly run prunes the shared tool cache with it. `warm` is
- * dist/warm-snapshot.js (pruneWarmPools); `tailnet(args)` runs the tailscale
- * CLI and `ownedLinks()` lists the preview publisher's ports (sweepDeadLinks).
+ * it off. One run at a time. The hourly sweeps run in cleanup-sweep.mjs, which
+ * prunes the shared tool cache at `toolCacheRoot` and the warm snapshots with
+ * the modules in `dist`, Rudder's dist/. `tailnet(args)` runs the tailscale CLI
+ * and `ownedLinks()` lists the preview publisher's ports (sweepDeadLinks).
  * Both run alongside the model; `idle()` resolves when they are done and,
  * once the model has finished, when the run's telemetry and last.json are.
  */
@@ -1307,16 +1386,13 @@ export function createCleanupJob({
   timeoutMs = 10 * MINUTE,
   paths = cleanupPaths(env),
   onRun = () => {},
-  toolCache,
-  warm,
+  toolCacheRoot,
+  dist,
   tailnet,
   ownedLinks,
 } = {}) {
-  if (typeof toolCache?.pruneToolCache !== "function" || typeof toolCache?.toolCacheRoot !== "function") {
-    throw new Error("createCleanupJob needs toolCache, Rudder's dist/tool-cache.js module");
-  }
-  if (typeof warm?.pruneWarmSnapshots !== "function") {
-    throw new Error("createCleanupJob needs warm, Rudder's dist/warm-snapshot.js module");
+  if (!toolCacheRoot || !dist) {
+    throw new Error("createCleanupJob needs toolCacheRoot (the shared tool cache) and dist (Rudder's dist/)");
   }
   if (typeof tailnet !== "function" || typeof ownedLinks !== "function") {
     throw new Error("createCleanupJob needs tailnet (runs the tailscale CLI) and ownedLinks (the preview publisher's ports)");
@@ -1342,69 +1418,78 @@ export function createCleanupJob({
     const add = (bucket, kind, amount) => {
       if (amount > 0) gc[bucket][kind] = (gc[bucket][kind] ?? 0) + amount;
     };
-    const sweep = (kind, fn) => {
-      try {
-        return fn();
-      } catch (error) {
-        add("errors", kind, 1);
-        log(`cleanup: ${kind} sweep failed: ${error.message}`);
-        return null;
-      }
-    };
-    const zombies = hourly ? sweep("zombie", () => reapZombieRuns(paths)) : null;
-    if (zombies?.reaped.length) {
-      log(`cleanup: reaped ${zombies.reaped.length} zombie run(s)`);
-    }
-    const scratch = hourly ? sweep("scratch", () => sweepScratch({ paths })) : null;
-    for (const entry of scratch?.removed ?? []) {
-      add("removed", scratchKind(volume, entry.path), 1);
-      add("freed", scratchKind(volume, entry.path), entry.bytes);
-    }
-    for (const entry of scratch?.failed ?? []) add("errors", scratchKind(volume, entry.path), 1);
-    if (scratch && (scratch.removed.length || scratch.failed.length)) {
-      log(`cleanup: scratch freed ${scratch.freedBytes} bytes (${scratch.removed.length} removed${scratch.failed.length ? `, ${scratch.failed.length} failed` : ""})`);
-    }
-    const workspaces = hourly ? sweep("workspace", () => sweepStaleWorkspaces(paths)) : null;
-    for (const dir of workspaces?.removed ?? []) add("removed", dir.endsWith(".fork") ? "fork" : "workspace", 1);
-    for (const [kind, bytes] of Object.entries(workspaces?.freed ?? {})) add("freed", kind, bytes);
-    add("errors", "workspace", workspaces?.errors.length ?? 0);
-    if (workspaces && (workspaces.removed.length || workspaces.errors.length)) {
-      log(`cleanup: workspaces removed ${workspaces.removed.length}${workspaces.errors.length ? ` (${workspaces.errors.length} errors)` : ""}`);
-    }
-    const toolCacheFreedBytes = hourly
-      ? (sweep("tool_cache", () => toolCache.pruneToolCache(toolCache.toolCacheRoot({ ...env, HOME: paths.home }))) ?? 0)
-      : 0;
-    add("freed", "tool_cache", toolCacheFreedBytes);
-    if (toolCacheFreedBytes > 0) {
-      appendAction(paths, { action: "tool_cache", kind: "tool_cache", count: 0, bytes: toolCacheFreedBytes, reason: "over its size limit" });
-      log(`cleanup: tool cache freed ${toolCacheFreedBytes} bytes`);
-    }
-    // Async, alongside the model: the warm prune runs after the workspace
-    // sweep, so the forks it removed no longer hold their snapshots.
+    let zombies = null;
+    let scratch = null;
+    let workspaces = null;
+    let toolCacheFreedBytes = 0;
     let warmPools = null;
     let links = null;
+    const swept = {
+      zombie(value) {
+        zombies = value;
+        if (zombies.reaped.length) log(`cleanup: reaped ${zombies.reaped.length} zombie run(s)`);
+      },
+      scratch(value) {
+        scratch = value;
+        for (const entry of scratch.removed) {
+          add("removed", scratchKind(volume, entry.path), 1);
+          add("freed", scratchKind(volume, entry.path), entry.bytes);
+        }
+        for (const entry of scratch.failed) add("errors", scratchKind(volume, entry.path), 1);
+        if (scratch.removed.length || scratch.failed.length) {
+          log(`cleanup: scratch freed ${scratch.freedBytes} bytes (${scratch.removed.length} removed${scratch.failed.length ? `, ${scratch.failed.length} failed` : ""})`);
+        }
+      },
+      workspace(value) {
+        workspaces = value;
+        for (const dir of workspaces.removed) add("removed", dir.endsWith(".fork") ? "fork" : "workspace", 1);
+        for (const [kind, bytes] of Object.entries(workspaces.freed)) add("freed", kind, bytes);
+        add("errors", "workspace", workspaces.errors.length);
+        if (workspaces.removed.length || workspaces.errors.length) {
+          log(`cleanup: workspaces removed ${workspaces.removed.length}${workspaces.errors.length ? ` (${workspaces.errors.length} errors)` : ""}`);
+        }
+      },
+      tool_cache(value) {
+        toolCacheFreedBytes = value;
+        add("freed", "tool_cache", toolCacheFreedBytes);
+        if (toolCacheFreedBytes > 0) {
+          appendAction(paths, { action: "tool_cache", kind: "tool_cache", count: 0, bytes: toolCacheFreedBytes, reason: "over its size limit" });
+          log(`cleanup: tool cache freed ${toolCacheFreedBytes} bytes`);
+        }
+      },
+      warm_snapshot(value) {
+        warmPools = value;
+        add("removed", "warm_snapshot", warmPools.removed);
+        add("errors", "warm_snapshot", warmPools.failed.length);
+        if (warmPools.removed || warmPools.failed.length) {
+          const failed = warmPools.failed.map((entry) => `${entry.project}: ${entry.error}`).join("; ");
+          log(`cleanup: warm snapshots removed ${warmPools.removed}${failed ? ` (failed: ${failed})` : ""}`);
+        }
+      },
+    };
+    const waiting = new Set(Object.keys(swept));
+    const failed = (kind, message) => {
+      waiting.delete(kind);
+      add("errors", kind, 1);
+      log(`cleanup: ${kind} sweep failed: ${message}`);
+    };
     let pending = Promise.resolve();
     if (hourly) {
       pending = Promise.all([
-        pruneWarmPools({ paths, warm }).then((pruned) => {
-          warmPools = pruned;
-          add("removed", "warm_snapshot", pruned.removed);
-          add("errors", "warm_snapshot", pruned.failed.length);
-          if (pruned.removed || pruned.failed.length) {
-            const failed = pruned.failed.map((entry) => `${entry.project}: ${entry.error}`).join("; ");
-            log(`cleanup: warm snapshots removed ${pruned.removed}${failed ? ` (failed: ${failed})` : ""}`);
-          }
-        }, (error) => {
-          add("errors", "warm_snapshot", 1);
-          log(`cleanup: warm snapshots: ${error.message}`);
+        runInBackground("cleanup-sweep.mjs", { paths, dist, toolCacheRoot }, ({ kind, value, error }) => {
+          if (error !== undefined) return failed(kind, error);
+          waiting.delete(kind);
+          swept[kind](value);
+        }).catch((error) => {
+          for (const kind of waiting) failed(kind, error.message);
         }),
-        Promise.resolve().then(() => sweepDeadLinks({ paths, tailnet, ownedPorts: ownedLinks() })).then((swept) => {
-          links = swept;
-          add("removed", "link", swept.removed.length);
-          add("errors", "link", swept.failed.length);
-          if (swept.removed.length || swept.failed.length) {
-            const failed = swept.failed.map((entry) => `${entry.port}: ${entry.error}`).join("; ");
-            log(`cleanup: tailnet links turned off ${swept.removed.length}${swept.removed.length ? ` (${swept.removed.join(", ")})` : ""}${failed ? `, failed: ${failed}` : ""}`);
+        Promise.resolve().then(() => sweepDeadLinks({ paths, tailnet, ownedPorts: ownedLinks() })).then((off) => {
+          links = off;
+          add("removed", "link", off.removed.length);
+          add("errors", "link", off.failed.length);
+          if (off.removed.length || off.failed.length) {
+            const broken = off.failed.map((entry) => `${entry.port}: ${entry.error}`).join("; ");
+            log(`cleanup: tailnet links turned off ${off.removed.length}${off.removed.length ? ` (${off.removed.join(", ")})` : ""}${broken ? `, failed: ${broken}` : ""}`);
           }
         }, (error) => {
           add("errors", "link", 1);

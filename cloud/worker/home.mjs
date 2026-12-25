@@ -100,7 +100,6 @@ const accounts = await import(fromDist("accounts.js"));
 const { writeJson } = await import(fromDist("util.js"));
 // The shared tool cache's and warm snapshots' pruners, for the hourly cleanup run.
 const toolCache = await import(fromDist("tool-cache.js"));
-const warmSnapshot = await import(fromDist("warm-snapshot.js"));
 // Each project's dashboard is rudder-native, started here with the env `rudder`
 // would give it. Not `rudder` itself: that left a ~70 MB Node process above
 // every dashboard for a board daemon nothing on a home reads (one bound its
@@ -704,8 +703,8 @@ createCleanupJob({
   env: cleanupEnv,
   log,
   onRun: (run) => telemetry.recordCleanupRun(run),
-  toolCache,
-  warm: warmSnapshot,
+  toolCacheRoot: toolCache.toolCacheRoot(cleanupEnv),
+  dist: rudderDist,
   tailnet: (args) => runTailnetCommand(args, { socket: TS_SOCKET, timeoutMs: 15_000 }),
   ownedLinks: readPreviewPorts,
 }).start();

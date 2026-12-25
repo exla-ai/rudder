@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import * as toolCache from "../dist/tool-cache.js";
+import { fileURLToPath } from "node:url";
 
 import {
   actionsSince,
@@ -31,7 +31,20 @@ const UPTIME_SEC = 100_000;
 const uid = process.getuid();
 
 const noTailnet = async () => { throw new Error("no tailnet in this test"); };
-const noWarm = { pruneWarmSnapshots: async () => {} };
+
+// What the job's sweep process loads: the real tool cache prune, and a warm
+// prune that notes each repo it was asked for in <dist>/warm-calls.
+function sweepModules(root) {
+  const dist = path.join(root, "dist");
+  fs.mkdirSync(dist, { recursive: true });
+  const toolCache = fileURLToPath(new URL("../dist/tool-cache.js", import.meta.url));
+  fs.writeFileSync(path.join(dist, "package.json"), '{"type":"module"}');
+  fs.writeFileSync(path.join(dist, "tool-cache.js"), `export * from ${JSON.stringify(toolCache)};\n`);
+  fs.writeFileSync(path.join(dist, "warm-snapshot.js"), `import fs from "node:fs";
+export async function pruneWarmSnapshots(repo) { fs.appendFileSync(${JSON.stringify(path.join(dist, "warm-calls"))}, repo + "\\n"); }
+`);
+  return { dist, toolCacheRoot: path.join(root, "tool-cache") };
+}
 
 function fakeMachine() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-cleanup-"));
@@ -240,7 +253,7 @@ test("the job runs a small model limited to the cleanup command, one run at a ti
     return child;
   };
   const lines = [];
-  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), toolCache, warm: noWarm, tailnet: noTailnet, ownedLinks: () => [] });
+  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), ...sweepModules(root), tailnet: noTailnet, ownedLinks: () => [] });
   assert.equal(job.runNow("memory"), true);
   assert.equal(job.runNow("hourly"), false, "a second run waits for the first");
 
@@ -265,7 +278,7 @@ test("the job runs a small model limited to the cleanup command, one run at a ti
   assert.match(last.report, /run-idle/);
   assert.ok(lines.some((line) => line.includes("Put libra/run-idle to sleep")), lines.join("\n"));
 
-  const off = createCleanupJob({ env: { RUDDER_HOME_CLEANUP: "0" }, paths, spawnImpl, log: (line) => lines.push(line), toolCache, warm: noWarm, tailnet: noTailnet, ownedLinks: () => [] });
+  const off = createCleanupJob({ env: { RUDDER_HOME_CLEANUP: "0" }, paths, spawnImpl, log: (line) => lines.push(line), ...sweepModules(root), tailnet: noTailnet, ownedLinks: () => [] });
   off.start();
   assert.ok(lines.includes("cleanup: off (RUDDER_HOME_CLEANUP=0)"));
   assert.doesNotMatch(cleanupPrompt({ trigger: "hourly" }), /memory is short right now/);
@@ -374,7 +387,7 @@ test("scratch goes once its run is finished, deleted or stale; live, recent and 
   const lines = [];
   const runs = [];
   dir(".tmpOld2", 30 * HOUR);
-  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), onRun: (entry) => runs.push(entry), toolCache, warm: noWarm, tailnet: noTailnet, ownedLinks: () => [] });
+  const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), onRun: (entry) => runs.push(entry), ...sweepModules(root), tailnet: noTailnet, ownedLinks: () => [] });
   assert.equal(job.runNow("memory"), true);
   await new Promise((resolve) => setImmediate(resolve));
   assert.ok(fs.existsSync(path.join(volume, ".tmpOld2")));
@@ -587,7 +600,7 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
 
     const jjCalls = [];
     const jj = (cwd, args) => {
-      jjCalls.push({ cwd, args, stillExists: fs.existsSync(mergedWs) });
+      jjCalls.push({ cwd, args, stillExists: fs.existsSync(mergedWs) || fs.existsSync(`${mergedWs}.removing`) });
       // Simulate jj failing for already-forgotten workspace; removal must still proceed.
       if (args.includes("rudder-run-missing")) {
         throw new Error("no such workspace");
@@ -627,6 +640,23 @@ test("sweepStaleWorkspaces removes stale finished/missing workspaces with their 
     for (const gone of [mergedWs, mergedFork, orphanFork, failedWs, cancelledWs, missingWs, rudderOnlyWs]) {
       assert.ok(!fs.existsSync(gone), `${path.basename(gone)} removed`);
     }
+
+    // An agent that starts after its workspace was judged keeps it, and one a
+    // killed sweep had set aside is put back before it is judged.
+    const startedWs = makeWorkspace("run-started", 30 * HOUR);
+    makeRun("run-started", "merged", { wsPath: startedWs });
+    const asideWs = makeWorkspace("run-aside", 30 * HOUR);
+    makeRun("run-aside", "paused", { wsPath: asideWs });
+    fs.renameSync(asideWs, `${asideWs}.removing`);
+    const second = sweepStaleWorkspaces(paths, {
+      maxAgeMs: 24 * HOUR,
+      now: NOW,
+      alive: (pid) => pid === 81004 || pid === 81005 || pid === 81006,
+      jj,
+      beforeChange: () => makeRun("run-started", "running", { pid: 81006, wsPath: startedWs }),
+    });
+    assert.deepEqual([second.removed, second.errors], [[], []]);
+    assert.ok(fs.existsSync(path.join(startedWs, "src", "index.ts")) && fs.existsSync(asideWs));
 
     assert.throws(() => sweepStaleWorkspaces({}, { now: NOW }));
     assert.throws(() => sweepStaleWorkspaces(paths, { maxAgeMs: -1, now: NOW }));
@@ -751,18 +781,18 @@ test("hourly cleanup job reaps zombies, sweeps workspaces, prunes warm snapshots
       tailnetCalls.push(args.join(" "));
       return { code: 0, stdout: args[1] === "status" ? JSON.stringify(serve) : "", stderr: "" };
     };
-    const warmCalls = [];
-    const warm = { pruneWarmSnapshots: async (repoRoot) => { warmCalls.push(repoRoot); } };
+    const modules = sweepModules(root);
+    const warmCalls = () => (fs.existsSync(path.join(modules.dist, "warm-calls")) ? fs.readFileSync(path.join(modules.dist, "warm-calls"), "utf8").trim().split("\n") : []);
 
     const lines = [];
-    const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), toolCache, warm, tailnet, ownedLinks: () => [36493] });
+    const job = createCleanupJob({ env: { HOME: paths.home }, paths, spawnImpl, log: (line) => lines.push(line), ...modules, tailnet, ownedLinks: () => [36493] });
 
     assert.equal(job.runNow("memory"), true);
     await new Promise((resolve) => setImmediate(resolve));
     await job.idle();
     assert.equal(JSON.parse(fs.readFileSync(runFile, "utf8")).status, "running", "memory trigger does not reap");
     assert.ok(fs.existsSync(wsDir), "memory trigger does not sweep workspaces");
-    assert.deepEqual([tailnetCalls, warmCalls], [[], []], "memory trigger leaves links and warm snapshots alone");
+    assert.deepEqual([tailnetCalls, warmCalls()], [[], []], "memory trigger leaves links and warm snapshots alone");
 
     assert.equal(job.runNow("hourly"), true);
     await new Promise((resolve) => setImmediate(resolve));
@@ -772,7 +802,7 @@ test("hourly cleanup job reaps zombies, sweeps workspaces, prunes warm snapshots
     assert.deepEqual(tailnetCalls, ["serve status --json", "serve --https=8765 off"]);
     assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(deadLinks, "utf8"))), ["9240"]);
     assert.ok(lines.includes("cleanup: tailnet links turned off 1 (8765)"), lines.join("\n"));
-    assert.deepEqual(warmCalls, [projectDir]);
+    assert.deepEqual(warmCalls(), [projectDir]);
     const reaped = JSON.parse(fs.readFileSync(runFile, "utf8"));
     assert.equal(reaped.status, "orphaned");
     assert.equal(reaped.orphanedReason, "stale_dead_pid");

@@ -15723,6 +15723,8 @@ fn evaluate_completed_reconcile_appends_and_does_not_replace() {
 #[test]
 fn evaluate_completed_reconcile_schedules_when_session_running() {
     let mut app = App::new();
+    // Not this machine's own memory: a busy one holds the plan back.
+    app.machine_memory = || Ok(machine_room::MachineMemory { total_mb: 16_000, available_mb: 16_000 });
     app.cwd = std::env::temp_dir();
     // No queued nodes, but a plan-launched agent n0 is running: the session is
     // approved/running (not awaiting approval), so an appended ready node should

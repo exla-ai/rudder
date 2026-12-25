@@ -12,12 +12,18 @@
 // Never touches /api/ or sign-in.
 const CACHE = `rudder-app-${BUILD}`;
 
+// The files every open needs, saved before the rest: a page that is loading
+// them from the network on a slow link then shares it with these alone.
+const FIRST = /^\/app(\/assets\/app-[^/]+)?$/;
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then((c) => c.addAll(PRECACHE.map((u) => new Request(u, { cache: "reload" }))))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    const save = (urls) => cache.addAll(urls.map((u) => new Request(u, { cache: "reload" })));
+    await save(PRECACHE.filter((u) => FIRST.test(u)));
+    await save(PRECACHE.filter((u) => !FIRST.test(u)));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {

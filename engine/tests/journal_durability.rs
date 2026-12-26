@@ -520,8 +520,32 @@ fn capabilities_limit_scope_identity_discovery_and_epoch_on_every_agent_operatio
     f.journal.send_message(&rebound_token, &fresh, NOW).unwrap();
     f.journal.revoke_capability(&f.owner, &token, NOW).unwrap();
     assert!(f.journal.find_agents(&token, NOW).is_err());
-    let mut expiring = grant("a", 1);
-    expiring.recipients.insert("b".into(), 2);
+    // The standing peer grant follows each run's current epoch, reaches no
+    // other project and ends with its own run's attempt.
+    let mut peers = limited.clone();
+    peers.recipients.clear();
+    peers.operations.insert(PROJECT_PEERS.into());
+    let peers_token = f.journal.issue_capability(&f.owner, &peers, NOW).unwrap();
+    f.journal.register_run(&f.owner, "joined-later", NOW).unwrap();
+    let other = f.journal.create_project("other-project", "engine", "base", NOW).unwrap();
+    f.journal.register_run(&other, "outsider", NOW).unwrap();
+    assert_eq!(f.journal.find_agents(&peers_token, NOW).unwrap(), f.journal.owned_runs(&f.owner).unwrap());
+    let mut to = |run: &str, epoch: u64| {
+        let mut request = mail(&format!("{run}-{epoch}"));
+        (request.recipient_run, request.recipient_epoch) = (run.into(), epoch);
+        f.journal.send_message(&peers_token, &request, NOW).is_ok()
+    };
+    assert!(to("b", 2) && to("joined-later", 1));
+    assert!(!to("b", 1) && !to("joined-later", 2) && !to("outsider", 1));
+    for (epoch, accepted) in [(1, false), (3, false), (2, true)] {
+        let mut request = command(&format!("peers-{epoch}"));
+        request.target_epoch = epoch;
+        assert_eq!(f.journal.accept_command(&peers_token, &request, NOW).is_ok(), accepted);
+    }
+    f.journal.advance_run_epoch(&f.owner, "a", 1, NOW).unwrap();
+    assert!(f.journal.find_agents(&peers_token, NOW).is_err());
+    let mut expiring = grant("a", 2);
+    expiring.recipients = [("b".to_string(), 2)].into();
     expiring.expires_at_ms = Some(NOW + 1);
     let secret = f
         .journal

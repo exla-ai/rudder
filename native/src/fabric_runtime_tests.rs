@@ -618,3 +618,68 @@ fn a_dashboard_owner_grants_its_live_agents_files_without_runtime_links() {
     }
     assert_eq!(workspaces(f.runtime.file_grants(&f.app, &f.owner, false)), [CHECKOUT_FILE_WORKSPACE]);
 }
+
+#[test]
+fn an_identity_reaches_the_owned_runs_and_is_replaced_once_or_renewed_without_a_gap() {
+    let mut f = Fixture::new();
+    let (home, now) = (f.dir.clone(), 1000);
+    let mut plain = test_agent_run("plain", "npm run dev");
+    plain.plain_process = true;
+    let mut migrated = test_agent_run("migrated", "moved away");
+    migrated.status = AgentStatus::Migrated;
+    let mut finished = test_agent_run("finished", "all done");
+    finished.status = AgentStatus::Done;
+    let target = f.app.agents.remove(0);
+    f.app.agents = vec![plain, migrated, finished];
+    f.runtime.inventory(&mut f.app, &mut f.journal, &f.owner, now).unwrap();
+    f.app.agents.push(target);
+    let owned = f.journal.owned_runs(&f.owner).unwrap();
+    assert_eq!(owned.iter().map(|run| run.run_id.as_str()).collect::<Vec<_>>(), ["finished", "target"]);
+
+    // A credential that copied its peers is reissued once, and stops working.
+    let path = identity_path(&home, &f.owner, "target");
+    let copied = CapabilityGrant {
+        principal: "agent:target".into(),
+        run_id: "target".into(),
+        run_epoch: 1,
+        operations: BTreeSet::from(["agents:find".into()]),
+        recipients: owned.iter().map(|run| (run.run_id.clone(), run.run_epoch)).collect(),
+        scopes: BTreeSet::from(["project".into()]),
+        topics: BTreeSet::new(),
+        expires_at_ms: Some(now + 24 * 60 * 60 * 1000),
+    };
+    let old = f.journal.issue_capability(&f.owner, &copied, now).unwrap();
+    write_private(&path, &AgentIdentityFile {
+        format_version: 1, project_id: "project".into(), run_id: "target".into(),
+        run_epoch: 1, owner_epoch: f.owner.epoch, token: old.clone(),
+    }).unwrap();
+    write_private(&path.with_extension("grant.json"),
+        &GrantProjection { format_version: 1, owner_epoch: f.owner.epoch, grant: copied }).unwrap();
+    let mut issue = |journal: &mut Journal, epoch, now| {
+        issue_identity(&home, journal, &f.owner, "target", epoch, now).unwrap();
+        read_private::<AgentIdentityFile>(&path, 16 * 1024).unwrap().token
+    };
+    let first = issue(&mut f.journal, 1, now);
+    assert_ne!(first, old);
+    assert!(f.journal.find_agents(&old, now).is_err());
+    assert_eq!(f.journal.find_agents(&first, now).unwrap(), owned);
+    // Neither a second pass nor a new peer changes it.
+    f.journal.register_run(&f.owner, "joined", now).unwrap();
+    assert_eq!(issue(&mut f.journal, 1, now), first);
+    assert_eq!(f.journal.find_agents(&first, now).unwrap(), f.journal.owned_runs(&f.owner).unwrap());
+
+    // The daily renewal leaves the old one its last seconds, and no more.
+    let expiry = now + 24 * 60 * 60 * 1000;
+    let second = issue(&mut f.journal, 1, expiry - 30_000);
+    assert_ne!(second, first);
+    for token in [&first, &second] {
+        f.journal.find_agents(token, expiry - 1).unwrap();
+    }
+    assert!(f.journal.find_agents(&first, expiry).is_err());
+
+    // A replacement run ends it at once, whatever is on disk.
+    f.journal.observe_run_attempt(&f.owner, "target", "next-attempt", expiry).unwrap();
+    assert!(f.journal.find_agents(&second, expiry).is_err());
+    let third = issue(&mut f.journal, 2, expiry);
+    f.journal.find_agents(&third, expiry).unwrap();
+}

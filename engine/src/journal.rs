@@ -72,10 +72,15 @@ pub struct ProjectState {
     pub sequence: u64,
 }
 
+/// Operation that names every run of the grant's own project, each only at its
+/// current epoch, as a recipient. Runs that join later need no new grant.
+pub const PROJECT_PEERS: &str = "peers:project";
+
 /// Immutable grant issued by the trusted authority. No implicit wildcards.
 /// Operations include `command:<kind>`, `message:send`, `mailbox:read`,
 /// `mailbox:ack` and `decision:accept`. Recipient, scope and topic grants are
 /// exact strings. Mailbox access is always restricted to the grant's own run.
+/// The one standing peer grant is `PROJECT_PEERS`, instead of `recipients`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapabilityGrant {
@@ -335,11 +340,7 @@ impl Journal {
     /// Agent ingress uses find_agents and cannot enumerate ungranted peers.
     pub fn owned_runs(&self, owner: &OwnerFence) -> Result<Vec<AgentIdentity>> {
         assert_owner(&self.conn, owner)?;
-        let mut statement = self.conn.prepare("SELECT run_id,epoch FROM runs WHERE project_id=?1 ORDER BY run_id")?;
-        let rows = statement.query_map([&owner.project_id], |row| Ok(AgentIdentity {
-            project_id: owner.project_id.clone(), run_id: row.get(0)?, run_epoch: db_u64(row, 1)?,
-        }))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        project_runs(&self.conn, &owner.project_id)
     }
 
     /// Trusted runtime observation of a PTY/backend-session instance. Repeated
@@ -507,6 +508,9 @@ impl Journal {
         let tx = self.conn.unchecked_transaction()?;
         let auth = authenticate(&tx, token, now_ms)?;
         authorize(&tx, &auth, "agents:find")?;
+        if auth.grant.operations.contains(PROJECT_PEERS) {
+            return project_runs(&tx, &auth.project);
+        }
         let mut runs = auth.grant.recipients.clone();
         runs.insert(auth.grant.run_id, auth.grant.run_epoch);
         let agents = runs
@@ -689,6 +693,13 @@ fn run_epoch(conn: &Connection, project: &str, run: &str) -> Result<u64> {
     )
     .context("unknown project run")
 }
+fn project_runs(conn: &Connection, project: &str) -> Result<Vec<AgentIdentity>> {
+    let mut statement = conn.prepare("SELECT run_id,epoch FROM runs WHERE project_id=?1 ORDER BY run_id")?;
+    let rows = statement.query_map([project], |row| Ok(AgentIdentity {
+        project_id: project.into(), run_id: row.get(0)?, run_epoch: db_u64(row, 1)?,
+    }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
 fn assert_run(conn: &Connection, project: &str, run: &str, epoch: u64) -> Result<()> {
     ensure!(
         epoch > 0 && run_epoch(conn, project, run)? == epoch,
@@ -757,7 +768,8 @@ fn authorize_target(
     scope: &str,
 ) -> Result<()> {
     ensure!(
-        auth.grant.recipients.get(run) == Some(&epoch),
+        auth.grant.operations.contains(PROJECT_PEERS)
+            || auth.grant.recipients.get(run) == Some(&epoch),
         "recipient is outside capability"
     );
     ensure!(

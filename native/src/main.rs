@@ -1185,6 +1185,8 @@ struct App {
     surfaced_overlaps: HashSet<(String, String)>,
     /// Throttle for the (shell-out) cross-agent drift scan; runs at most ~every 5s.
     last_drift_scan: Option<Instant>,
+    /// The overlap scan under way (see `maybe_handle_drift`).
+    drift_scan_rx: Option<mpsc::Receiver<Vec<DriftScan>>>,
     /// Scroll offset (lines from the top) for the orchestrator DAG command-center
     /// view. The DAG is a static line list (not a PTY), so it needs its own offset
     /// to read a long plan. Reset to 0 whenever the selected agent changes; clamped
@@ -2142,6 +2144,13 @@ enum SteerDelivery {
     Failed(FailCode, String),
 }
 
+/// The files one running plan worker has changed so far.
+struct DriftScan {
+    run_id: String,
+    node_id: String,
+    files: Vec<String>,
+}
+
 #[derive(Clone)]
 struct Suggestion {
     label: String,
@@ -2831,6 +2840,7 @@ impl App {
             followups_ingested,
             surfaced_overlaps: HashSet::new(),
             last_drift_scan: None,
+            drift_scan_rx: None,
             orch_dag_scroll: 0,
             orch_dag_max_scroll: 0,
             orch_follow_bottom: true,
@@ -19987,7 +19997,18 @@ impl App {
     /// to live-INJECT a coordination note into the later-launched agent so it adapts
     /// in-flight (no restart, no stop) and the merge stays clean; the merge-time AI
     /// resolver remains the backstop. Each colliding pair is nudged once. Throttled.
+    /// The scan runs a jj command per worker, so it runs on a thread; a later pass
+    /// acts on what it found.
     fn maybe_handle_drift(&mut self) {
+        match self.drift_scan_rx.as_ref().map(mpsc::Receiver::try_recv) {
+            Some(Ok(touched)) => {
+                self.drift_scan_rx = None;
+                self.apply_drift_scan(touched);
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) => return,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.drift_scan_rx = None,
+            None => {}
+        }
         if let Some(last) = self.last_drift_scan {
             if last.elapsed() < Duration::from_secs(5) {
                 return;
@@ -19995,11 +20016,10 @@ impl App {
         }
         self.last_drift_scan = Some(Instant::now());
 
-        let running: Vec<(usize, String, PathBuf)> = self
+        let running: Vec<(String, String, PathBuf)> = self
             .agents
             .iter()
-            .enumerate()
-            .filter(|(_, r)| {
+            .filter(|r| {
                 r.node_id.is_some()
                     && matches!(r.mode, AgentMode::Execute)
                     && r.status == AgentStatus::Running
@@ -20007,14 +20027,34 @@ impl App {
                     // Still preparing: its cwd is the dashboard checkout, not its own.
                     && !self.pending_launches.contains_key(&r.id)
             })
-            .map(|(i, r)| (i, r.node_id.clone().unwrap_or_default(), r.cwd.clone()))
+            .map(|r| (r.id.clone(), r.node_id.clone().unwrap_or_default(), r.cwd.clone()))
             .collect();
         if running.len() < 2 {
             return;
         }
-        let touched: Vec<(usize, String, Vec<String>)> = running
+        let (tx, rx) = mpsc::channel();
+        self.drift_scan_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(
+                running
+                    .into_iter()
+                    .map(|(run_id, node_id, cwd)| DriftScan { run_id, node_id, files: jj_touched_files(&cwd) })
+                    .collect(),
+            );
+        });
+    }
+
+    fn apply_drift_scan(&mut self, scanned: Vec<DriftScan>) {
+        // Rows move, and a worker may have finished since it was scanned.
+        let touched: Vec<(usize, String, Vec<String>)> = scanned
             .into_iter()
-            .map(|(i, id, cwd)| (i, id, jj_touched_files(&cwd)))
+            .filter_map(|scan| {
+                let index = self
+                    .agents
+                    .iter()
+                    .position(|run| run.id == scan.run_id && run.status == AgentStatus::Running)?;
+                Some((index, scan.node_id, scan.files))
+            })
             .collect();
 
         // Phase 1: find newly-colliding pairs (mutates only surfaced_overlaps).

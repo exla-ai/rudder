@@ -5,8 +5,10 @@
 // iPhone apps have no cookie. A ticket opens one socket, within half a minute.
 //
 // Frames are JSON text. From the app: { type: "open" | "resize", cols, rows }
-// and { type: "input", data }. To the app: { type: "ready", replay },
-// { type: "output", data }, { type: "exit" } and { type: "error", message }.
+// and { type: "input", data }, with `part` when it is a piece of a long text
+// (app/shell-input.js) and answered by { type: "taken" }. To the app also
+// { type: "ready", replay }, { type: "output", data }, { type: "exit" } and
+// { type: "error", message }.
 // The home sends its output as control messages; every terminal the account
 // has open sees the same shell.
 //
@@ -98,6 +100,7 @@ export class ShellRelay {
       if (!homeId || !viewer.sent) return;
       if (frame.type === "input" && typeof frame.data === "string" && frame.data.length <= MAX_INPUT) {
         this.#deps.post(homeId, { type: "shell-input", data: frame.data });
+        if (frame.part === true) say({ type: "taken" });
       } else if (frame.type === "resize") {
         this.#deps.post(homeId, { type: "shell-resize", ...dims(frame) });
       }

@@ -118,6 +118,9 @@ pub struct CapabilityIdentity {
 
 pub struct Journal {
     conn: Connection,
+    /// For one owner and consumer: older completions are in the outbox, and
+    /// this handle delivered everything up to this event.
+    history_position: Option<(OwnerFence, String, u64)>,
 }
 
 impl Journal {
@@ -171,7 +174,7 @@ impl Journal {
         )?;
         let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         ensure!(mode == "wal", "durable journal requires WAL mode");
-        let mut journal = Self { conn };
+        let mut journal = Self { conn, history_position: None };
         schema::initialize(&mut journal.conn)?;
         Ok(journal)
     }

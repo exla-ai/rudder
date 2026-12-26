@@ -406,6 +406,7 @@ fn backed_off_interval(current: Duration, cap: Duration) -> Duration {
 /// How often poll_agents runs the scheduler and the plan passes: a coarse
 /// wall-clock cadence, since the loop's tick rate changes with activity.
 const SCHEDULER_INTERVAL: Duration = Duration::from_millis(250);
+const MERGED_NOTICE: &str = "merged · dependent nodes unblocked";
 /// A merge conflict gets this many resolver attempts before it is the user's.
 const MAX_AUTO_RESOLVER_ATTEMPTS: usize = 2;
 /// The turn source a resolver's prompt is recorded under (not "user").
@@ -1294,6 +1295,12 @@ struct App {
     conflict_merge_tx: mpsc::Sender<(String, ConflictMerge)>,
     conflict_merge_rx: mpsc::Receiver<(String, ConflictMerge)>,
     conflict_merge_inflight: Option<String>,
+    /// Merges run off the UI thread, one per project at a time; the rest wait
+    /// in `merge_queue` (see `start_merge`).
+    merge_tx: mpsc::Sender<MergeOutcome>,
+    merge_rx: mpsc::Receiver<MergeOutcome>,
+    merge_inflight: Option<MergeJob>,
+    merge_queue: std::collections::VecDeque<MergeJob>,
     /// Automatic conflict resolution waits until then (the main checkout holds
     /// an unresolved merge nobody is working on).
     conflict_merge_wait_until: Option<Instant>,
@@ -2142,6 +2149,32 @@ enum SteerDelivery {
     Failed(FailCode, String),
 }
 
+/// Who asked for a merge: decides what follows its outcome.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MergeSource {
+    /// A finished plan node merging on its own.
+    Integration,
+    /// A conflict resolver finished with nothing left conflicted.
+    Resolver,
+    /// The user said yes to the merge prompt.
+    Confirmed,
+    /// RUDDER_MERGE, or the app's Merge button.
+    Asked,
+}
+
+struct MergeJob {
+    run_id: String,
+    source: MergeSource,
+    /// The app's request, answered when the merge is done.
+    request: Option<String>,
+}
+
+struct MergeOutcome {
+    result: std::result::Result<IntegrationEvidence, MergeFailure>,
+    /// Mechanical conflicts cleared from the main checkout before the merge.
+    cleared: usize,
+}
+
 #[derive(Clone)]
 struct Suggestion {
     label: String,
@@ -2644,6 +2677,7 @@ impl App {
         let (completion_summary_tx, completion_summary_rx) = mpsc::channel();
         let (conflict_merge_tx, conflict_merge_rx) = mpsc::channel();
         let (post_merge_check_tx, post_merge_check_rx) = mpsc::channel();
+        let (merge_tx, merge_rx) = mpsc::channel();
         let (final_gate_tx, final_gate_rx) = mpsc::channel();
         let branch = current_branch_at(&cwd);
         let _ = signals::cleanup_old_signals(Duration::from_secs(7 * 24 * 60 * 60));
@@ -2879,6 +2913,10 @@ impl App {
             conflict_merge_tx,
             conflict_merge_rx,
             conflict_merge_inflight: None,
+            merge_tx,
+            merge_rx,
+            merge_inflight: None,
+            merge_queue: std::collections::VecDeque::new(),
             conflict_merge_wait_until: None,
             conflict_gave_up: HashSet::new(),
             conflict_retry_granted: HashSet::new(),
@@ -13396,7 +13434,7 @@ impl App {
             return;
         }
         if let Some(rest) = marker.strip_prefix("RUDDER_MERGE ") {
-            self.merge_agent_for_marker(rest.trim());
+            self.merge_agent_for_marker(rest.trim(), None);
             return;
         }
         if marker == "RUDDER_MERGE" {
@@ -13471,37 +13509,29 @@ impl App {
             .position(|run| run.id == token || run.node_id.as_deref() == Some(token))
     }
 
-    fn merge_agent_for_marker(&mut self, token: &str) {
-        let Some(index) = self.agent_index_for_token(token) else {
-            self.notice = Some(format!("RUDDER_MERGE target not found: {token}"));
-            return;
+    /// True once `start_merge` has it, which also answers `request`. False
+    /// with the reason in the notice when there is nothing to merge.
+    fn merge_agent_for_marker(&mut self, token: &str, request: Option<String>) -> bool {
+        let refusal = match self.agent_index_for_token(token).map(|index| (index, &self.agents[index])) {
+            None => format!("RUDDER_MERGE target not found: {token}"),
+            Some((_, run)) if run.is_main() || run.is_oneoff() || run.is_orchestrator() => {
+                "RUDDER_MERGE target is not a mergeable worker".to_string()
+            }
+            Some((_, run)) if run.status == AgentStatus::Merged => format!("{token} is already merged"),
+            Some((_, run)) if !run.has_merge_source() => format!("{token} has no workspace to merge"),
+            // A second tap in the app waits its turn and gets the first one's answer.
+            Some((_, run)) if request.is_none() && self.merge_pending(&run.id) => {
+                format!("{token} is already being merged")
+            }
+            Some((index, run)) => {
+                let run_id = run.id.clone();
+                self.record_merge_request(index);
+                self.start_merge(MergeJob { run_id, source: MergeSource::Asked, request });
+                return true;
+            }
         };
-        let run = &self.agents[index];
-        if run.is_main() || run.is_oneoff() || run.is_orchestrator() {
-            self.notice = Some("RUDDER_MERGE target is not a mergeable worker".to_string());
-            return;
-        }
-        if run.status == AgentStatus::Merged {
-            self.notice = Some(format!("{token} is already merged"));
-            return;
-        }
-        if !run.has_merge_source() {
-            self.notice = Some(format!("{token} has no workspace to merge"));
-            return;
-        }
-        let task = run.task.clone();
-        let label = run.node_id.clone().unwrap_or_else(|| run.id.clone());
-        let agent_id = Some(run.id.clone());
-        self.record_merge_request(index);
-        match self.merge_agent_at(index) {
-            Ok(()) => {
-                self.push_activity(format!("merged {label}"));
-                self.run_scheduler();
-            }
-            Err(error) => {
-                self.handle_merge_error(task, error, None, agent_id);
-            }
-        }
+        self.notice = Some(refusal);
+        false
     }
 
     fn stop_agent_for_marker(&mut self, token: &str) {
@@ -14523,7 +14553,14 @@ impl App {
             }
             let result = match kind.as_str() {
                 "cancel" => self.deliver_cancel_request(&task_id),
-                "merge" => self.deliver_merge_request(&task_id),
+                // Answered when the merge is done (finish_merge).
+                "merge" => match self.deliver_merge_request(&task_id, valid_request_id.then(|| request_id.clone())) {
+                    Some(result) => result,
+                    None => {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                },
                 // Fleet note: existing live attempts only, never automatic
                 // resume. Same at-most-once ledger as a single steer.
                 "nudge-all" => self.deliver_nudge_all_request(&instruction),
@@ -16217,25 +16254,20 @@ impl App {
         }
     }
 
-    fn deliver_merge_request(&mut self, task_id: &str) -> SteerDelivery {
-        if self.agent_index_for_token(task_id).is_none() {
-            return SteerDelivery::Failed(FailCode::NotFound, format!("target not found: {task_id}"));
+    /// None once the merge is taken: `finish_merge` answers the request.
+    fn deliver_merge_request(&mut self, task_id: &str, request: Option<String>) -> Option<SteerDelivery> {
+        let Some(index) = self.agent_index_for_token(task_id) else {
+            return Some(SteerDelivery::Failed(FailCode::NotFound, format!("target not found: {task_id}")));
+        };
+        let merged = self.agents[index].status == AgentStatus::Merged;
+        if self.merge_agent_for_marker(task_id, request) {
+            return None;
         }
-        // The failure branch below reports self.notice as the reason; a notice
-        // left over from an unrelated action would masquerade as this merge's
-        // error on the board.
-        self.notice = None;
-        self.merge_agent_for_marker(task_id);
-        match self.agent_index_for_token(task_id) {
-            Some(index) if self.agents[index].status == AgentStatus::Merged => {
-                SteerDelivery::Delivered
-            }
-            _ => SteerDelivery::Failed(FailCode::Refused, 
-                self.notice
-                    .clone()
-                    .unwrap_or_else(|| format!("{task_id} could not be merged")),
-            ),
+        if merged {
+            return Some(SteerDelivery::Delivered);
         }
+        let reason = self.notice.clone().unwrap_or_else(|| format!("{task_id} could not be merged"));
+        Some(SteerDelivery::Failed(FailCode::Refused, reason))
     }
 
     /// `U`: the usage dashboard in the browser — subscription quota meters for
@@ -17868,7 +17900,9 @@ impl App {
             return;
         };
         let count = files.len();
-        run.status = AgentStatus::Done;
+        if run.status != AgentStatus::Running {
+            run.status = AgentStatus::Done;
+        }
         run.last_error = Some(detail);
         run.merge_resolver = false;
         run.merge_conflict = true;
@@ -17894,6 +17928,7 @@ impl App {
         self.drain_conflict_merges();
         self.drain_post_merge_checks();
         let busy = self.conflict_merge_inflight.is_some()
+            || self.merges_pending()
             || self.conflict_prompt.is_some()
             || self
                 .agents
@@ -18181,6 +18216,7 @@ impl App {
         // when the resolver lands (finalize_merge_resolvers clears its resolver state).
         // The same holds while a conflicted run is being merged again for its resolver.
         if self.conflict_merge_inflight.is_some()
+            || self.merges_pending()
             || self
                 .agents
                 .iter()
@@ -18193,51 +18229,14 @@ impl App {
         // Merge first: nothing is rebased or tested in front of the merge; the
         // project's quick check runs once after it lands (start_post_merge_check).
         self.maybe_start_node_review();
-        let mut merged_labels: Vec<String> = Vec::new();
-        let mut conflicted = false;
-        loop {
-            let next = self
-                .agents
-                .iter()
-                .position(|run| self.is_auto_integration_candidate(run));
-            let Some(index) = next else { break };
-            let id = self.agents[index].id.clone();
-            let label = self.agents[index].task_summary.clone();
-            let task = self.agents[index].task.clone();
-            match self.merge_agent_at_inner(index, true) {
-                Ok(()) => merged_labels.push(short_task(&label)),
-                Err(error) => {
-                    let files = self.pending_jj_conflict.take().unwrap_or_default();
-                    if files.is_empty() {
-                        // Not a conflict (rudder CLI missing, timeout, legacy run):
-                        // the same terminal handling as a manual merge failure.
-                        self.handle_merge_error(task, error, None, Some(id.clone()));
-                    } else {
-                        // Nothing was merged (the CLI restored the pre-merge
-                        // operation). A resolver takes it from here.
-                        self.mark_integration_conflict(index, files, error.to_string());
-                    }
-                    conflicted = true;
-                    break; // one failure at a time; the notice explains it
-                }
-            }
-        }
-        if !merged_labels.is_empty() {
-            // Auto-merges used to be silent: nodes jumped from review to done with no
-            // explanation. Announce them (the conflict notice above wins when both fire,
-            // since that one still needs the user's attention).
-            if !conflicted {
-                self.notice = Some(match merged_labels.as_slice() {
-                    [only] => format!("integrated {only} locally · dependents unblocked"),
-                    many => format!(
-                        "integrated {} nodes locally · dependents unblocked",
-                        many.len()
-                    ),
-                });
-            }
-            self.run_scheduler();
-            self.mirror_graph();
-            self.dirty = true;
+        // One at a time: finish_merge comes back here for the next one.
+        let next = self
+            .agents
+            .iter()
+            .find(|run| self.is_auto_integration_candidate(run))
+            .map(|run| run.id.clone());
+        if let Some(run_id) = next {
+            self.start_merge(MergeJob { run_id, source: MergeSource::Integration, request: None });
         }
     }
 
@@ -18259,11 +18258,10 @@ impl App {
         if done_ids.is_empty() {
             return;
         }
-        let mut finalized_any = false;
         for id in done_ids {
             // A retry started below works in the main checkout; the others wait
-            // for the next pass instead of starting a second resolver beside it.
-            if self
+            // for the next pass instead of starting a second one beside it.
+            if self.merges_pending() || self
                 .agents
                 .iter()
                 .any(|run| run.merge_resolver && run.status == AgentStatus::Running)
@@ -18274,7 +18272,6 @@ impl App {
                 continue;
             };
             let cwd = self.agents[index].cwd.clone();
-            let label = self.agents[index].task_summary.clone();
             // `jj resolve --list` reads jj's COMMITTED state, and the resolver agent's
             // turn only ends after its tool calls return, so an empty list here means
             // the conflict is genuinely resolved in the workspace (not mid-flight).
@@ -18283,38 +18280,11 @@ impl App {
                 run.merge_resolver = false;
             }
             if conflicts.is_empty() {
-                match self.merge_agent_at(index) {
-                    Ok(()) => {
-                        finalized_any = true;
-                        self.notice = Some(format!(
-                            "resolved conflict and integrated {} locally",
-                            short_task(&label)
-                        ));
-                    }
-                    Err(error) => {
-                        let files = self.pending_jj_conflict.take().unwrap_or_default();
-                        if files.is_empty() {
-                            self.give_up_conflict(
-                                index,
-                                Vec::new(),
-                                format!("the resolver finished but the merge failed ({error}). Press m to retry"),
-                            );
-                        } else {
-                            // The merge change is back in the main checkout with
-                            // these files conflicted: the next attempt takes them.
-                            self.start_resolver_for_conflict(index, files, error.to_string());
-                        }
-                    }
-                }
+                self.start_merge(MergeJob { run_id: id, source: MergeSource::Resolver, request: None });
             } else {
                 let error = format!("the previous resolver left {} conflict(s)", conflicts.len());
                 self.start_resolver_for_conflict(index, conflicts, error);
             }
-        }
-        if finalized_any {
-            self.run_scheduler();
-            self.mirror_graph();
-            self.dirty = true;
         }
     }
 
@@ -19187,6 +19157,7 @@ impl App {
             }
             self.record_merge_request(index);
             let busy = self.conflict_merge_inflight.is_some()
+                || self.merges_pending()
                 || self
                     .agents
                     .iter()
@@ -19260,6 +19231,10 @@ impl App {
         if run.status == AgentStatus::Running {
             self.notice =
                 Some("agent is still running; stop it with x or wait before merging".to_string());
+            return;
+        }
+        if self.merge_pending(&run.id) {
+            self.notice = Some(format!("{} is already being merged", short_task(&run.task_summary)));
             return;
         }
         if run.has_merge_conflict() {
@@ -19411,28 +19386,21 @@ impl App {
                     self.notice = Some("selected agent no longer exists".to_string());
                     return;
                 };
-                let agent_id = Some(self.agents[index].id.clone());
-                self.record_merge_request(index);
-                match self.merge_agent_at(index) {
-                    Ok(()) => {
-                        self.delete_pending = None;
-                        // The gate opened this row's diff to be read; once merged, the
-                        // review is over. Left open, the panel kept covering the worker
-                        // and showed whatever was selected next (the undo pane `u`
-                        // opens, say) instead of its output.
-                        if self.diff_panel.open {
-                            self.toggle_diff_panel();
-                        }
-                        self.notice = Some("merged · dependent nodes unblocked".to_string());
-                    }
-                    Err(error) => {
-                        self.handle_merge_error(
-                            task,
-                            error,
-                            None,
-                            agent_id,
-                        );
-                    }
+                self.delete_pending = None;
+                // The gate opened this row's diff to be read; with the yes, the
+                // review is over. Left open, the panel kept covering the worker
+                // and showed whatever was selected next (the undo pane `u`
+                // opens, say) instead of its output.
+                if self.diff_panel.open {
+                    self.toggle_diff_panel();
+                }
+                if self.agents[index].status == AgentStatus::Merged {
+                    // Merged by something else while the prompt was open.
+                    self.notice = Some(MERGED_NOTICE.to_string());
+                } else if !self.merge_pending(&id) {
+                    self.notice = Some(format!("merging {}", short_task(&task)));
+                    self.record_merge_request(index);
+                    self.start_merge(MergeJob { run_id: id, source: MergeSource::Confirmed, request: None });
                 }
             }
             MergeIntent::Publish { id, .. } => {
@@ -20274,134 +20242,216 @@ What to do\n\
         run.workspace_name.is_some() || run.jj_change_id.is_some()
     }
 
-    /// Clear the MECHANICAL conflicts already sitting in the integration workspace, so a
-    /// stale collision cannot block every subsequent merge. Returns the conflicts left
-    /// behind (empty when there were none to begin with).
-    ///
-    /// Deliberately a no-op while a merge resolver is live: that agent is mid-edit on the
-    /// conflicted change, and rewriting the files under it would bury its work.
-    fn clear_mechanical_integration_conflicts(&mut self) -> Vec<String> {
-        let resolver_live = self
-            .agents
-            .iter()
-            .any(|run| run.merge_resolver && run.status == AgentStatus::Running);
-        if resolver_live {
-            return Vec::new();
+    /// Whether this run's merge is running or waiting its turn.
+    pub(crate) fn merge_pending(&self, run_id: &str) -> bool {
+        self.merge_inflight.iter().chain(&self.merge_queue).any(|job| job.run_id == run_id)
+    }
+
+    fn resolver_live(&self) -> bool {
+        self.agents.iter().any(|run| run.merge_resolver && run.status == AgentStatus::Running)
+    }
+
+    fn merges_pending(&self) -> bool {
+        self.merge_inflight.is_some() || !self.merge_queue.is_empty()
+    }
+
+    /// Merge a run off the UI thread: `rudder merge` takes half a second in a
+    /// small repo and longer in a big one, and every pane and key waited for it.
+    /// `finish_merge` applies the outcome, a refusal included.
+    fn start_merge(&mut self, job: MergeJob) {
+        self.merge_queue.push_back(job);
+        self.start_next_merge();
+    }
+
+    fn start_next_merge(&mut self) {
+        while self.merge_inflight.is_none() && self.conflict_merge_inflight.is_none() {
+            let Some(job) = self.merge_queue.pop_front() else { return };
+            // Merged by something else while it waited its turn: a second merge
+            // would be an empty one.
+            if self.agents.iter().any(|run| run.id == job.run_id && run.status == AgentStatus::Merged) {
+                if let Some(request) = job.request {
+                    self.settle_steer(&request, SteerDelivery::Delivered);
+                }
+                continue;
+            }
+            let refusal = match self.agents.iter().find(|run| run.id == job.run_id) {
+                None => Some("no selected agent"),
+                // A live agent's workspace is mid-edit; merging it would land a
+                // half-finished diff.
+                Some(run) if run.status == AgentStatus::Running => {
+                    Some("agent is still running; stop it or wait before merging")
+                }
+                Some(run) if !Self::run_is_jj(run) => {
+                    Some("this run predates Rudder's jj workspace model; restart it before integrating")
+                }
+                Some(_) => None,
+            };
+            if let Some(reason) = refusal {
+                let failure = MergeFailure { files: Vec::new(), error: reason.to_string() };
+                self.finish_merge(job, MergeOutcome { result: Err(failure), cleared: 0 });
+                continue;
+            }
+            let cwd = self.cwd.clone();
+            if let Some(run) = self.agents.iter_mut().find(|run| run.id == job.run_id) {
+                run.integration.phase = IntegrationPhase::Integrating;
+                let _ = save_native_run_record(&cwd, run);
+            }
+            let resolver_live = self.resolver_live();
+            let run_id = job.run_id.clone();
+            let auto = job.source == MergeSource::Integration;
+            self.merge_inflight = Some(job);
+            self.dirty = true;
+            let tx = self.merge_tx.clone();
+            let waker = self.pty_output_waker.clone();
+            thread::spawn(move || {
+                let cleared = clear_mechanical_integration_conflicts(&cwd, resolver_live);
+                let result = merge_run(&cwd, &run_id, auto);
+                let _ = tx.send(MergeOutcome { result, cleared });
+                if let Some(wake) = waker {
+                    wake();
+                }
+            });
         }
-        let preexisting = jj_unresolved_conflicts(&self.cwd);
-        if preexisting.is_empty() {
-            return Vec::new();
+    }
+
+    fn drain_merges(&mut self) {
+        while let Ok(outcome) = self.merge_rx.try_recv() {
+            if let Some(job) = self.merge_inflight.take() {
+                self.finish_merge(job, outcome);
+            }
         }
-        let remaining = auto_resolve_mechanical_conflicts(&self.cwd, &preexisting);
-        let cleared = preexisting.len().saturating_sub(remaining.len());
-        if cleared > 0 {
+        self.start_next_merge();
+    }
+
+    /// Closing the dashboard waits for the merge under way and records it,
+    /// starting nothing new: a conflict gets its resolver after the next start.
+    /// Merges still queued are dropped and their rows stay unmerged.
+    pub(crate) fn finish_merge_before_exit(&mut self) {
+        let closed = "the dashboard closed before the merge landed";
+        for job in std::mem::take(&mut self.merge_queue) {
+            if let Some(request) = job.request {
+                self.settle_steer(&request, SteerDelivery::Failed(FailCode::Refused, closed.to_string()));
+            }
+        }
+        let Some(job) = self.merge_inflight.take() else { return };
+        let Ok(outcome) = self.merge_rx.recv() else { return };
+        let landed = outcome.result.is_ok();
+        if let Some(index) = self.agents.iter().position(|run| run.id == job.run_id) {
+            match outcome.result {
+                Ok(integration) => self.merge_landed(index, job.source, integration),
+                Err(failure) if !failure.files.is_empty() => {
+                    self.mark_integration_conflict(index, failure.files, failure.error);
+                }
+                Err(failure) => {
+                    let run = &mut self.agents[index];
+                    run.integration.phase = IntegrationPhase::Pending;
+                    run.last_error = Some(failure.error);
+                    let _ = save_native_run_record(&self.cwd, run);
+                }
+            }
+        }
+        if let Some(request) = job.request {
+            let answer = if landed {
+                SteerDelivery::Delivered
+            } else {
+                SteerDelivery::Failed(FailCode::Refused, closed.to_string())
+            };
+            self.settle_steer(&request, answer);
+        }
+    }
+
+    fn finish_merge(&mut self, job: MergeJob, outcome: MergeOutcome) {
+        self.dirty = true;
+        if outcome.cleared > 0 {
             self.record_activity(format!(
-                "cleared {cleared} mechanical conflict(s) blocking integration"
+                "cleared {} mechanical conflict(s) blocking integration",
+                outcome.cleared
             ));
         }
-        remaining
-    }
-
-    fn merge_agent_at(&mut self, index: usize) -> Result<()> {
-        self.merge_agent_at_inner(index, false)
-    }
-
-    /// `auto` is automatic integration: the CLI restores the pre-merge operation
-    /// on conflict, so there is no conflicted merge to settle mechanically here.
-    fn merge_agent_at_inner(&mut self, index: usize, auto: bool) -> Result<()> {
-        self.pending_jj_conflict = None;
-        let Some(run) = self.agents.get(index) else {
-            anyhow::bail!("no selected agent");
-        };
-        // Already merged: a confirm prompt acted on a stale snapshot and an intervening
-        // plan integration already merged this run. Re-running `rudder merge` would create a
-        // spurious second merge. No-op instead.
-        if run.status == AgentStatus::Merged {
-            return Ok(());
+        let MergeJob { run_id, source, request } = job;
+        let landed = outcome.result.is_ok();
+        if let Some(index) = self.agents.iter().position(|run| run.id == run_id) {
+            if self.agents[index].integration.phase == IntegrationPhase::Integrating {
+                self.agents[index].integration.phase = IntegrationPhase::Pending;
+            }
+            match outcome.result {
+                Ok(integration) => self.merge_landed(index, source, integration),
+                Err(failure) => self.merge_failed(index, source, failure),
+            }
         }
-        // A live agent's workspace is mid-edit; merging it would land a
-        // half-finished diff. Every entry point (modal, markers, board steer)
-        // funnels through here, so guard once at the seam.
+        if let Some(request) = request {
+            let answer = if landed {
+                SteerDelivery::Delivered
+            } else {
+                let reason = self.notice.clone().unwrap_or_else(|| format!("{run_id} could not be merged"));
+                SteerDelivery::Failed(FailCode::Refused, reason)
+            };
+            self.settle_steer(&request, answer);
+        }
+        if landed {
+            // A merge can satisfy a child's hard dep on the just-merged parent.
+            self.run_scheduler();
+            self.mirror_graph();
+            if source == MergeSource::Integration && !self.plan().awaiting_approval {
+                self.integrate_ready_plan_nodes();
+            }
+        }
+    }
+
+    fn merge_landed(&mut self, index: usize, source: MergeSource, integration: IntegrationEvidence) {
+        let cwd = self.cwd.clone();
+        let run = &mut self.agents[index];
+        run.integration = integration;
+        let label = short_task(&run.task_summary);
         if run.status == AgentStatus::Running {
-            anyhow::bail!("agent is still running; stop it or wait before merging");
-        }
-        let is_jj = Self::run_is_jj(run);
-        let run_id = run.id.clone();
-
-        if is_jj {
-            // PRE-FLIGHT. A conflicted integration workspace refuses EVERY later merge
-            // ("integration workspace already has unresolved conflicts"), so one
-            // unresolved package.json collision strands the whole remaining fleet: the
-            // rows pile up in review, and the conductor starts hand-copying files out of
-            // workspaces instead. The mechanical classes (package.json, DECISIONS.md,
-            // lock files) are the dominant cause and have an unambiguous answer, and we
-            // already resolve them for conflicts a NEW merge reports — this applies the
-            // same resolution to conflicts that were already sitting in @. Anything
-            // non-mechanical still blocks exactly as before.
-            self.clear_mechanical_integration_conflicts();
-            if let Some(run) = self.agents.get_mut(index) {
-                run.integration.phase = IntegrationPhase::Integrating;
-                let _ = save_native_run_record(&self.cwd, run);
-            }
-            // jj runs merge through the TS `rudder merge <id>` command, which
-            // routes to mergeJjRunIntoCurrentWorkspace and captures op-log for
-            // `rudder undo`. The command records its outcome in run.json and
-            // exits 0 even on conflict, so classify by the recorded state.
-            let command = if auto { "merge-auto" } else { "merge" };
-            match run_rudder_jj_command(&self.cwd, command, &run_id, "merge") {
-                JjCliOutcome::Ok { integration } => {
-                    self.agents[index].integration = integration;
-                }
-                JjCliOutcome::Conflict { files } if auto => {
-                    self.agents[index].integration.phase = IntegrationPhase::Pending;
-                    self.pending_jj_conflict = Some(files);
-                    anyhow::bail!("merge into the main change conflicts; nothing was merged");
-                }
-                JjCliOutcome::Conflict { files } => {
-                    self.agents[index].integration.phase = IntegrationPhase::Pending;
-                    // Before falling back to a multi-minute LLM resolver, auto-resolve the
-                    // MECHANICAL conflicts directly in jj (package.json/.gitignore union,
-                    // regenerable lock files). These collide on nearly every parallel
-                    // feature merge but have an unambiguous answer. If that clears every
-                    // conflict the merge @ is now clean and we fall through to the success
-                    // finalize below — no resolver spawned, the node merges instantly.
-                    let remaining = auto_resolve_mechanical_conflicts(&self.cwd, &files);
-                    if !remaining.is_empty() {
-                        self.pending_jj_conflict = Some(remaining);
-                        anyhow::bail!("jj merge created conflicts");
-                    }
-                    // The mechanical edits only clean the existing jj merge change.
-                    // Re-enter the TS merge transaction so it moves the bookmark,
-                    // exports to Git, and records durable integration evidence.
-                    match run_rudder_jj_command(&self.cwd, "merge", &run_id, "merge") {
-                        JjCliOutcome::Ok { integration } => {
-                            self.agents[index].integration = integration;
-                        }
-                        JjCliOutcome::Conflict { files } => {
-                            self.agents[index].integration.phase = IntegrationPhase::Pending;
-                            self.pending_jj_conflict = Some(files);
-                            anyhow::bail!(
-                                "jj merge still has conflicts after automatic resolution"
-                            );
-                        }
-                        JjCliOutcome::Failed { error } => {
-                            self.agents[index].integration.phase = IntegrationPhase::Pending;
-                            anyhow::bail!(error)
-                        }
-                    }
-                }
-                JjCliOutcome::Failed { error } => {
-                    self.agents[index].integration.phase = IntegrationPhase::Pending;
-                    anyhow::bail!(error)
-                }
-            }
-        } else {
-            anyhow::bail!(
-                "this run predates Rudder's jj workspace model; restart it before integrating"
-            );
+            // The user started a new turn meanwhile: the work so far landed and
+            // the live agent keeps going in its workspace.
+            let _ = save_native_run_record(&cwd, run);
+            let message = format!("merged {label}; it is still running");
+            self.notice = Some(message.clone());
+            self.record_activity(message);
+            return;
         }
         self.land_merged_run(index);
-        Ok(())
+        match source {
+            MergeSource::Integration => {
+                self.notice = Some(format!("integrated {label} locally · dependents unblocked"));
+            }
+            MergeSource::Resolver => {
+                self.notice = Some(format!("resolved conflict and integrated {label} locally"));
+            }
+            MergeSource::Confirmed => self.notice = Some(MERGED_NOTICE.to_string()),
+            MergeSource::Asked => self.push_activity(format!("merged {label}")),
+        }
+    }
+
+    fn merge_failed(&mut self, index: usize, source: MergeSource, failure: MergeFailure) {
+        let MergeFailure { files, error } = failure;
+        let run = &self.agents[index];
+        if !files.is_empty() && (source == MergeSource::Integration || run.status == AgentStatus::Running) {
+            // Automatic integration merged nothing (the CLI restored the
+            // pre-merge operation), and a resolver must not replace a turn the
+            // user started meanwhile. drive_conflict_resolution takes it from here.
+            self.mark_integration_conflict(index, files, error);
+            return;
+        }
+        if source == MergeSource::Resolver {
+            if files.is_empty() {
+                self.give_up_conflict(
+                    index,
+                    Vec::new(),
+                    format!("the resolver finished but the merge failed ({error}). Press m to retry"),
+                );
+            } else {
+                // The merge change is back in the main checkout with these files
+                // conflicted: the next attempt takes them.
+                self.start_resolver_for_conflict(index, files, error);
+            }
+            return;
+        }
+        let (task, id) = (run.task.clone(), run.id.clone());
+        self.pending_jj_conflict = Some(files);
+        self.handle_merge_error(task, anyhow::anyhow!(error), None, Some(id));
     }
 
     /// A merge landed: flip the row (and the rows it reviewed) to Merged, then
@@ -21758,6 +21808,8 @@ What to do\n\
         self.scan_orchestrator_markers();
         self.scan_orchestrator_skill_markers();
         self.ingest_direct_completion_notes();
+
+        self.drain_merges();
 
         // Drain the planned-node queue on a coarse cadence: as plan-launched
         // agents reach Merged their node ids satisfy dependents' hard deps, so a

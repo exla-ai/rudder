@@ -752,6 +752,7 @@ impl App {
             || run.merge_conflict
             || run.merge_requested
             || self.conflict_merge_inflight.as_deref() == Some(run.id.as_str())
+            || self.merge_pending(&run.id)
             || self.pending_launches.contains_key(&run.id)
             || self.chat_edits_in_flight.contains(&run.id)
             // A plan's unmerged node: deleting it would let its dependents
@@ -895,6 +896,9 @@ impl App {
         };
         if self.launch_preparing(&run.id) {
             return Ok(self.delete_agent_now(index));
+        }
+        if self.merge_pending(&run.id) {
+            return Err("it is being merged; try again in a moment".to_string());
         }
         let closed_at = SystemTime::now();
         let cuts_turn = self.closing_cuts_helper_turn(index);

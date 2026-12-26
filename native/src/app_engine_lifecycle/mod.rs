@@ -120,6 +120,9 @@ impl AppEngineLifecycle {
             "the Rudder dashboard closed; resume explicitly"
         };
         let can_publish = self.repository == app.cwd && owner.assert_app_cleanup_epoch().is_ok();
+        if can_publish {
+            app.finish_merge_before_exit();
+        }
         let shutdown = shutdown_app_until(
             app,
             reason,

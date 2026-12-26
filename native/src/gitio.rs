@@ -2689,6 +2689,62 @@ pub(crate) fn run_post_merge_check(workspace: &Path, command: &str) -> Option<St
     }
 }
 
+/// Why `merge_run` did not land. `files` are the ones left conflicted; empty
+/// when the merge could not run at all.
+pub(crate) struct MergeFailure {
+    pub(crate) files: Vec<String>,
+    pub(crate) error: String,
+}
+
+/// Clear the MECHANICAL conflicts already sitting in the main checkout, so a
+/// stale collision cannot block every later merge. Returns how many went.
+/// package.json, DECISIONS.md and lock files have an unambiguous answer;
+/// anything else still blocks the merge. A no-op while a resolver is live: that
+/// agent is mid-edit on these files, and rewriting them would bury its work.
+/// Blocking: call it off the UI thread.
+pub(crate) fn clear_mechanical_integration_conflicts(cwd: &Path, resolver_live: bool) -> usize {
+    if resolver_live {
+        return 0;
+    }
+    let preexisting = jj_unresolved_conflicts(cwd);
+    if preexisting.is_empty() {
+        return 0;
+    }
+    let remaining = auto_resolve_mechanical_conflicts(cwd, &preexisting);
+    preexisting.len().saturating_sub(remaining.len())
+}
+
+/// Merge a run through the TS `rudder merge <id>` command, which captures the
+/// op-log for `rudder undo`, records its outcome in run.json and exits 0 even
+/// on conflict. `auto` is automatic integration: the CLI restores the pre-merge
+/// operation on conflict, so there is no conflicted merge to settle here.
+/// Blocking: call it off the UI thread.
+pub(crate) fn merge_run(cwd: &Path, run_id: &str, auto: bool) -> std::result::Result<IntegrationEvidence, MergeFailure> {
+    let failed = |files: Vec<String>, error: &str| Err(MergeFailure { files, error: error.to_string() });
+    let files = match run_rudder_jj_command(cwd, if auto { "merge-auto" } else { "merge" }, run_id, "merge") {
+        JjCliOutcome::Ok { integration } => return Ok(integration),
+        JjCliOutcome::Failed { error } => return failed(Vec::new(), &error),
+        JjCliOutcome::Conflict { files } => files,
+    };
+    if auto {
+        return failed(files, "merge into the main change conflicts; nothing was merged");
+    }
+    // Before falling back to a multi-minute LLM resolver, settle the MECHANICAL
+    // conflicts directly in jj (package.json/.gitignore union, lock files).
+    let remaining = auto_resolve_mechanical_conflicts(cwd, &files);
+    if !remaining.is_empty() {
+        return failed(remaining, "jj merge created conflicts");
+    }
+    // The mechanical edits only clean the existing jj merge change. Re-enter the
+    // TS merge transaction so it moves the bookmark, exports to Git, and records
+    // durable integration evidence.
+    match run_rudder_jj_command(cwd, "merge", run_id, "merge") {
+        JjCliOutcome::Ok { integration } => Ok(integration),
+        JjCliOutcome::Conflict { files } => failed(files, "jj merge still has conflicts after automatic resolution"),
+        JjCliOutcome::Failed { error } => failed(Vec::new(), &error),
+    }
+}
+
 /// What re-merging a conflicted run for its resolver found. Produced off the UI
 /// thread by `merge_for_conflict_resolution`; the App applies it.
 #[derive(Debug, Clone, PartialEq, Eq)]

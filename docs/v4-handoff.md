@@ -1,5 +1,11 @@
 # Rudder v4 handoff (2026-11-04)
 
+Release 6.12.0, eleven speed and reliability fixes (2026-12-26)
+
+- In it: #137 #145 (the workspace cleanup saves unsaved edits before it removes anything, and no longer freezes the dashboard), #136 #139 #140 #141 #142 #143, and #134 #135 #146 for the engine that is off by default.
+- Held: #132 (accepted later, small conflict with #142), #144 (draft), #121 and #130 (need a try on a real phone), #131, #110, #20.
+- Cloud's stop handler ran on the 6.11.0 deploy (exit 130 is its own exit). It logs nothing on success, so there is no `state saved` line to look for.
+
 Shared memory reaches agents (6.11.0, 2026-12-26)
 
 - `memory_search`, `memory_profile` and `memory_list` cover Claude Code's own notes for the project (`~/.claude/projects/<dir>/memory/*.md`), so Codex, Antigravity and OpenCode find them too. Rudder only reads those files; `memory_forget` names the file instead of deleting it. Secrets are redacted on the way in.

@@ -232,6 +232,35 @@ export function warmCommands(dir: string): WarmCommand[] {
   );
 }
 
+/** With this many tracked files, writing them out is the slow part of a launch. */
+const LARGE_REPO_FILES = 10_000;
+
+/**
+ * Whether the project keeps a warm snapshot: it has something to install or
+ * build, or (Linux) so many files that a fork saves writing them out for every
+ * agent. `[warm] commands = []` in rudder.toml turns snapshots off.
+ */
+function keepsSnapshot(repoRoot: string): boolean {
+  if (warmCommands(repoRoot).length > 0) return true;
+  if (process.platform !== "linux" || trackedFiles(repoRoot) < LARGE_REPO_FILES) return false;
+  const config = path.join(repoRoot, "rudder.toml");
+  return !fs.existsSync(config) || readConfiguredCommands(fs.readFileSync(config, "utf8")) === null;
+}
+
+/** The entry count in the Git index's 12-byte header (0 without an index). */
+function trackedFiles(repoRoot: string): number {
+  const index = path.join(repoRoot, ".git", "index");
+  if (!fs.existsSync(index)) return 0;
+  const header = Buffer.alloc(12);
+  const fd = fs.openSync(index, "r");
+  try {
+    fs.readSync(fd, header, 0, 12, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return header.toString("latin1", 0, 4) === "DIRC" ? header.readUInt32BE(8) : 0;
+}
+
 /** warmCommands for a commit's tree, read from the Git store (a stacked build has no full checkout). */
 function warmCommandsAt(gitDir: string, commit: string): WarmCommand[] {
   const listed = spawnSync("git", ["--git-dir", gitDir, "ls-tree", "--name-only", "-z", commit], { encoding: "utf8" });
@@ -658,11 +687,11 @@ export function warmBuildSkipReason(dir: string, minFree = MIN_FREE_FOR_WARM_BUI
 
 /**
  * Makes sure the project's builder is following the base: starts the detached
- * builder unless one is running or there is nothing to install or build.
+ * builder unless one is running or the project keeps no snapshot.
  * Never waits. Returns why it did not start one when the disk lacks room.
  */
 export function startWarmBuild(repoRoot: string): string | null {
-  if (warmCommands(repoRoot).length === 0) return null;
+  if (!keepsSnapshot(repoRoot)) return null;
   const root = warmDir(repoRoot);
   fs.mkdirSync(root, { recursive: true });
   if (lockAlive(path.join(root, BUILDER_LOCK))) return null;
@@ -685,7 +714,7 @@ export function startWarmBuild(repoRoot: string): string | null {
  */
 export async function warmStart(repoRoot: string): Promise<void> {
   await updateEnterScripts(repoRoot);
-  if (warmCommands(repoRoot).length === 0) return;
+  if (!keepsSnapshot(repoRoot)) return;
   const base = await currentBaseCommit(repoRoot);
   if (!base || (await baseDistance(repoRoot, base)) === 0) return;
   const skipped = startWarmBuild(repoRoot);
@@ -778,7 +807,7 @@ async function followBase(repoRoot: string): Promise<void> {
         } else if (pending.urgent || Date.now() >= nextRefresh) {
           pending = null;
           done = base;
-          if (warmCommands(repoRoot).length > 0 && !warmBuildSkipReason(root)) {
+          if (keepsSnapshot(repoRoot) && !warmBuildSkipReason(root)) {
             const started = Date.now();
             process.stdout.write(`[rudder] warm builder: base moved to ${base.slice(0, 12)}\n`);
             await buildWarmSnapshot(repoRoot, base);
@@ -1088,8 +1117,8 @@ export async function createForkWorkspace(params: {
   const rudderJj = rudderJjPath();
   if (!rudderJj) return { reason: "rudder-jj is not available" };
   if (process.platform === "linux" && !namespacesWork()) return { reason: "rootless user namespaces unavailable" };
-  // Projects with nothing to install or build keep the plain checkout.
-  const warmable = warmCommands(params.repoRoot).length > 0;
+  // Small projects with nothing to install or build keep the plain checkout.
+  const warmable = keepsSnapshot(params.repoRoot);
   const skipped = warmable ? startWarmBuild(params.repoRoot) : null;
   const snaps = readySnapshots(params.repoRoot);
   // No snapshot means workspace add will resolve its own base. Avoid a

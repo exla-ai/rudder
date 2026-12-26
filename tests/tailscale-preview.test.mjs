@@ -10,7 +10,7 @@ import { transformSync } from "esbuild";
 import { createHash } from "node:crypto";
 import { runCloudCommand } from "../dist/cloud.js";
 import { canonicalPreviewUrl, cloudPreviews, previewAccess, previewReachable } from "../dist/tailscale-preview.js";
-import { createTailnetPreviews, discoverProjectPreviewProcesses, ignoredPreviewProcess, previewOrigin, probePreview, probeTailnetUrl, projectForPreviewPath, tailnetStatus } from "../cloud/worker/tailscale-previews.mjs";
+import { createListenerWatch, createTailnetPreviews, discoverProjectPreviewProcesses, ignoredPreviewProcess, listeningSockets, previewOrigin, probePreview, probeTailnetUrl, projectForPreviewPath, tailnetStatus } from "../cloud/worker/tailscale-previews.mjs";
 import { runTailnetLink } from "../cloud/worker/tailnet-link.mjs";
 
 const host = "rudder-home.example.ts.net";
@@ -961,6 +961,19 @@ test("dashboard-owned project discovery finds dev servers and excludes Rudder/ag
     fs.writeFileSync(path.join(target, "net", "tcp"), tcpRows);
     fs.writeFileSync(path.join(target, "net", "tcp6"), tcp6Rows);
   }
+
+  // The watch sees the same listeners, and a new one once it has stayed.
+  const started = createListenerWatch(() => listeningSockets(procRoot));
+  const listening = listeningSockets(procRoot).size;
+  assert.ok(listening > 0);
+  assert.equal(started(), false);
+  const added = tcpRows.trimEnd().split("\n").at(-1).trim().split(/\s+/);
+  added[3] = "0A";
+  added[9] = "987654";
+  fs.writeFileSync(path.join(procRoot, "net", "tcp"), tcpRows.replace("\n", `\n${added.join(" ")}\n`));
+  assert.equal(listeningSockets(procRoot).size, listening + 1);
+  assert.deepEqual([started(), started(), started()], [false, true, false]);
+  fs.writeFileSync(path.join(procRoot, "net", "tcp"), tcpRows);
 
   assert.equal(ignoredPreviewProcess({ pid: 201, comm: "agy", cmdline: ["agy"] }), true);
   assert.equal(ignoredPreviewProcess({ pid: 202, comm: "sccache", cmdline: ["sccache"] }), true);

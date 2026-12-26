@@ -2144,18 +2144,18 @@ enum SteerDelivery {
     Failed(FailCode, String),
 }
 
-/// The files one running plan worker has changed so far.
-struct DriftScan {
-    run_id: String,
-    node_id: String,
-    files: Vec<String>,
-}
-
 #[derive(Clone)]
 struct Suggestion {
     label: String,
     detail: String,
     action: SuggestionAction,
+}
+
+/// The files one running plan worker has changed so far.
+struct DriftScan {
+    run_id: String,
+    node_id: String,
+    files: Vec<String>,
 }
 
 #[derive(Clone)]

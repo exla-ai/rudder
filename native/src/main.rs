@@ -2147,6 +2147,30 @@ enum SteerDelivery {
     Failed(FailCode, String),
 }
 
+#[derive(Clone)]
+struct Suggestion {
+    label: String,
+    detail: String,
+    action: SuggestionAction,
+}
+
+#[derive(Clone)]
+enum SuggestionAction {
+    Insert(String),
+    RunCommand(String),
+    ChooseModelProvider(Backend),
+    ChooseModel {
+        backend: Backend,
+        model: String,
+    },
+    SetModel {
+        backend: Backend,
+        model: String,
+        effort: Option<EffortLevel>,
+    },
+    ShowHelp,
+}
+
 /// Who asked for a merge: decides what follows its outcome.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MergeSource {
@@ -2182,30 +2206,6 @@ impl MergeOutcome {
     fn unanswered() -> Self {
         Self::failed("the merge stopped without an answer; merge again")
     }
-}
-
-#[derive(Clone)]
-struct Suggestion {
-    label: String,
-    detail: String,
-    action: SuggestionAction,
-}
-
-#[derive(Clone)]
-enum SuggestionAction {
-    Insert(String),
-    RunCommand(String),
-    ChooseModelProvider(Backend),
-    ChooseModel {
-        backend: Backend,
-        model: String,
-    },
-    SetModel {
-        backend: Backend,
-        model: String,
-        effort: Option<EffortLevel>,
-    },
-    ShowHelp,
 }
 
 struct InitialSelection {

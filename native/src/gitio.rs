@@ -1681,6 +1681,32 @@ pub(crate) enum JjCliOutcome {
     Failed { error: String },
 }
 
+/// Kills a child and everything it started: a hung jj left alive would keep the
+/// child's pipes open, and whoever reads them would wait for good.
+fn kill_with_descendants(child: &mut std::process::Child) {
+    let listed = Command::new("ps").args(["-axo", "pid=,ppid="]).output();
+    let _ = child.kill();
+    let Ok(listed) = listed else { return };
+    let table: Vec<(u32, u32)> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace().map(str::parse);
+            Some((ids.next()?.ok()?, ids.next()?.ok()?))
+        })
+        .collect();
+    let mut tree = vec![child.id()];
+    let mut next = 0;
+    while next < tree.len() {
+        let parent = tree[next];
+        tree.extend(table.iter().filter(|(_, of)| *of == parent).map(|(pid, _)| *pid));
+        next += 1;
+    }
+    for pid in &tree[1..] {
+        // SAFETY: a plain signal to a process this command started.
+        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+    }
+}
+
 /// Run `rudder <command> <run_id>` synchronously (the TS command routes through
 /// the jj merge/sync helpers and captures op-log for undo), then
 /// read back run.json to classify the outcome. Mirrors the cloudio.rs
@@ -1691,7 +1717,6 @@ pub(crate) fn run_rudder_jj_command(
     run_id: &str,
     state_field: &str,
 ) -> JjCliOutcome {
-    use std::os::unix::process::CommandExt as _;
     let Some(rudder) = locate_rudder_cli() else {
         return JjCliOutcome::Failed {
             error: "rudder CLI not found on PATH".to_string(),
@@ -1715,10 +1740,7 @@ pub(crate) fn run_rudder_jj_command(
     // Never `Command::output()` (unbounded wait): a hung jj/node child would hold
     // up every later merge, so spawn + poll with a deadline and kill the child if
     // it blows through it.
-    // Its own process group, so that stopping it also stops the jj it started:
-    // one left alive keeps the pipes open, and the readers below wait for them.
     let mut child = match Command::new(&rudder)
-        .process_group(0)
         .arg(command)
         .arg(run_id)
         .args(extra)
@@ -1754,8 +1776,7 @@ pub(crate) fn run_rudder_jj_command(
             Ok(Some(_)) => break false,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    // SAFETY: signals the group made above, whose leader has not been reaped.
-                    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+                    kill_with_descendants(&mut child);
                     let _ = child.wait(); // reap; closes the pipes so the readers finish
                     break true;
                 }

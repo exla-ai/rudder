@@ -150,8 +150,13 @@ mod helpers;
 mod steer_watch;
 use crate::chat_edit::*;
 
-/// How often a pane nobody is watching drains its queued output.
+/// How often a pane nobody is watching drains its queued output. One whose
+/// queue is full drains sooner, since its program is waiting for room: see
+/// `App::make_room_at`.
 const UNFOCUSED_DRAIN_INTERVAL: Duration = Duration::from_millis(500);
+/// Making room for hidden programs rests this many times as long as it took,
+/// so however much they print it takes a third of the loop at most.
+const MAKE_ROOM_REST: u32 = 2;
 /// The main loop's fast tick, while a frame, queued output or a short timer
 /// is due (`App::loop_wait`).
 const TICK_RATE: Duration = Duration::from_millis(33);
@@ -1015,6 +1020,8 @@ struct App {
     /// When the event being handled was read. Handling can lag far behind on
     /// a busy machine, which would stretch a burst into separate presses.
     input_at: Instant,
+    /// The end of the rest after a drain that made room (`make_room_at`).
+    room_rested_at: Instant,
     /// The next frame repaints every cell (in place, no clear). Set by a
     /// SIGWINCH: `rudder cloud` asks for one when it reconnects, because the
     /// relay's replay is only the tail of what was drawn.
@@ -2760,6 +2767,7 @@ impl App {
             frame_unanswered: false,
             last_key_at: None,
             input_at: Instant::now(),
+            room_rested_at: Instant::now(),
             repaint_all: false,
             delete_armed_frame: 0,
             context_writer: context_writer::ContextWriter::new(bg_notices.0.clone()),
@@ -3198,6 +3206,12 @@ impl App {
         }
     }
 
+    /// When a hidden pane whose queue is full may next be drained ahead of its
+    /// turn. Not right after a key, so the key and its echo draw first.
+    fn make_room_at(&self) -> Instant {
+        self.room_rested_at.max(self.input_at + TICK_RATE)
+    }
+
     /// How long the main loop may block before something it draws or polls is
     /// due. Every input, PTY output, steer and control source wakes it at
     /// once, so this only has to cover timers. Zero while a watched pane has
@@ -3209,8 +3223,10 @@ impl App {
     /// times.
     fn loop_wait(&self, now: Instant) -> Duration {
         // Mirrors poll_agents' drain rules: a watched pane drains every pass,
-        // any other one every UNFOCUSED_DRAIN_INTERVAL.
+        // one with a full queue at make_room_at, any other one every
+        // UNFOCUSED_DRAIN_INTERVAL.
         let mut pending: Vec<Instant> = Vec::new();
+        let mut room: Option<Instant> = None;
         for (index, run) in self.agents.iter().enumerate() {
             let Some(terminal) = run.terminal.as_ref() else { continue };
             if !terminal.has_pending_output() {
@@ -3225,8 +3241,16 @@ impl App {
             if watched {
                 return Duration::ZERO;
             }
-            pending.push(run.last_drain_at.map_or(now, |at| at + UNFOCUSED_DRAIN_INTERVAL));
+            let due = run.last_drain_at.map_or(now, |at| at + UNFOCUSED_DRAIN_INTERVAL);
+            if terminal.output_queue_full() && self.make_room_at() < due {
+                room = Some(self.make_room_at());
+            }
+            pending.push(due);
         }
+        if room.is_some_and(|at| at <= now) {
+            return Duration::ZERO;
+        }
+        pending.extend(room);
         if self.dirty || !self.pending_launches.is_empty() || self.worker_drag_edge.is_some() {
             return self.scroll_draw_poll_timeout(TICK_RATE);
         }
@@ -20980,12 +21004,17 @@ What to do\n\
         // the selection to a busy agent shows its current screen at once
         // instead of replaying the backlog one 64KB batch per frame.
         const FOCUSED_DRAIN_BUDGET: Duration = Duration::from_millis(12);
-        let drain = |terminal: &mut TerminalPane, focused: bool| {
+        let mut room_rested_at = self.room_rested_at;
+        let mut drain = |terminal: &mut TerminalPane, focused: bool, making_room: bool| {
             if focused {
-                terminal.drain_output_within(FOCUSED_DRAIN_BUDGET)
-            } else {
-                terminal.drain_output()
+                return terminal.drain_output_within(FOCUSED_DRAIN_BUDGET);
             }
+            let started = Instant::now();
+            let drained = terminal.drain_output();
+            if making_room {
+                room_rested_at = Instant::now() + started.elapsed() * MAKE_ROOM_REST;
+            }
+            drained
         };
         let focused_index = self.selected_agent;
         let now = Instant::now();
@@ -21010,6 +21039,9 @@ What to do\n\
         if !self.chat_edits_waiting.is_empty() {
             interrupting_ids.extend(self.chat_edits_in_flight.iter().cloned());
         }
+        let on_time = |last_drain_at: Option<Instant>| last_drain_at
+            .is_none_or(|at| now.duration_since(at) >= UNFOCUSED_DRAIN_INTERVAL);
+        let make_room = self.make_room_at() <= now;
         let mut background: Vec<_> = self.agents.iter().enumerate().filter_map(|(index, run)| {
             let terminal = run.terminal.as_ref()?;
             let priority = index == focused_index || attached_ids.contains(&run.id)
@@ -21017,12 +21049,15 @@ What to do\n\
                 || (run.mode == AgentMode::RudderPlan && run.status == AgentStatus::Running)
                 || (terminal.exit_observed() && !terminal.is_output_only());
             (!priority && terminal.has_pending_output()
-                && run.last_drain_at.is_none_or(|at| now.duration_since(at) >= UNFOCUSED_DRAIN_INTERVAL))
+                && (on_time(run.last_drain_at) || (make_room && terminal.output_queue_full())))
                 .then_some((run.last_drain_at, index))
         }).collect();
         background.sort_unstable();
-        let background: HashSet<_> = background.into_iter().take(BACKGROUND_DRAINS_PER_TICK)
-            .map(|(_, index)| index).collect();
+        // Panes whose turn has come sort first. One pane per pass gets room
+        // ahead of its turn, so a key waits for one batch at most.
+        let background: HashSet<_> = background.into_iter().take(BACKGROUND_DRAINS_PER_TICK).enumerate()
+            .filter(|(place, (last_drain_at, _))| *place == 0 || on_time(*last_drain_at))
+            .map(|(_, (_, index))| index).collect();
         // Helpers still working, by the agent that started them (helpers.rs):
         // that agent's finished turn waits on their replies.
         let mut working_helpers: HashMap<String, usize> = HashMap::new();
@@ -21055,18 +21090,26 @@ What to do\n\
             // unfocused throttle and streams smoothly.
             let is_streaming_planner =
                 run.mode == AgentMode::RudderPlan && run.status == AgentStatus::Running;
-            let due_to_drain = (terminal.exit_observed() && !terminal.is_output_only())
+            let on_time = on_time(run.last_drain_at);
+            let watched = (terminal.exit_observed() && !terminal.is_output_only())
                 || is_focused
                 || is_streaming_planner
                 || attached_ids.contains(&run.id)
-                || interrupting_ids.contains(&run.id)
-                || (run.last_drain_at.is_none_or(|stamp| now.duration_since(stamp) >= UNFOCUSED_DRAIN_INTERVAL)
-                    && (!terminal.has_pending_output() || background.contains(&index)));
+                || interrupting_ids.contains(&run.id);
+            let due_to_drain = watched
+                || background.contains(&index)
+                || (on_time && !terminal.has_pending_output());
+            // A drain that only makes room for a waiting program draws no
+            // frame of its own unless it took the last of the output, and
+            // leaves the pane's turn in the rotation where it was.
+            let making_room = !watched && !on_time;
+            if due_to_drain && !making_room {
+                run.last_drain_at = Some(now);
+            }
             if terminal.is_output_only() {
                 if due_to_drain {
-                    run.last_drain_at = Some(now);
-                    if !drain(terminal, is_focused).is_empty() {
-                        any_dirty = true;
+                    if !drain(terminal, is_focused, making_room).is_empty() {
+                        any_dirty |= !making_room || !terminal.has_pending_output();
                     }
                 }
                 continue;
@@ -21076,10 +21119,9 @@ What to do\n\
             // complete or revive those turns, even before the link is bound.
             if matches!(terminal.execution_profile(), Some("claude-sdk" | "codex-app-server")) {
                 if due_to_drain {
-                    run.last_drain_at = Some(now);
-                    if !drain(terminal, is_focused).is_empty() {
+                    if !drain(terminal, is_focused, making_room).is_empty() {
                         run.last_output_at = now;
-                        any_dirty = true;
+                        any_dirty |= !making_room || !terminal.has_pending_output();
                     }
                     let _ = terminal.take_notifications();
                 }
@@ -21120,9 +21162,8 @@ What to do\n\
                 let _ = terminal.try_wait();
                 continue;
             }
-            run.last_drain_at = Some(now);
             let drain_started = Instant::now();
-            let drained = drain(terminal, is_focused);
+            let drained = drain(terminal, is_focused, making_room);
             let drained_bytes = drained.len();
             let had_output = drained_bytes > 0;
             // The backend's OWN desktop notification escapes (Claude's OSC 777
@@ -21150,7 +21191,7 @@ What to do\n\
             // PlanStreamState affect the custom orchestrator pane. Do not turn every
             // status-bar repaint into a full dashboard draw.
             if had_output && !headless_planner {
-                any_dirty = true;
+                any_dirty |= !making_room || !terminal.has_pending_output();
             }
             // Claude's or Antigravity's compaction spinner came or went:
             // run.json `compactingSince` for the phone. The spinner redraws
@@ -21835,6 +21876,8 @@ What to do\n\
         if hook_signal_seen {
             self.adopt_reported_sessions();
         }
+
+        self.room_rested_at = room_rested_at;
 
         if any_dirty
             && (!self.plan().planned_nodes.is_empty()

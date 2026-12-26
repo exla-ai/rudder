@@ -396,7 +396,9 @@ notes); they feed data that the loop ingests, they do not mutate `App`.
 **PTY drain throttling.** `poll_agents` fully drains the FOCUSED agent's PTY every
 frame, throttles unfocused agents to once per `UNFOCUSED_DRAIN_INTERVAL` = 500 ms (so
 vt100 parse cost scales with focus, not agent count), and always drains a streaming
-planner every tick. "Fully" matters when the selection moves: an unselected busy
+planner every tick. A hidden pane whose queue is full is drained ahead of its turn,
+because its program is blocked on the write: one batch per pass, resting twice as long
+as the batch took and never within a tick of a key (`make_room_at`). "Fully" matters when the selection moves: an unselected busy
 agent has up to a full queue (256 KB) waiting, and the focused pane drains batches
 until its queue is empty (`FOCUSED_DRAIN_BUDGET` = 12 ms) instead of one 64 KB batch
 per frame, which replayed the backlog over several frames. Ready input is handled at

@@ -28,6 +28,13 @@ const MAX_PTY_QUEUED_CHUNKS: usize = 32;
 const MAX_PTY_DRAIN_BYTES: usize = 64 * 1024;
 const PTY_DRAIN_BUDGET: Duration = Duration::from_millis(4);
 const OUTPUT_BACKPRESSURE_POLL: Duration = Duration::from_millis(5);
+/// How long input waits before it is offered again to a program that is not
+/// reading: the first wait, doubled up to the last while nothing is taken.
+const INPUT_RETRY: Duration = Duration::from_micros(100);
+const INPUT_RETRY_MAX: Duration = Duration::from_millis(50);
+/// Answers to a program's terminal queries are dropped while this much input
+/// waits: a program that asks without reading would grow the queue forever.
+const MAX_WAITING_REPLY_BYTES: usize = 64 * 1024;
 
 fn enqueue_output(
     sender: &SyncSender<Vec<u8>>,
@@ -59,12 +66,90 @@ fn enqueue_output(
     }
 }
 
+/// A pane's input. The PTY holds only so much for a program that is not
+/// reading (about 10 KB on Linux), and a blocking write would then stop the
+/// main loop and every pane with it, for good if that program itself waits for
+/// its output to be read. So the PTY is nonblocking: what fits is written at
+/// once, and the rest waits here, in order, for a thread that lives only until
+/// the program has taken it or the pane is gone.
+struct PtyInput {
+    writer: Box<dyn Write + Send>,
+    waiting: Vec<u8>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl PtyInput {
+    fn send(input: &Arc<Mutex<Self>>, bytes: &[u8]) -> std::io::Result<()> {
+        let mut this = input.lock().map_err(|_| std::io::Error::other("PTY writer lock poisoned"))?;
+        if !this.waiting.is_empty() {
+            this.waiting.extend_from_slice(bytes);
+            return Ok(());
+        }
+        let written = this.write_some(bytes)?;
+        if written == bytes.len() {
+            return Ok(());
+        }
+        this.waiting = bytes[written..].to_vec();
+        let rest = Arc::clone(input);
+        let started = thread::Builder::new()
+            .name("rudder-pty-input".to_string())
+            .spawn(move || Self::send_waiting(&rest));
+        if started.is_err() {
+            this.waiting = Vec::new();
+        }
+        started.map(drop)
+    }
+
+    /// Write until everything is taken or the PTY is full.
+    fn write_some(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut written = 0;
+        while written < bytes.len() {
+            match self.writer.write(&bytes[written..]) {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(n) => written += n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(written)
+    }
+
+    fn send_waiting(input: &Mutex<Self>) {
+        let mut wait = INPUT_RETRY;
+        loop {
+            thread::sleep(wait);
+            let Ok(mut this) = input.lock() else { return };
+            let waiting = std::mem::take(&mut this.waiting);
+            if this.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            // An error means the program is gone; the main loop sees its exit.
+            let Ok(written) = this.write_some(&waiting) else { return };
+            if written == waiting.len() {
+                return;
+            }
+            this.waiting = waiting[written..].to_vec();
+            wait = if written > 0 { INPUT_RETRY } else { (wait * 2).min(INPUT_RETRY_MAX) };
+        }
+    }
+}
+
+#[cfg(unix)]
+fn set_nonblocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 // The legacy and retaining paths use exactly the same reader behavior. The
 // retaining path stages this input outside the spawn closure until OS success.
 struct PtyReaderWork {
     reader: Box<dyn Read + Send>,
     #[cfg(unix)] reader_readiness: PtyReadiness,
-    reply_writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    input: Arc<Mutex<PtyInput>>,
     reader_wants_theme_reports: Arc<AtomicBool>,
     output_tx: SyncSender<Vec<u8>>,
     reader_queued_output: Arc<AtomicUsize>,
@@ -73,7 +158,7 @@ struct PtyReaderWork {
 }
 impl PtyReaderWork {
     fn run(self) {
-        let Self { mut reader, #[cfg(unix)] reader_readiness, reply_writer,
+        let Self { mut reader, #[cfg(unix)] reader_readiness, input,
             reader_wants_theme_reports, output_tx, reader_queued_output, reader_waker, stopped } = self;
         let mut buf = [0_u8; PTY_READ_CHUNK_BYTES];
         // Answered here, not on the main loop: an unfocused pane is only
@@ -105,9 +190,10 @@ impl PtyReaderWork {
                     reader_wants_theme_reports
                         .store(queries.wants_theme_reports, Ordering::Relaxed);
                     if !replies.is_empty() {
-                        if let Ok(mut writer) = reply_writer.lock() {
-                            let _ =
-                                writer.write_all(&replies).and_then(|()| writer.flush());
+                        let room = input.lock()
+                            .is_ok_and(|input| input.waiting.len() < MAX_WAITING_REPLY_BYTES);
+                        if room {
+                            let _ = PtyInput::send(&input, &replies);
                         }
                     }
                     if !enqueue_output(
@@ -133,7 +219,9 @@ impl PtyReaderWork {
                 // end-of-stream: retry rather than tearing down the reader, or a
                 // still-running agent's output would freeze and completion would
                 // hang on the scrape fallback. Only a real EOF/error ends the loop.
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                // The PTY is nonblocking for its input's sake (PtyInput).
+                Err(err) if matches!(err.kind(), std::io::ErrorKind::Interrupted
+                    | std::io::ErrorKind::WouldBlock) => continue,
                 Err(_) => break,
             }
         }
@@ -680,7 +768,7 @@ pub struct TerminalPane {
     master: Box<dyn MasterPty + Send>,
     child: OwnedPtyChild,
     /// Shared with the reader thread, which answers the agent's color queries.
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    input: Arc<Mutex<PtyInput>>,
     /// The agent asked for mode 2031 (appearance-change reports).
     wants_theme_reports: Arc<AtomicBool>,
     /// The terminal-colors generation this agent was last told about.
@@ -1285,12 +1373,17 @@ impl TerminalPane {
             .master
             .try_clone_reader()
             .context("failed to clone PTY reader")?;
-        let writer = Arc::new(Mutex::new(
-            pair.master
-                .take_writer()
-                .context("failed to open PTY writer")?,
-        ));
-        let reply_writer = Arc::clone(&writer);
+        #[cfg(unix)]
+        if let Some(fd) = pair.master.as_raw_fd() {
+            set_nonblocking(fd).context("failed to make the PTY nonblocking")?;
+        }
+        let stopped = Arc::new(AtomicBool::new(false));
+        let input = Arc::new(Mutex::new(PtyInput {
+            writer: pair.master.take_writer().context("failed to open PTY writer")?,
+            waiting: Vec::new(),
+            stopped: Arc::clone(&stopped),
+        }));
+        let reader_input = Arc::clone(&input);
         let wants_theme_reports = Arc::new(AtomicBool::new(false));
         let reader_wants_theme_reports = Arc::clone(&wants_theme_reports);
         let (output_tx, output_rx) = mpsc::sync_channel(MAX_PTY_QUEUED_CHUNKS);
@@ -1298,13 +1391,12 @@ impl TerminalPane {
         let reader_queued_output = queued_output_bytes.clone();
         let output_waker: Arc<Mutex<Option<PtyOutputWaker>>> = Arc::new(Mutex::new(None));
         let reader_waker = Arc::clone(&output_waker);
-        let stopped = Arc::new(AtomicBool::new(false));
         let reader_stop = ReaderStop {
             flag: Arc::clone(&stopped),
             #[cfg(unix)]
             wake: stop_write,
         };
-        let reader_work = PtyReaderWork { reader, #[cfg(unix)] reader_readiness, reply_writer,
+        let reader_work = PtyReaderWork { reader, #[cfg(unix)] reader_readiness, input: reader_input,
             reader_wants_theme_reports, output_tx, reader_queued_output, reader_waker, stopped };
         let reader_thread = thread::Builder::new().name("rudder-pty-reader".to_string())
             .spawn(move || reader_work.run())
@@ -1321,7 +1413,7 @@ impl TerminalPane {
             before_terminate: None,
             master: pair.master,
             child,
-            writer,
+            input,
             wants_theme_reports,
             theme_generation: colors_generation(),
             output_rx,
@@ -1410,6 +1502,7 @@ impl TerminalPane {
         }
     }
 
+    /// Never waits for the program: see `PtyInput`.
     pub fn write_input(&mut self, bytes: &[u8]) -> Result<()> {
         if self.output_only {
             return Err(anyhow!("command finished; retained output is read-only"));
@@ -1418,11 +1511,7 @@ impl TerminalPane {
             return Err(anyhow!("process teardown requested; input unavailable"));
         }
         self.input_sequence += 1;
-        let write_result = match self.writer.lock() {
-            Ok(mut writer) => writer.write_all(bytes).and_then(|()| writer.flush()),
-            Err(_) => Err(std::io::Error::other("PTY writer lock poisoned")),
-        };
-        match write_result {
+        match PtyInput::send(&self.input, bytes) {
             Ok(()) => Ok(()),
             Err(err) => {
                 if let Some(reason) = self.child_exit_summary() {
@@ -2983,7 +3072,7 @@ mod tests {
         let mut pane = TerminalPane::spawn_shell_or_command(
             Some(TerminalCommand::with_args(
                 "/bin/sh",
-                ["-c", "printf 'reader-ready\\n'; read -r value"],
+                ["-c", "stty raw -echo; printf 'reader-ready\\n'; exec sleep 60"],
             )),
             TerminalPaneOptions::default(),
         )
@@ -2997,6 +3086,13 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(5));
         }
+        // The child never reads: a megabyte of input still returns at once,
+        // and what waits for it stops with the pane.
+        let started = Instant::now();
+        pane.write_input(&b"never read\n".repeat(100_000)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1), "input waited for the program");
+        let input = pane.input.clone();
+        assert!(!input.lock().unwrap().waiting.is_empty());
         pane.reader_stop.stop();
         let reader = pane.reader_thread.take().unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -3008,6 +3104,11 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         reader.join().unwrap();
+        // This test and the pane; the reader and the input thread let go.
+        while Arc::strong_count(&input) > 2 {
+            assert!(Instant::now() < deadline, "input still waits on a stopped pane");
+            thread::sleep(Duration::from_millis(5));
+        }
         assert!(
             pane.try_wait().unwrap().is_none(),
             "reader shutdown must not require child exit"

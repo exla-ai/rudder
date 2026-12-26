@@ -1466,6 +1466,10 @@ impl App {
     /// node carries its whole plan, because a node's PR is not reviewable without
     /// the stack it sits in.
     pub(crate) fn publish_agent_at(&mut self, index: usize) {
+        if self.merges_pending() {
+            self.notice = Some("a merge is running; press m again when it is done".to_string());
+            return;
+        }
         let Some(capability) = self.publish_capability().cloned() else {
             // Name the ACTUAL problem. "publishing is not active" tells someone who
             // expected a PR nothing about whether to log in, install gh, or stop

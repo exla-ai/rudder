@@ -939,6 +939,9 @@ impl App {
             .iter()
             .position(|closed| closed.id == run_id)
             .ok_or_else(|| format!("no closed chat {run_id}"))?;
+        if self.merges_pending() {
+            return Err("a merge is running; try again in a moment".to_string());
+        }
         let dir = closed_run_dir(&self.cwd, run_id);
         let run = read_recorded_agent(&self.cwd, &dir.join("run.json"))?;
         let closed = self.closed_agents.remove(position);
@@ -947,6 +950,9 @@ impl App {
     }
 
     pub(crate) fn purge_expired_closed_agents(&mut self, now: SystemTime) {
+        if self.merges_pending() {
+            return;
+        }
         let expired: Vec<String> = self
             .closed_agents
             .iter()

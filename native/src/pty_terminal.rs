@@ -665,6 +665,8 @@ pub struct TerminalPane {
     /// even if the OS reuses a PID or the backend resumes the same conversation.
     instance_id: String,
     input_sequence: u64,
+    /// While set, input is kept here instead of reaching the agent.
+    held_input: Option<Vec<u8>>,
     /// When the process spawned (Unix ms). Claude's background tasks die with
     /// their process, so only transcript lines written since count (background.rs).
     spawned_at_ms: u64,
@@ -1313,6 +1315,7 @@ impl TerminalPane {
         Ok(Self {
             instance_id,
             input_sequence: 0,
+            held_input: None,
             spawned_at_ms,
             spawned_at: Instant::now(),
             execution_profile,
@@ -1410,6 +1413,17 @@ impl TerminalPane {
         }
     }
 
+    /// Keep what is written from here on until `release_input`.
+    pub fn hold_input(&mut self) {
+        self.held_input.get_or_insert_with(Vec::new);
+    }
+
+    /// Hand the agent what was held. True when that included an Enter.
+    pub fn release_input(&mut self) -> bool {
+        let held = self.held_input.take().unwrap_or_default();
+        !held.is_empty() && self.write_input(&held).is_ok() && held.contains(&b'\r')
+    }
+
     pub fn write_input(&mut self, bytes: &[u8]) -> Result<()> {
         if self.output_only {
             return Err(anyhow!("command finished; retained output is read-only"));
@@ -1418,6 +1432,10 @@ impl TerminalPane {
             return Err(anyhow!("process teardown requested; input unavailable"));
         }
         self.input_sequence += 1;
+        if let Some(held) = self.held_input.as_mut() {
+            held.extend_from_slice(bytes);
+            return Ok(());
+        }
         let write_result = match self.writer.lock() {
             Ok(mut writer) => writer.write_all(bytes).and_then(|()| writer.flush()),
             Err(_) => Err(std::io::Error::other("PTY writer lock poisoned")),

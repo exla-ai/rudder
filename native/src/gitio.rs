@@ -1209,8 +1209,35 @@ fn session_record(existing: &serde_json::Value, current: Option<&str>) -> serde_
     }
 }
 
+/// Run folders whose run.json a `rudder merge` child is writing. The dashboard's
+/// own save reads the file and writes it back, which could drop the outcome the
+/// CLI recorded in between, so it leaves these alone; what changed meanwhile is
+/// saved when the merge is applied.
+fn records_in_cli() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
+    static RECORDS: std::sync::OnceLock<std::sync::Mutex<HashSet<PathBuf>>> = std::sync::OnceLock::new();
+    RECORDS.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct RecordInCli(PathBuf);
+
+impl RecordInCli {
+    fn take(run_dir: PathBuf) -> Self {
+        records_in_cli().insert(run_dir.clone());
+        Self(run_dir)
+    }
+}
+
+impl Drop for RecordInCli {
+    fn drop(&mut self) {
+        records_in_cli().remove(&self.0);
+    }
+}
+
 pub(crate) fn save_native_run_record(repo_root: &Path, run: &AgentRun) -> Result<()> {
     let run_dir = native_run_dir(repo_root, &run.id);
+    if records_in_cli().contains(&run_dir) {
+        return Ok(());
+    }
     fs::create_dir_all(&run_dir)?;
     let record_path = run_dir.join("run.json");
     let existing_record = fs::read_to_string(&record_path)
@@ -1664,6 +1691,7 @@ pub(crate) fn run_rudder_jj_command(
     run_id: &str,
     state_field: &str,
 ) -> JjCliOutcome {
+    use std::os::unix::process::CommandExt as _;
     let Some(rudder) = locate_rudder_cli() else {
         return JjCliOutcome::Failed {
             error: "rudder CLI not found on PATH".to_string(),
@@ -1683,10 +1711,14 @@ pub(crate) fn run_rudder_jj_command(
         "merge-auto" => ("merge", &["--allow-dirty", "--abort-on-conflict", "--skip-checks"]),
         other => (other, &[]),
     };
-    // This runs on the UI thread: never `Command::output()` (unbounded wait). A hung
-    // jj/node child would freeze the whole TUI, so spawn + poll with a deadline and
-    // kill the child if it blows through it.
+    let _record = RecordInCli::take(native_run_dir(repo_root, run_id));
+    // Never `Command::output()` (unbounded wait): a hung jj/node child would hold
+    // up every later merge, so spawn + poll with a deadline and kill the child if
+    // it blows through it.
+    // Its own process group, so that stopping it also stops the jj it started:
+    // one left alive keeps the pipes open, and the readers below wait for them.
     let mut child = match Command::new(&rudder)
+        .process_group(0)
         .arg(command)
         .arg(run_id)
         .args(extra)
@@ -1722,7 +1754,8 @@ pub(crate) fn run_rudder_jj_command(
             Ok(Some(_)) => break false,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
+                    // SAFETY: signals the group made above, whose leader has not been reaped.
+                    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
                     let _ = child.wait(); // reap; closes the pipes so the readers finish
                     break true;
                 }

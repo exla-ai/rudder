@@ -1297,9 +1297,7 @@ struct App {
     conflict_merge_inflight: Option<String>,
     /// Merges run off the UI thread, one per project at a time; the rest wait
     /// in `merge_queue` (see `start_merge`).
-    merge_tx: mpsc::Sender<MergeOutcome>,
-    merge_rx: mpsc::Receiver<MergeOutcome>,
-    merge_inflight: Option<MergeJob>,
+    merge_inflight: Option<(MergeJob, mpsc::Receiver<MergeOutcome>)>,
     merge_queue: std::collections::VecDeque<MergeJob>,
     /// Automatic conflict resolution waits until then (the main checkout holds
     /// an unresolved merge nobody is working on).
@@ -2175,6 +2173,17 @@ struct MergeOutcome {
     cleared: usize,
 }
 
+impl MergeOutcome {
+    fn failed(error: &str) -> Self {
+        Self { result: Err(MergeFailure { files: Vec::new(), error: error.to_string() }), cleared: 0 }
+    }
+
+    /// The merge thread ended (a panic, or it never started) without an answer.
+    fn unanswered() -> Self {
+        Self::failed("the merge stopped without an answer; merge again")
+    }
+}
+
 #[derive(Clone)]
 struct Suggestion {
     label: String,
@@ -2677,7 +2686,6 @@ impl App {
         let (completion_summary_tx, completion_summary_rx) = mpsc::channel();
         let (conflict_merge_tx, conflict_merge_rx) = mpsc::channel();
         let (post_merge_check_tx, post_merge_check_rx) = mpsc::channel();
-        let (merge_tx, merge_rx) = mpsc::channel();
         let (final_gate_tx, final_gate_rx) = mpsc::channel();
         let branch = current_branch_at(&cwd);
         let _ = signals::cleanup_old_signals(Duration::from_secs(7 * 24 * 60 * 60));
@@ -2913,8 +2921,6 @@ impl App {
             conflict_merge_tx,
             conflict_merge_rx,
             conflict_merge_inflight: None,
-            merge_tx,
-            merge_rx,
             merge_inflight: None,
             merge_queue: std::collections::VecDeque::new(),
             conflict_merge_wait_until: None,
@@ -4862,6 +4868,13 @@ impl App {
             return false;
         }
         if self.selected_terminal_mut().is_none() {
+            // The draft stays: Enter sends it once the merge is done.
+            if key.code == KeyCode::Enter
+                && self.agents.get(self.selected_agent).is_some_and(|run| self.merge_pending(&run.id))
+            {
+                self.notice = Some("it is being merged; try again in a moment".to_string());
+                return false;
+            }
             // Full screen with no live agent: a typed key never quits Rudder
             // (q does in the split) and never vanishes without a word. A
             // finished worker that takes a resume draft still gets the keys.
@@ -13295,7 +13308,7 @@ impl App {
     }
 
     fn scan_orchestrator_skill_markers(&mut self) {
-        if self.plan().refining || self.plan().rebasing {
+        if self.plan().refining || self.plan().rebasing || self.merges_pending() {
             return;
         }
         // RUDDER.md is the durable control channel. A marker written immediately
@@ -13317,7 +13330,10 @@ impl App {
         let mut kept: Vec<&str> = Vec::new();
         for line in text.lines() {
             let trimmed = line.trim();
-            if is_orchestrator_skill_marker(trimmed) {
+            // What follows a merge waits for it, as the orchestrator wrote it.
+            let after_merge = !trimmed.starts_with("RUDDER_MERGE ")
+                && actions.iter().any(|action| action.starts_with("RUDDER_MERGE "));
+            if is_orchestrator_skill_marker(trimmed) && !after_merge {
                 actions.push(trimmed.to_string());
             } else {
                 kept.push(line);
@@ -14010,6 +14026,11 @@ impl App {
     /// jj-touching step rides the op-log (undoable). If the planner produced no runnable
     /// block, the current plan stands unchanged.
     fn evaluate_completed_rebase(&mut self, index: usize) {
+        // The new plan is applied around what has merged: the next pass does
+        // it once the merge under way is done.
+        if self.merges_pending() {
+            return;
+        }
         // Capture belongs to the plan THIS orchestrator drives, not to whichever
         // plan the user is currently looking at.
         let plan_index = self.plan_index_for_run(index);
@@ -14459,6 +14480,21 @@ impl App {
             }
             if instruction.is_empty() && kind != "general" {
                 let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            // An agent being merged takes nothing until its merge is done; a
+            // second merge request waits its turn there instead.
+            let merging = if kind == "nudge-all" {
+                self.merges_pending()
+            } else {
+                kind != "merge"
+                    && self
+                        .agent_index_for_token(&task_id)
+                        .is_some_and(|index| self.merge_pending(&self.agents[index].id))
+            };
+            if merging {
+                let due = Instant::now() + Duration::from_millis(250);
+                self.steer_inbox_due = Some(self.steer_inbox_due.map_or(due, |next| next.min(due)));
                 continue;
             }
             if matches!(kind.as_str(), "steer" | "routed-steer" | "task" | "opencode-prompt" | "interrupt-send" | "interrupt-opencode-prompt") {
@@ -17436,7 +17472,7 @@ impl App {
     /// once: it is not tried again until the dashboard restarts.
     fn start_workspace_sweep(&mut self) {
         const MAX_MERGED_PER_SWEEP: usize = 3;
-        if self.workspace_sweep_rx.is_some() {
+        if self.workspace_sweep_rx.is_some() || self.merges_pending() {
             return;
         }
         let mut targets = self.merged_workspaces();
@@ -17474,6 +17510,10 @@ impl App {
     /// Take away one workspace the sweep has saved, if it is still unused: an
     /// agent may have started in it meanwhile.
     fn finish_workspace_sweep(&mut self) {
+        // A merge that conflicts rewinds the repo, this forget included.
+        if self.merges_pending() {
+            return;
+        }
         let Some(rx) = &self.workspace_sweep_rx else {
             return;
         };
@@ -19622,6 +19662,10 @@ impl App {
             self.notice = Some(refusal);
             return false;
         }
+        if self.agents.get(index).is_some_and(|run| self.merge_pending(&run.id)) {
+            self.notice = Some("it is being merged; try again in a moment".to_string());
+            return false;
+        }
         let cwd_default = self.cwd.clone();
         let retargeted = target.is_some();
         if let Some((backend, model, effort)) = target {
@@ -19818,8 +19862,8 @@ impl App {
     /// (the caller can fall back to re-goal-via-resume).
     fn live_inject_at(&mut self, index: usize, text: &str) -> bool {
         let run_id = match self.agents.get(index) {
-            Some(run) => run.id.clone(),
-            None => return false,
+            Some(run) if !self.merge_pending(&run.id) => run.id.clone(),
+            _ => return false,
         };
         let result = match self
             .agents
@@ -19862,6 +19906,10 @@ impl App {
             self.notice = Some("cancelled before it started".to_string());
             let _ = self.write_rudder_context_timed(None);
             return true;
+        }
+        if self.agents.get(index).is_some_and(|run| self.merge_pending(&run.id)) {
+            self.notice = Some("it is being merged; try again in a moment".to_string());
+            return false;
         }
         let cwd = self.cwd.clone();
         let (label, run_id) = {
@@ -20244,14 +20292,14 @@ What to do\n\
 
     /// Whether this run's merge is running or waiting its turn.
     pub(crate) fn merge_pending(&self, run_id: &str) -> bool {
-        self.merge_inflight.iter().chain(&self.merge_queue).any(|job| job.run_id == run_id)
+        self.merge_inflight.iter().map(|(job, _)| job).chain(&self.merge_queue).any(|job| job.run_id == run_id)
     }
 
     fn resolver_live(&self) -> bool {
         self.agents.iter().any(|run| run.merge_resolver && run.status == AgentStatus::Running)
     }
 
-    fn merges_pending(&self) -> bool {
+    pub(crate) fn merges_pending(&self) -> bool {
         self.merge_inflight.is_some() || !self.merge_queue.is_empty()
     }
 
@@ -20287,23 +20335,28 @@ What to do\n\
                 Some(_) => None,
             };
             if let Some(reason) = refusal {
-                let failure = MergeFailure { files: Vec::new(), error: reason.to_string() };
-                self.finish_merge(job, MergeOutcome { result: Err(failure), cleared: 0 });
+                self.finish_merge(job, MergeOutcome::failed(reason));
                 continue;
             }
             let cwd = self.cwd.clone();
             if let Some(run) = self.agents.iter_mut().find(|run| run.id == job.run_id) {
                 run.integration.phase = IntegrationPhase::Integrating;
                 let _ = save_native_run_record(&cwd, run);
+                // What is typed into this agent waits, so no turn starts in a
+                // workspace that is being merged.
+                if let Some(terminal) = run.terminal.as_mut() {
+                    terminal.hold_input();
+                }
             }
             let resolver_live = self.resolver_live();
             let run_id = job.run_id.clone();
             let auto = job.source == MergeSource::Integration;
-            self.merge_inflight = Some(job);
+            // One channel per merge: a thread that dies closes it, which is an answer.
+            let (tx, rx) = mpsc::channel();
+            self.merge_inflight = Some((job, rx));
             self.dirty = true;
-            let tx = self.merge_tx.clone();
             let waker = self.pty_output_waker.clone();
-            thread::spawn(move || {
+            let _ = thread::Builder::new().name("rudder-merge".to_string()).spawn(move || {
                 let cleared = clear_mechanical_integration_conflicts(&cwd, resolver_live);
                 let result = merge_run(&cwd, &run_id, auto);
                 let _ = tx.send(MergeOutcome { result, cleared });
@@ -20315,8 +20368,13 @@ What to do\n\
     }
 
     fn drain_merges(&mut self) {
-        while let Ok(outcome) = self.merge_rx.try_recv() {
-            if let Some(job) = self.merge_inflight.take() {
+        let outcome = match self.merge_inflight.as_ref().map(|(_, rx)| rx.try_recv()) {
+            Some(Ok(outcome)) => Some(outcome),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => Some(MergeOutcome::unanswered()),
+            Some(Err(mpsc::TryRecvError::Empty)) | None => None,
+        };
+        if let Some(outcome) = outcome {
+            if let Some((job, _)) = self.merge_inflight.take() {
                 self.finish_merge(job, outcome);
             }
         }
@@ -20333,12 +20391,12 @@ What to do\n\
                 self.settle_steer(&request, SteerDelivery::Failed(FailCode::Refused, closed.to_string()));
             }
         }
-        let Some(job) = self.merge_inflight.take() else { return };
-        let Ok(outcome) = self.merge_rx.recv() else { return };
+        let Some((job, rx)) = self.merge_inflight.take() else { return };
+        let outcome = rx.recv().unwrap_or_else(|_| MergeOutcome::unanswered());
         let landed = outcome.result.is_ok();
         if let Some(index) = self.agents.iter().position(|run| run.id == job.run_id) {
             match outcome.result {
-                Ok(integration) => self.merge_landed(index, job.source, integration),
+                Ok(integration) => self.merge_landed(index, job.source, integration, false),
                 Err(failure) if !failure.files.is_empty() => {
                     self.mark_integration_conflict(index, failure.files, failure.error);
                 }
@@ -20371,14 +20429,22 @@ What to do\n\
         let MergeJob { run_id, source, request } = job;
         let landed = outcome.result.is_ok();
         if let Some(index) = self.agents.iter().position(|run| run.id == run_id) {
-            if self.agents[index].integration.phase == IntegrationPhase::Integrating {
-                self.agents[index].integration.phase = IntegrationPhase::Pending;
+            let run = &mut self.agents[index];
+            if run.integration.phase == IntegrationPhase::Integrating {
+                run.integration.phase = IntegrationPhase::Pending;
             }
+            let sent = run.terminal.as_mut().is_some_and(TerminalPane::release_input);
             match outcome.result {
-                Ok(integration) => self.merge_landed(index, source, integration),
+                Ok(integration) => self.merge_landed(index, source, integration, sent),
                 Err(failure) => self.merge_failed(index, source, failure),
             }
+            // Its record was the CLI's while the merge ran.
+            if let Some(run) = self.agents.iter().find(|run| run.id == run_id) {
+                let _ = save_native_run_record(&self.cwd, run);
+            }
         }
+        // Requests for this agent waited in the inbox (poll_steer_inbox).
+        self.steer_inbox_due = Some(Instant::now());
         if let Some(request) = request {
             let answer = if landed {
                 SteerDelivery::Delivered
@@ -20398,14 +20464,16 @@ What to do\n\
         }
     }
 
-    fn merge_landed(&mut self, index: usize, source: MergeSource, integration: IntegrationEvidence) {
+    /// `sent`: the user pressed Enter in the agent's pane while it was merging.
+    fn merge_landed(&mut self, index: usize, source: MergeSource, integration: IntegrationEvidence, sent: bool) {
         let cwd = self.cwd.clone();
         let run = &mut self.agents[index];
         run.integration = integration;
         let label = short_task(&run.task_summary);
-        if run.status == AgentStatus::Running {
-            // The user started a new turn meanwhile: the work so far landed and
-            // the live agent keeps going in its workspace.
+        if sent || run.status == AgentStatus::Running {
+            // The user sent it a new message meanwhile: the work before it
+            // landed and the live agent takes it in its workspace.
+            run.status = AgentStatus::Running;
             let _ = save_native_run_record(&cwd, run);
             let message = format!("merged {label}; it is still running");
             self.notice = Some(message.clone());
@@ -20596,6 +20664,11 @@ What to do\n\
             );
             return;
         };
+        // Undo rewinds the whole repo, a merge under way included.
+        if self.merges_pending() {
+            self.notice = Some("another merge is running; press u again when it is done".to_string());
+            return;
+        }
         let summary = run.task_summary.clone();
         let run_id = run.id.clone();
         self.record_event(

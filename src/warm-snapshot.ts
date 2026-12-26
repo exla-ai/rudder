@@ -1113,16 +1113,9 @@ export async function createForkWorkspace(params: {
     if (!gitDir) return { reason: "no Git store behind the jj repo" };
     if (await conflicted(params.repoRoot, `${snapshot.commit}|${move}`)) return { reason: `${move.slice(0, 12)} has conflicts` };
   }
-  // Claim the snapshot before adding the fork: a refresh that finishes
-  // meanwhile prunes snapshots no `.fork/lower` names. One that was already
-  // pruning may have taken it; then make a full checkout.
+  const pruned = await claimSnapshot(params.targetPath, snapshot);
+  if (pruned) return { reason: pruned };
   const state = forkStateDir(params.targetPath);
-  await fsp.mkdir(state, { recursive: true });
-  await fsp.writeFile(path.join(state, "lower"), snapshot.dir);
-  if (!layersOf(snapshot.dir).every((layer) => fs.existsSync(layer))) {
-    await removeForkState(params.targetPath);
-    return { reason: `warm snapshot ${snapshot.key} was pruned` };
-  }
   const added = await withRepoWriteLock(params.repoRoot, () => runCommand(
     "jj",
     [
@@ -1184,6 +1177,21 @@ export async function createForkWorkspace(params: {
 }
 
 /**
+ * Claims the snapshot before a fork of it is made: a refresh that finishes
+ * meanwhile prunes snapshots no `.fork/lower` names. One that was already
+ * pruning may have taken it: then returns the reason, and the caller makes a
+ * full checkout.
+ */
+async function claimSnapshot(targetPath: string, snapshot: WarmSnapshot): Promise<string | null> {
+  const state = forkStateDir(targetPath);
+  await fsp.mkdir(state, { recursive: true });
+  await fsp.writeFile(path.join(state, "lower"), snapshot.dir);
+  if (layersOf(snapshot.dir).every((layer) => fs.existsSync(layer))) return null;
+  await removeForkState(targetPath);
+  return `warm snapshot ${snapshot.key} was pruned`;
+}
+
+/**
  * macOS: `targetPath` becomes an APFS copy-on-write clone of the warm snapshot
  * (`rudder-jj rudder-clone-add`), checked out at `revision` (the base, or the
  * change to branch from). It is an ordinary jj workspace: no mount and no
@@ -1191,7 +1199,8 @@ export async function createForkWorkspace(params: {
  * build output share the snapshot's data blocks, and it inherits the
  * snapshot's recorded file states, so jj trusts them instead of hashing. Only
  * files that differ between the snapshot's tree and `revision` are written.
- * A clone no longer needs the snapshot once made, so pruning ignores clones.
+ * The snapshot is claimed only while it is cloned: a clone no longer needs it
+ * once made.
  * A failed clone (another volume, no clonefile) leaves nothing behind and the
  * caller makes a full checkout; there is no byte-copy fallback.
  */
@@ -1201,6 +1210,8 @@ async function createCloneWorkspace(
   revision: string,
 ): Promise<{ snapshot: WarmSnapshot; changeId: string } | { reason: string }> {
   if (fs.existsSync(params.targetPath)) return { reason: `${params.targetPath} already exists` };
+  const pruned = await claimSnapshot(params.targetPath, snapshot);
+  if (pruned) return { reason: pruned };
   const added = await withRepoWriteLock(params.repoRoot, () => runCommand(
     "jj",
     [
@@ -1208,7 +1219,7 @@ async function createCloneWorkspace(
       "--snapshot", snapshot.dir, "-m", params.description ?? "",
     ],
     { cwd: params.repoRoot, allowFailure: true },
-  ));
+  )).finally(() => removeForkState(params.targetPath));
   if (added.code === 0) {
     // rudder-clone-add commits without a working-copy summary, so ask for the change.
     const change = await runCommand("jj", ["log", "--no-graph", "--ignore-working-copy", "-r", "@", "-T", "change_id"], { cwd: params.targetPath });

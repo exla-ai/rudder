@@ -989,7 +989,9 @@ class Project {
     });
     socket.binaryType = "nodebuffer";
     this.ws = socket;
+    let openedAt = null;
     socket.on("open", () => {
+      openedAt = performance.now();
       if (this.stopped || this.ws !== socket) {
         socket.close();
         return;
@@ -1041,7 +1043,7 @@ class Project {
       this.io.detach(socket);
       this.ws = null;
       if (!this.stopped) {
-        setTimeout(() => this.connect(), 2000).unref();
+        setTimeout(() => this.connect(), relayRetryMs(openedAt, 2000)).unref();
       }
     };
     socket.on("close", retry);
@@ -1089,6 +1091,14 @@ class Project {
 // 45 s is dropped, and its close handler reconnects it.
 const RELAY_PING_MS = 15_000;
 const RELAY_SILENCE_MS = 45_000;
+// A link that held for a minute and then dropped is tried again at once: Cloud
+// is most likely there. One that fails or keeps dropping waits its usual time.
+const RELAY_STEADY_MS = 60_000;
+const RELAY_RETRY_NOW_MS = 250;
+
+function relayRetryMs(openedAt, usualMs) {
+  return openedAt !== null && performance.now() - openedAt >= RELAY_STEADY_MS ? RELAY_RETRY_NOW_MS : usualMs;
+}
 
 function watchRelayLink(socket, label) {
   let heard = Date.now();
@@ -1186,8 +1196,10 @@ function reconcileProjects(descriptors) {
 
 function connectControl() {
   const url = `${cloudUrl.replace(/^http/, "ws")}/api/rudder/home/${encodeURIComponent(homeId)}/control`;
-  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${workerToken}` } });
+  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${workerToken}` }, handshakeTimeout: 10_000 });
+  let openedAt = null;
   socket.on("open", () => {
+    openedAt = performance.now();
     watchRelayLink(socket, "control");
     if (controlEverConnected) telemetry.recordReconnect();
     controlEverConnected = true;
@@ -1262,7 +1274,7 @@ function connectControl() {
       log(`control closed (${code}); not reconnecting`);
       return;
     }
-    setTimeout(connectControl, 3000).unref();
+    setTimeout(connectControl, relayRetryMs(openedAt, 3000)).unref();
   };
   socket.on("close", (code) => retry(code));
   socket.on("error", () => {

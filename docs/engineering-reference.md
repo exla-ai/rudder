@@ -395,7 +395,10 @@ notes); they feed data that the loop ingests, they do not mutate `App`.
 
 **PTY input never waits.** The master is nonblocking. `write_input` writes what the PTY
 takes and queues the rest in order for a short-lived thread (`PtyInput`), so a program that
-is not reading, or that waits for its own output to be read, cannot stop the loop.
+is not reading, or that waits for its own output to be read, cannot stop the loop. Whatever is timed from an input counts from
+`TerminalPane::input_state` saying `Taken`: a message's Enter follows its text by
+`ENTER_SUBMIT_DELAY` from then, later messages and keys stay in the inbox until then, and
+the app is not told "delivered" before. Send text plus Enter through `type_and_submit`.
 
 **PTY drain throttling.** `poll_agents` fully drains the FOCUSED agent's PTY every
 frame, throttles unfocused agents to once per `UNFOCUSED_DRAIN_INTERVAL` = 500 ms (so

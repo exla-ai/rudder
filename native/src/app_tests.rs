@@ -733,6 +733,72 @@ fn poll_steer_inbox_consumes_files_and_records_unknown_target() {
 }
 
 #[cfg(not(windows))]
+/// A long text can wait for an agent that is not reading. Its Enter must not
+/// join it, a later text must not get in between, and the app is told
+/// "delivered" only once the agent took it all.
+#[cfg(not(windows))]
+#[test]
+fn a_waiting_text_gets_its_own_enter_and_is_not_delivered_before_it_is_taken() {
+    let repo = unique_test_repo("waiting-text");
+    let script = "stty raw -echo; echo ready; while [ ! -e go ]; do sleep 0.02; done; exec cat > got";
+    let mut app = App::new();
+    app.cwd = repo.clone();
+    let mut run = test_agent_run("busy", "check");
+    run.terminal = Some(
+        TerminalPane::spawn_shell_or_command(
+            Some(TerminalCommand::with_args("/bin/sh", ["-c", script])),
+            TerminalPaneOptions { cwd: Some(repo.clone()), ..Default::default() },
+        )
+        .unwrap(),
+    );
+    app.agents.push(run);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !app.agents[0].terminal.as_mut().unwrap().live_screen_lines().iter().any(|line| line.contains("ready")) {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let long = format!("/goal {}", "a line of the plan\n".repeat(10_000));
+    let long = long.trim_end();
+    assert!(app.live_inject_at(0, long));
+    let result = app.take_or_record(0, long, false, "user", None);
+    app.settle_steer("waiting-text-1", result);
+    assert!(app.live_inject_at(0, "next"));
+
+    std::thread::sleep(ENTER_SUBMIT_DELAY * 2);
+    app.flush_pending_enters();
+    app.drive_deliveries();
+    let sequence = |app: &App| app.agents[0].terminal.as_ref().unwrap().input_sequence();
+    let receipt = repo.join(".rudder/steer-receipts/waiting-text-1.json");
+    assert_eq!((sequence(&app), app.pending_enters.len()), (1, 2), "only the first text may be typed yet");
+    assert!(!receipt.exists() && app.agents[0].turns.len() == 1);
+
+    fs::write(repo.join("go"), "").unwrap();
+    while !app.pending_enters.is_empty() {
+        assert!(Instant::now() < until, "the texts were never submitted");
+        let before = sequence(&app);
+        app.flush_pending_enters();
+        if before == 1 && sequence(&app) == 2 {
+            let InputState::Taken(at) = app.agents[0].terminal.as_ref().unwrap().input_state() else { panic!() };
+            assert!(at.elapsed() >= ENTER_SUBMIT_DELAY, "the Enter joined the text");
+        }
+        app.drive_deliveries();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut expected = bracketed_paste_bytes(long);
+    expected.push(b'\r');
+    expected.extend(bracketed_paste_bytes("next"));
+    expected.push(b'\r');
+    while fs::read(repo.join("got")).unwrap_or_default().len() < expected.len() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(fs::read(repo.join("got")).unwrap() == expected);
+    assert!(fs::read_to_string(&receipt).unwrap().contains("delivered"));
+    assert_eq!(app.agents[0].turns.len(), 2);
+    app.agents[0].terminal = None;
+    let _ = fs::remove_dir_all(&repo);
+}
+
 #[test]
 fn steer_inbox_submits_each_message_before_pasting_the_next() {
     let repo = unique_test_repo("steer-ordered-submit");
@@ -18628,8 +18694,16 @@ fn pending_enters_flush_after_delay_and_drop_dead_runs() {
     // A run that no longer exists and one with no terminal: both entries must
     // drain without panicking once due, and never resurrect.
     app.agents.push(test_agent_run("run-alive", "task"));
-    app.queue_enter_for("run-alive");
-    app.queue_enter_for("run-gone");
+    for run_id in ["run-alive", "run-gone"] {
+        app.pending_enters.push(PendingEnter {
+            run_id: run_id.to_string(),
+            instance_id: None,
+            delivery: None,
+            paste: Vec::new(),
+            landed: Instant::now(),
+            due: Instant::now() + ENTER_SUBMIT_DELAY,
+        });
+    }
     assert_eq!(app.pending_enters.len(), 2);
 
     // Not yet due: nothing drains.
@@ -22252,6 +22326,8 @@ fn an_idle_dashboard_sleeps_until_its_next_deadline() {
         run_id: "run".to_string(),
         instance_id: None,
         delivery: None,
+        paste: Vec::new(),
+        landed: Instant::now(),
         due: now + ENTER_SUBMIT_DELAY,
     });
     assert_eq!(app.loop_wait(now), ENTER_SUBMIT_DELAY);

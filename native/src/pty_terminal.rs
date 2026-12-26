@@ -75,12 +75,28 @@ fn enqueue_output(
 struct PtyInput {
     writer: Box<dyn Write + Send>,
     waiting: Vec<u8>,
+    /// When the program last took everything that waited.
+    taken_at: Instant,
+    /// Waiting input could not be written: the program closed its terminal.
+    failed: bool,
     stopped: Arc<AtomicBool>,
+}
+
+/// Whether the program has taken what was written to its pane. Anything timed
+/// from an input (the Enter behind a paste) counts from `Taken`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputState {
+    Taken(Instant),
+    Waiting,
+    Failed,
 }
 
 impl PtyInput {
     fn send(input: &Arc<Mutex<Self>>, bytes: &[u8]) -> std::io::Result<()> {
         let mut this = input.lock().map_err(|_| std::io::Error::other("PTY writer lock poisoned"))?;
+        if this.failed {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
         if !this.waiting.is_empty() {
             this.waiting.extend_from_slice(bytes);
             return Ok(());
@@ -124,9 +140,12 @@ impl PtyInput {
             if this.stopped.load(Ordering::Acquire) {
                 return;
             }
-            // An error means the program is gone; the main loop sees its exit.
-            let Ok(written) = this.write_some(&waiting) else { return };
+            let Ok(written) = this.write_some(&waiting) else {
+                this.failed = true;
+                return;
+            };
             if written == waiting.len() {
+                this.taken_at = Instant::now();
                 return;
             }
             this.waiting = waiting[written..].to_vec();
@@ -1381,6 +1400,8 @@ impl TerminalPane {
         let input = Arc::new(Mutex::new(PtyInput {
             writer: pair.master.take_writer().context("failed to open PTY writer")?,
             waiting: Vec::new(),
+            taken_at: Instant::now(),
+            failed: false,
             stopped: Arc::clone(&stopped),
         }));
         let reader_input = Arc::clone(&input);
@@ -1520,6 +1541,15 @@ impl TerminalPane {
                     Err(anyhow::Error::new(err).context("failed to write input to PTY"))
                 }
             }
+        }
+    }
+
+    pub fn input_state(&self) -> InputState {
+        match self.input.lock() {
+            Ok(input) if input.failed => InputState::Failed,
+            Ok(input) if !input.waiting.is_empty() => InputState::Waiting,
+            Ok(input) => InputState::Taken(input.taken_at),
+            Err(_) => InputState::Failed,
         }
     }
 

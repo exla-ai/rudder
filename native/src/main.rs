@@ -20931,6 +20931,9 @@ What to do\n\
         if self.last_workspace_gc.elapsed() >= Duration::from_secs(60) {
             self.start_workspace_sweep();
             self.last_workspace_gc = Instant::now();
+            if let Err(error) = return_free_memory() {
+                self.notice = Some(format!("Could not return unused memory: {error}"));
+            }
         }
 
         if self.last_cloud_check.elapsed() >= Duration::from_secs(2) {
@@ -22673,6 +22676,22 @@ fn load_ingested_runs(cwd: &Path) -> HashSet<String> {
         .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
         .map(|ids| ids.into_iter().collect())
         .unwrap_or_default()
+}
+
+/// Give memory this process has freed back to the machine. A chat's scrollback
+/// is up to 10,000 rows in small blocks, and glibc keeps those for itself when
+/// the chat closes: 20 closed chats left a dashboard at 500 MB. Off the App
+/// loop, since a first trim that large takes about 30 ms; with nothing to
+/// return it takes 0.05 ms. Only glibc has, and needs, this call.
+fn return_free_memory() -> io::Result<()> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    thread::Builder::new()
+        .name("rudder-free-memory".to_string())
+        .spawn(|| {
+            // SAFETY: takes the allocator's own locks and moves no live block.
+            unsafe { libc::malloc_trim(0) };
+        })?;
+    Ok(())
 }
 
 /// A workspace nobody uses any more, for `start_workspace_sweep`.

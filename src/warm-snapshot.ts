@@ -1210,7 +1210,12 @@ async function createCloneWorkspace(
   revision: string,
 ): Promise<{ snapshot: WarmSnapshot; changeId: string } | { reason: string }> {
   if (fs.existsSync(params.targetPath)) return { reason: `${params.targetPath} already exists` };
-  const pruned = await claimSnapshot(params.targetPath, snapshot);
+  let pruned: string | null;
+  try {
+    pruned = await claimSnapshot(params.targetPath, snapshot);
+  } catch (error) {
+    return { reason: `APFS clone of warm snapshot ${snapshot.key} failed: ${(error as Error).message}` };
+  }
   if (pruned) return { reason: pruned };
   const added = await withRepoWriteLock(params.repoRoot, () => runCommand(
     "jj",

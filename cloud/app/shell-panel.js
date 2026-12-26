@@ -6,8 +6,9 @@
 // Typing `exit` ends the shell and closes the panel.
 //
 // The socket is opened with a ticket from the signed-in API (src/shell-relay.ts).
-import { api, coarse, track } from "/app/core.js";
+import { api, coarse, toast, track } from "/app/core.js";
 import { h, icon, setText } from "/app/render.js";
+import { createShellInput } from "/app/shell-input.js";
 import { openSide, closeSide, placeSide, sideOccupant } from "/app/side-panel.js";
 import { newTerm, termTheme } from "/app/xterm-kit.js";
 
@@ -43,12 +44,13 @@ function showMessage(text) {
 }
 
 const send = (frame) => { if (ws?.readyState === 1) ws.send(JSON.stringify(frame)); };
+const input = createShellInput({ send, tell: (text) => toast(text, { error: true }) });
 
 async function ensureTerm() {
   if (term) return;
   making ??= newTerm(hostEl, el, { stdin: true, onLost }).then((made) => {
     ({ term, fit } = made);
-    term.onData((data) => send({ type: "input", data }));
+    term.onData((data) => input.type(data));
     term.onResize(({ cols, rows }) => send({ type: "resize", cols, rows }));
   }).finally(() => { making = null; });
   await making;
@@ -63,6 +65,7 @@ function onLost(error) {
 function disconnect() {
   serial++;
   clearTimeout(timer);
+  input.down();
   ws?.close();
   ws = null;
 }
@@ -102,14 +105,17 @@ async function connect(first) {
       term.reset();
       term.write(frame.replay);
       showMessage("");
+      input.ready();
       if (!coarse) term.focus();
     } else if (frame.type === "output") term.write(frame.data);
-    else if (frame.type === "exit") closeShell();
+    else if (frame.type === "taken") input.taken();
+    else if (frame.type === "exit") { closeShell(); input.ended(); }
     else if (frame.type === "error") refused = frame.message;
   };
   socket.onclose = () => {
     if (mine !== serial) return;
     ws = null;
+    if (input.down()) toast("The connection dropped during the paste, so part of it is missing. Check before you paste again.", { error: true });
     // The machine said why (it has none, or runs a version without this): that stays up.
     if (refused) showMessage(refused);
     // A link that worked is tried again at once; only then every RETRY_MS.

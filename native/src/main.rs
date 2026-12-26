@@ -32,7 +32,7 @@ use ratatui::{
     Frame, Terminal,
 };
 use rudder_native::pty_terminal::{
-    describe_exit_code, CellContents, PtyOutputWaker, StyledTerminalCell, TerminalCommand,
+    describe_exit_code, has_enter, CellContents, PtyOutputWaker, StyledTerminalCell, TerminalCommand,
     TerminalPane, TerminalPaneOptions, TerminalSize,
 };
 
@@ -6696,6 +6696,16 @@ impl App {
                     }
                     self.note_selected_user_input();
                     self.clear_selected_attention_flags();
+                    if let Some(run) = self.agents.get_mut(self.selected_agent)
+                        .filter(|run| run.terminal.as_ref().is_some_and(TerminalPane::holds_input))
+                    {
+                        // Its merge is running. If that lands, the pane closes
+                        // and the draft keeps the text; no line of it was sent.
+                        run.worker_input_is_prompt |= capture_as_prompt;
+                        insert_str_at_cursor(&mut run.worker_input_draft, &mut run.worker_input_cursor, &text.replace('\r', "\n"));
+                        self.dirty = true;
+                        return;
+                    }
                     let prompts = self.capture_selected_worker_paste(&text, capture_as_prompt);
                     self.record_selected_worker_prompts(prompts);
                 }
@@ -20428,15 +20438,19 @@ What to do\n\
         }
         let MergeJob { run_id, source, request } = job;
         let landed = outcome.result.is_ok();
+        let mut sent = false;
         if let Some(index) = self.agents.iter().position(|run| run.id == run_id) {
             let run = &mut self.agents[index];
             if run.integration.phase == IntegrationPhase::Integrating {
                 run.integration.phase = IntegrationPhase::Pending;
             }
-            let sent = run.terminal.as_mut().is_some_and(TerminalPane::release_input);
+            let held = run.terminal.as_mut().map(TerminalPane::release_input).unwrap_or_default();
+            // An Enter still on its way (`pending_enters`) sends a message too.
+            sent = has_enter(&held) || self.pending_enters.iter().any(|enter| enter.run_id == run_id);
+            self.type_held(index, &held);
             match outcome.result {
                 Ok(integration) => self.merge_landed(index, source, integration, sent),
-                Err(failure) => self.merge_failed(index, source, failure),
+                Err(failure) => self.merge_failed(index, source, failure, sent),
             }
             // Its record was the CLI's while the merge ran.
             if let Some(run) = self.agents.iter().find(|run| run.id == run_id) {
@@ -20445,7 +20459,17 @@ What to do\n\
         }
         // Requests for this agent waited in the inbox (poll_steer_inbox).
         self.steer_inbox_due = Some(Instant::now());
-        if let Some(request) = request {
+        let mut requests: Vec<String> = request.into_iter().collect();
+        if landed || sent {
+            // Asked for again meanwhile: the same answer, as a second merge would
+            // run into the turn the user may just have started.
+            let (again, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.merge_queue)
+                .into_iter()
+                .partition(|job| job.run_id == run_id);
+            self.merge_queue = rest.into();
+            requests.extend(again.into_iter().filter_map(|job| job.request));
+        }
+        for request in requests {
             let answer = if landed {
                 SteerDelivery::Delivered
             } else {
@@ -20464,6 +20488,20 @@ What to do\n\
         }
     }
 
+    /// Give an agent what was typed into it during its merge.
+    fn type_held(&mut self, index: usize, held: &[u8]) {
+        let run = &mut self.agents[index];
+        let Some(terminal) = run.terminal.as_mut().filter(|_| !held.is_empty()) else { return };
+        // The Enter behind a text goes on its own (see queue_enter_for).
+        let text = held.strip_suffix(b"\r").unwrap_or(held);
+        let (id, typed) = (run.id.clone(), terminal.write_input(text));
+        if let Err(error) = typed {
+            self.set_run_error(index, error.to_string());
+        } else if text.len() < held.len() {
+            self.queue_enter_for(&id);
+        }
+    }
+
     /// `sent`: the user pressed Enter in the agent's pane while it was merging.
     fn merge_landed(&mut self, index: usize, source: MergeSource, integration: IntegrationEvidence, sent: bool) {
         let cwd = self.cwd.clone();
@@ -20472,10 +20510,11 @@ What to do\n\
         let label = short_task(&run.task_summary);
         if sent || run.status == AgentStatus::Running {
             // The user sent it a new message meanwhile: the work before it
-            // landed and the live agent takes it in its workspace.
-            run.status = AgentStatus::Running;
+            // landed and the live agent takes it in its workspace. Its turn-start
+            // signal marks the row Running: an Enter on an empty prompt starts
+            // no turn, and nothing would end one.
             let _ = save_native_run_record(&cwd, run);
-            let message = format!("merged {label}; it is still running");
+            let message = format!("merged {label}; it stays open for your new message");
             self.notice = Some(message.clone());
             self.record_activity(message);
             return;
@@ -20493,10 +20532,11 @@ What to do\n\
         }
     }
 
-    fn merge_failed(&mut self, index: usize, source: MergeSource, failure: MergeFailure) {
+    fn merge_failed(&mut self, index: usize, source: MergeSource, failure: MergeFailure, sent: bool) {
         let MergeFailure { files, error } = failure;
         let run = &self.agents[index];
-        if !files.is_empty() && (source == MergeSource::Integration || run.status == AgentStatus::Running) {
+        let status = run.status;
+        if !files.is_empty() && (source == MergeSource::Integration || sent || status == AgentStatus::Running) {
             // Automatic integration merged nothing (the CLI restored the
             // pre-merge operation), and a resolver must not replace a turn the
             // user started meanwhile. drive_conflict_resolution takes it from here.
@@ -20520,6 +20560,10 @@ What to do\n\
         let (task, id) = (run.task.clone(), run.id.clone());
         self.pending_jj_conflict = Some(files);
         self.handle_merge_error(task, anyhow::anyhow!(error), None, Some(id));
+        if sent {
+            // Only the merge failed. A Failed row would not wake for the turn.
+            self.agents[index].status = status;
+        }
     }
 
     /// A merge landed: flip the row (and the rows it reviewed) to Merged, then

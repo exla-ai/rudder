@@ -29,6 +29,20 @@ const MAX_PTY_DRAIN_BYTES: usize = 64 * 1024;
 const PTY_DRAIN_BUDGET: Duration = Duration::from_millis(4);
 const OUTPUT_BACKPRESSURE_POLL: Duration = Duration::from_millis(5);
 
+/// Whether typed bytes hold an Enter. The line breaks inside a bracketed paste
+/// are text: they reach the prompt without sending it.
+pub fn has_enter(mut typed: &[u8]) -> bool {
+    let find = |bytes: &[u8], mark: &[u8]| bytes.windows(mark.len()).position(|at| at == mark);
+    while let Some(paste) = find(typed, b"\x1b[200~") {
+        if typed[..paste].contains(&b'\r') {
+            return true;
+        }
+        let Some(end) = find(&typed[paste..], b"\x1b[201~") else { return false };
+        typed = &typed[paste + end + b"\x1b[201~".len()..];
+    }
+    typed.contains(&b'\r')
+}
+
 fn enqueue_output(
     sender: &SyncSender<Vec<u8>>,
     mut chunk: Vec<u8>,
@@ -1418,10 +1432,13 @@ impl TerminalPane {
         self.held_input.get_or_insert_with(Vec::new);
     }
 
-    /// Hand the agent what was held. True when that included an Enter.
-    pub fn release_input(&mut self) -> bool {
-        let held = self.held_input.take().unwrap_or_default();
-        !held.is_empty() && self.write_input(&held).is_ok() && held.contains(&b'\r')
+    pub fn holds_input(&self) -> bool {
+        self.held_input.is_some()
+    }
+
+    /// Stop holding, and return what was written meanwhile.
+    pub fn release_input(&mut self) -> Vec<u8> {
+        self.held_input.take().unwrap_or_default()
     }
 
     pub fn write_input(&mut self, bytes: &[u8]) -> Result<()> {

@@ -891,6 +891,7 @@ function parseRoute(path) {
 }
 const projectPath = (ws) => `/app/p/${encodeURIComponent(ws)}`;
 const flowPath = (ws) => `${projectPath(ws)}/flow`;
+const transcriptPath = (ws, run) => `/api/app/transcript?workspace=${encodeURIComponent(ws)}&run=${encodeURIComponent(run)}&limit=300`;
 const agentPath = (ws, run) => `${projectPath(ws)}/a/${encodeURIComponent(run)}`;
 const threadPath = (path, run) => `${path}/thread/${encodeURIComponent(run)}`;
 const digestPath = (id) => (id ? `/app/digest/${encodeURIComponent(id)}` : "/app/digest");
@@ -1088,6 +1089,42 @@ document.addEventListener("click", (e) => {
   if (external && NATIVE) { e.preventDefault(); openExternal(a.href); }
   else if (external && a.target !== "_blank") { a.target = "_blank"; a.rel = "noopener noreferrer"; }
 });
+
+// Your own chat whose row the mouse rests on or presses is read then, so it is
+// there when the click opens it. The chat takes that read over and asks only
+// whether anything changed since (AgentScreen showRested). Not from a sleeping
+// machine, which a read would wake.
+const REST_MS = 65;
+const RESTED_MS = 10_000;
+const RESTED_WAIT_MS = 1000;
+let rested = null; // the last one: { key, at, stop, read: a promise of { t, etag }, null when it failed }
+let restingOn = null;
+let restTimer = null;
+function readChatOf(row) {
+  const route = parseRoute(row.pathname);
+  if (route.name !== "agent" || !store.state?.home?.connected) return;
+  const key = `${route.ws}|${route.run}`;
+  if (store.transcripts.has(key) || (rested?.key === key && Date.now() - rested.at < RESTED_MS)) return;
+  rested?.stop.abort();
+  const stop = new AbortController();
+  rested = { key, at: Date.now(), stop, read: livePoll(transcriptPath(route.ws, route.run), { signal: stop.signal }).then(({ data, etag }) => ({ t: data, etag }), () => null) };
+}
+function takeRested(key) {
+  if (rested?.key !== key || Date.now() - rested.at >= RESTED_MS) return null;
+  const taken = rested;
+  rested = null;
+  return taken;
+}
+document.addEventListener("pointerover", (e) => {
+  const row = e.pointerType === "mouse" && e.target instanceof Element ? e.target.closest("a[data-link]") : null;
+  if (row === restingOn) return;
+  restingOn = row;
+  clearTimeout(restTimer);
+  if (row) restTimer = setTimeout(readChatOf, REST_MS, row);
+});
+document.addEventListener("pointerdown", (e) => {
+  if (restingOn && e.pointerType === "mouse" && e.button === 0) readChatOf(restingOn);
+}, true);
 // Window-wide file drag-and-drop: dropping files anywhere on the window (the
 // conversation, empty space, or a split pane) attaches them to that pane's
 // composer, while non-file drags (such as sidebar project reordering) stay untouched.
@@ -6372,6 +6409,22 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   // The chat as the server last sent it and its ETag: a poll that finds it
   // unchanged is a 304 with no body (worker/transcripts.mjs transcriptPoll).
   let tag = { t: null, etag: null };
+  let early = null; // the copy showRested drew, until the chat's own first read
+  // The read begun before the click (readChatOf), drawn first when it is there
+  // in time: the chat's own read then only asks what changed since.
+  async function showRested() {
+    const taken = ro || allAgents ? null : takeRested(key);
+    if (!taken) return;
+    const got = await Promise.race([taken.read, new Promise((done) => setTimeout(done, RESTED_WAIT_MS, null))]);
+    if (!got) { taken.stop.abort(); return; }
+    if (destroyed || store.transcripts.has(key)) return;
+    tag = got;
+    early = got.t;
+    store.transcripts.set(key, got.t);
+    syncEditor(ws, run);
+    reconcilePending(got.t);
+    paint();
+  }
   async function loadTranscript({ replace = false } = {}) {
     if (destroyed || closedNow || (inflight && !replace)) return;
     // A message receipt, edit, or explicit refresh needs a snapshot taken
@@ -6395,6 +6448,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       if (!ro && shown() && watch.wanted()) page.set("watch", "1");
       const query = page.toString();
       const have = store.transcripts.get(key);
+      // One edited elsewhere since the early copy is no reset to report.
+      const fromEarly = have && have === early;
+      early = null;
       const { data: t, etag, watch: ticket } = await livePoll(transcriptUrl(query ? `&${query}` : ""), { etag: have && have === tag.t ? tag.etag : null, signal: controller.signal });
       if (controller.signal.aborted) return;
       if (ticket && shown()) watch.open(ticket);
@@ -6412,7 +6468,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
       tag = { t, etag };
       // An edit started a new conversation: the pages loaded above were the old one's.
       if (pin && t.conversation !== store.earlier.get(key).conversation) store.earlier.delete(key);
-      if (have?.conversation && t.conversation && have.conversation !== t.conversation) {
+      if (!fromEarly && have?.conversation && t.conversation && have.conversation !== t.conversation) {
         const hadEdit = (store.pending.get(key) || []).some((p) => p.editTarget || p.editRequest);
         const prevCount = (have.messages || []).length;
         const nextCount = (t.messages || []).length;
@@ -6501,7 +6557,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
   // The chat's transcript request. A teammate's agent is read through the team view.
   const transcriptUrl = (page) => ro
     ? `/api/app/team/transcript?member=${encodeURIComponent(member)}&workspace=${encodeURIComponent(ws)}&run=${encodeURIComponent(run)}&limit=300${page}`
-    : `/api/app/transcript?workspace=${encodeURIComponent(ws)}&run=${encodeURIComponent(run)}&limit=300${page}`;
+    : `${transcriptPath(ws, run)}${page}`;
 
   // "Load earlier messages": the page before the oldest one shown, put in
   // above it. The first one pins the newest page's start (loadTranscript).
@@ -7174,6 +7230,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     // A teammate's agent: its title and status come from the team view.
     if (ro) loadTeamFor(member).then(() => { if (!destroyed) paint(); });
     try {
+      await showRested();
       await loadTranscript();
     } finally {
       ticking = false;

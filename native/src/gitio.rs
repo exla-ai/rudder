@@ -528,8 +528,9 @@ pub(crate) const RUDDER_WORKSPACE_NAME_PREFIX: &str = "rudder-";
 /// `jj workspace list` as the workspace GC reads it.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct WorkspaceRegistry {
-    /// Rudder's own workspaces that no live row owns.
-    pub(crate) forget: Vec<String>,
+    /// Rudder's own workspaces that no live row owns, with their root when jj
+    /// says where it is.
+    pub(crate) orphans: Vec<(String, Option<PathBuf>)>,
     /// Roots of workspaces somebody else made.
     pub(crate) foreign_roots: Vec<PathBuf>,
     /// Somebody else's workspace is registered but jj did not say where it is,
@@ -563,7 +564,7 @@ pub(crate) fn classify_registered_workspaces(
             continue;
         }
         if name.starts_with(RUDDER_WORKSPACE_NAME_PREFIX) {
-            registry.forget.push(name.to_string());
+            registry.orphans.push((name.to_string(), root));
         } else if let Some(root) = root {
             registry.foreign_roots.push(root);
         } else {
@@ -2327,7 +2328,8 @@ pub(crate) fn jj_identity_problem(cwd: &Path) -> Option<String> {
 }
 
 /// Tear down a closed/merged jj workspace: forget it from jj's registry AND
-/// remove its on-disk directory (a full working-copy checkout). The interactive
+/// take its on-disk directory (a full working-copy checkout) away. The files are
+/// only set aside; `delete_set_aside_workspaces` deletes them. The interactive
 /// `dd` delete used to run `git worktree remove` here, which fails on a jj
 /// workspace and leaked both the directory and the registry entry.
 ///
@@ -2364,18 +2366,12 @@ pub(crate) fn forget_jj_workspace(
             );
         }
     }
-    // No update may put a file in the folder while it is being deleted.
+    // No update may put a file in the folder while it is being moved.
     context_written().insert(path.to_path_buf(), u64::MAX);
-    remove_fork_state(path);
-    let removed = if path.exists() {
-        unlock_overlay_work(&path.join(".jj").join("working_copy").join("work"));
-        fs::remove_dir_all(path)
-    } else {
-        Ok(())
-    };
-    // A folder that could not be deleted gets updates again.
+    let moved = set_aside_workspace(path);
+    // A folder that could not be moved gets updates again.
     context_written().insert(path.to_path_buf(), next_context_sequence());
-    Ok(removed?)
+    Ok(moved?)
 }
 
 /// Record a workspace's on-disk edits in its jj working-copy commit. Forgetting
@@ -2394,21 +2390,175 @@ pub(crate) fn snapshot_jj_workspace(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Saves everything in a workspace nobody uses any more in its jj commit, before
+/// a sweep forgets and deletes it. Fails when anything might not be saved: jj
+/// itself exits 0 for files it left out and for a workspace it has forgotten.
+/// The rules are those of `saveWorkspace` in cloud/worker/cleanup.mjs. Reads the
+/// whole tree, so never on the App loop.
+pub(crate) fn save_workspace(path: &Path) -> Result<()> {
+    if let Some(repo) = repo_inside(path)? {
+        anyhow::bail!("{} is a repo of its own", repo.display());
+    }
+    if let Some(layer) = missing_layer(path)? {
+        anyhow::bail!("its warm snapshot {} is gone", layer.display());
+    }
+    // `-R .`: without a .jj here jj would snapshot the project's own checkout.
+    let jj = |args: &[&str]| run_jj_checked(Command::new(jj_program()).args(["-R", "."]).args(args).current_dir(path));
+    let mut saved = jj(&["util", "snapshot"]);
+    if saved.as_ref().is_err_and(|error| error.to_string().contains("stale")) {
+        // Another workspace rewrote its commit. A fork's files can only be
+        // updated inside its mount.
+        let mut state = path.as_os_str().to_owned();
+        state.push(".fork");
+        let enter = PathBuf::from(state).join("enter");
+        let mut update = if enter.is_file() {
+            let mut command = Command::new(enter);
+            command.arg(jj_program());
+            command
+        } else {
+            Command::new(jj_program())
+        };
+        run_jj_checked(update.arg("rudder-update-stale").current_dir(path))?;
+        saved = jj(&["util", "snapshot"]);
+    }
+    let said = saved?;
+    if said.contains("Refused to snapshot") {
+        anyhow::bail!("{}", said.split("\nHint:").next().unwrap_or(&said));
+    }
+    jj(&["log", "--ignore-working-copy", "--no-graph", "-r", "@", "-T", "commit_id"]).map(drop)
+}
+
+/// What jj wrote to stderr, as the error when it failed.
+fn run_jj_checked(command: &mut Command) -> Result<String> {
+    let output = command.stdin(Stdio::null()).output()?;
+    let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !output.status.success() {
+        anyhow::bail!("{said}");
+    }
+    Ok(said)
+}
+
+/// A Git or jj repo inside a workspace, outside build output. Its commits are
+/// nowhere else, and jj leaves its files out.
+fn repo_inside(workspace: &Path) -> Result<Option<PathBuf>> {
+    let own = workspace.join(".jj");
+    if own.join("repo").is_dir() {
+        return Ok(Some(own));
+    }
+    let upper = own.join("working_copy").join("upper");
+    let mut roots = vec![workspace.to_path_buf()];
+    if upper.is_dir() {
+        roots.push(upper);
+    }
+    let mut stack = roots.clone();
+    while let Some(dir) = stack.pop() {
+        let is_root = roots.contains(&dir);
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let (name, is_dir) = (entry.file_name(), entry.file_type()?.is_dir());
+            if if is_root { name == ".git" && is_dir } else { name == ".git" || name == ".jj" } {
+                return Ok(Some(entry.path()));
+            }
+            if is_dir && ![".jj", "target", "node_modules", "dist"].iter().any(|skip| name == *skip) {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A layer under an overlay fork that no longer exists. Its .gitignore files go
+/// with it, so a snapshot would record ignored files, secrets included.
+fn missing_layer(workspace: &Path) -> Result<Option<PathBuf>> {
+    let state = workspace.join(".jj").join("working_copy");
+    if !state.join("upper").exists() {
+        return Ok(None);
+    }
+    let lower = PathBuf::from(fs::read_to_string(state.join("lower"))?.trim());
+    if !lower.exists() {
+        return Ok(Some(lower));
+    }
+    let mut list = fs::canonicalize(&lower)?.into_os_string();
+    list.push(".lowerdir");
+    let list = PathBuf::from(list);
+    if !list.exists() {
+        return Ok(None);
+    }
+    Ok(fs::read_to_string(list)?
+        .split([':', '\n'])
+        .filter(|layer| !layer.is_empty())
+        .map(PathBuf::from)
+        .find(|layer| !layer.exists()))
+}
+
 /// OverlayFS leaves a mode-000 `work/work` that blocks recursive removal.
 fn unlock_overlay_work(work: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
     let _ = fs::set_permissions(work.join("work"), fs::Permissions::from_mode(0o700));
 }
 
-/// Removes an overlay fork's `<workspace>.fork/` state (see src/warm-snapshot.ts).
-pub(crate) fn remove_fork_state(workspace: &Path) {
+/// Where a workspace's files wait to be deleted, beside it so the move is one
+/// rename. It is no checkout itself, so no sweep takes it for a workspace.
+const DELETING_DIR: &str = ".deleting";
+
+/// Moves a workspace and its overlay fork's `<workspace>.fork/` state (see
+/// src/warm-snapshot.ts) into the group's `.deleting/`. A rename takes the same
+/// moment for any number of files, so the App loop can do it. The workspace goes
+/// first: one that cannot be moved keeps its fork state and still works.
+pub(crate) fn set_aside_workspace(workspace: &Path) -> std::io::Result<()> {
     let mut state = workspace.as_os_str().to_owned();
     state.push(".fork");
-    let state = PathBuf::from(state);
-    if state.is_dir() {
-        unlock_overlay_work(&state.join("work"));
-        let _ = fs::remove_dir_all(&state);
+    for path in [workspace.to_path_buf(), PathBuf::from(state)] {
+        if !path.is_dir() {
+            continue;
+        }
+        let deleting = path.with_file_name(DELETING_DIR);
+        fs::create_dir_all(&deleting)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        fs::rename(&path, deleting.join(format!("{name}-{stamp}")))?;
     }
+    Ok(())
+}
+
+/// Deletes what `set_aside_workspace` moved away under these workspace groups,
+/// and what an earlier dashboard left when it closed first. Seconds for a big
+/// tree, so never on the App loop. One caller at a time: two would trip over
+/// each other's files. One that cannot be deleted does not hold up the rest.
+pub(crate) fn delete_set_aside_workspaces(groups: &[PathBuf]) -> Result<()> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut result = Ok(());
+    for group in groups {
+        for path in set_aside_in(group) {
+            unlock_overlay_work(&path.join("work"));
+            unlock_overlay_work(&path.join(".jj").join("working_copy").join("work"));
+            if let Err(error) = fs::remove_dir_all(&path) {
+                result = Err(anyhow::anyhow!("could not delete {}: {error}", path.display()));
+            }
+        }
+    }
+    result
+}
+
+/// The folders of agent workspaces under a repo. Both spellings: a repo that ran
+/// a pre-rename Rudder still has workspaces under the legacy path. A checkout
+/// placed straight under .rudder-workspaces is not a group: its folders are its
+/// own files.
+pub(crate) fn workspace_groups(repo: &Path) -> Vec<PathBuf> {
+    [AGENT_WORKSPACES_DIR, LEGACY_AGENT_WORKSPACES_DIR]
+        .iter()
+        .filter_map(|dir| fs::read_dir(repo.join(dir)).ok())
+        .flat_map(|groups| groups.flatten().map(|group| group.path()))
+        .filter(|group| !is_checkout_dir(group))
+        .collect()
+}
+
+/// The folders waiting to be deleted in a workspace group.
+pub(crate) fn set_aside_in(group: &Path) -> Vec<PathBuf> {
+    fs::read_dir(group.join(DELETING_DIR))
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default()
 }
 
 /// `rudder-jj` next to this executable (jj plus Rudder's store backend and

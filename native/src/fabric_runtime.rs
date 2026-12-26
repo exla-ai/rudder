@@ -8,7 +8,7 @@ use crate::agent_link::{
     AgentLinkOperation, AgentLinkOutcome, AgentSteerMode, PeerMessage,
 };
 use rudder_engine::agent_api::AgentIdentityFile;
-use rudder_engine::journal::{CapabilityGrant, Journal, OwnerFence};
+use rudder_engine::journal::{CapabilityGrant, Journal, OwnerFence, PROJECT_PEERS};
 use rudder_engine::journal::{EffectClaim, Reconciliation, RuntimeObservation, RuntimePhase};
 use rudder_engine::paths::FabricPaths;
 use serde::{Deserialize, Serialize};
@@ -361,11 +361,6 @@ impl RuntimeState {
         }
         let mut notices = Vec::new();
         let home = signals::rudder_home();
-        let peers = journal
-            .owned_runs(owner)?
-            .into_iter()
-            .map(|run| (run.run_id, run.run_epoch))
-            .collect();
         for index in 0..app.agents.len() {
             let run = &app.agents[index];
             if run.plain_process || is_cloud_owned_agent(run) {
@@ -395,7 +390,18 @@ impl RuntimeState {
             let epoch = journal.run_epoch(&owner.project_id, &run.id)?;
             let run_home = home.clone();
             let identity = match &run_home {
-                Some(home) => Some(issue_identity(home, journal, owner, &run.id, epoch, &peers, now)?),
+                Some(home) => match issue_identity(home, journal, owner, &run.id, epoch, now) {
+                    Ok(path) => Some(path),
+                    // The agent keeps its credential; the next pass tries again.
+                    Err(error) if error.is::<io::Error>() => {
+                        let notice = format!("agent credential not renewed yet: {error}");
+                        if app.notice.as_ref() != Some(&notice) && !notices.contains(&notice) {
+                            notices.push(notice);
+                        }
+                        None
+                    }
+                    Err(error) => return Err(error),
+                },
                 None => None,
             };
             let replaced = self
@@ -485,7 +491,8 @@ impl RuntimeState {
                     && !slot.draining
                     && slot.broker_work.is_none()
                     && slot.projection_hash != Some(hash)
-                    && slot.broker_failed_hash != Some(hash)
+                    // A running broker retries a failed credential update.
+                    && (slot.broker.is_some() || slot.broker_failed_hash != Some(hash))
                 {
                     let socket =
                         agent_broker::socket_path(home, &owner.project_id, &run.id, &slot.attempt);
@@ -619,11 +626,12 @@ impl RuntimeState {
                     slot.broker_failed_hash = None;
                 }
                 Err(error) => {
-                    slot.broker_failed_hash = Some(result.hash);
-                    app.push_activity(format!(
-                        "{}: agent tools unavailable: {error}",
-                        result.run_id
-                    ));
+                    if slot.broker_failed_hash.replace(result.hash) != Some(result.hash) {
+                        app.push_activity(format!(
+                            "{}: agent tools unavailable: {error}",
+                            result.run_id
+                        ));
+                    }
                     continue;
                 }
             }
@@ -1258,7 +1266,6 @@ fn issue_identity(
     owner: &OwnerFence,
     run_id: &str,
     run_epoch: u64,
-    recipients: &BTreeMap<String, u64>,
     now: i64,
 ) -> Result<PathBuf> {
     let path = identity_path(home, owner, run_id);
@@ -1274,6 +1281,9 @@ fn issue_identity(
         "command:steer",
         "command:interrupt",
         "command:resume",
+        // Peers are read from the journal at each call, so an agent joining or
+        // restarting changes no other agent's credential.
+        PROJECT_PEERS,
     ]
     .into_iter()
     .map(str::to_string)
@@ -1284,7 +1294,7 @@ fn issue_identity(
         run_id: run_id.into(),
         run_epoch,
         operations,
-        recipients: recipients.clone(),
+        recipients: BTreeMap::new(),
         scopes,
         topics: BTreeSet::new(),
         expires_at_ms: Some(
@@ -1292,20 +1302,17 @@ fn issue_identity(
                 .context("identity expiry overflow")?,
         ),
     };
+    let mut current = false;
     if let (Some(identity), Some(previous)) = (&old_identity, &old_grant) {
         let mut expected = grant.clone();
         expected.expires_at_ms = previous.grant.expires_at_ms;
-        if previous.format_version == 1
+        current = previous.format_version == 1
             && previous.owner_epoch == owner.epoch
             && previous.grant == expected
             && identity.project_id == owner.project_id
             && identity.run_id == run_id
             && identity.run_epoch == run_epoch
             && identity.owner_epoch == owner.epoch
-            && previous
-                .grant
-                .expires_at_ms
-                .is_some_and(|at| at > now + 60_000)
             && journal
                 .authenticate_agent(&identity.token, now)
                 .is_ok_and(|auth| {
@@ -1313,16 +1320,23 @@ fn issue_identity(
                         && auth.run_id == run_id
                         && auth.run_epoch == run_epoch
                         && auth.owner_epoch == owner.epoch
-                })
+                });
+        if current
+            && previous
+                .grant
+                .expires_at_ms
+                .is_some_and(|at| at > now + 60_000)
         {
             return Ok(path);
         }
     }
     let token = journal.issue_capability(owner, &grant, now)?;
-    // Revoke the old credential before publishing the new one. A file failure
-    // fails closed and the next actor heartbeat remints instead of broadening
-    // a stale process's authority.
-    if let Some(previous) = old_identity.filter(|old| old.project_id == owner.project_id) {
+    // A daily renewal grants exactly what the old credential did, so the old
+    // one stays usable for its last minute while the agent's broker picks up
+    // the new file. Any other replacement is revoked before publication: a
+    // file failure fails closed and the next actor heartbeat remints instead
+    // of broadening a stale process's authority.
+    if let Some(previous) = old_identity.filter(|old| !current && old.project_id == owner.project_id) {
         journal.revoke_capability(owner, &previous.token, now)?;
     }
     let identity = AgentIdentityFile {
@@ -1392,18 +1406,12 @@ pub(crate) fn prepare_agent_tools(
     let mut journal = Journal::open(&paths.journal)?;
     let attempt = uuid::Uuid::new_v4().to_string();
     let epoch = journal.observe_run_attempt(&owner, run_id, &attempt, epoch_ms()?)?;
-    let recipients = journal
-        .owned_runs(&owner)?
-        .into_iter()
-        .map(|run| (run.run_id, run.run_epoch))
-        .collect();
     let identity = issue_identity(
         &home,
         &mut journal,
         &owner,
         run_id,
         epoch,
-        &recipients,
         epoch_ms()?,
     )?;
     let broker_socket = agent_broker::socket_path(&home, &owner.project_id, run_id, &attempt);

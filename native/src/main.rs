@@ -89,6 +89,7 @@ mod agent_mcp;
 mod artifacts;
 mod agent_broker;
 mod launch;
+mod launch_notes;
 mod machine_room;
 use crate::launch::*;
 mod models;
@@ -1024,6 +1025,10 @@ struct App {
     /// drains them into the notice line.
     bg_notice_tx: mpsc::Sender<String>,
     bg_notice_rx: mpsc::Receiver<String>,
+    /// Workspaces the sweep has saved in jj, or why it could not.
+    workspace_sweep_rx: Option<mpsc::Receiver<(SweepTarget, std::result::Result<(), String>)>>,
+    /// Workspaces the sweep could not save or take away, said once.
+    workspaces_kept: HashSet<PathBuf>,
     task_routing_tx: mpsc::Sender<TaskRoutingOutcome>,
     task_routing_rx: mpsc::Receiver<TaskRoutingOutcome>,
     /// Launches whose jj workspace is being prepared on a background thread,
@@ -1233,7 +1238,7 @@ struct App {
     publish_pr_state_rx: Option<mpsc::Receiver<HashMap<u64, String>>>,
     publish_pr_state_interval: Duration,
     last_publish_pr_state: Option<Instant>,
-    /// Cadence gate for the merged-workspace GC sweep (gc_merged_workspaces).
+    /// Cadence gate for the merged-workspace GC sweep (start_workspace_sweep).
     last_workspace_gc: Instant,
     /// Cadence gate for the once-a-second housekeeping in poll_agents.
     last_slow_poll: Instant,
@@ -2760,6 +2765,8 @@ impl App {
             context_writer: context_writer::ContextWriter::new(bg_notices.0.clone()),
             bg_notice_tx: bg_notices.0,
             bg_notice_rx: bg_notices.1,
+            workspace_sweep_rx: None,
+            workspaces_kept: HashSet::new(),
             task_routing_tx: task_routing.0,
             task_routing_rx: task_routing.1,
             pending_launches: HashMap::new(),
@@ -12689,7 +12696,9 @@ impl App {
                     None
                 };
                 let error = unsaved.or_else(|| {
+                    let group = path.parent().map(Path::to_path_buf);
                     forget_jj_workspace(&cwd, &name, &path)
+                        .and_then(|()| crate::gitio::delete_set_aside_workspaces(group.as_slice()))
                         .err()
                         .map(|error| format!("failed to remove jj workspace: {error}"))
                 });
@@ -17388,92 +17397,186 @@ impl App {
         }
     }
 
-    /// Scheduler step: drain ready planned nodes into live agents while a slot is
-    /// free. A node is ready when all its hard deps are merged (or reference ids
-    /// absent from the plan, treated as satisfied so the DAG never deadlocks).
-    /// Soft deps never gate. Runs on a coarse tick and after a plan is queued.
-    /// Integrate every plan node that has finished cleanly (in
-    /// review, not main, not already skipped for a conflict) so its hard children
-    /// unblock. A recorded conflict itself prevents another attempt until it is
-    /// resolved; integration stops at the first conflict to avoid stacking changes.
-    /// After merging, drain the
-    /// scheduler so newly-ready children launch.
-    /// Reclaim disk from MERGED nodes' jj workspaces. Each agent runs in a full
-    /// working-copy checkout under `.rudder-workspaces`; once a node is merged its
-    /// code lives in main, so the checkout is pure redundancy. We keep it for a
-    /// short grace window (default 1h, `RUDDER_WORKTREE_GC_GRACE_SECS`) so a
-    /// just-merged node stays re-goalable, then this sweep forgets the workspace
-    /// and removes the directory. Only MERGED, non-main jj runs whose checkout
-    /// has been idle past the grace are touched; the merged row stays in the
-    /// dashboard with its workspace path nulled. Capped per sweep so a large
-    /// backlog (e.g. the piles already on disk) drains without a UI stall.
-    fn gc_merged_workspaces(&mut self) {
-        // See `merged_workspace_is_sweepable` for why a live pane is untouchable.
-        const MAX_PER_SWEEP: usize = 3;
-        let grace = Duration::from_secs(
-            std::env::var("RUDDER_WORKTREE_GC_GRACE_SECS")
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(3600),
+    /// Reclaim workspaces nobody uses any more: those of merged rows
+    /// (`merged_workspaces`) and those no row owns (`orphan_workspaces`). Each is
+    /// first saved in jj, off the App loop; `finish_workspace_sweep` then takes
+    /// it away if it is still unused. One that cannot be saved is kept, and said
+    /// once: it is not tried again until the dashboard restarts.
+    fn start_workspace_sweep(&mut self) {
+        const MAX_MERGED_PER_SWEEP: usize = 3;
+        if self.workspace_sweep_rx.is_some() {
+            return;
+        }
+        let mut targets = self.merged_workspaces();
+        targets.retain(|target| !self.workspaces_kept.contains(&target.path));
+        targets.truncate(MAX_MERGED_PER_SWEEP);
+        targets.extend(self.forget_missing_orphans().into_iter().filter(|orphan| orphan.idle).map(|orphan| orphan.target));
+        targets.retain(|target| !self.workspaces_kept.contains(&target.path));
+        // What a dashboard that closed first had set aside.
+        self.delete_set_aside_in_background(
+            crate::gitio::workspace_groups(&self.cwd)
+                .into_iter()
+                .filter(|group| !crate::gitio::set_aside_in(group).is_empty())
+                .collect(),
         );
-        let now = std::time::SystemTime::now();
-        let repo = self.cwd.clone();
-        let mut cleaned = 0usize;
-        let mut swept: Vec<String> = Vec::new();
-        let mut failed: Vec<String> = Vec::new();
-        for run in self.agents.iter_mut() {
-            if cleaned + failed.len() >= MAX_PER_SWEEP {
-                break;
-            }
-            let (Some(name), Some(path)) = (run.workspace_name.clone(), run.workspace_path.clone())
-            else {
-                continue;
-            };
-            if !merged_workspace_is_sweepable(run, now, grace) {
-                continue;
-            }
-            let label = path
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if let Err(error) = forget_jj_workspace(&repo, &name, &path) {
-                failed.push(format!("sweeping merged workspace {label} ({}) failed: {error}", run.id));
-                continue;
-            }
-            run.workspace_path = None;
-            cleaned += 1;
-            // Durable, not just a notice: "where did my workspace go?" has to
-            // be answerable after the fact.
-            swept.push(format!("swept merged workspace {label} ({})", run.id));
-            if let Err(error) = save_native_run_record(&repo, run) {
-                failed.push(format!("saving {} after sweeping its workspace failed: {error}", run.id));
-            }
+        if targets.is_empty() {
+            return;
         }
-        if cleaned > 0 {
-            self.notice = Some(format!(
-                "reclaimed {cleaned} merged workspace{} from disk",
-                if cleaned == 1 { "" } else { "s" }
-            ));
-        }
-        if let Some(last) = failed.last() {
-            self.notice = Some(last.clone());
-        }
-        if cleaned > 0 || !failed.is_empty() {
-            for entry in swept.into_iter().chain(failed) {
-                self.push_activity(entry);
-            }
-            self.dirty = true;
+        let (tx, rx) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name("rudder-workspace-save".to_string())
+            .spawn(move || {
+                for target in targets {
+                    let saved = crate::gitio::save_workspace(&target.path).map_err(|error| format!("{error:#}"));
+                    if tx.send((target, saved)).is_err() {
+                        return;
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => self.workspace_sweep_rx = Some(rx),
+            Err(error) => self.notice = Some(format!("reclaiming a workspace: {error}")),
         }
     }
 
-    /// Sweep ORPHANED jj workspaces — ones under `.rudder-workspaces` (or in jj's
+    /// Take away one workspace the sweep has saved, if it is still unused: an
+    /// agent may have started in it meanwhile.
+    fn finish_workspace_sweep(&mut self) {
+        let Some(rx) = &self.workspace_sweep_rx else {
+            return;
+        };
+        let (target, saved) = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.workspace_sweep_rx = None;
+                return;
+            }
+        };
+        let label = target.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let unused = if target.run_id.is_some() {
+            self.merged_workspaces().contains(&target)
+        } else {
+            self.orphan_workspaces().iter().any(|orphan| orphan.idle && orphan.target == target)
+        };
+        if !unused {
+            return;
+        }
+        let taken = match saved {
+            Err(error) => Err(format!("kept workspace {label}: could not record its changes in jj: {error}")),
+            Ok(()) => forget_jj_workspace(&self.cwd, target.name.as_deref().unwrap_or(""), &target.path)
+                .map_err(|error| format!("sweeping workspace {label} failed: {error}")),
+        };
+        self.dirty = true;
+        if let Err(message) = taken {
+            self.workspaces_kept.insert(target.path);
+            self.push_activity(message.clone());
+            self.notice = Some(message);
+            return;
+        }
+        self.notice = Some(format!("reclaimed workspace {label} from disk"));
+        self.delete_set_aside_in_background(target.path.parent().map(Path::to_path_buf).into_iter().collect());
+        let Some(id) = target.run_id else {
+            return;
+        };
+        // Durable, not just a notice: "where did my workspace go?" has to be
+        // answerable after the fact.
+        self.push_activity(format!("swept merged workspace {label} ({id})"));
+        let repo = self.cwd.clone();
+        if let Some(run) = self.agents.iter_mut().find(|run| run.id == id) {
+            run.workspace_path = None;
+            if let Err(error) = save_native_run_record(&repo, run) {
+                let message = format!("saving {id} after sweeping its workspace failed: {error}");
+                self.push_activity(message.clone());
+                self.notice = Some(message);
+            }
+        }
+    }
+
+    /// Workspaces of MERGED, non-main jj runs whose checkout has been idle past
+    /// the grace. The merged row stays in the dashboard with its workspace path
+    /// nulled. See `merged_workspace_is_sweepable` for why a live pane is
+    /// untouchable.
+    fn merged_workspaces(&self) -> Vec<SweepTarget> {
+        let (now, grace) = (std::time::SystemTime::now(), workspace_gc_grace());
+        self.agents
+            .iter()
+            .filter(|run| merged_workspace_is_sweepable(run, now, grace))
+            .filter_map(|run| {
+                Some(SweepTarget {
+                    path: run.workspace_path.clone()?,
+                    name: Some(run.workspace_name.clone()?),
+                    run_id: Some(run.id.clone()),
+                })
+            })
+            .collect()
+    }
+
+    /// Delete the files the sweeps set aside, off the App loop: a full checkout
+    /// takes seconds. Files left by a dashboard that closed first are in these
+    /// groups too.
+    fn delete_set_aside_in_background(&self, groups: Vec<PathBuf>) {
+        if groups.is_empty() {
+            return;
+        }
+        let tx = self.bg_notice_tx.clone();
+        let spawned = thread::Builder::new()
+            .name("rudder-workspace-gc".to_string())
+            .spawn(move || {
+                if let Err(error) = crate::gitio::delete_set_aside_workspaces(&groups) {
+                    let _ = tx.send(format!("reclaiming a workspace: {error:#}"));
+                }
+            });
+        if let Err(error) = spawned {
+            let _ = self.bg_notice_tx.send(format!("reclaiming a workspace: {error}"));
+        }
+    }
+
+    /// ORPHANED jj workspaces: ones under `.rudder-workspaces` (or in jj's
     /// registry) that no live agent row owns, e.g. after rows were cleared or a
-    /// plan was collapsed on reload. `gc_merged_workspaces` only reaches merged
+    /// plan was collapsed on reload. `merged_workspaces` only reaches merged
     /// ROWS; without this, orphans pile up on disk (observed: 4.1 GB / 10 dirs).
     /// Safe by construction: it never touches a path owned by any current agent
-    /// row, never touches `default` or a dir outside `.rudder-workspaces`, waits
-    /// out the grace window, and skips while a resolver/rebase churns the op log.
-    fn gc_orphan_workspaces(&mut self) {
+    /// row, never touches `default` or a dir outside `.rudder-workspaces`, says
+    /// which waited out the grace window, and finds none while a resolver/rebase
+    /// churns the op log.
+    fn orphan_workspaces(&self) -> Vec<OrphanWorkspace> {
+        self.orphans_and_registry().0
+    }
+
+    /// Forget the registered workspaces no row owns whose directory is gone. One
+    /// that still has its directory stays registered until it is swept: jj cannot
+    /// save the files of a workspace it has forgotten. Returns the orphans.
+    fn forget_missing_orphans(&mut self) -> Vec<OrphanWorkspace> {
+        let (orphans, registered) = self.orphans_and_registry();
+        for (name, root) in registered {
+            // An older jj does not say where a workspace is.
+            if root.map_or(!orphans.is_empty(), |root| {
+                orphans.iter().any(|orphan| crate::gitio::canonical_or_raw(&orphan.target.path) == root)
+            }) {
+                continue;
+            }
+            // Forgetting reads only the repo view, so it skips the snapshot too.
+            let failure = match Command::new("jj")
+                .args(["--ignore-working-copy", "workspace", "forget", &name])
+                .current_dir(&self.cwd)
+                .stdin(std::process::Stdio::null())
+                .output()
+            {
+                Ok(output) if output.status.success() => continue,
+                Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                Err(error) => error.to_string(),
+            };
+            let message = format!("forgetting orphaned jj workspace {name} failed: {failure}");
+            self.push_activity(message.clone());
+            self.notice = Some(message);
+            self.dirty = true;
+        }
+        orphans
+    }
+
+    /// The orphaned checkouts, and jj's own list of workspaces no row owns.
+    fn orphans_and_registry(&self) -> (Vec<OrphanWorkspace>, Vec<(String, Option<PathBuf>)>) {
         // A workspace being prepared is registered with jj before any row
         // records it, so the sweep below would forget it mid-launch.
         if !self.pending_launches.is_empty()
@@ -17483,14 +17586,9 @@ impl App {
                 .iter()
                 .any(|run| run.merge_resolver && run.status == AgentStatus::Running)
         {
-            return;
+            return Default::default();
         }
-        let grace = Duration::from_secs(
-            std::env::var("RUDDER_WORKTREE_GC_GRACE_SECS")
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(3600),
-        );
+        let grace = workspace_gc_grace();
         let now = std::time::SystemTime::now();
         let repo = self.cwd.clone();
         // Everything a live agent row owns is off-limits (its own checkout path,
@@ -17518,10 +17616,10 @@ impl App {
             .map(|path| crate::gitio::canonical_or_raw(path))
             .collect();
 
-        // 1) Forget Rudder's own registry entries that no live row owns. A
-        // workspace somebody else made (any name Rudder does not give) stays
-        // registered, and its directory is protected below: one made by hand
-        // for a scorer was forgotten under it a minute after it was created.
+        // 1) Rudder's own registry entries that no live row owns. A workspace
+        // somebody else made (any name Rudder does not give) stays registered,
+        // and its directory is protected below: one made by hand for a scorer
+        // was forgotten under it a minute after it was created.
         // Read-only: without --ignore-working-copy every listing snapshots the
         // user's checkout and writes an operation to the shared op log, once a
         // minute, racing the agents' own jj commands.
@@ -17550,80 +17648,45 @@ impl App {
                 )
             })
             .unwrap_or_default();
-        // Forgetting reads only the repo view, so it skips the snapshot too.
-        for name in &registry.forget {
-            let failure = match Command::new("jj")
-                .args(["--ignore-working-copy", "workspace", "forget", name])
-                .current_dir(&repo)
-                .stdin(std::process::Stdio::null())
-                .output()
-            {
-                Ok(output) if output.status.success() => continue,
-                Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                Err(error) => error.to_string(),
-            };
-            let message = format!("forgetting orphaned jj workspace {name} failed: {failure}");
-            self.push_activity(message.clone());
-            self.notice = Some(message);
-            self.dirty = true;
-        }
         if registry.foreign_root_unknown {
-            return;
+            return (Vec::new(), Vec::new());
         }
         let foreign_roots: HashSet<PathBuf> = registry.foreign_roots.into_iter().collect();
 
-        // 2) Remove orphan checkouts under .rudder-workspaces/<group>/<node> that
-        // no live row owns and that have sat idle past the grace window. Only a
-        // checkout is reclaimable, and a checkout placed straight under
-        // .rudder-workspaces is not a group: its folders are its own files.
-        let mut removed = 0usize;
-        // Both spellings: a repo that ran a pre-rename Rudder still has orphan
-        // directories under the legacy path, and they are just as reclaimable.
-        for dir in [
-            crate::gitio::AGENT_WORKSPACES_DIR,
-            crate::gitio::LEGACY_AGENT_WORKSPACES_DIR,
-        ] {
-            let root = repo.join(dir);
-            if let Ok(groups) = fs::read_dir(&root) {
-                for group in groups.flatten() {
-                    if crate::gitio::is_checkout_dir(&group.path()) {
-                        continue;
-                    }
-                    let Ok(entries) = fs::read_dir(group.path()) else {
-                        continue;
-                    };
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if !path.is_dir()
-                            || live_paths.contains(&path)
-                            || !crate::gitio::is_checkout_dir(&path)
-                        {
-                            continue;
-                        }
-                        let canonical = crate::gitio::canonical_or_raw(&path);
-                        if live_roots.contains(&canonical) || foreign_roots.contains(&canonical) {
-                            continue;
-                        }
-                        let idle = fs::metadata(&path)
-                            .and_then(|meta| meta.modified())
-                            .ok()
-                            .and_then(|mtime| now.duration_since(mtime).ok())
-                            .map(|age| age >= grace)
-                            .unwrap_or(false);
-                        if idle && fs::remove_dir_all(&path).is_ok() {
-                            removed += 1;
-                        }
-                    }
+        // 2) Orphan checkouts under .rudder-workspaces/<group>/<node> that no live
+        // row owns. Only a checkout is reclaimable.
+        let mut orphans = Vec::new();
+        for group in crate::gitio::workspace_groups(&repo) {
+            let Ok(entries) = fs::read_dir(group) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir()
+                    || live_paths.contains(&path)
+                    || !crate::gitio::is_checkout_dir(&path)
+                {
+                    continue;
                 }
+                let canonical = crate::gitio::canonical_or_raw(&path);
+                if live_roots.contains(&canonical) || foreign_roots.contains(&canonical) {
+                    continue;
+                }
+                let idle = fs::metadata(&path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|mtime| now.duration_since(mtime).ok())
+                    .map(|age| age >= grace)
+                    .unwrap_or(false);
+                let name = registry
+                    .orphans
+                    .iter()
+                    .find(|(_, root)| root.as_ref() == Some(&canonical))
+                    .map(|(name, _)| name.clone());
+                orphans.push(OrphanWorkspace { target: SweepTarget { path, name, run_id: None }, idle });
             }
         }
-        if removed > 0 {
-            self.notice = Some(format!(
-                "reclaimed {removed} orphaned workspace{} from disk",
-                if removed == 1 { "" } else { "s" }
-            ));
-            self.dirty = true;
-        }
+        (orphans, registry.orphans)
     }
 
     /// If per-node review is on and no reviewer is in flight, start one for a
@@ -20864,9 +20927,9 @@ What to do\n\
         self.collect_untouched_agents();
         self.collect_codex_session_lookup();
         self.report_unreported_helper_ends();
+        self.finish_workspace_sweep();
         if self.last_workspace_gc.elapsed() >= Duration::from_secs(60) {
-            self.gc_merged_workspaces();
-            self.gc_orphan_workspaces();
+            self.start_workspace_sweep();
             self.last_workspace_gc = Instant::now();
         }
 
@@ -22610,6 +22673,32 @@ fn load_ingested_runs(cwd: &Path) -> HashSet<String> {
         .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
         .map(|ids| ids.into_iter().collect())
         .unwrap_or_default()
+}
+
+/// A workspace nobody uses any more, for `start_workspace_sweep`.
+#[derive(Clone, Debug, PartialEq)]
+struct SweepTarget {
+    path: PathBuf,
+    /// Its jj workspace, unless jj does not say which one it is.
+    name: Option<String>,
+    /// The merged row it belongs to; none for an orphan.
+    run_id: Option<String>,
+}
+
+struct OrphanWorkspace {
+    target: SweepTarget,
+    /// Its folder was not touched for the grace window.
+    idle: bool,
+}
+
+/// How long a workspace must sit untouched before a sweep takes it (default 1 h).
+fn workspace_gc_grace() -> Duration {
+    Duration::from_secs(
+        std::env::var("RUDDER_WORKTREE_GC_GRACE_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(3600),
+    )
 }
 
 /// Whether a merged row's workspace may be deleted.

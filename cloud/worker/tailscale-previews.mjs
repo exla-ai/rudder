@@ -8,46 +8,53 @@ import tls from "node:tls";
 
 /** Resolve a listener's cwd to one managed project, independent of list order. */
 export function projectForPreviewPath(cwd, projects) {
-  if (typeof cwd !== "string" || !path.isAbsolute(cwd) || cwd.includes("\0")) return null;
-  const target = path.resolve(cwd);
-  let longestRoot = -1;
-  let owners = new Set();
-  const contains = (root) => {
-    const relative = path.relative(root, target);
-    return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-  };
-  const candidate = (root, workspaceId) => {
-    if (root.length < longestRoot) return;
-    if (root.length > longestRoot) {
-      longestRoot = root.length;
-      owners = new Set();
-    }
-    owners.add(workspaceId);
-  };
+  return previewPathMatcher(projects)(cwd);
+}
+
+// The projects' folders are worked out once here, not for each process a scan
+// looks at. Both sides are resolved paths, so a prefix says what is inside.
+function previewPathMatcher(projects) {
+  const known = [];
   for (const project of projects) {
     if (typeof project?.dir !== "string" || !path.isAbsolute(project.dir) || project.dir.includes("\0")
       || typeof project.workspaceId !== "string" || !project.workspaceId.trim()) continue;
     const root = path.resolve(project.dir);
-    // Current workspaces are inside the repo, under either directory spelling.
-    if (contains(root)) candidate(root, project.workspaceId);
-
     // Older workspaces lived beside the repo. Match the WHOLE group component:
     // <slug(basename)>-<10 hex>/<run>/..., never a broad `<project name>-` prefix.
     // Validate the hash shape rather than recomputing it: native and TS hashes
     // differ, and an existing workspace can retain a pre-move absolute path.
     const slug = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "repo";
     const nativeSlug = slug.replace(/-+$/g, "") || "repo";
-    for (const directory of [".rudder-workspaces", ".rudder-worktrees"]) {
-      const container = path.join(path.dirname(root), directory);
-      if (!contains(container)) continue;
-      const components = path.relative(container, target).split(path.sep);
-      if (components.length < 2) continue; // The group alone is not a workspace.
-      const group = /^(.*)-([a-f0-9]{10})$/.exec(components[0]);
-      if (!group || (group[1] !== slug && group[1] !== nativeSlug)) continue;
-      candidate(path.join(container, components[0]), project.workspaceId);
-    }
+    const containers = [".rudder-workspaces", ".rudder-worktrees"].map((directory) => path.join(path.dirname(root), directory));
+    known.push({ workspaceId: project.workspaceId, root, prefix: root === "/" ? root : `${root}/`, slug, nativeSlug, containers });
   }
-  return owners.size === 1 ? owners.values().next().value : null;
+  return (cwd) => {
+    if (typeof cwd !== "string" || !path.isAbsolute(cwd) || cwd.includes("\0")) return null;
+    const target = path.resolve(cwd);
+    let longestRoot = -1;
+    let owners = new Set();
+    const candidate = (root, workspaceId) => {
+      if (root.length < longestRoot) return;
+      if (root.length > longestRoot) {
+        longestRoot = root.length;
+        owners = new Set();
+      }
+      owners.add(workspaceId);
+    };
+    for (const { workspaceId, root, prefix, slug, nativeSlug, containers } of known) {
+      // Current workspaces are inside the repo, under either directory spelling.
+      if (target === root || target.startsWith(prefix)) candidate(root, workspaceId);
+      for (const container of containers) {
+        if (!target.startsWith(`${container}/`)) continue;
+        const components = target.slice(container.length + 1).split("/");
+        if (components.length < 2) continue; // The group alone is not a workspace.
+        const group = /^(.*)-([a-f0-9]{10})$/.exec(components[0]);
+        if (!group || (group[1] !== slug && group[1] !== nativeSlug)) continue;
+        candidate(path.join(container, components[0]), workspaceId);
+      }
+    }
+    return owners.size === 1 ? owners.values().next().value : null;
+  };
 }
 
 export function runTailnetCommand(args, { socket, timeoutMs = 10_000 } = {}) {
@@ -278,6 +285,52 @@ function workspaceRootForPreviewPath(cwd, projectDir) {
   return root;
 }
 
+/** The sockets listening on this machine, by inode. Linux lists them before
+ * every other TCP socket, so this reads the start of each table and stops:
+ * cheap enough to run several times a second, unlike a discovery. */
+export function listeningSockets(procRoot = "/proc") {
+  const inodes = new Set();
+  const chunk = Buffer.alloc(16 * 1024);
+  for (const file of ["net/tcp", "net/tcp6"]) {
+    if (!fs.existsSync(path.join(procRoot, file))) continue; // no IPv6 here
+    const fd = fs.openSync(path.join(procRoot, file), "r");
+    try {
+      let rest = "";
+      let header = true;
+      for (let more = true; more;) {
+        const read = fs.readSync(fd, chunk);
+        const lines = (rest + chunk.toString("latin1", 0, read)).split("\n");
+        rest = lines.pop();
+        more = read > 0;
+        for (const line of lines) {
+          if (header) { header = false; continue; }
+          const cols = line.trim().split(/\s+/);
+          if (cols[3] !== "0A") { more = false; break; }
+          inodes.add(cols[9]);
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return inodes;
+}
+
+/** Says when a server has started listening: true once for each socket that is
+ * there on two calls in a row, so the servers a test run opens and closes at
+ * once do not count. */
+export function createListenerWatch(read = listeningSockets) {
+  let known = read();
+  let fresh = new Set();
+  return () => {
+    const now = read();
+    const stayed = [...fresh].filter((inode) => now.has(inode));
+    fresh = new Set([...now].filter((inode) => !known.has(inode) && !fresh.has(inode)));
+    known = new Set([...now].filter((inode) => !fresh.has(inode)));
+    return stayed.length > 0;
+  };
+}
+
 /** Discover HTTP candidate listeners inside managed projects from /proc. */
 export function discoverProjectPreviewProcesses(projects, {
   procRoot = "/proc",
@@ -306,6 +359,7 @@ export function discoverProjectPreviewProcesses(projects, {
     }
   }
   if (!byInode.size) return [];
+  const projectAt = previewPathMatcher(eligible);
   const projectById = new Map(eligible.map((p) => [p.workspaceId, p]));
   let pids = [];
   try { pids = fs.readdirSync(procRoot).filter((name) => /^\d+$/.test(name)); } catch { return []; }
@@ -319,7 +373,7 @@ export function discoverProjectPreviewProcesses(projects, {
     }
     let cwd;
     try { cwd = fs.readlinkSync(path.join(pidDir, "cwd")); } catch { continue; }
-    const workspaceId = projectForPreviewPath(cwd, eligible);
+    const workspaceId = projectAt(cwd);
     if (!workspaceId) continue;
     let comm = "";
     let cmdline = [];

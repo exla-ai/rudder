@@ -1,5 +1,18 @@
 # Rudder v4 handoff (2026-11-04)
 
+Release 6.12.0, eleven speed and reliability fixes (2026-12-26)
+
+- In it: #137 #145 (the workspace cleanup saves unsaved edits before it removes anything, and no longer freezes the dashboard), #136 #139 #140 #141 #142 #143, and #134 #135 #146 for the engine that is off by default.
+- Held: #132 (accepted later, small conflict with #142), #144 (draft), #121 and #130 (need a try on a real phone), #131, #110, #20.
+- Cloud's stop handler ran on the 6.11.0 deploy (exit 130 is its own exit). It logs nothing on success, so there is no `state saved` line to look for.
+
+Shared memory reaches agents (6.11.0, 2026-12-26)
+
+- `memory_search`, `memory_profile` and `memory_list` cover Claude Code's own notes for the project (`~/.claude/projects/<dir>/memory/*.md`), so Codex, Antigravity and OpenCode find them too. Rudder only reads those files; `memory_forget` names the file instead of deleting it. Secrets are redacted on the way in.
+- A new agent's first prompt ends with up to five notes that match its task (native `launch_notes.rs`, from `~/.rudder/memory/launch/<dir>.json`, which the home rewrites within a minute). No match adds nothing. An agent opened with an empty chat gets none.
+- Staleness is judged against the default branch when the checkout sits behind it (`currentCommit` in `memory.mjs`). Rudder's checkout was 530 commits back, so every note read as verified.
+- Self-RSI raises a finding when the daily memory evaluation stops running. Its monitor vanished on 2026-12-18 for a reason not found.
+
 Releases 6.10.0 and 6.10.1, what is left (2026-12-25)
 
 - #110 (Codex compacts in the background) waits for one real long Codex chat. It turns on a Codex feature OpenAI still marks "under development" and has only run against a fake service.

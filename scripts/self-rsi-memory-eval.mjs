@@ -46,7 +46,10 @@ export function memoryEvalSummary(file, now, lastFinding) {
   const { history = [], ...report } = readReport(file);
   if (!report.at) return { report, finding: null };
   if (now - Date.parse(report.at) > MAX_AGE_MS) {
-    return { report: { ...report, coverage: "stale-report" }, finding: null };
+    // The daily run stopped. It once went unnoticed for a week.
+    const signature = `stale ${report.at}`;
+    return { report: { ...report, coverage: "stale-report" }, signature,
+      finding: signature === lastFinding ? null : `Memory eval has not run since ${report.at}` };
   }
   const previous = history[0];
   const priorFailures = new Set(previous && previous.source === report.source && previous.model === report.model && previous.revision === report.revision

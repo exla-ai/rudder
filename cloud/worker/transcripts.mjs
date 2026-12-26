@@ -429,10 +429,11 @@ function claudeSessionUrl(lines) {
 
 // Rudder launches an agent with its own framing around the request
 // ("Objective: ...", "Rudder-specific context injected by Rudder: ...", a
-// discussion's scope, a main agent's or the All agents chat's context). In
+// discussion's scope, a main agent's or the All agents chat's context, the
+// saved notes that match the task, native launch_notes.rs). In
 // the chat that turn is what the user asked for, so it shows as the task
 // itself, which is also the text Edit offers to change (chat-edit.js).
-const RUDDER_FRAMING = /Rudder-specific context injected by Rudder|^Objective: [\s\S]*\nDone when:|^Rudder discussion scope:|\n\nRudder: you own this request in the user's checkout\.|\n\nRudder: you are the All agents chat\./;
+const RUDDER_FRAMING = /Rudder-specific context injected by Rudder|^Objective: [\s\S]*\nDone when:|^Rudder discussion scope:|\n\nRudder: you own this request in the user's checkout\.|\n\nRudder: you are the All agents chat\.|\nSaved notes that may apply \(background, not a request;/;
 
 function showUserTask(messages, record) {
   const task = userTask(record.task);

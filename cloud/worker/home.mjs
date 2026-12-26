@@ -41,7 +41,7 @@ import { createLoginRunner, stripAnsi } from "./logins.mjs";
 import { collectDigestRuns } from "./digest.mjs";
 import { readProjectPlan } from "./plan.mjs";
 import { readClosedChats } from "./closed-chats.mjs";
-import { discoverProjectPreviewProcesses, ignoredPreviewProcess, probeTailnetUrl, runTailnetCommand } from "./tailscale-previews.mjs";
+import { createListenerWatch, discoverProjectPreviewProcesses, ignoredPreviewProcess, probeTailnetUrl, runTailnetCommand } from "./tailscale-previews.mjs";
 import { createTailscale } from "./tailscale-login.mjs";
 import { createTerminalTransport } from "./terminal-transport.mjs";
 import { createMachineShell } from "./machine-shell.mjs";
@@ -377,6 +377,12 @@ let githubCredentials = null;
 // The JJ_CONFIG for agents of the dashboards one project list starts (bootDashboardEnv).
 let bootJjConfig = null;
 const PORT_SCAN_INTERVAL_MS = 5000;
+const LISTENER_CHECK_MS = 250;
+// Each scan also checks every live preview: tests that keep opening servers must
+// not make it run back to back.
+const EXTRA_SCAN_GAP_MS = 1000;
+let portScans = 0; // running now
+let portsScannedAt = -Infinity; // when the last one ended
 const OUTSIDE_AGENTS_MS = 3000;
 // All module state lives up here, above the boot sequence below: boot calls
 // into functions that read it, and a `let` declared further down is not
@@ -688,6 +694,21 @@ setInterval(() => {
   }
 }, RUN_WATCH_MS);
 setInterval(() => void scanPorts().catch((error) => log(`ports: ${error.message}`)), PORT_SCAN_INTERVAL_MS);
+// A server that just started listening gets its preview now, not at the next
+// scan. One already running may have looked before it started, so wait it out.
+const serverStarted = createListenerWatch();
+let serverWaiting = false;
+const listenerWatch = setInterval(() => {
+  try {
+    if (serverStarted()) serverWaiting = true;
+  } catch (error) {
+    clearInterval(listenerWatch);
+    log(`ports: new servers now wait for the regular scan: ${error.message}`);
+  }
+  if (!serverWaiting || portScans > 0 || performance.now() - portsScannedAt < EXTRA_SCAN_GAP_MS) return;
+  serverWaiting = false;
+  void scanPorts().catch((error) => log(`ports: ${error.message}`));
+}, LISTENER_CHECK_MS);
 // Reviews and second opinions agents launch from their shells (codex exec,
 // agy -p, claude -p), for the subagent tray.
 setInterval(() => {
@@ -746,6 +767,8 @@ const memoryService = createMemoryService({
     }
     return null;
   },
+  claudeProjectsDir: path.join(HOME, ".claude", "projects"),
+  redact: redactTaskSummarySecrets,
   log,
 });
 void memoryService.start().catch((error) => log(`memory: ${error.message}`));
@@ -988,7 +1011,9 @@ class Project {
     });
     socket.binaryType = "nodebuffer";
     this.ws = socket;
+    let openedAt = null;
     socket.on("open", () => {
+      openedAt = performance.now();
       if (this.stopped || this.ws !== socket) {
         socket.close();
         return;
@@ -1040,7 +1065,7 @@ class Project {
       this.io.detach(socket);
       this.ws = null;
       if (!this.stopped) {
-        setTimeout(() => this.connect(), 2000).unref();
+        setTimeout(() => this.connect(), relayRetryMs(openedAt, 2000)).unref();
       }
     };
     socket.on("close", retry);
@@ -1088,6 +1113,14 @@ class Project {
 // 45 s is dropped, and its close handler reconnects it.
 const RELAY_PING_MS = 15_000;
 const RELAY_SILENCE_MS = 45_000;
+// A link that held for a minute and then dropped is tried again at once: Cloud
+// is most likely there. One that fails or keeps dropping waits its usual time.
+const RELAY_STEADY_MS = 60_000;
+const RELAY_RETRY_NOW_MS = 250;
+
+function relayRetryMs(openedAt, usualMs) {
+  return openedAt !== null && performance.now() - openedAt >= RELAY_STEADY_MS ? RELAY_RETRY_NOW_MS : usualMs;
+}
 
 function watchRelayLink(socket, label) {
   let heard = Date.now();
@@ -1185,8 +1218,10 @@ function reconcileProjects(descriptors) {
 
 function connectControl() {
   const url = `${cloudUrl.replace(/^http/, "ws")}/api/rudder/home/${encodeURIComponent(homeId)}/control`;
-  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${workerToken}` } });
+  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${workerToken}` }, handshakeTimeout: 10_000 });
+  let openedAt = null;
   socket.on("open", () => {
+    openedAt = performance.now();
     watchRelayLink(socket, "control");
     if (controlEverConnected) telemetry.recordReconnect();
     controlEverConnected = true;
@@ -1266,7 +1301,7 @@ function connectControl() {
       log(`control closed (${code}); not reconnecting`);
       return;
     }
-    setTimeout(connectControl, 3000).unref();
+    setTimeout(connectControl, relayRetryMs(openedAt, 3000)).unref();
   };
   socket.on("close", (code) => retry(code));
   socket.on("error", () => {
@@ -2978,6 +3013,16 @@ const TAILNET_STATUS_MS = 60_000;
 let tailnetReadAt = 0;
 
 async function scanPorts() {
+  portScans += 1;
+  try {
+    await readPorts();
+  } finally {
+    portScans -= 1;
+    portsScannedAt = performance.now();
+  }
+}
+
+async function readPorts() {
   const before = tailscale.snapshot();
   const pendingJoin = before.backendState === "Starting" || before.backendState === "NeedsMachineAuth";
   if (pendingJoin || Date.now() - tailnetReadAt >= TAILNET_STATUS_MS) {

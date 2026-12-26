@@ -352,6 +352,7 @@ test("collect() parses host /proc, mount counts, .warm sizing (skipping build & 
 
   const { repoDir, wsDir, warmDir } = makeProjectLayout(root, "gamma");
   const commit = "11eec25736c07beeba277325b1be8424e6926d6a";
+  writeGitHead(repoDir, commit);
   const snap = writeReadySnapshot(warmDir, {
     key: "11eec25736c0",
     commit,
@@ -406,9 +407,6 @@ test("collect() parses host /proc, mount counts, .warm sizing (skipping build & 
   });
 
   const runCommand = async (cmd, args) => {
-    if (cmd === "jj" && args.includes("@-")) {
-      return { code: 0, stdout: `${commit}\n`, stderr: "" };
-    }
     if (cmd === "sccache" && args[0] === "--version") {
       return { code: 0, stdout: "sccache 0.18.0\n", stderr: "" };
     }

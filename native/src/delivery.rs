@@ -135,6 +135,9 @@ pub(crate) struct PendingDelivery {
     pub(crate) backend: Backend,
     pub(crate) cwd: PathBuf,
     pub(crate) message: SentMessage,
+    /// Nothing records that the agent took it (`checked`), so it is answered
+    /// once the whole text was typed.
+    pub(crate) typed_only: bool,
     pub(crate) sent: Instant,
     /// Input sequence and time immediately after the deferred CR succeeded.
     pub(crate) submitted: Option<(u64, Instant)>,
@@ -504,6 +507,7 @@ mod tests {
                 source: "user",
                 resting: None,
             },
+            typed_only: false,
             sent: now,
             submitted: None,
             idle_since: None,

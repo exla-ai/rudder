@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use crossterm::{
     cursor::SetCursorStyle,
     event::{
@@ -32,7 +32,7 @@ use ratatui::{
     Frame, Terminal,
 };
 use rudder_native::pty_terminal::{
-    describe_exit_code, CellContents, PtyOutputWaker, StyledTerminalCell, TerminalCommand,
+    describe_exit_code, CellContents, InputState, PtyOutputWaker, StyledTerminalCell, TerminalCommand,
     TerminalPane, TerminalPaneOptions, TerminalSize,
 };
 
@@ -168,6 +168,11 @@ const INPUT_FAST_TICK_FOR: Duration = Duration::from_secs(2);
 /// CR submits it. Long enough that Claude's Ink paste detection has closed its
 /// burst window; short enough to be imperceptible.
 const ENTER_SUBMIT_DELAY: Duration = Duration::from_millis(150);
+/// OpenCode's second Esc follows its first by this much.
+const SECOND_ESC_DELAY: Duration = Duration::from_millis(80);
+/// How often input that an agent has not taken yet is looked at again. Below
+/// both delays above, so it never makes a deferred key late.
+const WAITING_INPUT_POLL: Duration = Duration::from_millis(50);
 
 /// A deferred Enter for text injected into a live agent TUI (see
 /// `App::pending_enters`).
@@ -178,7 +183,30 @@ struct PendingEnter {
     instance_id: Option<String>,
     // Only transcript-checked steers carry their delivery id and paste sequence.
     delivery: Option<(u64, u64)>,
+    // Text not typed yet, because an earlier text still waits for its Enter:
+    // two pastes before one Enter are one prompt.
+    paste: Vec<u8>,
+    // When the text before this key reached the agent.
+    landed: Instant,
     due: Instant,
+}
+
+impl PendingEnter {
+    /// Whether `delay` has passed since the agent took the input before this
+    /// key. If not, `due` moves to the next look.
+    fn landed_for(&mut self, terminal: &TerminalPane, delay: Duration, now: Instant) -> bool {
+        match terminal.input_state() {
+            InputState::Taken(at) if at > self.landed => {
+                self.landed = at;
+                self.due = at + delay;
+            }
+            InputState::Taken(_) => {}
+            InputState::Waiting => self.due = now + WAITING_INPUT_POLL,
+            // The write reports it.
+            InputState::Failed => return true,
+        }
+        self.due <= now
+    }
 }
 
 /// A follow-up held until the interrupted terminal is ready for input again.
@@ -8010,23 +8038,41 @@ impl App {
         Ok(run.id.clone())
     }
 
-    /// Queue a deferred Enter for `run_id`, flushed by `flush_pending_enters`
-    /// once ENTER_SUBMIT_DELAY has passed. Injected text and its submitting CR
-    /// must be separate writes with a gap, or Claude's paste detection absorbs
-    /// the CR into the paste and the prompt sits unsubmitted.
-    fn queue_enter_for(&mut self, run_id: &str) {
-        let instance_id = self
-            .agents
+    /// Type `text` into the agent at `index` and queue its Enter, flushed by
+    /// `flush_pending_enters` ENTER_SUBMIT_DELAY after the agent took the
+    /// text. The two must be separate writes with a gap, or Claude's paste
+    /// detection absorbs the CR into the paste and the prompt sits
+    /// unsubmitted. Text behind an earlier one waits for that one's Enter.
+    fn type_and_submit(&mut self, index: usize, text: Vec<u8>) -> Result<()> {
+        let run = &mut self.agents[index];
+        let terminal = run.terminal.as_mut().ok_or_else(|| anyhow!("the agent has no terminal"))?;
+        let instance_id = Some(terminal.instance_id().to_string());
+        let earlier = self
+            .pending_enters
             .iter()
-            .find(|run| run.id == run_id)
-            .and_then(|run| run.terminal.as_ref())
-            .map(|terminal| terminal.instance_id().to_string());
+            .any(|enter| enter.run_id == run.id && enter.instance_id == instance_id);
+        let paste = if earlier {
+            text
+        } else {
+            terminal.write_input(&text)?;
+            Vec::new()
+        };
+        let landed = Instant::now();
         self.pending_enters.push(PendingEnter {
-            run_id: run_id.to_string(),
+            run_id: run.id.clone(),
             instance_id,
             delivery: None,
-            due: Instant::now() + ENTER_SUBMIT_DELAY,
+            paste,
+            landed,
+            due: landed + ENTER_SUBMIT_DELAY,
         });
+        Ok(())
+    }
+
+    /// Whether text for this run has not reached its agent in full.
+    fn text_waits(&self, run: &AgentRun) -> bool {
+        run.terminal.as_ref().is_some_and(|terminal| terminal.input_state() == InputState::Waiting)
+            || self.pending_enters.iter().any(|enter| enter.run_id == run.id && !enter.paste.is_empty())
     }
 
     fn flush_pending_enters(&mut self) {
@@ -8041,14 +8087,34 @@ impl App {
                 continue;
             }
             if let Some(index) = self.agents.iter().position(|run| run.id == pending.run_id) {
-                if pending.delivery.is_some() && self.open_prompt_code(&self.agents[index]).is_some() {
-                    continue;
-                }
+                let prompt_open = pending.delivery.is_some() && self.open_prompt_code(&self.agents[index]).is_some();
                 let run = &mut self.agents[index];
                 if let Some(terminal) = run.terminal.as_mut() {
                     if pending.instance_id.as_deref() != Some(terminal.instance_id())
                         || !matches!(terminal.try_wait(), Ok(None))
                     {
+                        continue;
+                    }
+                    if !pending.paste.is_empty() {
+                        if remaining.iter().any(|earlier| earlier.run_id == pending.run_id) {
+                            pending.due = now + WAITING_INPUT_POLL;
+                        } else if let Err(error) = terminal.write_input(&std::mem::take(&mut pending.paste)) {
+                            self.notice = Some(format!("{}: message not sent: {error}", pending.run_id));
+                            continue;
+                        } else {
+                            pending.delivery = pending.delivery.map(|(id, _)| (id, terminal.input_sequence()));
+                            pending.landed = now;
+                            pending.due = now + ENTER_SUBMIT_DELAY;
+                            run.last_worker_input_at = Some(now);
+                        }
+                        remaining.push(pending);
+                        continue;
+                    }
+                    if !pending.landed_for(terminal, ENTER_SUBMIT_DELAY, now) {
+                        remaining.push(pending);
+                        continue;
+                    }
+                    if prompt_open {
                         continue;
                     }
                     // Only the Enter queued with this paste may arm its retry.
@@ -8061,7 +8127,7 @@ impl App {
                         }
                         let lines = terminal.live_screen_lines();
                         if terminal.has_pending_output() {
-                            if sent.sent.elapsed() < delivery::SETTLE_WAIT {
+                            if pending.landed.elapsed() < delivery::SETTLE_WAIT {
                                 pending.due = now + TICK_RATE;
                                 remaining.push(pending);
                             }
@@ -8094,7 +8160,7 @@ impl App {
         }
         let now = Instant::now();
         let mut remaining: Vec<PendingEnter> = Vec::new();
-        for pending in std::mem::take(&mut self.pending_interrupt_escs) {
+        for mut pending in std::mem::take(&mut self.pending_interrupt_escs) {
             if pending.due > now {
                 remaining.push(pending);
                 continue;
@@ -8108,6 +8174,10 @@ impl App {
                     if pending.instance_id.as_deref() != Some(terminal.instance_id())
                         || !matches!(terminal.try_wait(), Ok(None))
                     {
+                        continue;
+                    }
+                    if !pending.landed_for(terminal, SECOND_ESC_DELAY, now) {
+                        remaining.push(pending);
                         continue;
                     }
                     if terminal.write_input(b"\x1b").is_ok() {
@@ -8125,7 +8195,7 @@ impl App {
     /// SessionStart hook has named that conversation. Once per pane.
     fn start_typed_remote_control(&mut self) {
         let mut typed = Vec::new();
-        for run in &mut self.agents {
+        for (index, run) in self.agents.iter_mut().enumerate() {
             let Some(terminal) = run.terminal.as_mut().filter(|terminal| terminal.remote_control_to_type()) else {
                 continue;
             };
@@ -8133,14 +8203,12 @@ impl App {
                 continue;
             }
             terminal.remote_control_typed();
-            // Text only; the submitting CR is deferred (see queue_enter_for).
-            match terminal.write_input(b"/remote-control") {
-                Ok(()) => typed.push(run.id.clone()),
-                Err(error) => self.notice = Some(format!("{}: could not turn on Remote Control: {error}", run.id)),
-            }
+            typed.push(index);
         }
-        for run_id in typed {
-            self.queue_enter_for(&run_id);
+        for index in typed {
+            if let Err(error) = self.type_and_submit(index, b"/remote-control".to_vec()) {
+                self.notice = Some(format!("{}: could not turn on Remote Control: {error}", self.agents[index].id));
+            }
         }
     }
 
@@ -8461,20 +8529,13 @@ impl App {
         }) else {
             return false;
         };
-        let run_id = self.agents[index].id.clone();
-        let write_result = {
-            let Some(terminal) = self.agents[index].terminal.as_mut() else {
-                return false;
-            };
+        if let Some(terminal) = self.agents[index].terminal.as_mut() {
             terminal.reset_scrollback();
-            // Text only; the submitting CR is deferred (see queue_enter_for).
-            terminal.write_input(&bracketed_paste_bytes(input))
-        };
-        if let Err(error) = write_result {
+        }
+        if let Err(error) = self.type_and_submit(index, bracketed_paste_bytes(input)) {
             self.notice = Some(format!("could not send to orchestrator: {error}"));
             return false;
         }
-        self.queue_enter_for(&run_id);
         let now = now_stamp();
         if let Some(run) = self.agents.get_mut(index) {
             run.current_prompt = input.to_string();
@@ -10449,7 +10510,6 @@ impl App {
             // straight into the live PTY so they don't have to re-focus and
             // type it themselves.
             if !override_prompt.is_empty() {
-                let mut queued_run_id: Option<String> = None;
                 let done_path = self
                     .agents
                     .get(main_index)
@@ -10460,11 +10520,10 @@ impl App {
                     // proof cannot be mistaken for the new request's outcome.
                     let _ = std::fs::remove_file(path);
                 }
+                let _ = self.type_and_submit(main_index, bracketed_paste_bytes(override_prompt));
                 if let Some(run) = self.agents.get_mut(main_index) {
-                    if let Some(terminal) = run.terminal.as_mut() {
+                    if run.terminal.is_some() {
                         let starting_new_turn = run.status == AgentStatus::Done;
-                        // Text only; the submitting CR is deferred (see queue_enter_for).
-                        let _ = terminal.write_input(&bracketed_paste_bytes(override_prompt));
                         let now = now_stamp();
                         run.turns.push(AgentTurn {
                             ts: now.clone(),
@@ -10486,11 +10545,7 @@ impl App {
                         run.completed_at = None;
                         run.needs_permission = false;
                         run.needs_user_input = false;
-                        queued_run_id = Some(run.id.clone());
                     }
-                }
-                if let Some(run_id) = queued_run_id {
-                    self.queue_enter_for(&run_id);
                 }
             }
             self.focus = FocusPane::Worker;
@@ -14431,6 +14486,19 @@ impl App {
                 let _ = std::fs::remove_file(&path);
                 continue;
             }
+            // Whatever is typed goes behind text the agent has not taken yet,
+            // and its answer and timing count from being typed: leave it here.
+            if matches!(kind.as_str(), "steer" | "routed-steer" | "task" | "opencode-prompt" | "interrupt-send"
+                | "interrupt-opencode-prompt" | "keys" | "codex-rate-limit-answer" | "codex-goal-answer")
+                && self.agent_index_for_token(&task_id).is_some_and(|index| {
+                    self.agents[index].terminal.as_mut().is_some_and(|terminal| terminal.is_alive())
+                        && self.text_waits(&self.agents[index])
+                })
+            {
+                let due = Instant::now() + WAITING_INPUT_POLL;
+                self.steer_inbox_due = Some(self.steer_inbox_due.map_or(due, |next| next.min(due)));
+                continue;
+            }
             if matches!(kind.as_str(), "steer" | "routed-steer" | "task" | "opencode-prompt" | "interrupt-send" | "interrupt-opencode-prompt") {
                 if let Some(due) = self.agent_index_for_token(&task_id).and_then(|index| {
                     self.pending_enters
@@ -14844,8 +14912,15 @@ impl App {
                     "The agent opened a prompt. Answer it before retrying the message.".to_owned(),
                 )),
                 Some(run) => {
+                    // The first Esc counts from when the agent could read it.
+                    let waiting = run.terminal.as_ref().map(TerminalPane::input_state) == Some(InputState::Waiting);
+                    if waiting && now < pending.deadline {
+                        pending.sent_at = now;
+                        index += 1;
+                        continue;
+                    }
                     if !pending.second_esc_sent
-                        && pending.sent_at.elapsed() >= Duration::from_millis(80)
+                        && pending.sent_at.elapsed() >= SECOND_ESC_DELAY
                     {
                         if run.terminal.as_mut().unwrap().write_input(b"\x1b").is_err() {
                             Err((
@@ -14999,7 +15074,8 @@ impl App {
         let Some(run) = self.agents.get(index) else {
             return SteerDelivery::Failed(FailCode::ChatClosed, "not delivered: the chat was closed".to_string());
         };
-        if !delivery::checked(run.backend, text) {
+        let typed_only = !delivery::checked(run.backend, text);
+        if typed_only && (launched || !self.text_waits(run)) {
             self.record_user_turn(index, text, source);
             return SteerDelivery::Delivered;
         }
@@ -15017,7 +15093,7 @@ impl App {
         };
         self.next_delivery_id += 1;
         let id = self.next_delivery_id;
-        if !launched && source == "user" {
+        if !launched && !typed_only && source == "user" {
             // live_inject_at just queued this paste's Enter on the app loop.
             if let Some(enter) = self.pending_enters.last_mut().filter(|e| {
                 e.run_id == run.id && e.instance_id.as_deref() == Some(terminal.instance_id())
@@ -15032,6 +15108,7 @@ impl App {
             backend: run.backend,
             cwd: run.cwd.clone(),
             message,
+            typed_only,
             sent: Instant::now(),
             submitted: None,
             idle_since: None,
@@ -15291,9 +15368,13 @@ impl App {
         let now = Instant::now();
         for pending in &mut self.pending_deliveries {
             let run = self.agents.iter_mut().find(|run| run.id == pending.message.run_id);
-            let resting = run.as_ref().is_none_or(|run| run.status != AgentStatus::Running);
+            // An agent that has not been given the whole message and its Enter
+            // is not leaving it unanswered.
+            let resting = run.as_ref().is_none_or(|run| run.status != AgentStatus::Running)
+                && !self.pending_enters.iter().any(|enter| enter.delivery.is_some_and(|(id, _)| id == pending.id));
             let alive = run.and_then(|run| run.terminal.as_mut()).is_some_and(|terminal| {
                 terminal.instance_id() == pending.message.instance_id && terminal.is_alive()
+                    && terminal.input_state() != InputState::Failed
             });
             if !alive {
                 pending.gone_since.get_or_insert(now);
@@ -15304,6 +15385,22 @@ impl App {
                 pending.idle_since = None;
             }
         }
+        let typed: Vec<_> = self
+            .pending_deliveries
+            .iter()
+            .filter(|pending| pending.typed_only)
+            .filter_map(|pending| {
+                let run = self.agents.iter().find(|run| run.id == pending.message.run_id);
+                if pending.gone_since.is_some() {
+                    Some((pending.id, Err((FailCode::AgentExited, "the agent stopped before it took the message"))))
+                } else {
+                    run.is_some_and(|run| !self.text_waits(run)).then_some((pending.id, Ok(())))
+                }
+            })
+            .collect();
+        for (id, outcome) in typed {
+            self.finish_delivery(id, outcome);
+        }
         if self.delivery_rx.is_some() || self.last_delivery_scan.elapsed() < delivery::SCAN_INTERVAL {
             return;
         }
@@ -15311,6 +15408,7 @@ impl App {
         let requests: Vec<delivery::ScanRequest> = self
             .pending_deliveries
             .iter()
+            .filter(|pending| !pending.typed_only)
             .map(|pending| {
                 let run = self
                     .agents
@@ -15330,6 +15428,9 @@ impl App {
                 }
             })
             .collect();
+        if requests.is_empty() {
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(delivery::scan(requests));
@@ -15355,6 +15456,15 @@ impl App {
                 None => return,
             }
         };
+        self.finish_delivery(result.id, outcome);
+    }
+
+    /// Record the turn and answer the request of a message the agent took, or
+    /// say why it did not.
+    fn finish_delivery(&mut self, id: u64, outcome: std::result::Result<(), (FailCode, &'static str)>) {
+        let Some(at) = self.pending_deliveries.iter().position(|pending| pending.id == id) else {
+            return;
+        };
         let pending = self.pending_deliveries.remove(at);
         let index = self.agents.iter().position(|run| run.id == pending.message.run_id);
         match outcome {
@@ -15363,7 +15473,8 @@ impl App {
                     self.record_user_turn(index, &pending.message.text, pending.message.source);
                 }
                 if let Some(request_id) = &pending.request_id {
-                    let _ = Self::write_steer_receipt_with_evidence(&self.cwd, request_id, Ok(None), Some("transcript_observed"));
+                    let evidence = (!pending.typed_only).then_some("transcript_observed");
+                    let _ = Self::write_steer_receipt_with_evidence(&self.cwd, request_id, Ok(None), evidence);
                 }
             }
             Err((code, reason)) => {
@@ -15743,7 +15854,9 @@ impl App {
                 run_id,
                 instance_id: Some(instance_id),
                 delivery: None,
-                due: now + Duration::from_millis(80),
+                paste: Vec::new(),
+                landed: now,
+                due: now + SECOND_ESC_DELAY,
             });
         }
         self.dirty = true;
@@ -19849,27 +19962,12 @@ impl App {
     /// picks it up on its next turn). Returns false if there is no live terminal
     /// (the caller can fall back to re-goal-via-resume).
     fn live_inject_at(&mut self, index: usize, text: &str) -> bool {
-        let run_id = match self.agents.get(index) {
-            Some(run) => run.id.clone(),
+        match self.agents.get_mut(index).and_then(|run| run.terminal.as_mut()) {
+            Some(terminal) => terminal.reset_scrollback(),
             None => return false,
-        };
-        let result = match self
-            .agents
-            .get_mut(index)
-            .and_then(|run| run.terminal.as_mut())
-        {
-            Some(terminal) => {
-                terminal.reset_scrollback();
-                // Text only; the submitting CR is deferred (see queue_enter_for).
-                terminal.write_input(&bracketed_paste_bytes(text))
-            }
-            None => return false,
-        };
-        if result.is_ok() {
-            if let Some(run) = self.agents.get_mut(index) {
-                run.last_worker_input_at = Some(Instant::now());
-            }
-            self.queue_enter_for(&run_id);
+        }
+        if self.type_and_submit(index, bracketed_paste_bytes(text)).is_ok() {
+            self.agents[index].last_worker_input_at = Some(Instant::now());
             self.dirty = true;
             true
         } else {

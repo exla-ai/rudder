@@ -18793,76 +18793,132 @@ fn maybe_start_node_review_respects_disable_and_serializes() {
     assert_eq!(app.agents.len(), before, "one reviewer at a time");
 }
 
+/// Runs jj, which must succeed, and returns what it printed.
+fn jj_in(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new(jj_program())
+        .args(["--config", "user.name=t", "--config", "user.email=t@example.invalid"])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "jj {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// A jj repo with one nested file, and an agent workspace for each name whose
+/// copy of that file has an edit jj has not seen.
+fn repo_with_edited_workspaces(name: &str, workspaces: &[&str]) -> (PathBuf, PathBuf) {
+    let repo = unique_test_repo(name);
+    std::fs::create_dir_all(repo.join("src/deep")).unwrap();
+    std::fs::write(repo.join("src/deep/a.txt"), "one\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), ".rudder-workspaces\n.rudder\n").unwrap();
+    jj_in(&repo, &["git", "init", "--colocate"]);
+    jj_in(&repo, &["commit", "-m", "base"]);
+    let group = repo.join(".rudder-workspaces").join("proj");
+    std::fs::create_dir_all(&group).unwrap();
+    for name in workspaces {
+        let path = group.join(name);
+        jj_in(&repo, &["workspace", "add", path.to_str().unwrap(), "--name", &format!("rudder-{name}")]);
+        std::fs::write(path.join("src/deep/a.txt"), format!("late edit in {name}\n")).unwrap();
+    }
+    (repo, group)
+}
+
+/// Whether some commit holds the edit made in that workspace.
+fn edit_is_saved(repo: &Path, name: &str) -> bool {
+    let revset = format!("diff_lines(regex:'late edit in {name}')");
+    !jj_in(repo, &["--ignore-working-copy", "log", "--no-graph", "-r", &revset, "-T", "commit_id"]).is_empty()
+}
+
+fn sweep_workspaces(app: &mut App) {
+    app.start_workspace_sweep();
+    while app.workspace_sweep_rx.is_some() {
+        app.finish_workspace_sweep();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
-fn gc_orphan_workspaces_protects_live_and_reaps_orphans() {
+fn workspace_sweep_saves_edits_first_and_protects_live() {
     // Sets RUDDER_WORKTREE_GC_GRACE_SECS, which is process-global like any other.
     let _env = env_guard();
-    let repo = unique_test_repo("gc-orphans");
-    let group = repo.join(".rudder-workspaces").join("proj");
-    let live_dir = group.join("live-node");
-    let orphan_dir = group.join("orphan-node");
-    std::fs::create_dir_all(live_dir.join(".jj")).unwrap();
-    std::fs::create_dir_all(orphan_dir.join(".jj")).unwrap();
+    let (repo, group) = repo_with_edited_workspaces("gc-saves", &["live", "merged", "orphan", "nested", "resumed", "gone"]);
+    std::fs::remove_dir_all(group.join("gone")).unwrap();
     // grace=0 so idle-past-grace is always true in the test
     std::env::set_var("RUDDER_WORKTREE_GC_GRACE_SECS", "0");
-
     let mut app = App::new();
     app.cwd = repo.clone();
-    // A live agent owns live_dir; orphan_dir is owned by nobody.
-    let mut live = test_agent_run("run-live", "task");
-    live.status = AgentStatus::Running;
-    live.workspace_path = Some(live_dir.clone());
-    app.agents.push(live);
-
+    for (name, status) in [("live", AgentStatus::Running), ("merged", AgentStatus::Merged), ("resumed", AgentStatus::Merged)] {
+        let mut run = test_agent_run(name, "task");
+        run.status = status;
+        run.workspace_name = Some(format!("rudder-{name}"));
+        run.workspace_path = Some(group.join(name));
+        app.agents.push(run);
+    }
+    // jj leaves out a repo inside the workspace and still exits 0.
+    std::fs::create_dir_all(group.join("nested/vendor/lib/.git")).unwrap();
     // Files a dashboard set aside but did not get to delete before it closed.
-    let left = group.join(".deleting").join("earlier-1");
-    std::fs::create_dir_all(left.join(".jj")).unwrap();
-    let to_delete = app.gc_orphan_workspaces();
+    std::fs::create_dir_all(group.join(".deleting/earlier-1/.jj")).unwrap();
 
-    assert!(
-        live_dir.exists(),
-        "a live agent's workspace must never be reaped"
-    );
-    assert!(!orphan_dir.exists(), "an orphan workspace dir is removed");
-    assert_eq!(to_delete, [group.clone()]);
-    crate::gitio::delete_set_aside_workspaces(&to_delete).unwrap();
-    let left = crate::gitio::set_aside_in(&group);
-    assert!(left.is_empty(), "its files are deleted, and what was left before: {left:?}");
-    assert!(app.gc_orphan_workspaces().is_empty(), "nothing is left to do");
+    app.start_workspace_sweep();
+    // An agent starts in it while it is being saved.
+    app.agents[2].status = AgentStatus::Running;
+    while app.workspace_sweep_rx.is_some() {
+        app.finish_workspace_sweep();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    for name in ["merged", "orphan"] {
+        assert!(!group.join(name).exists(), "{name} is taken away");
+        assert!(edit_is_saved(&repo, name), "the edit in {name} is in jj");
+    }
+    for name in ["live", "resumed", "nested"] {
+        assert!(group.join(name).join("src/deep/a.txt").exists(), "{name} is kept");
+    }
+    assert!(app.agents[1].workspace_path.is_none() && app.agents[2].workspace_path.is_some());
+    let listed = jj_in(&repo, &["--ignore-working-copy", "workspace", "list", "-T", "name ++ ' '"]);
+    assert_eq!(listed.trim(), "default rudder-live rudder-nested rudder-resumed");
+    assert!(app.notice.as_ref().is_some_and(|notice| notice.contains("kept workspace nested")), "{:?}", app.notice);
+    app.notice = None;
+    sweep_workspaces(&mut app);
+    assert!(app.notice.is_none(), "a kept workspace is said once: {:?}", app.notice);
+    for _ in 0..200 {
+        if crate::gitio::set_aside_in(&group).is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(crate::gitio::set_aside_in(&group).is_empty(), "the files are deleted, and what was left before");
 
     std::env::remove_var("RUDDER_WORKTREE_GC_GRACE_SECS");
     let _ = std::fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn gc_orphan_workspaces_never_deletes_what_rudder_did_not_make() {
+fn workspace_sweep_never_deletes_what_rudder_did_not_make() {
     // Seen in raindrop: a workspace made by hand straight under
     // .rudder-workspaces was read as a GROUP, so its top-level folders (tools/,
     // docs/, .jj) were each an "orphan" an hour later.
     let _env = env_guard();
-    let repo = unique_test_repo("gc-foreign");
-    let root = repo.join(".rudder-workspaces");
-    let hand_made = root.join("raindrop-swarm-harness");
+    // Inside a real group: a folder that is not a checkout, and a real orphan.
+    let (repo, group) = repo_with_edited_workspaces("gc-foreign", &["orphan"]);
+    let hand_made = repo.join(".rudder-workspaces").join("raindrop-swarm-harness");
     std::fs::create_dir_all(hand_made.join(".jj")).unwrap();
     std::fs::create_dir_all(hand_made.join("tools").join("swarm")).unwrap();
     std::fs::create_dir_all(hand_made.join("docs")).unwrap();
-    // Inside a real group: a folder that is not a checkout, and a real orphan.
-    let group = root.join("proj");
     let not_checkout = group.join("notes");
-    let orphan = group.join("orphan-node");
     std::fs::create_dir_all(&not_checkout).unwrap();
-    std::fs::create_dir_all(orphan.join(".jj")).unwrap();
     std::env::set_var("RUDDER_WORKTREE_GC_GRACE_SECS", "0");
 
     let mut app = App::new();
     app.cwd = repo.clone();
-    app.gc_orphan_workspaces();
+    sweep_workspaces(&mut app);
 
     for dir in [hand_made.join("tools"), hand_made.join("docs"), hand_made.join(".jj")] {
         assert!(dir.exists(), "{} is a hand-made workspace's own folder", dir.display());
     }
     assert!(not_checkout.exists(), "only a checkout is reclaimable");
-    assert!(!orphan.exists(), "a real orphan checkout is still reclaimed");
+    assert!(!group.join("orphan").exists(), "a real orphan checkout is still reclaimed");
 
     std::env::remove_var("RUDDER_WORKTREE_GC_GRACE_SECS");
     let _ = std::fs::remove_dir_all(&repo);
@@ -18882,7 +18938,7 @@ fn workspace_gc_forgets_only_rudders_own_orphans() {
     assert_eq!(
         registry,
         WorkspaceRegistry {
-            forget: vec!["rudder-gone-0a1b2c".to_string()],
+            orphans: vec![("rudder-gone-0a1b2c".to_string(), Some(PathBuf::from("/nonexistent/ws/gone")))],
             foreign_roots: vec![PathBuf::from("/nonexistent/ws/harness")],
             foreign_root_unknown: false,
         },
@@ -18893,7 +18949,7 @@ fn workspace_gc_forgets_only_rudders_own_orphans() {
     // left registered, and its directory cannot be told apart.
     let plain = "default: abc (empty)\nrudder-gone-0a1b2c: def x\nswarm-harness: ghi y\n";
     let registry = classify_registered_workspaces(plain, false, &live_names, &HashSet::new());
-    assert_eq!(registry.forget, vec!["rudder-gone-0a1b2c".to_string()]);
+    assert_eq!(registry.orphans, vec![("rudder-gone-0a1b2c".to_string(), None)]);
     assert!(registry.foreign_root_unknown);
 }
 

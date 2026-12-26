@@ -1227,7 +1227,7 @@ function connectControl() {
       return;
     }
     if (message?.type === "shell-input") {
-      machineShell.input(message.data);
+      machineShell.input(message.data, message.id);
       return;
     }
     if (message?.type === "shell-hold") {

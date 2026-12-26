@@ -12690,7 +12690,9 @@ impl App {
                     None
                 };
                 let error = unsaved.or_else(|| {
+                    let group = path.parent().map(Path::to_path_buf);
                     forget_jj_workspace(&cwd, &name, &path)
+                        .and_then(|()| crate::gitio::delete_set_aside_workspaces(group.as_slice()))
                         .err()
                         .map(|error| format!("failed to remove jj workspace: {error}"))
                 });
@@ -17408,7 +17410,8 @@ impl App {
     /// has been idle past the grace are touched; the merged row stays in the
     /// dashboard with its workspace path nulled. Capped per sweep so a large
     /// backlog (e.g. the piles already on disk) drains without a UI stall.
-    fn gc_merged_workspaces(&mut self) {
+    /// Returns the workspace groups with files to delete.
+    fn gc_merged_workspaces(&mut self) -> Vec<PathBuf> {
         // See `merged_workspace_is_sweepable` for why a live pane is untouchable.
         const MAX_PER_SWEEP: usize = 3;
         let grace = Duration::from_secs(
@@ -17421,6 +17424,7 @@ impl App {
         let repo = self.cwd.clone();
         let mut cleaned = 0usize;
         let mut swept: Vec<String> = Vec::new();
+        let mut groups: Vec<PathBuf> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         for run in self.agents.iter_mut() {
             if cleaned + failed.len() >= MAX_PER_SWEEP {
@@ -17442,6 +17446,7 @@ impl App {
                 continue;
             }
             run.workspace_path = None;
+            groups.extend(path.parent().map(Path::to_path_buf));
             cleaned += 1;
             // Durable, not just a notice: "where did my workspace go?" has to
             // be answerable after the fact.
@@ -17465,6 +17470,27 @@ impl App {
             }
             self.dirty = true;
         }
+        groups
+    }
+
+    /// Delete the files the sweeps set aside, off the App loop: a full checkout
+    /// takes seconds. Files left by a dashboard that closed first are in these
+    /// groups too.
+    fn delete_set_aside_in_background(&self, groups: Vec<PathBuf>) {
+        if groups.is_empty() {
+            return;
+        }
+        let tx = self.bg_notice_tx.clone();
+        let spawned = thread::Builder::new()
+            .name("rudder-workspace-gc".to_string())
+            .spawn(move || {
+                if let Err(error) = crate::gitio::delete_set_aside_workspaces(&groups) {
+                    let _ = tx.send(format!("reclaiming a workspace: {error:#}"));
+                }
+            });
+        if let Err(error) = spawned {
+            let _ = self.bg_notice_tx.send(format!("reclaiming a workspace: {error}"));
+        }
     }
 
     /// Sweep ORPHANED jj workspaces — ones under `.rudder-workspaces` (or in jj's
@@ -17474,7 +17500,8 @@ impl App {
     /// Safe by construction: it never touches a path owned by any current agent
     /// row, never touches `default` or a dir outside `.rudder-workspaces`, waits
     /// out the grace window, and skips while a resolver/rebase churns the op log.
-    fn gc_orphan_workspaces(&mut self) {
+    /// Returns the workspace groups with files to delete.
+    fn gc_orphan_workspaces(&mut self) -> Vec<PathBuf> {
         // A workspace being prepared is registered with jj before any row
         // records it, so the sweep below would forget it mid-launch.
         if !self.pending_launches.is_empty()
@@ -17484,7 +17511,7 @@ impl App {
                 .iter()
                 .any(|run| run.merge_resolver && run.status == AgentStatus::Running)
         {
-            return;
+            return Vec::new();
         }
         let grace = Duration::from_secs(
             std::env::var("RUDDER_WORKTREE_GC_GRACE_SECS")
@@ -17569,7 +17596,7 @@ impl App {
             self.dirty = true;
         }
         if registry.foreign_root_unknown {
-            return;
+            return Vec::new();
         }
         let foreign_roots: HashSet<PathBuf> = registry.foreign_roots.into_iter().collect();
 
@@ -17578,6 +17605,7 @@ impl App {
         // checkout is reclaimable, and a checkout placed straight under
         // .rudder-workspaces is not a group: its folders are its own files.
         let mut removed = 0usize;
+        let mut to_delete: Vec<PathBuf> = Vec::new();
         // Both spellings: a repo that ran a pre-rename Rudder still has orphan
         // directories under the legacy path, and they are just as reclaimable.
         for dir in [
@@ -17611,9 +17639,12 @@ impl App {
                             .and_then(|mtime| now.duration_since(mtime).ok())
                             .map(|age| age >= grace)
                             .unwrap_or(false);
-                        if idle && fs::remove_dir_all(&path).is_ok() {
+                        if idle && crate::gitio::set_aside_workspace(&path).is_ok() {
                             removed += 1;
                         }
+                    }
+                    if !crate::gitio::set_aside_in(&group.path()).is_empty() {
+                        to_delete.push(group.path());
                     }
                 }
             }
@@ -17625,6 +17656,7 @@ impl App {
             ));
             self.dirty = true;
         }
+        to_delete
     }
 
     /// If per-node review is on and no reviewer is in flight, start one for a
@@ -20866,8 +20898,9 @@ What to do\n\
         self.collect_codex_session_lookup();
         self.report_unreported_helper_ends();
         if self.last_workspace_gc.elapsed() >= Duration::from_secs(60) {
-            self.gc_merged_workspaces();
-            self.gc_orphan_workspaces();
+            let mut groups = self.gc_merged_workspaces();
+            groups.extend(self.gc_orphan_workspaces());
+            self.delete_set_aside_in_background(groups);
             self.last_workspace_gc = Instant::now();
         }
 

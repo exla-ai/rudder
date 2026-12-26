@@ -18714,6 +18714,12 @@ fn forget_jj_workspace_refuses_paths_outside_rudder_workspaces() {
     // In a jj repo, a name jj does not know is already forgotten.
     let init = Command::new(jj_program()).args(["git", "init"]).current_dir(&repo).output().unwrap();
     assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+    // A read-only folder cannot be moved away: its fork state stays with it.
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&ok_path, std::fs::Permissions::from_mode(0o555)).unwrap();
+    forget_jj_workspace(&repo, "rudder-y", &ok_path).expect_err("it cannot be moved");
+    assert!(ok_path.exists() && fork.exists(), "a workspace that stays keeps its fork state");
+    std::fs::set_permissions(&ok_path, std::fs::Permissions::from_mode(0o755)).unwrap();
     forget_jj_workspace(&repo, "rudder-y", &ok_path).unwrap();
     assert!(
         !ok_path.exists(),
@@ -18808,13 +18814,21 @@ fn gc_orphan_workspaces_protects_live_and_reaps_orphans() {
     live.workspace_path = Some(live_dir.clone());
     app.agents.push(live);
 
-    app.gc_orphan_workspaces();
+    // Files a dashboard set aside but did not get to delete before it closed.
+    let left = group.join(".deleting").join("earlier-1");
+    std::fs::create_dir_all(left.join(".jj")).unwrap();
+    let to_delete = app.gc_orphan_workspaces();
 
     assert!(
         live_dir.exists(),
         "a live agent's workspace must never be reaped"
     );
     assert!(!orphan_dir.exists(), "an orphan workspace dir is removed");
+    assert_eq!(to_delete, [group.clone()]);
+    crate::gitio::delete_set_aside_workspaces(&to_delete).unwrap();
+    let left = crate::gitio::set_aside_in(&group);
+    assert!(left.is_empty(), "its files are deleted, and what was left before: {left:?}");
+    assert!(app.gc_orphan_workspaces().is_empty(), "nothing is left to do");
 
     std::env::remove_var("RUDDER_WORKTREE_GC_GRACE_SECS");
     let _ = std::fs::remove_dir_all(&repo);

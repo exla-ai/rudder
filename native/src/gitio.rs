@@ -2327,7 +2327,8 @@ pub(crate) fn jj_identity_problem(cwd: &Path) -> Option<String> {
 }
 
 /// Tear down a closed/merged jj workspace: forget it from jj's registry AND
-/// remove its on-disk directory (a full working-copy checkout). The interactive
+/// take its on-disk directory (a full working-copy checkout) away. The files are
+/// only set aside; `delete_set_aside_workspaces` deletes them. The interactive
 /// `dd` delete used to run `git worktree remove` here, which fails on a jj
 /// workspace and leaked both the directory and the registry entry.
 ///
@@ -2364,18 +2365,12 @@ pub(crate) fn forget_jj_workspace(
             );
         }
     }
-    // No update may put a file in the folder while it is being deleted.
+    // No update may put a file in the folder while it is being moved.
     context_written().insert(path.to_path_buf(), u64::MAX);
-    remove_fork_state(path);
-    let removed = if path.exists() {
-        unlock_overlay_work(&path.join(".jj").join("working_copy").join("work"));
-        fs::remove_dir_all(path)
-    } else {
-        Ok(())
-    };
-    // A folder that could not be deleted gets updates again.
+    let moved = set_aside_workspace(path);
+    // A folder that could not be moved gets updates again.
     context_written().insert(path.to_path_buf(), next_context_sequence());
-    Ok(removed?)
+    Ok(moved?)
 }
 
 /// Record a workspace's on-disk edits in its jj working-copy commit. Forgetting
@@ -2400,15 +2395,55 @@ fn unlock_overlay_work(work: &Path) {
     let _ = fs::set_permissions(work.join("work"), fs::Permissions::from_mode(0o700));
 }
 
-/// Removes an overlay fork's `<workspace>.fork/` state (see src/warm-snapshot.ts).
-pub(crate) fn remove_fork_state(workspace: &Path) {
+/// Where a workspace's files wait to be deleted, beside it so the move is one
+/// rename. It is no checkout itself, so no sweep takes it for a workspace.
+const DELETING_DIR: &str = ".deleting";
+
+/// Moves a workspace and its overlay fork's `<workspace>.fork/` state (see
+/// src/warm-snapshot.ts) into the group's `.deleting/`. A rename takes the same
+/// moment for any number of files, so the App loop can do it. The workspace goes
+/// first: one that cannot be moved keeps its fork state and still works.
+pub(crate) fn set_aside_workspace(workspace: &Path) -> std::io::Result<()> {
     let mut state = workspace.as_os_str().to_owned();
     state.push(".fork");
-    let state = PathBuf::from(state);
-    if state.is_dir() {
-        unlock_overlay_work(&state.join("work"));
-        let _ = fs::remove_dir_all(&state);
+    for path in [workspace.to_path_buf(), PathBuf::from(state)] {
+        if !path.is_dir() {
+            continue;
+        }
+        let deleting = path.with_file_name(DELETING_DIR);
+        fs::create_dir_all(&deleting)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        fs::rename(&path, deleting.join(format!("{name}-{stamp}")))?;
     }
+    Ok(())
+}
+
+/// Deletes what `set_aside_workspace` moved away under these workspace groups,
+/// and what an earlier dashboard left when it closed first. Seconds for a big
+/// tree, so never on the App loop. One caller at a time: two would trip over
+/// each other's files. One that cannot be deleted does not hold up the rest.
+pub(crate) fn delete_set_aside_workspaces(groups: &[PathBuf]) -> Result<()> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut result = Ok(());
+    for group in groups {
+        for path in set_aside_in(group) {
+            unlock_overlay_work(&path.join("work"));
+            unlock_overlay_work(&path.join(".jj").join("working_copy").join("work"));
+            if let Err(error) = fs::remove_dir_all(&path) {
+                result = Err(anyhow::anyhow!("could not delete {}: {error}", path.display()));
+            }
+        }
+    }
+    result
+}
+
+/// The folders waiting to be deleted in a workspace group.
+pub(crate) fn set_aside_in(group: &Path) -> Vec<PathBuf> {
+    fs::read_dir(group.join(DELETING_DIR))
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default()
 }
 
 /// `rudder-jj` next to this executable (jj plus Rudder's store backend and

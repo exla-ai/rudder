@@ -41,6 +41,7 @@ import { createRemoteBuildCacheHandler, S3RemoteCacheStorage } from "./remote-bu
 import { cleanupFabricUploadSpools } from "./fabric-stream.js";
 import { HomeControlSessions, HomeRpcEffectUnknownError, TranscriptUnavailableError } from "./home-control-sessions.js";
 import { ShellRelay } from "./shell-relay.js";
+import { ChatWatch, WATCH_HEADER } from "./chat-watch.js";
 import { CanonicalTerminalRelay } from "./private-access/terminal-relay.js";
 import { PrivatePreviewRoutes } from "./private-access/preview-routes.js";
 import { ProjectFileRoutes } from "./project-files/routes.js";
@@ -1155,6 +1156,12 @@ server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
       const accountId = shellRelay.redeem(url.searchParams.get("ticket") ?? "");
       if (!accountId) { destroyUpgrade(socket, 401); return; }
       wss.handleUpgrade(req, socket, head, (ws) => { enableSocketLiveness(ws); shellRelay.attach(accountId, ws); });
+      return;
+    }
+    if (url.pathname === "/api/app/chat-watch") {
+      const chat = chatWatch.redeem(url.searchParams.get("ticket") ?? "");
+      if (!chat) { destroyUpgrade(socket, 401); return; }
+      wss.handleUpgrade(req, socket, head, (ws) => { enableSocketLiveness(ws); chatWatch.attach(chat, ws); });
       return;
     }
     const sailMatch = SAIL_ATTACH_PATH_RE.exec(url.pathname);
@@ -6093,6 +6100,7 @@ const homeRpcSessions = new HomeControlSessions<WebSocket, Json>({
   isOpen: (socket) => isOpen(socket),
   send: (socket, data) => sendSocket(socket, data),
 });
+const chatWatch = new ChatWatch((homeId, message) => { sendSocket(homeControls.get(homeId), JSON.stringify(message)); });
 const homeStarts = new Map<string, Promise<Workspace>>();
 // Settings > Production releases (releases.ts): what each surface runs now.
 const readReleases = releaseBoard({
@@ -7365,6 +7373,8 @@ function attachHomeControl(homeId: string, ws: WebSocket): void {
     const previous = homeControls.get(homeId);
     session = homeRpcSessions.attach(homeId, ws);
     homeControls.set(homeId, ws);
+    // It watches no chats yet, and its last socket may not have closed here: the pages ask again.
+    chatWatch.homeGone(homeId);
     if (previous && previous !== ws) {
       try { previous.close(4000, "replaced"); } catch { /* actual close observed separately */ }
     }
@@ -7482,6 +7492,10 @@ function attachHomeControl(homeId: string, ws: WebSocket): void {
       return;
     }
     if (shellRelay.fromHome(homeId, message as JsonRecord)) return;
+    if (type === "chat-changed") {
+      chatWatch.changed(homeId, stringField(message, "workspaceId") ?? "", stringField(message, "runId") ?? "");
+      return;
+    }
     if (type === "notification_event") {
       const homeRow = findWorkspaceById.get(homeId) as Record<string, unknown> | undefined;
       const homeAccount = optionalString(homeRow?.account_id);
@@ -7518,6 +7532,7 @@ function attachHomeControl(homeId: string, ws: WebSocket): void {
     if (homeControls.get(homeId) === ws) {
       homeControls.delete(homeId);
       shellRelay.homeGone(homeId);
+      chatWatch.homeGone(homeId);
       telemetry.recordHomeDisconnect(homeId);
     }
   });
@@ -9156,6 +9171,10 @@ async function handleAppApi(req: IncomingMessage, res: ServerResponse, url: URL)
       etag: pollIfNoneMatch(req),
     });
     const { etag, notModified, body } = transcriptPollAnswer(home.id, result);
+    if (url.searchParams.get("watch") === "1") {
+      const ticket = chatWatch.ticket({ homeId: home.id, workspaceId: repo.id, runId: url.searchParams.get("run") ?? "" });
+      if (ticket) res.setHeader(WATCH_HEADER, ticket);
+    }
     if (notModified) {
       sendAppNotModified(res, etag);
       return;

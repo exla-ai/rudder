@@ -89,6 +89,7 @@ mod agent_mcp;
 mod artifacts;
 mod agent_broker;
 mod launch;
+mod launch_notes;
 mod machine_room;
 use crate::launch::*;
 mod models;

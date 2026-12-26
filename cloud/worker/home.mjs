@@ -745,6 +745,8 @@ const memoryService = createMemoryService({
     }
     return null;
   },
+  claudeProjectsDir: path.join(HOME, ".claude", "projects"),
+  redact: redactTaskSummarySecrets,
   log,
 });
 void memoryService.start().catch((error) => log(`memory: ${error.message}`));

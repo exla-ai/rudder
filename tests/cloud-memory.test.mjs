@@ -8,8 +8,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   checkGitFreshness,
+  claudeProjectSlug,
   createMemoryService,
   createMemoryTools,
+  currentCommit,
   extractCodeAnchors,
   formatMemoryList,
   formatProfile,
@@ -439,7 +441,10 @@ test("Self-RSI confirms repeated model failures and ignores stale or unavailable
     const confirmed = memoryEvalSummary(file, now);
     assert.match(confirmed.finding, /alpha_uses_current_build_code/);
     assert.equal(memoryEvalSummary(file, now, confirmed.signature).finding, null);
-    assert.equal(memoryEvalSummary(file, now + 27 * 3600_000).report.coverage, "stale-report");
+    const stale = memoryEvalSummary(file, now + 27 * 3600_000);
+    assert.equal(stale.report.coverage, "stale-report");
+    assert.match(stale.finding, /has not run since/);
+    assert.equal(memoryEvalSummary(file, now + 28 * 3600_000, stale.signature).finding, null);
 
     write({ ...report, coverage: "partial", checks: [{ ...failed, status: "unavailable" }] });
     assert.equal(memoryEvalSummary(file, now, confirmed.signature).signature, confirmed.signature);
@@ -448,6 +453,76 @@ test("Self-RSI confirms repeated model failures and ignores stale or unavailable
     write({ ...report, checks: [{ ...failed, status: "pass" }] });
     assert.equal(memoryEvalSummary(file, now, confirmed.signature).signature, "");
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a checkout behind its default branch does not hide that a note's file changed", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-mem-branch-"));
+  try {
+    initTempGitRepo(tmp);
+    execFileSync("git", ["checkout", "-q", "-b", "main"], { cwd: tmp });
+    const old = commitFile(tmp, "src/a.ts", "one\n", "first");
+    commitFile(tmp, "src/a.ts", "two\n", "second");
+    const main = commitFile(tmp, "src/b.ts", "new\n", "third");
+    execFileSync("git", ["checkout", "-q", "--detach", old], { cwd: tmp });
+    assert.equal(readRepoCommit(tmp), old);
+    assert.equal(currentCommit(tmp), main);
+    assert.equal(checkGitFreshness(tmp, old, ["src/a.ts"]).status, "stale");
+    // Only main has this file; the checkout does not yet.
+    assert.equal(checkGitFreshness(tmp, main, ["src/b.ts"]).status, "verified");
+    assert.deepEqual(extractCodeAnchors("see src/b.ts and src/gone.ts", tmp), ["src/b.ts"]);
+    // Work of its own makes the checkout the answer.
+    const own = commitFile(tmp, "src/c.ts", "mine\n", "own work");
+    assert.equal(currentCommit(tmp), own);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Claude's notes are searchable in their project, follow their files, and reach the launch list", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-mem-claude-"));
+  const repo = path.join(tmp, "My_repo");
+  const claudeProjectsDir = path.join(tmp, "claude");
+  const notesDir = path.join(claudeProjectsDir, claudeProjectSlug(repo), "memory");
+  const note = path.join(notesDir, "live-home.md");
+  const write = (text) => fs.writeFileSync(note, `---\nname: live-home\ndescription: "Never restart the \\"live\\" home"\nmetadata:\n  node_type: memory\n  type: feedback\n---\n\n${text}\n`);
+  fs.mkdirSync(repo);
+  fs.mkdirSync(notesDir, { recursive: true });
+  fs.writeFileSync(path.join(notesDir, "MEMORY.md"), "- [index](live-home.md) restart home\n");
+  write("Updates wait until it is idle. Token hunter2.");
+  const memory = createMemoryService({
+    dataDir: path.join(tmp, "store"), claudeProjectsDir, repoDirForProject: (name) => (name === "mine" ? repo : null),
+    syncDebounceMs: 5, redact: (text) => text.replaceAll("hunter2", "[redacted]"),
+  });
+  try {
+    await memory.start();
+    const find = async (query, project = "mine") => (await memory.search({ query, project })).results;
+    const [hit, ...others] = await find("restart live home");
+    assert.equal(others.length, 0, "the index file is not a note");
+    assert.equal(hit.tier, "claude");
+    assert.equal(hit.kind, "feedback");
+    assert.match(hit.content, /^live-home: Never restart the "live" home\n\nUpdates wait/);
+    assert.ok(!hit.content.includes("hunter2"));
+    assert.equal((await find("restart live home", "other")).length, 0);
+
+    const launchFile = path.join(tmp, "store", "launch", `${claudeProjectSlug(repo)}.json`);
+    memory.observeProjects([{ name: "mine", path: repo, agents: [] }]);
+    await memory.flushObserved();
+    const launch = () => JSON.parse(fs.readFileSync(launchFile, "utf8"));
+    assert.deepEqual(launch(), [{ kind: "feedback", text: 'live-home: Never restart the "live" home' }]);
+    await memory.save({ content: "Ship on Fridays only.", project: "mine", kind: "decision" });
+    assert.equal(launch().length, 2);
+
+    // Rudder never touches Claude's files.
+    const kept = await memory.forget({ id: hit.id });
+    assert.deepEqual([kept.deleted, kept.kept], [0, [note]]);
+    write("Changed: ask the user about zebras first.");
+    assert.equal((await find("zebras")).length, 1);
+    fs.rmSync(note);
+    assert.equal((await find("zebras")).length, 0);
+  } finally {
+    memory.stop();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

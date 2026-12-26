@@ -407,6 +407,7 @@ pub(crate) fn agent_command(
         session_id,
         interactive_orchestrator(),
         None,
+        None,
     )
 }
 
@@ -429,6 +430,7 @@ pub(crate) fn agent_command_for_repo(
         session_id,
         interactive_orchestrator(),
         policy.as_ref(),
+        Some(repo_root),
     )
 }
 
@@ -440,10 +442,15 @@ pub(crate) fn launch_prompt_for_policy(
     mode: AgentMode,
     orchestrator_interactive: bool,
     policy: Option<&RepoAutonomySummary>,
+    repo_root: Option<&Path>,
 ) -> Option<String> {
+    let with_notes = |prompt: String| match repo_root.and_then(|root| crate::launch_notes::for_task(root, task)) {
+        Some(notes) => format!("{prompt}\n{notes}"),
+        None => prompt,
+    };
     match mode {
-        AgentMode::Execute => Some(execution_prompt_for_policy(task, policy)),
-        AgentMode::Plan => Some(plan_prompt(task)),
+        AgentMode::Execute => Some(with_notes(execution_prompt_for_policy(task, policy))),
+        AgentMode::Plan => Some(with_notes(plan_prompt(task))),
         AgentMode::RudderPlan if orchestrator_interactive && backend == Backend::Claude => {
             Some(rudder_orchestrator_prompt(task))
         }
@@ -461,7 +468,7 @@ pub(crate) fn launch_prompt_for_policy(
             } else if all_agents_dashboard() {
                 Some(all_agents_task_prompt(task))
             } else {
-                Some(main_task_prompt_for_policy(task, policy))
+                Some(with_notes(main_task_prompt_for_policy(task, policy)))
             }
         }
         AgentMode::OneOff => Some(oneoff_prompt(task)),
@@ -486,6 +493,7 @@ pub(crate) fn agent_command_with_orchestrator_mode(
         session_id,
         orchestrator_interactive,
         None,
+        None,
     )
 }
 
@@ -498,8 +506,9 @@ pub(crate) fn agent_command_with_orchestrator_mode_for_policy(
     session_id: Option<&str>,
     orchestrator_interactive: bool,
     policy: Option<&RepoAutonomySummary>,
+    repo_root: Option<&Path>,
 ) -> TerminalCommand {
-    let prompt = launch_prompt_for_policy(backend, task, mode, orchestrator_interactive, policy);
+    let prompt = launch_prompt_for_policy(backend, task, mode, orchestrator_interactive, policy, repo_root);
     match backend {
         Backend::Claude => {
             let mut args = match mode {

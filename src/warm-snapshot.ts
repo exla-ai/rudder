@@ -490,10 +490,15 @@ export async function buildWarmSnapshot(
     await fsp.rename(`${marker("ready")}.tmp`, marker("ready"));
     built = snap;
   } catch (error) {
+    // The files go first: on a disk this build filled, neither the log nor jj
+    // could write before.
+    await removeWorkDir(`${dir}.work`);
+    await removeTree(dir);
     ctx.say(`failed: ${error instanceof Error ? error.message : String(error)}`);
-    // Marked before the cleanup, which throws when jj cannot forget the
-    // snapshot's workspace: the build failed either way.
+    // Marked before the rest of the cleanup, which throws when jj cannot forget
+    // the snapshot's workspace: the build failed either way.
     await fsp.writeFile(marker("failed"), String(error)).catch(() => undefined);
+    await forgetJjWorkspace(repoRoot, `${WARM_WORKSPACE_PREFIX}${key}`, dir);
     await removeSnapshotFiles(repoRoot, key, dir);
     return null;
   } finally {
@@ -665,6 +670,8 @@ export async function seedFromPrevious(previousDir: string, dir: string): Promis
 }
 
 const MIN_FREE_FOR_WARM_BUILD = 10 * 1024 ** 3;
+/** Room a snapshot of files alone waits for: agents there can do without one. */
+const MIN_FREE_FOR_FILES = 2 * 1024 ** 3;
 
 /**
  * Why a warm build should not start on this disk, or null. A Mac's disk is
@@ -673,7 +680,16 @@ const MIN_FREE_FOR_WARM_BUILD = 10 * 1024 ** 3;
  * own disks and always build.
  */
 export function warmBuildSkipReason(dir: string, minFree = MIN_FREE_FOR_WARM_BUILD): string | null {
-  if (process.platform !== "darwin") return null;
+  return process.platform === "darwin" ? lacksRoom(dir, minFree) : null;
+}
+
+/** `warmBuildSkipReason` for this project: a snapshot of files alone waits for room on Linux too. */
+function buildSkipReason(repoRoot: string): string | null {
+  const root = warmDir(repoRoot);
+  return warmCommands(repoRoot).length > 0 ? warmBuildSkipReason(root) : lacksRoom(root, MIN_FREE_FOR_FILES);
+}
+
+function lacksRoom(dir: string, minFree: number): string | null {
   let free: number;
   try {
     const stats = fs.statfsSync(dir);
@@ -695,7 +711,7 @@ export function startWarmBuild(repoRoot: string): string | null {
   const root = warmDir(repoRoot);
   fs.mkdirSync(root, { recursive: true });
   if (lockAlive(path.join(root, BUILDER_LOCK))) return null;
-  const skipped = warmBuildSkipReason(root);
+  const skipped = buildSkipReason(repoRoot);
   if (skipped) return skipped;
   const log = fs.openSync(path.join(root, "builder.log"), "w");
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), repoRoot], {
@@ -807,7 +823,7 @@ async function followBase(repoRoot: string): Promise<void> {
         } else if (pending.urgent || Date.now() >= nextRefresh) {
           pending = null;
           done = base;
-          if (keepsSnapshot(repoRoot) && !warmBuildSkipReason(root)) {
+          if (keepsSnapshot(repoRoot) && !buildSkipReason(repoRoot)) {
             const started = Date.now();
             process.stdout.write(`[rudder] warm builder: base moved to ${base.slice(0, 12)}\n`);
             await buildWarmSnapshot(repoRoot, base);

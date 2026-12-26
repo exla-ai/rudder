@@ -1209,8 +1209,35 @@ fn session_record(existing: &serde_json::Value, current: Option<&str>) -> serde_
     }
 }
 
+/// Run folders whose run.json a `rudder merge` child is writing. The dashboard's
+/// own save reads the file and writes it back, which could drop the outcome the
+/// CLI recorded in between, so it leaves these alone; what changed meanwhile is
+/// saved when the merge is applied.
+fn records_in_cli() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
+    static RECORDS: std::sync::OnceLock<std::sync::Mutex<HashSet<PathBuf>>> = std::sync::OnceLock::new();
+    RECORDS.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct RecordInCli(PathBuf);
+
+impl RecordInCli {
+    fn take(run_dir: PathBuf) -> Self {
+        records_in_cli().insert(run_dir.clone());
+        Self(run_dir)
+    }
+}
+
+impl Drop for RecordInCli {
+    fn drop(&mut self) {
+        records_in_cli().remove(&self.0);
+    }
+}
+
 pub(crate) fn save_native_run_record(repo_root: &Path, run: &AgentRun) -> Result<()> {
     let run_dir = native_run_dir(repo_root, &run.id);
+    if records_in_cli().contains(&run_dir) {
+        return Ok(());
+    }
     fs::create_dir_all(&run_dir)?;
     let record_path = run_dir.join("run.json");
     let existing_record = fs::read_to_string(&record_path)
@@ -1654,6 +1681,32 @@ pub(crate) enum JjCliOutcome {
     Failed { error: String },
 }
 
+/// Kills a child and everything it started: a hung jj left alive would keep the
+/// child's pipes open, and whoever reads them would wait for good.
+fn kill_with_descendants(child: &mut std::process::Child) {
+    let listed = Command::new("ps").args(["-axo", "pid=,ppid="]).output();
+    let _ = child.kill();
+    let Ok(listed) = listed else { return };
+    let table: Vec<(u32, u32)> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace().map(str::parse);
+            Some((ids.next()?.ok()?, ids.next()?.ok()?))
+        })
+        .collect();
+    let mut tree = vec![child.id()];
+    let mut next = 0;
+    while next < tree.len() {
+        let parent = tree[next];
+        tree.extend(table.iter().filter(|(_, of)| *of == parent).map(|(pid, _)| *pid));
+        next += 1;
+    }
+    for pid in &tree[1..] {
+        // SAFETY: a plain signal to a process this command started.
+        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+    }
+}
+
 /// Run `rudder <command> <run_id>` synchronously (the TS command routes through
 /// the jj merge/sync helpers and captures op-log for undo), then
 /// read back run.json to classify the outcome. Mirrors the cloudio.rs
@@ -1683,9 +1736,10 @@ pub(crate) fn run_rudder_jj_command(
         "merge-auto" => ("merge", &["--allow-dirty", "--abort-on-conflict", "--skip-checks"]),
         other => (other, &[]),
     };
-    // This runs on the UI thread: never `Command::output()` (unbounded wait). A hung
-    // jj/node child would freeze the whole TUI, so spawn + poll with a deadline and
-    // kill the child if it blows through it.
+    let _record = RecordInCli::take(native_run_dir(repo_root, run_id));
+    // Never `Command::output()` (unbounded wait): a hung jj/node child would hold
+    // up every later merge, so spawn + poll with a deadline and kill the child if
+    // it blows through it.
     let mut child = match Command::new(&rudder)
         .arg(command)
         .arg(run_id)
@@ -1722,7 +1776,7 @@ pub(crate) fn run_rudder_jj_command(
             Ok(Some(_)) => break false,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
+                    kill_with_descendants(&mut child);
                     let _ = child.wait(); // reap; closes the pipes so the readers finish
                     break true;
                 }
@@ -2686,6 +2740,62 @@ pub(crate) fn run_post_merge_check(workspace: &Path, command: &str) -> Option<St
             INTEGRATION_CHECK_TIMEOUT.as_secs() / 60,
             output_tail(&output)
         )),
+    }
+}
+
+/// Why `merge_run` did not land. `files` are the ones left conflicted; empty
+/// when the merge could not run at all.
+pub(crate) struct MergeFailure {
+    pub(crate) files: Vec<String>,
+    pub(crate) error: String,
+}
+
+/// Clear the MECHANICAL conflicts already sitting in the main checkout, so a
+/// stale collision cannot block every later merge. Returns how many went.
+/// package.json, DECISIONS.md and lock files have an unambiguous answer;
+/// anything else still blocks the merge. A no-op while a resolver is live: that
+/// agent is mid-edit on these files, and rewriting them would bury its work.
+/// Blocking: call it off the UI thread.
+pub(crate) fn clear_mechanical_integration_conflicts(cwd: &Path, resolver_live: bool) -> usize {
+    if resolver_live {
+        return 0;
+    }
+    let preexisting = jj_unresolved_conflicts(cwd);
+    if preexisting.is_empty() {
+        return 0;
+    }
+    let remaining = auto_resolve_mechanical_conflicts(cwd, &preexisting);
+    preexisting.len().saturating_sub(remaining.len())
+}
+
+/// Merge a run through the TS `rudder merge <id>` command, which captures the
+/// op-log for `rudder undo`, records its outcome in run.json and exits 0 even
+/// on conflict. `auto` is automatic integration: the CLI restores the pre-merge
+/// operation on conflict, so there is no conflicted merge to settle here.
+/// Blocking: call it off the UI thread.
+pub(crate) fn merge_run(cwd: &Path, run_id: &str, auto: bool) -> std::result::Result<IntegrationEvidence, MergeFailure> {
+    let failed = |files: Vec<String>, error: &str| Err(MergeFailure { files, error: error.to_string() });
+    let files = match run_rudder_jj_command(cwd, if auto { "merge-auto" } else { "merge" }, run_id, "merge") {
+        JjCliOutcome::Ok { integration } => return Ok(integration),
+        JjCliOutcome::Failed { error } => return failed(Vec::new(), &error),
+        JjCliOutcome::Conflict { files } => files,
+    };
+    if auto {
+        return failed(files, "merge into the main change conflicts; nothing was merged");
+    }
+    // Before falling back to a multi-minute LLM resolver, settle the MECHANICAL
+    // conflicts directly in jj (package.json/.gitignore union, lock files).
+    let remaining = auto_resolve_mechanical_conflicts(cwd, &files);
+    if !remaining.is_empty() {
+        return failed(remaining, "jj merge created conflicts");
+    }
+    // The mechanical edits only clean the existing jj merge change. Re-enter the
+    // TS merge transaction so it moves the bookmark, exports to Git, and records
+    // durable integration evidence.
+    match run_rudder_jj_command(cwd, "merge", run_id, "merge") {
+        JjCliOutcome::Ok { integration } => Ok(integration),
+        JjCliOutcome::Conflict { files } => failed(files, "jj merge still has conflicts after automatic resolution"),
+        JjCliOutcome::Failed { error } => failed(Vec::new(), &error),
     }
 }
 

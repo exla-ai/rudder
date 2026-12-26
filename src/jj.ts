@@ -427,9 +427,12 @@ export async function mergeJjRunIntoCurrentWorkspace(
   // Integration is one-at-a-time ACROSS PROCESSES: a `rudder merge` CLI call
   // and a daemon tick are separate processes sharing the same checkout, and a
   // second merge starting mid-flight would stack a merge on a moving target.
-  return withIntegrationLock(run.repoRoot, () =>
+  // A merge that conflicts restores the operation it started from, for the
+  // whole repo: an agent launched in between would lose its workspace, so
+  // launches wait too.
+  return withIntegrationLock(run.repoRoot, () => withRepoWriteLock(run.repoRoot, () =>
     mergeJjRunIntoCurrentWorkspaceLocked(run, allowDirty, options.abortOnConflict === true, options.subject ?? run.task),
-  );
+  ));
 }
 
 async function mergeJjRunIntoCurrentWorkspaceLocked(

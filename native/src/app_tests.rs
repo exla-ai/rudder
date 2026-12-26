@@ -11101,16 +11101,19 @@ fn merge_request_refuses_running_agent() {
 }
 
 #[test]
-fn merge_agent_at_refuses_running_agent() {
+fn a_merge_refuses_a_running_agent() {
     let mut app = App::new();
     let mut run = test_agent_run("run-1", "test task");
     run.status = AgentStatus::Running;
     run.workspace_path = Some(app.cwd.join("workspace"));
     app.agents.push(run);
 
-    let result = app.merge_agent_at(0);
+    app.agents[0].workspace_name = Some("rudder-run-1".to_string());
 
-    assert!(result.is_err());
+    assert!(app.merge_agent_for_marker("run-1", None));
+
+    assert!(!app.merge_pending("run-1"));
+    assert!(app.notice.as_deref().unwrap_or_default().contains("still running"));
     assert_eq!(app.agents[0].status, AgentStatus::Running);
 }
 
@@ -11138,7 +11141,7 @@ fn auto_integration_non_conflict_error_does_not_spawn_resolver() {
     let mut run = test_agent_run("run-1", "planned node task");
     run.status = AgentStatus::Done;
     run.node_id = Some("n1".to_string());
-    // No workspace_name / jj_change_id: merge_agent_at fails with a plain
+    // No workspace_name / jj_change_id: start_merge refuses with a plain
     // (non-conflict) error before any shell-out.
     app.agents.push(run);
 
@@ -21371,12 +21374,9 @@ fn a_stale_package_json_conflict_stops_blocking_every_later_merge() {
         "fixture really is conflicted before the pre-flight"
     );
 
-    let remaining = app.clear_mechanical_integration_conflicts();
+    let cleared = crate::gitio::clear_mechanical_integration_conflicts(&app.cwd, app.resolver_live());
 
-    assert!(
-        remaining.is_empty(),
-        "the package.json collision is mechanical and must not block: {remaining:?}"
-    );
+    assert_eq!(cleared, 1, "the package.json collision is mechanical and must not block");
     let merged = fs::read_to_string(dir.join("package.json")).expect("package.json");
     assert!(
         !merged.contains("<<<<<<<"),
@@ -21411,9 +21411,9 @@ fn the_pre_flight_keeps_its_hands_off_a_live_resolver() {
     resolver.status = AgentStatus::Running;
     app.agents.push(resolver);
 
-    let remaining = app.clear_mechanical_integration_conflicts();
+    let cleared = crate::gitio::clear_mechanical_integration_conflicts(&app.cwd, app.resolver_live());
 
-    assert!(remaining.is_empty(), "a no-op reports nothing to report");
+    assert_eq!(cleared, 0, "a no-op reports nothing to report");
     assert!(
         !crate::gitio::jj_unresolved_conflicts(&dir).is_empty(),
         "the conflict is still there for the resolver to finish"

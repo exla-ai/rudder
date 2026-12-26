@@ -39,17 +39,16 @@ fn enqueue_output(
         if stopped.load(Ordering::Acquire) {
             return false;
         }
-        let length = chunk.len();
         // Publish the scheduling hint before the receiver can consume bytes.
-        queued.fetch_add(length, Ordering::AcqRel);
+        queued.fetch_add(1, Ordering::AcqRel);
         match sender.try_send(chunk) {
             Ok(()) => return true,
             Err(TrySendError::Disconnected(_)) => {
-                queued.fetch_sub(length, Ordering::AcqRel);
+                queued.fetch_sub(1, Ordering::AcqRel);
                 return false;
             }
             Err(TrySendError::Full(pending)) => {
-                queued.fetch_sub(length, Ordering::AcqRel);
+                queued.fetch_sub(1, Ordering::AcqRel);
                 chunk = pending;
                 // No UI thread waits here. Teardown stays bounded even when
                 // the consumer retains its screen without draining the queue.
@@ -686,7 +685,7 @@ pub struct TerminalPane {
     /// The terminal-colors generation this agent was last told about.
     theme_generation: u64,
     output_rx: Receiver<Vec<u8>>,
-    queued_output_bytes: Arc<AtomicUsize>,
+    queued_output_chunks: Arc<AtomicUsize>,
     output_eof: bool,
     exit_observed: Option<(portable_pty::ExitStatus, Instant)>,
     output_only: bool,
@@ -1294,8 +1293,8 @@ impl TerminalPane {
         let wants_theme_reports = Arc::new(AtomicBool::new(false));
         let reader_wants_theme_reports = Arc::clone(&wants_theme_reports);
         let (output_tx, output_rx) = mpsc::sync_channel(MAX_PTY_QUEUED_CHUNKS);
-        let queued_output_bytes = Arc::new(AtomicUsize::new(0));
-        let reader_queued_output = queued_output_bytes.clone();
+        let queued_output_chunks = Arc::new(AtomicUsize::new(0));
+        let reader_queued_output = queued_output_chunks.clone();
         let output_waker: Arc<Mutex<Option<PtyOutputWaker>>> = Arc::new(Mutex::new(None));
         let reader_waker = Arc::clone(&output_waker);
         let stopped = Arc::new(AtomicBool::new(false));
@@ -1325,7 +1324,7 @@ impl TerminalPane {
             wants_theme_reports,
             theme_generation: colors_generation(),
             output_rx,
-            queued_output_bytes,
+            queued_output_chunks,
             output_eof: false,
             exit_observed: None,
             output_only: false,
@@ -1476,7 +1475,14 @@ impl TerminalPane {
 
     /// A scheduling hint only; EOF and exit are independently observed.
     pub fn has_pending_output(&self) -> bool {
-        self.queued_output_bytes.load(Ordering::Acquire) != 0
+        self.queued_output_chunks.load(Ordering::Acquire) != 0
+    }
+
+    /// The queue has no room left, so the program printing is about to wait
+    /// for a drain, or already is. The reader's wake for the read that filled
+    /// it comes after the count, so the main loop always sees this.
+    pub fn output_queue_full(&self) -> bool {
+        self.queued_output_chunks.load(Ordering::Acquire) >= MAX_PTY_QUEUED_CHUNKS
     }
 
     /// Drain a bounded batch of process output into the terminal buffer.
@@ -1497,10 +1503,10 @@ impl TerminalPane {
                 Ok(chunk) => {
                     // Saturation also supports test-only receiver replacement;
                     // this hint grants no status or completion authority.
-                    let _ = self.queued_output_bytes.fetch_update(
+                    let _ = self.queued_output_chunks.fetch_update(
                         Ordering::AcqRel,
                         Ordering::Acquire,
-                        |queued| Some(queued.saturating_sub(chunk.len())),
+                        |queued| Some(queued.saturating_sub(1)),
                     );
                     self.process_output_chunk(&chunk);
                     self.append_output_log(&chunk);
@@ -2708,7 +2714,7 @@ mod tests {
         producer.join().unwrap();
         assert_eq!(
             queued.load(Ordering::Acquire),
-            MAX_PTY_QUEUED_CHUNKS * PTY_READ_CHUNK_BYTES
+            MAX_PTY_QUEUED_CHUNKS
         );
         assert_eq!(receiver.try_iter().count(), MAX_PTY_QUEUED_CHUNKS);
     }

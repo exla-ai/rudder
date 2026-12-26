@@ -290,6 +290,8 @@ struct Inner {
     count: Arc<AtomicUsize>,
     sequence: AtomicU64,
     stopped: AtomicBool,
+    /// Ends the acceptor's wait for a client; every stop goes through `fence`.
+    wake: mio::Waker,
     closed: AtomicBool,
     owned_calls: Option<Arc<OwnedBrokerCalls>>,
     requests: Arc<OwnedBrokerCalls>,
@@ -357,8 +359,13 @@ impl Inner {
         );
         Ok(snapshot)
     }
+    /// Refuse new requests. The wake is one nonblocking write.
+    fn fence(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.wake.wake().expect("wake the agent broker acceptor");
+    }
     fn stop(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        self.fence();
         if let Ok(active) = self.active.lock() {
             for cancel in active.values() {
                 cancel.store(true, Ordering::Relaxed);
@@ -437,6 +444,10 @@ impl AgentBroker {
         // optional source owner additionally retains nested API-worker drain.
         let requests = owner.as_ref().map(|owner|Arc::clone(&owner.calls))
             .unwrap_or_else(||Arc::new(OwnedBrokerCalls::new()));
+        const LISTENER: mio::Token = mio::Token(0);
+        const STOP: mio::Token = mio::Token(1);
+        let mut poll = mio::Poll::new()?;
+        let wake = mio::Waker::new(poll.registry(), STOP)?;
         let inner = Arc::new(Inner {
             config: config.clone(),
             binding: BrokerBinding::from(&identity),
@@ -447,6 +458,7 @@ impl AgentBroker {
             count: Arc::new(AtomicUsize::new(0)),
             sequence: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
+            wake,
             closed: AtomicBool::new(false),
             owned_calls: owner.as_ref().map(|_| Arc::clone(&requests)),
             requests,
@@ -481,11 +493,14 @@ impl AgentBroker {
         // Fixed kernel backlog, not an unbounded userspace admission queue.
         ensure!(unsafe { libc::listen(listener.as_raw_fd(), MAX_CONNECTIONS as libc::c_int) } == 0,
             "agent broker bounded listen backlog unavailable");
+        let mut listener = mio::net::UnixListener::from_std(listener);
+        poll.registry().register(&mut listener, LISTENER, mio::Interest::READABLE)?;
         let worker = inner.clone();
         let acceptor = std::thread::Builder::new()
             .name("rudder-agent-broker".into())
             .spawn(move || {
                 let _ownership = ownership;
+                let mut events = mio::Events::with_capacity(4);
                 while !worker.stopped.load(Ordering::Relaxed) {
                     match worker.requests.reap_finished() {
                         Ok(true) => {}
@@ -505,6 +520,7 @@ impl AgentBroker {
                     }
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            let stream = UnixStream::from(stream);
                             let id = worker.sequence.fetch_add(1, Ordering::Relaxed);
                             let clone = match stream.try_clone() {
                                 Ok(clone) => clone,
@@ -535,7 +551,20 @@ impl AgentBroker {
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                             worker.count.fetch_sub(1,Ordering::Release);
-                            std::thread::sleep(Duration::from_millis(5))
+                            // A request still running is reaped above, so look
+                            // again soon. With none, sleep until a client
+                            // connects or `fence` wakes this: an idle agent
+                            // costs no wakeups. Accept just said it would
+                            // block, so the next client raises a new event.
+                            if worker.requests.handles().is_empty() {
+                                match poll.poll(&mut events, None) {
+                                    Ok(()) => {}
+                                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                                    Err(_) => break,
+                                }
+                            } else {
+                                std::thread::sleep(Duration::from_millis(5))
+                            }
                         }
                         Err(_) => { worker.count.fetch_sub(1,Ordering::Release);break; },
                     }
@@ -570,7 +599,7 @@ impl AgentBroker {
     }
     /// Pure App-safe admission fence; actual socket cancellation/joins stay off App.
     pub(crate) fn fence_admission(&self){
-        self.inner.stopped.store(true,Ordering::Release);
+        self.inner.fence();
     }
     pub(crate) fn close_callback(&self) -> Arc<dyn Fn() + Send + Sync> {
         let weak = Arc::downgrade(&self.inner);
@@ -750,7 +779,7 @@ impl BrokerThreadOwner {
 }
 impl Drop for BrokerThreadOwner {
     fn drop(&mut self) {
-        if let Some(inner) = &self.inner { inner.stopped.store(true, Ordering::Release); }
+        if let Some(inner) = &self.inner { inner.fence(); }
     }
 }
 struct BrokerJoin { _thread:std::thread::JoinHandle<()>, done:mpsc::Receiver<bool>, joined:bool, failed:bool }
@@ -892,7 +921,7 @@ impl OwnedApiCall {
 }
 
 fn connection_request(inner: &Arc<Inner>, mut stream: UnixStream, mut api_owner: Option<&mut OwnedApiCall>) {
-    // BSD accept() inherits the listener's O_NONBLOCK flag; Linux does not.
+    // mio accepts nonblocking streams.
     // Our per-connection worker uses blocking I/O with bounded timeouts. Without
     // clearing the flag, a response larger than the socket buffer is truncated
     // at the first EAGAIN even when the client is actively reading it.

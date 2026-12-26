@@ -2923,7 +2923,7 @@ verification time, and one or more checks. Only complete evidence may render `de
 - **Reconcile** (BUILT). Typing a task post-launch injects ONE node
   (`reconcile_injection` → `evaluate_completed_reconcile`).
 - **Steering** (BUILT: `stop_agent_at` wired to `x`; conductor markers route to
-  `merge_agent_at`, `stop_agent_at`, `regoal_agent_at`, and `live_inject_at`):
+  `start_merge`, `stop_agent_at`, `regoal_agent_at`, and `live_inject_at`):
   merge one, stop, re-goal-via-session-resume, and live-inject. (PLANNED: edge promote/demote,
   extract-shared-node, drop, reorder.)
 - **Drift detection + fix** (BUILT). `maybe_handle_drift` (poll loop, ~5s throttle)

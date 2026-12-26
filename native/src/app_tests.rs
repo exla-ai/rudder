@@ -11141,7 +11141,7 @@ fn auto_integration_non_conflict_error_does_not_spawn_resolver() {
     let mut run = test_agent_run("run-1", "planned node task");
     run.status = AgentStatus::Done;
     run.node_id = Some("n1".to_string());
-    // No workspace_name / jj_change_id: merge_agent_at fails with a plain
+    // No workspace_name / jj_change_id: start_merge refuses with a plain
     // (non-conflict) error before any shell-out.
     app.agents.push(run);
 

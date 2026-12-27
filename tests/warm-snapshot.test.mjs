@@ -69,9 +69,21 @@ test("warmCommands reads rudder.toml and detects lockfiles", () => {
   try {
     fs.writeFileSync(path.join(dir, "package-lock.json"), "{}");
     fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { build: "tsc" } }));
+    fs.mkdirSync(path.join(dir, "cloud"));
+    fs.writeFileSync(path.join(dir, "cloud", "package-lock.json"), "{}");
+    fs.mkdirSync(path.join(dir, "web"));
+    fs.writeFileSync(path.join(dir, "web", "pnpm-lock.yaml"), "");
+    // Ignored directories and bare package.json subdirs without lockfiles are skipped.
+    fs.mkdirSync(path.join(dir, "examples"));
+    fs.writeFileSync(path.join(dir, "examples", "package-lock.json"), "{}");
+    fs.mkdirSync(path.join(dir, "bare"));
+    fs.writeFileSync(path.join(dir, "bare", "package.json"), "{}");
     fs.writeFileSync(path.join(dir, "uv.lock"), "");
     // Installs and dev builds only: a project's `build` script is its release build.
-    assert.deepEqual(warmCommands(dir).map((command) => command.run), ["npm ci", "uv sync"]);
+    assert.deepEqual(
+      warmCommands(dir).map((command) => command.run),
+      ["npm ci", "npm --prefix cloud ci", "pnpm --dir web install --frozen-lockfile", "uv sync"],
+    );
     fs.writeFileSync(path.join(dir, "rudder.toml"), '[warm]\ncommands = ["make deps", "make"]\n[other]\n');
     assert.deepEqual(warmCommands(dir), [{ run: "make deps" }, { run: "make" }]);
   } finally {
@@ -490,7 +502,11 @@ test("a refresh reinstalls only when a dependency file changed", { skip: process
     removeRoot(root);
   });
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, "npm"), '#!/bin/sh\necho "$@" >> "$NPM_LOG"\nmkdir -p node_modules/dep && echo installed > node_modules/dep/index.js\n', { mode: 0o755 });
+  fs.writeFileSync(
+    path.join(bin, "npm"),
+    '#!/bin/sh\necho "$@" >> "$NPM_LOG"\nif [ "$1" = "--prefix" ]; then mkdir -p "$2/node_modules/dep" && echo installed > "$2/node_modules/dep/index.js"; else mkdir -p node_modules/dep && echo installed > node_modules/dep/index.js; fi\n',
+    { mode: 0o755 },
+  );
   process.env.PATH = `${bin}:${process.env.PATH}`;
   process.env.NPM_LOG = installs;
   const put = (rel, text) => {
@@ -499,8 +515,10 @@ test("a refresh reinstalls only when a dependency file changed", { skip: process
   };
   put("package.json", JSON.stringify({ name: "x", scripts: { build: "exit 1" } }));
   put("package-lock.json", "{}");
+  put("cloud/package.json", JSON.stringify({ name: "x-cloud" }));
+  put("cloud/package-lock.json", "{}");
   put("src/a.txt", "a\n");
-  put(".gitignore", "node_modules\n.rudder-workspaces\n");
+  put(".gitignore", "node_modules\ncloud/node_modules\n.rudder-workspaces\n");
   sh(repo, "git", ["init", "-q"]);
   sh(repo, "git", ["add", "."]);
   sh(repo, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
@@ -519,18 +537,27 @@ test("a refresh reinstalls only when a dependency file changed", { skip: process
   }
   const ran = () => fs.readFileSync(installs, "utf8").trim().split("\n");
 
-  assert.ok(await buildWarmSnapshot(repo, await currentBaseCommit(repo)), "first snapshot built");
-  assert.deepEqual(ran(), ["ci"], "the release `build` script is not a warm command");
+  const first = await buildWarmSnapshot(repo, await currentBaseCommit(repo));
+  assert.ok(first, "first snapshot built");
+  assert.deepEqual(ran(), ["ci", "--prefix cloud ci"], "installs root and direct sub-package lockfiles; skips release build");
   put("src/a.txt", "b\n");
   sh(repo, "jj", ["commit", "-m", "code only"]);
   const code = await buildWarmSnapshot(repo, await currentBaseCommit(repo));
   assert.ok(code, "code-only refresh built");
-  assert.deepEqual(ran(), ["ci"], "no dependency file changed: the previous install stays");
-  assert.match(fs.readFileSync(path.join(warmDir(repo), `${code.key}.log`), "utf8"), /npm ci: skipped/);
+  assert.deepEqual(ran(), ["ci", "--prefix cloud ci"], "no dependency file changed: the previous installs stay");
+  const codeLog = fs.readFileSync(path.join(warmDir(repo), `${code.key}.log`), "utf8");
+  assert.match(codeLog, /npm ci: skipped/);
+  assert.match(codeLog, /npm --prefix cloud ci: skipped/);
   put("package.json", JSON.stringify({ name: "x", version: "2.0.0" }));
-  sh(repo, "jj", ["commit", "-m", "deps"]);
-  assert.ok(await buildWarmSnapshot(repo, await currentBaseCommit(repo)), "dependency refresh built");
-  assert.deepEqual(ran(), ["ci", "ci"]);
+  sh(repo, "jj", ["commit", "-m", "root deps"]);
+  assert.ok(await buildWarmSnapshot(repo, await currentBaseCommit(repo)), "root dependency refresh built");
+  assert.deepEqual(ran(), ["ci", "--prefix cloud ci", "ci"], "root change does not reinstall untouched sub-package");
+  // Simulate upgrading from a snapshot built before sub-package detection (cloud/node_modules missing).
+  fs.rmSync(path.join(first.dir, "cloud", "node_modules"), { recursive: true, force: true });
+  put("src/a.txt", "c\n");
+  sh(repo, "jj", ["commit", "-m", "code after missing sub-package"]);
+  assert.ok(await buildWarmSnapshot(repo, await currentBaseCommit(repo)), "missing output triggers sub-package install");
+  assert.deepEqual(ran(), ["ci", "--prefix cloud ci", "ci", "--prefix cloud ci"]);
 });
 
 const hasTool = (name) => spawnSync("sh", ["-c", `command -v ${name}`], { stdio: "ignore" }).status === 0;

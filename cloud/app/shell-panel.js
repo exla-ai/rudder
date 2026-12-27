@@ -10,8 +10,11 @@ import { api, coarse, track } from "/app/core.js";
 import { h, icon, setText } from "/app/render.js";
 import { openSide, closeSide, placeSide, sideOccupant } from "/app/side-panel.js";
 import { newTerm, termTheme } from "/app/xterm-kit.js";
+import { shellEcho } from "/app/shell-echo.js";
 
 const RETRY_MS = 1500;
+const ALONE_MS = 1000;
+const page = crypto.randomUUID();
 
 const el = h(`<section class="tp" aria-label="Terminal">
   <header class="tp-head">
@@ -23,7 +26,7 @@ const el = h(`<section class="tp" aria-label="Terminal">
 </section>`);
 const bodyEl = el.querySelector(".tp-body"), hostEl = el.querySelector(".tp-term"), msgEl = el.querySelector(".tp-msg");
 
-let term = null, fit = null, making = null;
+let term = null, fit = null, echo = null, making = null;
 let ws = null;
 let serial = 0; // bumps on every connect and close, so a late answer is dropped
 let timer = 0;
@@ -44,11 +47,15 @@ function showMessage(text) {
 
 const send = (frame) => { if (ws?.readyState === 1) ws.send(JSON.stringify(frame)); };
 
+// Typed keys are drawn at once only while Cloud says no other page has the shell (shell-echo.js).
+setInterval(() => { if (!document.hidden) send({ type: "alone", at: Date.now() }); }, ALONE_MS);
+
 async function ensureTerm() {
   if (term) return;
   making ??= newTerm(hostEl, el, { stdin: true, onLost }).then((made) => {
     ({ term, fit } = made);
-    term.onData((data) => send({ type: "input", data }));
+    echo = shellEcho(term);
+    term.onData((data) => { if (ws?.readyState === 1) send({ type: "input", data, id: echo.typed(data) }); });
     term.onResize(({ cols, rows }) => send({ type: "resize", cols, rows }));
   }).finally(() => { making = null; });
   await making;
@@ -92,24 +99,27 @@ async function connect(first) {
     catch { return; } // setShell says why
     if (mine !== serial) return;
     fit.fit();
-    send({ type: "open", cols: term.cols, rows: term.rows });
+    send({ type: "open", cols: term.cols, rows: term.rows, page });
   };
   socket.onmessage = (event) => {
     if (mine !== serial) return;
     const frame = JSON.parse(event.data);
     if (frame.type === "ready") {
       ready = true;
-      term.reset();
-      term.write(frame.replay);
+      echo.opened(frame.key, frame.at, frame.replay);
+      send({ type: "alone", at: Date.now() });
       showMessage("");
       if (!coarse) term.focus();
-    } else if (frame.type === "output") term.write(frame.data);
+    } else if (frame.type === "output") echo.write(frame.data);
+    else if (frame.type === "entered") echo.entered(frame.id, frame.at);
+    else if (frame.type === "alone") { echo.alone(frame.at); if (!frame.at) send(frame); }
     else if (frame.type === "exit") closeShell();
     else if (frame.type === "error") refused = frame.message;
   };
   socket.onclose = () => {
     if (mine !== serial) return;
     ws = null;
+    echo?.closed();
     // The machine said why (it has none, or runs a version without this): that stays up.
     if (refused) showMessage(refused);
     // A link that worked is tried again at once; only then every RETRY_MS.

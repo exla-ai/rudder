@@ -14,6 +14,12 @@
 // says a terminal is behind (`shell-hold`). cloud/src/shell-relay.ts does the
 // same for each terminal. Once Cloud says no terminal is open
 // (`shell-unwatched`), output is only kept here, at full speed.
+//
+// The app draws typed keys before their echo arrives, and must never draw a
+// password (app/shell-echo.js). Two times on this machine's clock tell it when
+// bash waits at its own prompt: PROMPT prints one just before each prompt, and
+// `shell-entered` carries when a key that is not plain text reached the terminal.
+import { randomBytes } from "node:crypto";
 
 const REPLAY_CHARS = 256 * 1024;
 const BATCH_MS = 5;
@@ -21,6 +27,21 @@ const MARK = 64 * 1024;
 const MIN_WINDOW = 256 * 1024;
 const MAX_WINDOW = 4 * 1024 * 1024;
 const QUEUE_MS = 200;
+
+// Bash runs this as the last thing before a prompt, or it says nothing. The
+// time is taken before the check for a waiting line, so a line written by then
+// was either taken by an earlier program or is found here. With a trap set, or
+// a plain letter bound to a command, something could ask for a secret at the
+// prompt without an Enter: it says nothing then either.
+const PROMPT = (key) => `() { { local - at; set +x; } 2>/dev/null
+  export -n PROMPT_COMMAND; export -nf __rudder_prompt
+  [[ "\${PROMPT_COMMAND[*]}" == *__rudder_prompt && "\${PROMPT_COMMAND[*]}" != *__rudder_prompt*__rudder_prompt ]] || return 0
+  at="$(builtin trap -p; builtin bind -sX 2>/dev/null; command stty -a 2>/dev/null)"
+  [[ "$at" == *" echo "* && ! "$at" =~ (^|$'\\n')(trap|'"'[^\\\\]) ]] || return 0
+  at=\${EPOCHREALTIME/[^0-9]/}
+  builtin read -t 0 || builtin printf '\\e]7737;%s;%s\\a' ${key} "$at"
+}`;
+const CONTROL = /[\x00-\x1f]/;
 
 const size = (value, max) => {
   if (!Number.isInteger(value) || value < 2 || value > max) throw new Error("the terminal's size is not valid");
@@ -41,6 +62,21 @@ export function createMachineShell({ spawn, cwd, env, send, ping }) {
   let watched = false;
   let held = false;
   let paused = false;
+  let key = "";
+  let at = 0; // when the last key that is not plain text reached the terminal; null while one is on its way
+
+  /** Tell every terminal once `shell` has taken what was written to it (node-pty queues writes and has no callback). */
+  const entered = (shell, id, since = performance.now()) => {
+    if (term !== shell) return;
+    if (shell._writeStream._writeQueue.length) {
+      // A write takes a moment, unless the program there does not read.
+      if (performance.now() - since < 10) setImmediate(entered, shell, id, since);
+      else setTimeout(entered, 50, shell, id, since);
+      return;
+    }
+    at = Date.now() + 1;
+    send({ type: "shell-entered", id, at });
+  };
 
   const balance = () => {
     const pause = held || flow.sent - flow.arrived > flow.window;
@@ -66,7 +102,10 @@ export function createMachineShell({ spawn, cwd, env, send, ping }) {
   };
 
   const start = (cols, rows) => {
-    const shell = spawn("/bin/bash", ["-l"], { name: "xterm-256color", cols, rows, cwd, env: { ...env, TERM: "xterm-256color" } });
+    key = randomBytes(12).toString("hex");
+    at = 0;
+    const shell = spawn("/bin/bash", ["-l"], { name: "xterm-256color", cols, rows, cwd, env: { ...env, TERM: "xterm-256color",
+      PROMPT_COMMAND: [env.PROMPT_COMMAND, "__rudder_prompt"].filter(Boolean).join(";"), "BASH_FUNC___rudder_prompt%%": PROMPT(key) } });
     term = shell;
     replay = "";
     paused = false;
@@ -96,10 +135,12 @@ export function createMachineShell({ spawn, cwd, env, send, ping }) {
         term.resize(cols, rows);
       } else start(cols, rows);
       watched = true;
-      return { replay };
+      return { replay, key, at };
     },
-    input(data) {
-      if (term && typeof data === "string" && data.length <= 65536) term.write(data);
+    input(data, id) {
+      if (!term || typeof data !== "string" || data.length > 65536) return;
+      term.write(data);
+      if (CONTROL.test(data)) { at = null; entered(term, id); }
     },
     /** Cloud's answer to a ping. */
     pong(data) {

@@ -91,11 +91,12 @@ export async function apiBlob(path, { signal } = {}) {
   return res.blob();
 }
 
-export async function api(path, { method = "GET", body, raw, signal } = {}) {
+/** `moved`: called as the body goes out, see sendTold. */
+export async function api(path, { method = "GET", body, raw, signal, moved } = {}) {
   const headers = authHeaders();
   if (raw) headers["Content-Type"] = raw.type || "application/octet-stream";
   else if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await request(path, { method, headers, signal, body: raw || (body !== undefined ? JSON.stringify(body) : undefined) });
+  const res = await request(path, { method, headers, signal, moved, body: raw || (body !== undefined ? JSON.stringify(body) : undefined) });
   return answer(res, { whole: true });
 }
 
@@ -214,10 +215,26 @@ function routeTemplate(path) {
 let offlineRoute = null;
 // A poll that keeps failing is one error a minute for its route, not one a poll.
 const serverErrorAt = new Map();
-async function request(path, { method, headers, signal, body }) {
+/** A fetch that calls `moved(allOut)` each time more of the body has gone out,
+ * which only XMLHttpRequest tells. */
+function sendTold(path, { method, headers, signal, body, moved }) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, path);
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+    xhr.upload.onprogress = (e) => moved(e.loaded >= e.total);
+    xhr.onload = () => resolve(new Response(xhr.responseText || null, { status: xhr.status, statusText: xhr.statusText }));
+    xhr.onerror = () => reject(new TypeError("The request failed"));
+    xhr.onabort = () => reject(new DOMException("The request was stopped", "AbortError"));
+    signal.addEventListener("abort", () => xhr.abort());
+    xhr.send(body);
+  });
+}
+
+async function request(path, { method, headers, signal, body, moved }) {
   let res;
   try {
-    res = await fetch(path, { method, headers, credentials: "same-origin", cache: "no-store", signal, body });
+    res = await (moved ? sendTold(path, { method, headers, signal, body, moved }) : fetch(path, { method, headers, credentials: "same-origin", cache: "no-store", signal, body }));
   } catch (error) {
     if (error?.name !== "AbortError") offlineRoute ??= routeTemplate(path);
     throw new ApiError("Can't reach Rudder. Check your connection.", 0);

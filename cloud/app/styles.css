@@ -287,6 +287,12 @@ body.desktop .screen { background: transparent; }
 @media (max-width: 540px) {
   .home-topbar { flex-wrap: wrap; }
   .home-topbar .tb-actions { margin-left: auto; }
+  /* Progressive disclosure on phones: keep topbars focused so chat titles and
+     status pills have room (Feedback lives in Settings; pull-to-refresh refreshes). */
+  .topbar .fb-top-btn { display: none; }
+  .home-topbar .tb-actions .icon-btn[aria-label="Refresh"] { display: none; }
+  .priv-chip .priv-long { display: none; }
+  .priv-chip .priv-short { display: inline; }
 }
 @media (max-width: 369px) {
   .home-topbar .fb-top-lbl { display: none; }

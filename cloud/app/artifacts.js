@@ -178,7 +178,9 @@ export function ArtifactsSection(ws) {
   const head = el.querySelector(".arts-head");
   const listEl = el.querySelector(".arts-list");
   const key = `rudder.projectArtifactsOpen.${ws}`;
-  let open = ls.get(key, true) !== false;
+  // On phones, start Artifacts collapsed so the project's agents stay above the fold.
+  const defaultOpen = typeof innerWidth === "undefined" || innerWidth > 540;
+  let open = ls.get(key, defaultOpen) !== false;
   head.addEventListener("click", () => { open = !open; ls.set(key, open); paint(); });
   const paint = () => {
     const s = slot(ws);

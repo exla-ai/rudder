@@ -4468,6 +4468,7 @@ function createProjectCard() {
       <span class="stat st-r s-accent"><span class="dot"></span><b></b> for review</span>
       <span class="stat st-n s-needs"><span class="dot"></span><b></b> need you</span>
       <span class="stat st-d s-done"><span class="dot"></span><b></b> finished</span>
+      <span class="stat st-empty" hidden>No agents yet</span>
       <span class="p-time"></span>
     </div>
     <div class="p-err"></div></a>`);
@@ -4501,11 +4502,15 @@ function updateProjectCard(el, p) {
   const unread = isSlackMode() ? agents.filter((a) => threadUnread(p.workspaceId, a.id)).length : 0;
   setText(el.querySelector(".p-name"), (p.name || p.repo || "Project") + (unread ? ` · ${unread} unread` : ""));
   setText(el.querySelector(".p-repo"), projectSource(p));
+  const anyCount = w + n + r + d > 0;
   for (const [sel, v] of [[".st-w", w], [".st-n", n], [".st-r", r], [".st-d", d]]) {
     const s = el.querySelector(sel);
     setText(s.querySelector("b"), String(v));
     s.classList.toggle("zero", v === 0);
+    s.hidden = v === 0;
   }
+  const emptyStat = el.querySelector(".st-empty");
+  if (emptyStat) emptyStat.hidden = anyCount;
   setText(el.querySelector(".st-n").lastChild, n === 1 ? " needs you" : " need you");
   el.querySelector(".p-live").hidden = w === 0;
   const dash = dashOf(p) || (p.status === "failed" ? DASH.failed : null);

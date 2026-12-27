@@ -629,10 +629,33 @@ export function AllAgentsScreen({ fresh, store, createComposer, navigate, goBack
     return project?.dashboard === "running";
   };
 
+  const hasSignedInAgent = () => {
+    const creds = store.state?.home?.credentials;
+    if (!creds) return true;
+    return ["claude", "codex", "antigravity"].some((id) => creds[id]?.ok === true)
+      || creds.opencode?.signedIn === true;
+  };
+
   const starts = sendAttempts();
   async function start(text, files = []) {
     if (!text && !files.length) return false;
     if (!text) { say("Say what the agents should do with the files.", true, ""); return false; }
+    if (!hasSignedInAgent()) {
+      dropUpdate();
+      statusEl.hidden = false;
+      statusEl.classList.remove("err");
+      const box = h(`<div class="all-need-agent"><p>Sign in to a coding agent first so Rudder can run this chat.</p><div class="all-need-actions"></div></div>`);
+      const acts = box.querySelector(".all-need-actions");
+      for (const [id, label] of [["claude", "Sign in to Claude Code"], ["codex", "Sign in to Codex"]]) {
+        const b = h(`<button type="button" class="btn small accent"></button>`);
+        setText(b, label);
+        b.addEventListener("click", () => app.openAgentSignIn?.(id, "main"));
+        acts.appendChild(b);
+      }
+      statusEl.replaceChildren(box);
+      reveal();
+      return false;
+    }
     let sent = false;
     const requestId = starts.id([text, ...files.map((f) => `${f.name || f.file?.name}:${f.file?.size || 0}`)].join("\n"));
     try {

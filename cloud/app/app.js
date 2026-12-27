@@ -3758,7 +3758,17 @@ function friendlyMachineFailure(reason) {
   return raw;
 }
 
-function SetupCard() {
+const PRIMARY_SETUP_AGENTS = new Set(["claude", "codex"]);
+
+// OpenCode always reports ok=true ("Free models only") even before the user
+// signs in to any account; only count an explicit sign-in for setup/onboarding.
+function agentConnected(home, id, state = agentLoginState(home, id)) {
+  if (state.kind !== "ok") return false;
+  if (id === "opencode") return home?.credentials?.opencode?.signedIn === true;
+  return true;
+}
+
+function SetupCard({ onDismiss } = {}) {
   const el = h(`<div class="section setup-sec">
     <div class="section-head">
       <div class="setup-head-copy">
@@ -3767,9 +3777,12 @@ function SetupCard() {
       </div>
       <button type="button" class="icon-btn setup-x" aria-label="Dismiss setup">${icon("x")}</button>
     </div>
-    <p class="setup-lead">Sign in to <b>one</b> coding agent you already use, then add a project. Everything else is optional.</p>
+    <p class="setup-lead"></p>
+    <div class="setup-machine-note" hidden></div>
     <div class="card accounts setup" role="list" aria-label="Setup steps">
+      <div class="setup-step-label setup-step-1">Step 1 · Connect a coding agent</div>
       <div class="setup-primary"></div>
+      <div class="setup-step-label setup-step-2">Step 2 · Add your first project</div>
       <div class="acct setup-proj" role="listitem">
         <div class="m-icon">${icon("folder")}</div>
         <div class="a-body">
@@ -3781,7 +3794,7 @@ function SetupCard() {
       </div>
       <div class="setup-optional-wrap">
         <button type="button" class="setup-opt-toggle" aria-expanded="false">
-          <span class="setup-opt-label">Optional: extra agents &amp; private preview links</span>
+          <span class="setup-opt-label">More agents &amp; options</span>
           ${icon("chevron")}
         </button>
         <div class="setup-optional" hidden></div>
@@ -3789,6 +3802,10 @@ function SetupCard() {
     </div>
   </div>`);
   const progEl = el.querySelector(".setup-prog");
+  const leadEl = el.querySelector(".setup-lead");
+  const machineNoteEl = el.querySelector(".setup-machine-note");
+  const step1Label = el.querySelector(".setup-step-1");
+  const step2Label = el.querySelector(".setup-step-2");
   const primaryList = el.querySelector(".setup-primary");
   const optionalList = el.querySelector(".setup-optional");
   const optToggle = el.querySelector(".setup-opt-toggle");
@@ -3798,7 +3815,7 @@ function SetupCard() {
   const projCheck = projRow.querySelector(".setup-check");
   let optionalOpen = false;
 
-  el.querySelector(".setup-x").addEventListener("click", () => { ls.set(SETUP_DONE_KEY, true); el.hidden = true; });
+  el.querySelector(".setup-x").addEventListener("click", () => { ls.set(SETUP_DONE_KEY, true); el.hidden = true; onDismiss?.(); });
   projBtn.addEventListener("click", () => openAddProject());
   optToggle.addEventListener("click", () => {
     optionalOpen = !optionalOpen;
@@ -3830,39 +3847,64 @@ function SetupCard() {
   optionalList.appendChild(tailscale.el);
 
   function update(s) {
-    if (ls.get(SETUP_DONE_KEY)) { el.hidden = true; return; }
+    if (ls.get(SETUP_DONE_KEY)) { el.hidden = true; return { active: false, anySignedIn: true }; }
     const home = s?.home;
     const hasProject = (s?.projects || []).length > 0;
     const st = Object.fromEntries(AGENTS.map((x) => [x.id, agentLoginState(home, x.id)]));
-    const anySignedIn = AGENTS.some((x) => st[x.id].kind === "ok");
+    const anySignedIn = AGENTS.some((x) => agentConnected(home, x.id, st[x.id]));
     if (anySignedIn && hasProject) {
       ls.set(SETUP_DONE_KEY, true);
       el.hidden = true;
-      return;
+      return { active: false, anySignedIn: true };
     }
     tailscale.update(home);
     // A machine that is up but has not reported its logins yet: wait for it.
     el.hidden = !!home?.connected && !home.credentials;
 
     const doneCount = (anySignedIn ? 1 : 0) + (hasProject ? 1 : 0);
-    setText(progEl, `${doneCount} of 2 done`);
+    setText(progEl, anySignedIn ? "Step 2 of 2" : "Step 1 of 2");
     progEl.className = `pill setup-prog ${doneCount > 0 ? "s-done" : "s-idle"}`;
+    leadEl.innerHTML = anySignedIn
+      ? "Your agent is connected. Add a project to start your first task."
+      : "Sign in to <b>one</b> coding agent to get started. Everything else waits until you need it.";
+
+    if (home && home.status === "queued") {
+      machineNoteEl.hidden = false;
+      setText(machineNoteEl, "Starting your cloud machine in the background…");
+    } else if (home && home.status === "running" && !home.connected) {
+      machineNoteEl.hidden = false;
+      setText(machineNoteEl, "Connecting to your cloud machine…");
+    } else {
+      machineNoteEl.hidden = true;
+    }
+
+    step1Label.classList.toggle("done", anySignedIn);
+    setText(step1Label, anySignedIn ? "Step 1 · Coding agent connected" : "Step 1 · Connect a coding agent");
+    step2Label.classList.toggle("upcoming", !anySignedIn && !hasProject);
+    setText(step2Label, hasProject ? "Step 2 · Project added" : "Step 2 · Add your first project");
 
     for (const agent of AGENTS) {
       const id = agent.id;
       const row = rows.get(id);
       const x = st[id];
+      const connected = agentConnected(home, id, x);
       const sub = row.querySelector(".a-sub");
-      setText(sub, x.kind === "ok" || x.kind === "busy" || x.err ? x.sub : SUB[id] || "");
+      setText(sub, connected || x.kind === "busy" || x.err ? x.sub : SUB[id] || "");
       sub.classList.toggle("err", !!x.err);
-      row.classList.toggle("done", x.kind === "ok");
-      row.querySelector(".setup-check").hidden = x.kind !== "ok";
+      row.classList.toggle("done", connected);
+      row.querySelector(".setup-check").hidden = !connected;
       const btn = row.querySelector(".a-btn");
-      btn.hidden = x.kind === "ok" || x.kind === "checking" || x.kind === "error";
-      btn.classList.toggle("accent", !anySignedIn);
-      // Once at least one agent is connected, move unsigned agents into Optional
-      // so the primary checklist stays clean and focused on adding a project.
-      const targetParent = anySignedIn && x.kind !== "ok" && x.kind !== "busy" ? optionalList : primaryList;
+      btn.hidden = connected || x.kind === "checking" || x.kind === "error";
+      btn.classList.toggle("accent", !anySignedIn && PRIMARY_SETUP_AGENTS.has(id));
+      // Progressive disclosure:
+      // - Before any agent is signed in: lead with Claude Code & Codex; tuck
+      //   OpenCode and Antigravity under "More coding agents" so the choice is calm.
+      // - Once an agent is signed in: keep only signed-in / in-progress agents
+      //   in Step 1 and move the rest into Optional.
+      const keepPrimary = anySignedIn
+        ? (connected || x.kind === "busy")
+        : (PRIMARY_SETUP_AGENTS.has(id) || x.kind === "busy" || connected);
+      const targetParent = keepPrimary ? primaryList : optionalList;
       if (row.parentElement !== targetParent) {
         if (targetParent === optionalList) optionalList.insertBefore(row, tailscale.el);
         else primaryList.appendChild(row);
@@ -3870,16 +3912,20 @@ function SetupCard() {
     }
 
     setText(optLabel, anySignedIn
-      ? "Optional: connect another agent or Tailscale"
-      : "Optional: private preview links (Tailscale)");
+      ? "Optional: more agents & private preview links"
+      : "More coding agents (OpenCode, Antigravity) & options");
 
     projRow.classList.toggle("done", hasProject);
+    projRow.classList.toggle("upcoming", !anySignedIn && !hasProject);
     projCheck.hidden = !hasProject;
     projBtn.hidden = hasProject;
     projBtn.classList.toggle("accent", anySignedIn && !hasProject);
     setText(projRow.querySelector(".a-sub"), hasProject
       ? `${s.projects.length} ${s.projects.length === 1 ? "project" : "projects"} added`
-      : "Clone a GitHub repository or start a fresh folder");
+      : anySignedIn
+        ? "Clone a GitHub repository or start a fresh folder"
+        : "Available as soon as you connect an agent above");
+    return { active: !el.hidden, anySignedIn };
   }
   return { el, update };
 }
@@ -4023,7 +4069,7 @@ function HomeScreen() {
   const projectsBody = el.querySelector(".projects-body");
   const addSlot = el.querySelector(".add-slot");
   // First run: the three steps lead, above the projects.
-  const setup = SetupCard();
+  const setup = SetupCard({ onDismiss: () => update() });
   setup.el.hidden = true;
   scroller.insertBefore(setup.el, projectsSec);
   const computerSlot = el.querySelector(".computer-slot");
@@ -4099,7 +4145,18 @@ function HomeScreen() {
     delete projectsEl.dataset.err;
     projectsEl.classList.remove("last-seen");
     projectsEl.querySelectorAll(".sk, .empty").forEach((n) => n.remove());
-    setup.update(s);
+    const setupState = setup.update(s);
+    const hasAnyAgent = AGENTS.some((x) => agentConnected(s.home, x.id));
+    const projects = sortProjects(s.projects || []);
+    const inOnboarding = setupState.active && projects.length === 0;
+    // Progressive disclosure: hide All agents until at least one coding agent
+    // is connected (prevents starting a coordinator with no backend), and keep
+    // secondary chrome out of the way while the user completes first-run setup.
+    allBtn.el.hidden = !hasAnyAgent && projects.length === 0;
+    if (mobileModeSwitch) mobileModeSwitch.el.hidden = inOnboarding;
+    projectsSec.hidden = inOnboarding;
+    computerSlot.hidden = inOnboarding;
+    el.querySelector(".digest-slot").hidden = inOnboarding;
     digestCard.update(s);
 
     // Machine
@@ -4147,6 +4204,9 @@ function HomeScreen() {
       setText(sub, subText);
       sub.classList.toggle("err", home.status === "failed" || githubBroken);
       const trouble = home.status === "failed" || githubBroken || agentLoginTrouble(home);
+      // During first-run onboarding, only show the machine card if there is an
+      // actual failure or wake action needed.
+      machineSlot.hidden = inOnboarding && !trouble && home.status !== "stopped";
       // Projects lead; the machine card only comes up above them while it is
       // the reason nothing works.
       const anchor = trouble ? projectsSec : computerSlot;
@@ -4155,6 +4215,7 @@ function HomeScreen() {
       wakeBtn.hidden = !(home.status === "stopped" || home.status === "failed");
       setText(wakeBtn.querySelector("span"), home.status === "failed" ? "Retry" : "Wake");
     } else {
+      machineSlot.hidden = false;
       machineSlot.replaceChildren();
     }
 
@@ -4165,7 +4226,6 @@ function HomeScreen() {
     setText(needsSec.querySelector(".count"), needs.length ? String(needs.length) : "");
     reconcile(needsListEl, needs, (x) => `${x.p.workspaceId}|${x.a.id}`, agentRow({ showProject: true }), updateAgentRow);
 
-    const projects = sortProjects(s.projects || []);
     setText(projectsSec.querySelector(".count"), projects.length ? String(projects.length) : "");
     reconcile(projectsEl, projects, (p) => p.workspaceId, createProjectCard, updateProjectCard);
 

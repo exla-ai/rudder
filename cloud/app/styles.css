@@ -465,16 +465,28 @@ body.desktop .screen { background: transparent; }
 /* First-run setup steps (rows reuse .acct) */
 .setup-sec .section-head { align-items: center; }
 .setup-head-copy { display: flex; align-items: center; gap: 8px; }
-.setup-lead { margin: -2px 0 10px; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.setup-lead { margin: -2px 0 10px; font-size: 13.5px; line-height: 1.45; color: var(--muted); }
 .setup-lead b { color: var(--ink); font-weight: 600; }
+.setup-machine-note { margin: -4px 0 10px; font-size: 12.5px; color: var(--muted); }
 .setup-sec .setup-x { width: 28px; height: 28px; margin: -6px -6px -6px 0; color: var(--faint); }
+.setup-step-label {
+  padding: 10px 16px 6px;
+  font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase;
+  color: var(--muted);
+}
+.setup-step-label.done { color: var(--done); }
+.setup-step-label.upcoming { color: var(--faint); border-top: 1px solid var(--line); }
+.setup-step-2:not(.upcoming) { border-top: 1px solid var(--line); }
 .setup .acct .a-sub { white-space: normal; }
 .setup .acct.done .a-title { color: var(--muted); }
 .setup .acct.done .m-icon { background: var(--done-soft); color: var(--done); }
+.setup .acct.upcoming { opacity: 0.62; }
 .setup-primary > .acct + .acct,
-.setup-proj,
 .setup-optional-wrap,
 .setup-optional > .acct { border-top: 1px solid var(--line); }
+.all-need-agent { display: flex; flex-direction: column; gap: 10px; }
+.all-need-agent p { margin: 0; font-size: 14px; color: var(--ink); }
+.all-need-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .setup-opt-toggle {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   width: 100%; padding: 11px 16px; background: none; border: 0; cursor: pointer;

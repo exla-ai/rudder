@@ -352,6 +352,61 @@ test("Antigravity: the code from Google's page signs agy in, and its session is 
   assert.equal(fs.readdirSync(path.join(dir, "l")).some((entry) => entry.startsWith("agy-")), false);
 });
 
+test("Codex: follows same-port loopback /success redirect so CLI exits cleanly", async (t) => {
+  const dir = tmpdir();
+  const home = path.join(dir, "home");
+  fs.mkdirSync(home);
+  const bin = path.join(dir, "codex");
+  fs.writeFileSync(bin, String.raw`#!/usr/bin/env node
+const http = require("node:http");
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const state = "st_codex_redirect";
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  if (url.pathname === "/auth/callback") {
+    if (url.searchParams.get("state") !== state) { res.writeHead(400); res.end("bad state"); return; }
+    fs.writeFileSync(path.join(process.env.HOME, "auth.json"), JSON.stringify({ ok: true }));
+    res.writeHead(302, { location: "http://localhost:" + server.address().port + "/success?ok=1" });
+    res.end();
+    return;
+  }
+  if (url.pathname === "/success") {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<h1>Signed in</h1>");
+    setTimeout(() => process.exit(0), 20);
+    return;
+  }
+  res.writeHead(404); res.end();
+});
+server.listen(0, "127.0.0.1", () => {
+  const port = server.address().port;
+  const redirect = encodeURIComponent("http://localhost:" + port + "/auth/callback");
+  const url = "https://auth.openai.com/oauth/authorize?redirect_uri=" + redirect + "&state=" + state;
+  execFileSync(process.env.BROWSER, [url], { stdio: "ignore" });
+  console.log("Starting local login server on http://localhost:" + port);
+});
+`, { mode: 0o755 });
+  const runner = createLoginRunner({
+    spawnPty: pipePty,
+    env: { ...process.env, HOME: home },
+    dir: path.join(dir, "l"),
+    cwd: home,
+    commands: { codex: bin },
+  });
+  t.after(() => {
+    runner.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const started = await runner.start("codex", MAIN);
+  assert.equal(started.status, "waiting");
+  const state = new URL(started.url).searchParams.get("state");
+  const done = await runner.finish("codex", started.id, { callback: `code=abc&state=${state}` });
+  assert.equal(done.status, "done");
+  assert.equal(fs.existsSync(path.join(home, "auth.json")), true);
+});
+
 test("a CLI that never shows a link fails the start with what it printed", async (t) => {
   const dir = tmpdir();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

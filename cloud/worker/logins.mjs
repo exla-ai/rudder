@@ -387,10 +387,35 @@ export function createLoginRunner({ spawnPty, env, dir, cwd, log = () => {}, onC
       changed(session);
       const host = session.callback.host === "[::1]" ? "[::1]" : "127.0.0.1";
       try {
-        await fetchImpl(`http://${host}:${session.callback.port}${session.callback.path}?${query.toString()}`, {
-          redirect: "manual",
-          signal: AbortSignal.timeout(30_000),
-        });
+        let nextUrl = new URL(`http://${host}:${session.callback.port}${session.callback.path}?${query.toString()}`);
+        // Codex's local callback server redirects /auth/callback -> /success on
+        // the same loopback port and only shuts down after /success is fetched.
+        // Follow same-port loopback redirects while never chasing external URLs.
+        for (let hop = 0; hop < 5; hop++) {
+          const response = await fetchImpl(nextUrl.toString(), {
+            redirect: "manual",
+            signal: AbortSignal.timeout(30_000),
+          });
+          await response.body?.cancel?.().catch(() => {});
+          if (response.status < 300 || response.status >= 400) break;
+          const location = response.headers?.get?.("location");
+          if (!location) break;
+          let target;
+          try {
+            target = new URL(location, nextUrl);
+          } catch {
+            break;
+          }
+          if (
+            target.protocol !== "http:" ||
+            !["localhost", "127.0.0.1", "[::1]"].includes(target.hostname) ||
+            Number(target.port) !== session.callback.port
+          ) {
+            break;
+          }
+          target.hostname = host;
+          nextUrl = target;
+        }
       } catch (error) {
         // The CLI may have closed the connection as it exited; its exit code
         // is the answer either way.

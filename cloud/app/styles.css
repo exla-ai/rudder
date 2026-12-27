@@ -291,8 +291,15 @@ body.desktop .screen { background: transparent; }
      status pills have room (Feedback lives in Settings; pull-to-refresh refreshes). */
   .topbar .fb-top-btn { display: none; }
   .home-topbar .tb-actions .icon-btn[aria-label="Refresh"] { display: none; }
+  .topbar .title-project { display: none; }
   .priv-chip .priv-long { display: none; }
   .priv-chip .priv-short { display: inline; }
+  .warm-slot:not(:has(.s-failed)) { display: none; }
+}
+@media (pointer: coarse) {
+  .btn.small { min-height: 40px; padding: 0 14px; }
+  .setup-sec .setup-x { width: 40px; height: 40px; margin: -8px -8px -8px 0; }
+  .setup-opt-toggle { min-height: 44px; }
 }
 @media (max-width: 369px) {
   .home-topbar .fb-top-lbl { display: none; }

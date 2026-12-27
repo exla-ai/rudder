@@ -436,12 +436,20 @@ struct AppWebView: UIViewRepresentable {
                 .replacingOccurrences(of: "&", with: "&amp;")
                 .replacingOccurrences(of: "\"", with: "&quot;")
             let html = """
-            <html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-            <style>body{font:17px -apple-system;display:flex;height:100vh;margin:0;align-items:center;justify-content:center;
-            text-align:center;padding:24px;box-sizing:border-box;color:#555;background:transparent}
-            @media(prefers-color-scheme:dark){body{color:#aaa}}a{color:#4a7bd8;text-decoration:none;font-weight:600}</style></head>
-            <body><div><p>Can't reach Rudder.</p><p style="font-size:14px">\(message)</p>
-            <p><a href="\(retry)">Try again</a></p></div></body></html>
+            <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+            <style>
+            :root{color-scheme:light dark;--bg:#f6f5f1;--card:#ffffff;--ink:#171717;--muted:#6e6c67;--line:rgba(0,0,0,.08);--accent:#2c5ae9}
+            @media(prefers-color-scheme:dark){:root{--bg:#111112;--card:#1a1a1c;--ink:#ecebe8;--muted:#9a978f;--line:rgba(255,255,255,.10);--accent:#7c9cff}}
+            body{font:16px/1.45 -apple-system,system-ui;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center;
+            padding:24px;box-sizing:border-box;background:var(--bg);color:var(--ink)}
+            .box{width:100%;max-width:340px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:24px;text-align:center}
+            h1{font-size:20px;font-weight:600;margin:0 0 8px}
+            p{font-size:14px;color:var(--muted);margin:0 0 20px}
+            a{display:flex;align-items:center;justify-content:center;min-height:50px;border-radius:14px;background:var(--accent);
+            color:#fff;text-decoration:none;font-size:16px;font-weight:600}
+            </style></head>
+            <body><div class="box"><h1>Can't reach Rudder</h1><p>\(message)</p>
+            <a href="\(retry)">Try again</a></div></body></html>
             """
             activeNavigation = webView.loadHTMLString(html, baseURL: nil)
         }

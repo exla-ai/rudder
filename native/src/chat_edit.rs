@@ -1150,7 +1150,9 @@ impl App {
                     run_id: edit.run_id.clone(),
                     instance_id: Some(instance_id),
                     delivery: None,
-                    due: now + Duration::from_millis(80),
+                    paste: Vec::new(),
+                    landed: now,
+                    due: now + SECOND_ESC_DELAY,
                 });
             }
             self.chat_edits_in_flight.insert(edit.run_id.clone());

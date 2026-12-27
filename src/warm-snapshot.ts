@@ -211,15 +211,33 @@ export function readySnapshots(repoRoot: string): WarmSnapshot[] {
 }
 
 /**
- * One warm command. A detected install names the files it reads (`inputs`,
- * matched by file name anywhere in the tree): a refresh whose base change
- * touches none of them keeps the previous snapshot's dependencies instead of
- * reinstalling them into a new layer. Configured commands always run.
+ * One warm command. A detected install names the files it reads (`inputs`:
+ * path-exact when containing `/`, else matched by basename anywhere in the
+ * tree) and the output directory it produces (`output`): a refresh whose base
+ * change touches none of `inputs` keeps the previous snapshot's dependencies
+ * as long as `output` already exists. Configured commands always run.
  */
-export type WarmCommand = { run: string; inputs?: string[] };
+export type WarmCommand = { run: string; inputs?: string[]; output?: string };
+
+const IGNORED_SUBDIRS = new Set([
+  "node_modules", "target", "dist", "build", "examples", "fixtures", "test", "tests", "docs", "vendor", "third_party",
+]);
+const SAFE_SUBDIR = /^[A-Za-z0-9._-]+$/;
+
+function isPackageSubdir(name: string): boolean {
+  return !name.startsWith(".") && !IGNORED_SUBDIRS.has(name) && SAFE_SUBDIR.test(name);
+}
 
 /** Commands from rudder.toml `[warm] commands = [...]`, else detected from lockfiles. */
 export function warmCommands(dir: string): WarmCommand[] {
+  let subdirs: string[] = [];
+  try {
+    subdirs = fs.readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && isPackageSubdir(entry.name))
+      .map((entry) => entry.name);
+  } catch {
+    subdirs = [];
+  }
   return commandsFor(
     (file) => fs.existsSync(path.join(dir, file)),
     (file) => {
@@ -229,13 +247,35 @@ export function warmCommands(dir: string): WarmCommand[] {
         return null;
       }
     },
+    subdirs,
   );
 }
 
 /** warmCommands for a commit's tree, read from the Git store (a stacked build has no full checkout). */
 function warmCommandsAt(gitDir: string, commit: string): WarmCommand[] {
-  const listed = spawnSync("git", ["--git-dir", gitDir, "ls-tree", "--name-only", "-z", commit], { encoding: "utf8" });
-  const names = new Set(listed.status === 0 ? listed.stdout.split("\0") : []);
+  const listed = spawnSync("git", ["--git-dir", gitDir, "ls-tree", "-z", commit], { encoding: "utf8" });
+  const names = new Set<string>();
+  const subdirs: string[] = [];
+  if (listed.status === 0) {
+    for (const entry of listed.stdout.split("\0")) {
+      const tab = entry.indexOf("\t");
+      if (tab < 0) continue;
+      const meta = entry.slice(0, tab);
+      const name = entry.slice(tab + 1);
+      names.add(name);
+      if (meta.includes(" tree ") && isPackageSubdir(name)) subdirs.push(name);
+    }
+  }
+  if (subdirs.length > 0) {
+    const child = spawnSync(
+      "git",
+      ["--git-dir", gitDir, "ls-tree", "--name-only", "-z", commit, "--", ...subdirs.map((d) => `${d}/`)],
+      { encoding: "utf8" },
+    );
+    if (child.status === 0) {
+      for (const file of child.stdout.split("\0")) if (file) names.add(file);
+    }
+  }
   return commandsFor(
     (file) => names.has(file),
     (file) => {
@@ -243,6 +283,7 @@ function warmCommandsAt(gitDir: string, commit: string): WarmCommand[] {
       const shown = spawnSync("git", ["--git-dir", gitDir, "show", `${commit}:${file}`], { encoding: "utf8" });
       return shown.status === 0 ? shown.stdout : null;
     },
+    subdirs,
   );
 }
 
@@ -252,18 +293,55 @@ function warmCommandsAt(gitDir: string, commit: string): WarmCommand[] {
  * release cargo build, 77 s of a 96 s warm build), which agents do not start
  * from; it belongs to releases.
  */
-function commandsFor(has: (file: string) => boolean, read: (file: string) => string | null): WarmCommand[] {
+function commandsFor(
+  has: (file: string) => boolean,
+  read: (file: string) => string | null,
+  subdirs: string[] = [],
+): WarmCommand[] {
   const configured = readConfiguredCommands(read("rudder.toml"));
   if (configured) return configured.map((run) => ({ run }));
   const commands: WarmCommand[] = [];
-  if (has("pnpm-lock.yaml")) commands.push({ run: "pnpm install --frozen-lockfile", inputs: ["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", ".npmrc"] });
-  else if (has("yarn.lock")) commands.push({ run: "yarn install --frozen-lockfile", inputs: ["yarn.lock", "package.json", ".yarnrc", ".yarnrc.yml", ".npmrc"] });
-  else if (has("package-lock.json")) commands.push({ run: "npm ci", inputs: ["package-lock.json", "package.json", ".npmrc"] });
-  else if (has("package.json")) commands.push({ run: "npm install", inputs: ["package.json", ".npmrc"] });
+  if (has("pnpm-lock.yaml")) commands.push({ run: "pnpm install --frozen-lockfile", inputs: ["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", ".npmrc"], output: "node_modules" });
+  else if (has("yarn.lock")) commands.push({ run: "yarn install --frozen-lockfile", inputs: ["yarn.lock", "package.json", ".yarnrc", ".yarnrc.yml", ".npmrc"], output: "node_modules" });
+  else if (has("package-lock.json")) commands.push({ run: "npm ci", inputs: ["package-lock.json", "package.json", ".npmrc"], output: "node_modules" });
+  else if (has("package.json")) commands.push({ run: "npm install", inputs: ["package.json", ".npmrc"], output: "node_modules" });
+  for (const sub of [...subdirs].sort()) {
+    if (has(`${sub}/pnpm-lock.yaml`)) {
+      commands.push({
+        run: `pnpm --dir ${sub} install --frozen-lockfile`,
+        inputs: [`${sub}/pnpm-lock.yaml`, `${sub}/pnpm-workspace.yaml`, `${sub}/package.json`, `${sub}/.npmrc`, ".npmrc"],
+        output: `${sub}/node_modules`,
+      });
+    } else if (has(`${sub}/yarn.lock`)) {
+      commands.push({
+        run: `yarn --cwd ${sub} install --frozen-lockfile`,
+        inputs: [`${sub}/yarn.lock`, `${sub}/package.json`, `${sub}/.yarnrc`, `${sub}/.yarnrc.yml`, `${sub}/.npmrc`, ".npmrc"],
+        output: `${sub}/node_modules`,
+      });
+    } else if (has(`${sub}/package-lock.json`)) {
+      commands.push({
+        run: `npm --prefix ${sub} ci`,
+        inputs: [`${sub}/package-lock.json`, `${sub}/package.json`, `${sub}/.npmrc`, ".npmrc"],
+        output: `${sub}/node_modules`,
+      });
+    }
+  }
   if (has("Cargo.lock") || has("Cargo.toml")) commands.push({ run: "cargo build" });
-  if (has("uv.lock")) commands.push({ run: "uv sync", inputs: ["uv.lock", "pyproject.toml"] });
-  else if (has("requirements.txt")) commands.push({ run: "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt", inputs: ["requirements.txt"] });
+  if (has("uv.lock")) commands.push({ run: "uv sync", inputs: ["uv.lock", "pyproject.toml"], output: ".venv" });
+  else if (has("requirements.txt")) commands.push({ run: "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt", inputs: ["requirements.txt"], output: ".venv" });
   return commands;
+}
+
+function inputMatched(file: string, input: string): boolean {
+  return input.includes("/") ? file === input : path.posix.basename(file) === input;
+}
+
+function outputPresent(view: BuildView | null, cwd: string, output: string): boolean {
+  if (fs.existsSync(path.join(cwd, output))) return true;
+  if (view?.mode === "overlay") {
+    return view.lowers.split(":").some((layer) => fs.existsSync(path.join(layer, output)));
+  }
+  return false;
 }
 
 /** Runs the warm commands; `changed` (paths since the previous snapshot) skips installs nothing touched. */
@@ -277,7 +355,12 @@ function runWarmCommands(
 ): void {
   for (const command of commands) {
     const inputs = command.inputs;
-    if (inputs && changed && !changed.some((file) => inputs.includes(path.posix.basename(file)))) {
+    if (
+      inputs &&
+      changed &&
+      (!command.output || outputPresent(view, cwd, command.output)) &&
+      !changed.some((file) => inputs.some((input) => inputMatched(file, input)))
+    ) {
       ctx.say(`${command.run}: skipped, no ${inputs.join(", ")} changed`);
       continue;
     }

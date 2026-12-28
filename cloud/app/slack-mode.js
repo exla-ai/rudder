@@ -735,6 +735,7 @@ export function SlackChannelScreen({
 
   // One listener for every row: the row opens its thread, a side thread row
   // opens that one, and the hover buttons act on the row's thread.
+  const kidsExpanded = new Set(); // threads showing every side thread
   const rowAgent = (row) => findAgent(ws, row.dataset.kid || row.dataset.key);
   feedEl.addEventListener("click", (e) => {
     const showAll = e.target.closest(".sl-show-all");
@@ -743,7 +744,16 @@ export function SlackChannelScreen({
     if (!row) return;
     const kid = e.target.closest("[data-kid]");
     if (kid) { openThread(kid.dataset.kid, true); return; }
-    if (e.target.closest(".sl-kid-more")) { openThread(row.dataset.key, true); return; }
+    const more = e.target.closest(".sl-kid-more");
+    if (more) {
+      const id = row.dataset.key;
+      if (!kidsExpanded.delete(id)) kidsExpanded.add(id);
+      // The list grows under the pointer instead of jumping to the newest thread.
+      following = false;
+      update();
+      if (!kidsExpanded.has(id)) row.scrollIntoView({ block: "nearest" });
+      return;
+    }
     const a = rowAgent(row);
     if (!a) return;
     const act = e.target.closest("[data-act]");
@@ -1064,17 +1074,19 @@ export function SlackChannelScreen({
     const kidsEl = row.querySelector(".sl-kids");
     kidsEl.dataset.pinAgents = ws;
     kidsEl.hidden = !kids.length;
-    const shown = kids.slice(0, KIDS_SHOWN);
-    const rest = kids.length - shown.length;
+    const expanded = kidsExpanded.has(a.id);
+    const shown = expanded ? kids : kids.slice(0, KIDS_SHOWN);
+    const rest = Math.max(0, kids.length - KIDS_SHOWN);
     reconcile(kidsEl, [...shown, ...(rest > 0 ? [{ id: "more", rest }] : [])], (k) => k.id,
       (k) => (k.rest
         ? h(`<button type="button" class="sl-kid sl-kid-more"><span class="sl-kid-t"></span></button>`)
         : h(`<button type="button" class="sl-kid"><span class="dot sl-dot"></span><span class="sl-kid-t"></span><span class="pin-indicator" hidden aria-hidden="true">${icon("pin")}</span><span class="sl-kid-st"></span></button>`)),
       (b, k) => {
         if (k.rest) {
-          const label = `${k.rest} more`;
+          const label = expanded ? "Show less" : `Show ${k.rest} more`;
           setText(b.querySelector(".sl-kid-t"), label);
-          paintUnread(b, label, kids.slice(KIDS_SHOWN).some(({ id }) => isUnreadOf(ws, id)));
+          b.setAttribute("aria-expanded", String(expanded));
+          paintUnread(b, label, !expanded && kids.slice(KIDS_SHOWN).some(({ id }) => isUnreadOf(ws, id)));
           return;
         }
         b.dataset.kid = k.id;

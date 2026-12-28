@@ -1193,7 +1193,6 @@ dialog.ti-view::backdrop { background: rgb(11 12 16 / 92%); }
 .ti-controls button:disabled { opacity: .32; cursor: default; }
 .ti-stage { position: relative; flex: 1; min-height: 0; display: flex; overflow: auto; overscroll-behavior: contain; }
 .ti-stage img { flex: none; margin: auto; user-select: none; -webkit-user-select: none; }
-.ti-view [role=alert] { align-self: center; font-size: 14px; }
 
 
 .typing { display: inline-flex; gap: 4px; padding: 10px 4px; }

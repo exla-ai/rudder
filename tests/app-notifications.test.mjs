@@ -15,8 +15,11 @@ test("urgent monitor notifications stay actionable without filing UI error repor
   globalThis.window = { RUDDER_NATIVE: shell };
   globalThis.matchMedia = () => ({ matches: false });
   globalThis.ResizeObserver = class {};
+  const body = {};
   globalThis.document = {
-    getElementById: () => ({ appendChild: (el) => toasts.push(el) }),
+    body,
+    querySelectorAll: () => [],
+    getElementById: () => ({ parentElement: body, appendChild: (el) => toasts.push(el) }),
     createElement() {
       const el = { append(button) { this.button = button; }, addEventListener() {} };
       return { set innerHTML(html) { el.html = html; }, content: { firstElementChild: el } };

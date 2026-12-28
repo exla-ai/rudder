@@ -30,6 +30,64 @@ export function openExternal(url) {
   else window.open(url, "_blank", "noopener,noreferrer");
 }
 
+/* Images: copy and download ------------------------------------------ */
+
+// The Mac app from 6.15.0 (RUDDER_NATIVE.images) puts images on the
+// pasteboard, GIFs still moving, and saves them itself: a web view can do
+// neither. It answers here, also for its own right-click menu.
+if (NATIVE?.images) {
+  window.rudderImageCopied = ({ ok, error }) => (ok ? toast("Image copied") : toast(error, { error: true }));
+  window.rudderDownloaded = ({ ok, name, path, error }) => (ok
+    ? toast(`Saved ${name} to Downloads`, { action: { label: "Show in Finder", run: () => postNative({ type: "showDownload", path }) } })
+    : toast(`Could not download: ${error}`, { error: true }));
+}
+async function sendImage(type, blob, name) {
+  const url = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  postNative({ type, name, mime: blob.type, data: url.slice(url.indexOf(",") + 1) });
+}
+/** Copy an image so other apps can paste it. Browsers only take a PNG. */
+export async function copyImage(blob, name) {
+  if (NATIVE?.images) { await sendImage("copyImage", blob, name); return; }
+  const png = blob.type === "image/png" ? blob : toPng(blob);
+  // Safari wants the write inside the click, so the PNG goes in as a promise.
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+  toast("Image copied");
+}
+async function toPng(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    canvas.getContext("2d").drawImage(img, 0, 0);
+    return await new Promise((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("Could not convert the image"))), "image/png"));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+export async function saveImage(blob, name) {
+  if (NATIVE?.images) { await sendImage("saveImage", blob, name); return; }
+  // The iPhone's share sheet has Save Image and Save to Files.
+  if (PLATFORM === "ios") {
+    try { await navigator.share({ files: [new File([blob], name, { type: blob.type })] }); }
+    catch (err) { if (err.name !== "AbortError") throw err; }
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+}
+
 /* Small utilities ---------------------------------------------------- */
 
 export const ls = {
@@ -394,9 +452,14 @@ let lastToast = { text: "", at: 0 };
 /** A short message at the top. `action`: { label, run }, a button on it
  * (Open, Update now), and it stays longer. Urgent notifications get the
  * same emphasis as UI errors. Only UI errors go to feedback. */
+let toastBox;
 export function toast(text, { error = false, urgent = false, action = null } = {}) {
-  const box = document.getElementById("toasts");
-  if (!box) return;
+  toastBox ??= document.getElementById("toasts");
+  if (!toastBox) return;
+  const box = toastBox;
+  // Over an open modal dialog, not behind it where nothing can be pressed.
+  const host = [...document.querySelectorAll("dialog:modal")].at(-1) || document.body;
+  if (box.parentElement !== host) host.append(box);
   if (text === lastToast.text && Date.now() - lastToast.at < 2500) return;
   lastToast = { text, at: Date.now() };
   const prominent = error || urgent;

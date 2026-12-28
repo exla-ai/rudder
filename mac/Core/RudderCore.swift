@@ -477,6 +477,8 @@ enum Bridge {
             "attachments": true,
             // This build answers `windowFullScreen`: Your Wrapped fills the screen.
             "windowFullScreen": true,
+            // This build answers `copyImage`, `saveImage` and `showDownload`.
+            "images": true,
         ]
     }
 

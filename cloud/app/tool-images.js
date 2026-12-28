@@ -1,6 +1,6 @@
 // A tool's image belongs to the step that produced it. Move the same preview
 // between the collapsed group and that step as the user opens and closes it.
-import { apiBlob, PLATFORM } from "/app/core.js";
+import { apiBlob, copyImage, saveImage, toast } from "/app/core.js";
 import { h, icon } from "/app/render.js";
 
 export function toolImages(ws, run) {
@@ -116,30 +116,19 @@ function openImage(blob, source) {
       <button type="button" class="icon-btn ti-minus" aria-label="Zoom out" title="Zoom out">−</button>
       <button type="button" class="ti-scale" aria-label="Fit to screen" title="Fit to screen"></button>
       <button type="button" class="icon-btn ti-plus" aria-label="Zoom in" title="Zoom in">${icon("plus")}</button>
-      <a class="icon-btn ti-save" aria-label="Download image" title="Download image">${icon("download")}</a>
+      <button type="button" class="icon-btn ti-copy" aria-label="Copy image" title="Copy image">${icon("copy")}</button>
+      <button type="button" class="icon-btn ti-save" aria-label="Download image" title="Download image">${icon("download")}</button>
       <button type="button" class="icon-btn ti-close" aria-label="Close preview" title="Close" autofocus>${icon("x")}</button>
     </div>
     <div class="ti-stage" tabindex="0"><img draggable="false" alt=""></div>
-    <div role="alert" hidden></div>
   </dialog>`);
   const $ = (selector) => dialog.querySelector(selector);
   const stage = $(".ti-stage"), img = $("img"), minus = $(".ti-minus"), plus = $(".ti-plus");
   img.src = url;
   img.alt = source.alt;
-  const download = $(".ti-save");
-  download.href = url;
-  download.download = name;
-  // iOS presents Save Image and Save to Files from the system share sheet.
-  if (PLATFORM === "ios") download.onclick = async (e) => {
-    e.preventDefault();
-    try { await navigator.share({ files: [new File([blob], name, { type: blob.type })] }); }
-    catch (error) {
-      if (error.name === "AbortError") return;
-      const alert = $('[role="alert"]');
-      alert.textContent = "Could not open the share sheet.";
-      alert.hidden = false;
-    }
-  };
+  const attempt = (action) => action(blob, name).catch((err) => toast(err.message, { error: true }));
+  $(".ti-copy").onclick = () => attempt(copyImage);
+  $(".ti-save").onclick = () => attempt(saveImage);
 
   // Keep the selected point of the image in place when zoom changes.
   let scale = 1, fit = 1;

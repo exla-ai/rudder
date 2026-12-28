@@ -29,6 +29,12 @@ import WebKit
 ///   macOS full screen and takes it out again; `restore` leaves only a full
 ///   screen the page made. Every change is answered with
 ///   `window.rudderWindowFullScreen({on})`.
+/// - `copyImage {data, name}` / `saveImage {data, name}`: an image's bytes in
+///   base64, to the pasteboard or the Downloads folder (Core/PageImages.swift).
+///   The right-click menu's Copy Image and Download Image do the same. Copies
+///   are answered with `window.rudderImageCopied({ok, error?})`; every
+///   download with `window.rudderDownloaded({ok, name?, path?, error?})`.
+/// - `showDownload {path}`: a file this window downloaded, in Finder.
 struct AppWebView: NSViewRepresentable {
     let model: AppModel
     let token: String
@@ -45,6 +51,8 @@ struct AppWebView: NSViewRepresentable {
             forMainFrameOnly: true
         ))
         controller.add(context.coordinator, name: "rudder")
+        controller.addUserScript(PointedImage.script)
+        controller.add(context.coordinator, contentWorld: PointedImage.world, name: PointedImage.handler)
 
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = controller
@@ -52,6 +60,7 @@ struct AppWebView: NSViewRepresentable {
         configuration.applicationNameForUserAgent = "RudderMac/\(Bundle.main.shortVersion)"
 
         let webView = RudderWebView(frame: .zero, configuration: configuration)
+        webView.imageAction = { [weak coordinator = context.coordinator] in coordinator?.pointedImage($0) }
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsMagnification = true
@@ -75,6 +84,7 @@ struct AppWebView: NSViewRepresentable {
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "rudder")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: PointedImage.handler, contentWorld: PointedImage.world)
         coordinator.detach()
     }
 
@@ -86,6 +96,8 @@ struct AppWebView: NSViewRepresentable {
         private var tabKeyMonitor: Any?
         private var revealTask: Task<Void, Never>?
         private var activeDownloads: [ObjectIdentifier: URL] = [:]
+        private var finishedDownloads: Set<String> = []
+        private var pointed: PointedImage?
         /// The window went full screen because the page asked (`windowFullScreen`).
         private var pageMadeFullScreen = false
 
@@ -150,6 +162,10 @@ struct AppWebView: NSViewRepresentable {
         // MARK: Messages from the page
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == PointedImage.handler {
+                pointed = PointedImage(message)
+                return
+            }
             guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
             // Only the app's own pages may drive the bridge.
             if let url = message.frameInfo.request.url, !RudderLinks.isInApp(url, server: model.session.server) { return }
@@ -230,6 +246,17 @@ struct AppWebView: NSViewRepresentable {
                 } else {
                     reply("rudderWindowFullScreen", ["on": isFull])
                 }
+            case "copyImage", "saveImage":
+                let action: ImageAction = type == "copyImage" ? .copy : .save
+                perform(action) {
+                    guard let text = body["data"] as? String, let data = Data(base64Encoded: text) else {
+                        throw PageImage.Failure.notAnImage
+                    }
+                    return try PageImage(data: data, mimeType: body["mime"] as? String, name: body["name"] as? String)
+                }
+            case "showDownload":
+                guard let path = body["path"] as? String, finishedDownloads.contains(path) else { return }
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
             case "haptic":
                 let kind = body["kind"] as? String
                 let pattern: NSHapticFeedbackManager.FeedbackPattern = kind == "success" ? .levelChange : .alignment
@@ -253,6 +280,37 @@ struct AppWebView: NSViewRepresentable {
         private func reply(_ function: String, _ payload: [String: Any]) {
             guard let script = Bridge.callbackScript(function, payload) else { return }
             webView?.evaluateJavaScript(script, completionHandler: nil)
+        }
+
+        // MARK: Images and downloads
+
+        /// Copy Image or Download Image, picked from the right-click menu.
+        func pointedImage(_ action: ImageAction) {
+            guard let pointed, let webView else { return }
+            perform(action) { try await pointed.load(from: webView) }
+        }
+
+        private func perform(_ action: ImageAction, on image: @escaping @MainActor () async throws -> PageImage) {
+            Task { [weak self] in
+                do {
+                    let image = try await image()
+                    switch action {
+                    case .copy:
+                        try image.copy(to: .general, gifFolder: URL.cachesDirectory.appending(path: "ai.exla.rudder.mac/Copied image"))
+                        self?.reply("rudderImageCopied", ["ok": true])
+                    case .save:
+                        self?.downloaded(try image.save(in: Downloads.folder))
+                    }
+                } catch {
+                    let failed: [String: Any] = ["ok": false, "error": error.localizedDescription]
+                    self?.reply(action == .copy ? "rudderImageCopied" : "rudderDownloaded", failed)
+                }
+            }
+        }
+
+        private func downloaded(_ file: URL) {
+            finishedDownloads.insert(file.path)
+            reply("rudderDownloaded", ["ok": true, "name": file.lastPathComponent, "path": file.path])
         }
 
         // MARK: Navigation
@@ -328,38 +386,22 @@ struct AppWebView: NSViewRepresentable {
             suggestedFilename: String,
             completionHandler: @escaping @MainActor (URL?) -> Void
         ) {
-            let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads", isDirectory: true)
-            try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
             let sanitized = suggestedFilename
                 .replacingOccurrences(of: "/", with: "-")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let baseName = sanitized.isEmpty ? "download" : sanitized
-            let dest = uniqueDownloadURL(in: downloadsDir, filename: baseName)
+            let dest = Downloads.newFile(in: Downloads.folder, named: baseName)
             activeDownloads[ObjectIdentifier(download)] = dest
             completionHandler(dest)
         }
 
         func downloadDidFinish(_ download: WKDownload) {
-            activeDownloads.removeValue(forKey: ObjectIdentifier(download))
+            if let file = activeDownloads.removeValue(forKey: ObjectIdentifier(download)) { downloaded(file) }
         }
 
         func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
             activeDownloads.removeValue(forKey: ObjectIdentifier(download))
-        }
-
-        private func uniqueDownloadURL(in directory: URL, filename: String) -> URL {
-            let fm = FileManager.default
-            var candidate = directory.appendingPathComponent(filename)
-            if !fm.fileExists(atPath: candidate.path) { return candidate }
-            let ext = candidate.pathExtension
-            let stem = candidate.deletingPathExtension().lastPathComponent
-            for i in 2...999 {
-                let nextName = ext.isEmpty ? "\(stem) (\(i))" : "\(stem) (\(i)).\(ext)"
-                candidate = directory.appendingPathComponent(nextName)
-                if !fm.fileExists(atPath: candidate.path) { return candidate }
-            }
-            return directory.appendingPathComponent("\(UUID().uuidString)-\(filename)")
+            reply("rudderDownloaded", ["ok": false, "error": error.localizedDescription])
         }
 
         func webView(
@@ -454,6 +496,13 @@ struct AppWebView: NSViewRepresentable {
 /// would stop Settings from opening. Passing on it here sends it straight to
 /// the menu.
 final class RudderWebView: WKWebView {
+    var imageAction: ((ImageAction) -> Void)? {
+        get { imageMenu.run }
+        set { imageMenu.run = newValue }
+    }
+
+    private let imageMenu = ImageMenuTarget()
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, event.charactersIgnoringModifiers == "," {
@@ -480,16 +529,38 @@ final class RudderWebView: WKWebView {
     }
 
     /// A right-click offers what makes sense on a page of the app (Copy, Look
-    /// Up, Paste in a text box), never a browser's Back, Forward and Reload.
+    /// Up, Paste in a text box), never a browser's Back, Forward and Reload, or
+    /// the downloads and image windows WebKit never tells an app about.
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
-        let browser: Set<String> = ["WKMenuItemIdentifierGoBack", "WKMenuItemIdentifierGoForward", "WKMenuItemIdentifierReload"]
+        let browser: Set<String> = ["WKMenuItemIdentifierGoBack", "WKMenuItemIdentifierGoForward", "WKMenuItemIdentifierReload",
+                                    "WKMenuItemIdentifierOpenImageInNewWindow", "WKMenuItemIdentifierDownloadLinkedFile", "WKMenuItemIdentifierDownloadMedia"]
         for item in menu.items where browser.contains(item.identifier?.rawValue ?? "") {
             menu.removeItem(item)
+        }
+        for item in menu.items {
+            switch item.identifier?.rawValue {
+            case "WKMenuItemIdentifierCopyImage": item.action = #selector(ImageMenuTarget.copyImage)
+            case "WKMenuItemIdentifierDownloadImage": item.action = #selector(ImageMenuTarget.saveImage)
+            default: continue
+            }
+            item.target = imageMenu
         }
         while menu.items.first?.isSeparatorItem == true { menu.removeItem(at: 0) }
         while menu.items.last?.isSeparatorItem == true { menu.removeItem(at: menu.items.count - 1) }
         super.willOpenMenu(menu, with: event)
     }
+}
+
+/// Its own object: a WKWebView disables menu items whose actions it does not know.
+final class ImageMenuTarget: NSObject {
+    var run: ((ImageAction) -> Void)?
+
+    @objc func copyImage() { run?(.copy) }
+    @objc func saveImage() { run?(.save) }
+}
+
+enum ImageAction {
+    case copy, save
 }
 
 extension Bundle {

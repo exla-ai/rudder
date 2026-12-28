@@ -225,6 +225,7 @@ final class RudderCoreTests: XCTestCase {
         XCTAssertEqual(object["notifications"] as? Bool, true)
         XCTAssertEqual(object["local"] as? Bool, false)
         XCTAssertEqual(object["openLocal"] as? Bool, true)
+        XCTAssertEqual(object["images"] as? Bool, true)
     }
 
     func testCallbackScript() {

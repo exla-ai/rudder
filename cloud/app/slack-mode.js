@@ -535,6 +535,41 @@ function rowTime(ms, day, rel) {
 
 const KIDS_SHOWN = 3;
 
+/** The rows under a thread: side threads, each followed by one row that folds
+ * the helpers it started. `open` says which folds show their helpers. */
+function sideRows(rootId, kids, parents, open) {
+  const byId = new Map(kids.map((k) => [k.id, k]));
+  const helpers = new Map(); // side thread (or the root) -> helpers it or its helpers started
+  const side = [];
+  for (const k of kids) {
+    if (!k.parentRunId) { side.push(k); continue; }
+    let owner = parents.get(k.id);
+    const seen = new Set();
+    while (byId.get(owner)?.parentRunId && !seen.has(owner)) {
+      seen.add(owner);
+      owner = parents.get(owner);
+    }
+    if (!helpers.has(owner)) helpers.set(owner, []);
+    helpers.get(owner).push(k);
+  }
+  const fold = (owner, nested) => {
+    const list = helpers.get(owner);
+    if (!list) return [];
+    const expanded = open.has(`helpers:${owner}`);
+    return [
+      { id: `helpers:${owner}`, helpers: list, expanded, nested },
+      ...(expanded ? list.map((a) => ({ id: a.id, a, nested, helper: true })) : []),
+    ];
+  };
+  const all = open.has(rootId);
+  const rest = side.slice(KIDS_SHOWN);
+  return [
+    ...(all ? side : side.slice(0, KIDS_SHOWN)).flatMap((a) => [{ id: a.id, a }, ...fold(a.id, true)]),
+    ...(rest.length ? [{ id: "more", toggle: rootId, rest: rest.flatMap((a) => [a, ...(helpers.get(a.id) || [])]), count: rest.length, expanded: all }] : []),
+    ...fold(rootId, false),
+  ];
+}
+
 export function SlackChannelScreen({
   ws,
   findProject,
@@ -735,7 +770,7 @@ export function SlackChannelScreen({
 
   // One listener for every row: the row opens its thread, a side thread row
   // opens that one, and the hover buttons act on the row's thread.
-  const kidsExpanded = new Set(); // threads showing every side thread
+  const kidsExpanded = new Set(); // threads showing every side thread, and open "helpers:<thread>" folds
   const rowAgent = (row) => findAgent(ws, row.dataset.kid || row.dataset.key);
   feedEl.addEventListener("click", (e) => {
     const showAll = e.target.closest(".sl-show-all");
@@ -746,7 +781,7 @@ export function SlackChannelScreen({
     if (kid) { openThread(kid.dataset.kid, true); return; }
     const more = e.target.closest(".sl-kid-more");
     if (more) {
-      const id = row.dataset.key;
+      const id = more.dataset.toggle;
       if (!kidsExpanded.delete(id)) kidsExpanded.add(id);
       // The list grows under the pointer instead of jumping to the newest thread.
       following = false;
@@ -1074,33 +1109,46 @@ export function SlackChannelScreen({
     const kidsEl = row.querySelector(".sl-kids");
     kidsEl.dataset.pinAgents = ws;
     kidsEl.hidden = !kids.length;
-    const expanded = kidsExpanded.has(a.id);
-    const shown = expanded ? kids : kids.slice(0, KIDS_SHOWN);
-    const rest = Math.max(0, kids.length - KIDS_SHOWN);
-    reconcile(kidsEl, [...shown, ...(rest > 0 ? [{ id: "more", rest }] : [])], (k) => k.id,
-      (k) => (k.rest
-        ? h(`<button type="button" class="sl-kid sl-kid-more"><span class="sl-kid-t"></span></button>`)
-        : h(`<button type="button" class="sl-kid"><span class="dot sl-dot"></span><span class="sl-kid-t"></span><span class="pin-indicator" hidden aria-hidden="true">${icon("pin")}</span><span class="sl-kid-st"></span></button>`)),
+    reconcile(kidsEl, sideRows(a.id, kids, item.parents, kidsExpanded), (k) => k.id,
+      (k) => (k.a
+        ? h(`<button type="button" class="sl-kid"><span class="dot sl-dot"></span><span class="sl-kid-t"></span><span class="pin-indicator" hidden aria-hidden="true">${icon("pin")}</span><span class="sl-kid-st"></span></button>`)
+        : h(`<button type="button" class="sl-kid sl-kid-more">${icon("chevron")}<span class="sl-kid-t"></span><span class="sl-kid-st"></span></button>`)),
       (b, k) => {
-        if (k.rest) {
-          const label = expanded ? "Show less" : `Show ${k.rest} more`;
+        const nested = k.nested ? " nested" : "";
+        if (!k.a) {
+          const inside = k.helpers || k.rest;
+          const n = k.helpers ? k.helpers.length : k.count;
+          const label = k.helpers ? `${n} ${n === 1 ? "helper" : "helpers"}` : k.expanded ? "Show less" : `Show ${n} more`;
+          // What a closed row hides, the most pressing first.
+          const count = (test) => inside.filter(test).length;
+          const asks = count(needsYouOf);
+          const live = count((x) => agentStatus(x).live);
+          const fresh = count((x) => isUnreadOf(ws, x.id));
+          const [state, note] = k.expanded ? ["", ""]
+            : asks ? ["needs", `${asks} ${asks === 1 ? "needs" : "need"} you`]
+              : live ? ["working", `${live} working`]
+                : fresh ? ["review", `${fresh} new`] : ["", ""];
+          const holdsOpen = !k.expanded && inside.some((x) => x.id === open);
+          b.dataset.toggle = k.toggle || k.id;
+          b.className = `sl-kid sl-kid-more ${state}${nested}${holdsOpen ? " on" : ""}`;
           setText(b.querySelector(".sl-kid-t"), label);
-          b.setAttribute("aria-expanded", String(expanded));
-          paintUnread(b, label, !expanded && kids.slice(KIDS_SHOWN).some(({ id }) => isUnreadOf(ws, id)));
+          setText(b.querySelector(".sl-kid-st"), note);
+          b.setAttribute("aria-expanded", String(k.expanded));
           return;
         }
-        b.dataset.kid = k.id;
-        const kst = statusClass(k);
+        const kid = k.a;
+        b.dataset.kid = kid.id;
+        const kst = statusClass(kid);
         const kloud = LOUD.has(kst);
-        const kunread = isUnreadOf(ws, k.id);
-        b.className = `sl-kid ${kloud ? kst : kunread ? "review" : kst}${open === k.id ? " on" : ""}`;
-        const label = k.title || "Side thread";
-        paintUnread(b, label, kunread, k.pinned);
-        b.querySelector(".pin-indicator").hidden = !k.pinned;
+        const kunread = isUnreadOf(ws, kid.id);
+        b.className = `sl-kid ${kloud ? kst : kunread ? "review" : kst}${nested}${k.helper ? " helper" : ""}${open === kid.id ? " on" : ""}`;
+        const label = kid.title || "Side thread";
+        paintUnread(b, label, kunread, kid.pinned);
+        b.querySelector(".pin-indicator").hidden = !kid.pinned;
         paintDot(b.querySelector(".dot"), kloud ? kst : kunread ? "review" : kst);
         setText(b.querySelector(".sl-kid-t"), label);
-        setText(b.querySelector(".sl-kid-st"), kloud ? statusLabelOf(k) : kunread ? "New reply" : "");
-        b.title = [k.title, agentModelLabel(k)].filter(Boolean).join(" · ");
+        setText(b.querySelector(".sl-kid-st"), kloud ? statusLabelOf(kid) : kunread ? "New reply" : "");
+        b.title = [kid.title, agentModelLabel(kid)].filter(Boolean).join(" · ");
       });
   };
 
@@ -1120,6 +1168,8 @@ export function SlackChannelScreen({
       const group = groupsById.get(root);
       if (a.id === root) group.a = a;
       else group.kids.push(a);
+      // A helper's report goes to its thread, whose own reply is the news here.
+      if (a.id !== root && a.parentRunId) continue;
       const at = latestReply(a);
       if (at > group.replyAt) {
         group.reply = a;
@@ -1170,7 +1220,7 @@ export function SlackChannelScreen({
         lastDay = day;
         items.push({ key: `day:${day}`, day });
       }
-      items.push({ key: g.a.id, ...g, open, dayLabel: day });
+      items.push({ key: g.a.id, ...g, parents, open, dayLabel: day });
     }
     if (!ordered.length) items.push({ key: `empty:${filter}:${name}`, empty: true, filter, name });
     const follow = !scrolledOnce || following;

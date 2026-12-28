@@ -87,6 +87,8 @@ test("needs you: one rule, a reason for every case", () => {
     [{ status: "done", phase: "delivery blocked" }, true, "delivery-blocked"],
     [{ status: "review", phase: "review" }, false, "review"],
     [{ status: "review", phase: "delivery proof needed" }, true, "delivery"],
+    [{ status: "review", phase: "delivery proof needed", parentRunId: "run-1" }, false, null],
+    [{ status: "review", phase: "delivery proof needed", parentRunId: "run-1", conflict: true }, true, "conflict"],
     [{ status: "review", conflict: true }, true, "conflict"],
     [{ status: "review", phase: "integration-blocked", pr: { state: "open" } }, true, "conflict"],
     [{ status: "review", notInTrunk: true }, true, "not-in-trunk"],

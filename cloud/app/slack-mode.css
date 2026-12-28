@@ -310,6 +310,12 @@ body.slack-mode .card.project .p-name::before { content: "# "; color: var(--fain
 .sl-kid.failed .sl-kid-st { color: var(--failed); }
 .sl-kid-st:empty { display: none; }
 .sl-kid-more { color: var(--muted); }
+.sl-kid-more > svg { flex: none; width: 12px; height: 12px; margin: 0 -3px 0 -2px; transition: transform 140ms var(--ease-out); }
+.sl-kid-more[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.sl-kid.nested { margin-left: 15px; }
+.sl-kid.helper { margin-left: 15px; }
+.sl-kid.nested.helper { margin-left: 30px; }
+@media (prefers-reduced-motion: reduce) { .sl-kid-more > svg { transition: none; } }
 
 /* Hover actions take the place of the top-right timestamp. */
 .sl-hover-acts {

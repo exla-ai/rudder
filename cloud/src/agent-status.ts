@@ -73,7 +73,9 @@ export function normalizedStatus(agent: StatusAgent): string {
   const phase = text(agent.phase);
   if (status !== "done" && status !== "review") return status;
   if (phase === "delivery blocked") return "failed";
-  if (agent.conflict === true || agent.notInTrunk === true || phase === "integration-blocked" || phase === "delivery proof needed") return "review";
+  if (agent.conflict === true || agent.notInTrunk === true || phase === "integration-blocked") return "review";
+  // A helper reports to the thread that started it, which owns any deploy.
+  if (phase === "delivery proof needed") return text(agent.parentRunId) ? "done" : "review";
   if (settling(agent) || phase === "idle" || phase === "deployed") return "done";
   if (prState(agent) === "merged") return "merged";
   return status;

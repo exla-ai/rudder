@@ -803,7 +803,8 @@ fn a_chat_on_its_fallback_model_takes_only_the_users_messages() {
     assert!(!inbox.join("request-0.json").exists(), "the refused request is consumed");
     assert!(app.pending_enters.is_empty(), "nothing was typed into the chat");
 
-    // The user's own message goes through.
+    // The user's own message goes through, and so does the work of a monitor
+    // they chose to keep going.
     fs::write(
         inbox.join("request-1.json"),
         serde_json::json!({"requestId": "user-0001", "kind": "steer", "taskId": "live", "instruction": "your own message", "from": "user"}).to_string(),
@@ -811,6 +812,14 @@ fn a_chat_on_its_fallback_model_takes_only_the_users_messages() {
     .unwrap();
     app.poll_steer_inbox();
     assert_eq!(app.pending_enters.len(), 1, "the user's message was pasted");
+    app.pending_enters.clear();
+    fs::write(
+        inbox.join("request-2.json"),
+        serde_json::json!({"requestId": "kept-0001", "kind": "steer", "taskId": "live", "instruction": "your own message", "from": "kept-monitor"}).to_string(),
+    )
+    .unwrap();
+    app.poll_steer_inbox();
+    assert_eq!(app.pending_enters.len(), 1, "the kept monitor's work was pasted");
     app.pending_enters[0].due = Instant::now();
     app.flush_pending_enters();
     agent_takes_all(&mut app);

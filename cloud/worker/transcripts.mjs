@@ -869,6 +869,8 @@ function antigravityReader({ stats = null } = {}) {
         pending = (step.tool_calls ?? []).map((call, index) => {
           const args = call.args ?? {};
           const message = { id: `${id}.${index}`, role: "tool", ts, tool: { name: call.name, input: antigravityCallInput(args), output: null, isError: false } };
+          const commandLine = agyArg(args.CommandLine);
+          if (commandLine) wholeCommands.set(message, { command: commandLine, cwd: agyArg(args.Cwd), until: "exit" });
           // agy's own line for what the call is for ("Run the tests"). A
           // timer (schedule) has its prompt for when it fires instead.
           const summary = agyArg(args.toolSummary) ?? (call.name === "schedule" ? agyArg(args.Prompt) : null);
@@ -916,6 +918,7 @@ function antigravityReader({ stats = null } = {}) {
           const task = step.status === "RUNNING" ? /^Tool is running as a background task with task id: (\S+)/m.exec(output) : null;
           if (task) {
             target.tool.background = { id: task[1], status: null };
+            wholeCommands.set(target.tool.background, wholeCommands.get(target));
             background.set(task[1], target);
             if (output.includes("\nTask Description: Cron:")) {
               cronTasks.add(task[1]);
@@ -1713,6 +1716,10 @@ function inAppWords(text) {
 
 // The tool Claude Code starts a subagent with.
 const CLAUDE_SUBAGENT_TOOL = "Agent";
+// A command as the agent wrote it, by its tool message and then by the
+// `background` a page's copy of that message shares. Kept beside the messages:
+// the app gets only the shortened `input`.
+const wholeCommands = new WeakMap();
 // Claude Code tools whose call says in `description` what it does.
 const DESCRIBED_TOOLS = new Set(["Bash", "Monitor"]);
 // Claude Code tools that read or wait on a background task's output: not
@@ -2002,6 +2009,9 @@ function claudeReader({ stats = null, sub = false, self = null } = {}) {
         if (description) {
           message.tool.description = description;
         }
+        if (DESCRIBED_TOOLS.has(block.name) && typeof block.input?.command === "string") {
+          wholeCommands.set(message, { command: block.input.command, cwd: null, until: block.name === "Monitor" ? "line" : "exit" });
+        }
         if (CLAUDE_POLL_TOOLS.has(block.name)) {
           message.tool.poll = true;
         }
@@ -2089,6 +2099,7 @@ function claudeReader({ stats = null, sub = false, self = null } = {}) {
       return;
     }
     message.tool.background = { id, status: null };
+    wholeCommands.set(message.tool.background, wholeCommands.get(message));
     reader.background.set(id, message);
   }
   // Every <task-id> of a <task-notification> that carries a <status>; a
@@ -3835,6 +3846,20 @@ export function transcriptDetail(repoDir, runId, { id, limit = 300, home, before
     throw new Error("That step is no longer in this part of the chat. Reload the chat to see it.");
   }
   return { id, detail: detailToken(message), message };
+}
+
+/**
+ * The whole command of a background call still running in the chat, for "Keep
+ * it going" (monitors.mjs): `{ command, cwd, until, name }`. `cwd` is null
+ * when the call did not name a folder.
+ */
+export function backgroundCommand(repoDir, runId, { id, home }) {
+  const tool = readTranscript(repoDir, runId, { home }).messages.find((m) => m.id === id)?.tool;
+  const whole = tool?.background && wholeCommands.get(tool.background);
+  if (!whole || tool.background.status !== null) {
+    throw new Error("That command is not running in this chat anymore.");
+  }
+  return { ...whole, name: tool.description || oneLine(whole.command) };
 }
 
 // Read exactly one tool result again when its image scrolls into view.

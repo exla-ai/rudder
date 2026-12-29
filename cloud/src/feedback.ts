@@ -35,7 +35,7 @@ function escapeRegExp(text: string): string {
 // even when its path looks like ordinary words.
 const feedbackRouteShapes = [
   "/app", "/app/all", "/app/all/new", "/app/approve", "/app/digest", "/app/files",
-  "/app/machine", "/app/pair", "/app/settings", "/app/team",
+  "/app/machine", "/app/monitors", "/app/monitors/:id", "/app/pair", "/app/settings", "/app/team",
   "/app/p/:project", "/app/p/:project/a/:agent", "/app/p/:project/a/:agent/thread/:thread",
   "/app/p/:project/thread/:thread", "/app/p/:project/artifacts/:artifact", "/app/p/:project/flow",
   "/app/all/:project/:agent", "/app/team/:member/:project/:agent", "/app/team/:member",

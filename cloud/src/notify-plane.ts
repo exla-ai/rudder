@@ -76,7 +76,7 @@ const INBOX_ITEMS_LIMIT = 100;
 const DEDUPE_WINDOW_MS = 60_000;
 const WEBHOOK_RATE_LIMIT_PER_MIN = 30;
 const WEBHOOK_TOKEN_RE = /^[A-Za-z0-9_-]{32,64}$/;
-const MONITOR_ACTIONS = new Set(["list", "create", "toggle", "runNow", "delete", "emit"]);
+const MONITOR_ACTIONS = new Set(["list", "create", "toggle", "runNow", "delete", "emit", "keep", "seen", "stillNeeded"]);
 
 function defaultSendJson(res: ServerResponse, status: number, body: unknown): void {
   if (res.headersSent) return;
@@ -700,10 +700,12 @@ export class NotifyPlane {
             const raw = (await this.#deps.homeRpc(accountId, "monitors", { action: "list" })) as {
               monitors?: unknown[];
               routinesSupported?: boolean;
+              keepSupported?: boolean;
               history?: unknown[];
             } | null;
             this.#sendJson(res, 200, {
               routinesSupported: raw?.routinesSupported === true,
+              keepSupported: raw?.keepSupported === true,
               monitors: Array.isArray(raw?.monitors) ? raw.monitors : [],
               history: Array.isArray(raw?.history) ? raw.history : [],
               homeOffline: false,

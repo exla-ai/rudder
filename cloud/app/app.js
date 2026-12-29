@@ -65,6 +65,8 @@ import { createBuildCheck } from "/app/build-check.js";
 import { forgetLastSeen, lastSeen, lastSeenLabel, seeing } from "/app/last-seen.js";
 import { unsavedFileEdits } from "/app/file-view.js";
 import { openMonitorCenter } from "/app/monitor-center.js";
+import { MONITORS_PATH, MonitorsScreen, monitorPath, monitorsButton, openMonitorForm } from "/app/monitors-page.js";
+import { watchMonitors } from "/app/monitors-state.js";
 import { FlowScreen } from "/app/flow-screen.js";
 import { ModeSwitcher, SlackChannelScreen, activeSlackThread, configureThreads, closeSlackThread, isSlackMode, openSlackThread, startConversationThread, threadsButton, updateSlackThread } from "/app/slack-mode.js";
 import { feel, triggerHaptic } from "/app/feel.js";
@@ -228,7 +230,13 @@ Object.assign(app, {
   openSignInPage: (url) => openSignInPage(url),
   openFeedback: (opts) => openFeedbackModal(opts),
   autoReportError: (opts) => autoReportUiError(opts),
-  openMonitors: (tab) => openMonitorCenter({ store, navigate, tab, workspaceId: parseRoute(location.pathname).ws }),
+  openNotifications: () => openMonitorCenter({ store, navigate, tab: "inbox" }),
+  // The Monitors page, or its form: "new" for any kind, "routine" for a scheduled task.
+  openMonitors(form) {
+    const workspaceId = parseRoute(location.pathname).ws;
+    if (form) openMonitorForm({ store, kind: form === "routine" ? "routine" : "http", workspaceId });
+    else navigate(MONITORS_PATH);
+  },
 });
 
 // When an agent you are not looking at newly needs you (the same rows as the
@@ -434,6 +442,7 @@ async function refreshState({ poll = false } = {}) {
       changed = !poll || !!data || !!store.stateError || store.signedOut;
       if (data) {
         store.state = data;
+        watchMonitors();
         stateTag = { state: data, etag };
         // Renames and pins made here until the dashboard publishes them (agent-menu.js).
         applyAgentEdits(store.state);
@@ -858,6 +867,10 @@ function parseRoute(path) {
   if (parts[1] === "settings") return { name: "settings", path: "/app/settings" };
   if (parts[1] === "machine") return { name: "machine", path: "/app/machine" };
   if (parts[1] === "files") return { name: "files", path: "/app/files" };
+  if (parts[1] === "monitors") {
+    const id = parts[2] ? decodeURIComponent(parts[2]) : null;
+    return { name: "monitors", id, path: monitorPath(id) };
+  }
   if (parts[1] === "team" && parts[2] && parts[3] && parts[4]) {
     // A teammate's agent, read only. Not `ws`: the sidebar and plan column
     // follow `ws`, and this project is not yours.
@@ -1311,6 +1324,7 @@ function buildScreen(route, paneOpts = {}) {
   if (route.name === "settings") return SettingsScreen();
   if (route.name === "machine") return MachineScreen({ navigate, store, onOpenProject: (ws) => navigate(projectPath(ws)) });
   if (route.name === "files") return FilesHubScreen({ projects: () => store.state?.projects || [] });
+  if (route.name === "monitors") return MonitorsScreen({ store, navigate, goBack, id: route.id });
   if (route.name === "team") return TeamScreen();
   if (route.name === "team-agent") return AgentScreen(route.tws, route.run, { member: route.member });
   if (route.name === "all") return AllAgentsScreen({ fresh: route.fresh, store, createComposer, navigate, goBack, refreshState });
@@ -1540,8 +1554,9 @@ function DesktopShell() {
   const modeSwitch = ModeSwitcher({ variant: "ds", onChange: handleSlackModeSwitch });
   // One chat with every agent (all-agents.js), at the top of the sidebar.
   const allBtn = allAgentsButton({ variant: "ds" });
+  const monBtn = monitorsButton({ variant: "ds" });
   const sideTriage = triagePill({ store, navigate, variant: "ds" });
-  el.querySelector(".ds-top").after(modeSwitch.el, allBtn.el, sideTriage);
+  el.querySelector(".ds-top").after(modeSwitch.el, allBtn.el, monBtn.el, sideTriage);
   // Plan usage of the machine's Claude and Codex sign-ins (agent-stats.js).
   const planUsage = PlanUsage();
   el.querySelector(".ds-foot").prepend(planUsage.el);
@@ -2301,6 +2316,7 @@ function DesktopShell() {
     setText(el.querySelector(".ds-org"), org ? org.name : "Personal");
     el.querySelector(".ds-settings").classList.toggle("on", route?.name === "settings");
     allBtn.paint(s, route?.name === "all" || route?.name === "all-agent");
+    monBtn.on(route?.name === "monitors");
     el.querySelector(".ds-team").hidden = !hasTeam(s);
     el.querySelector(".ds-team").classList.toggle("on", route?.name === "team" || route?.name === "team-agent");
 
@@ -4064,6 +4080,8 @@ function HomeScreen() {
   const projectsSec = el.querySelector(".projects-sec");
   const mobileModeSwitch = isDesktop() ? null : ModeSwitcher({ variant: "mobile", onChange: handleSlackModeSwitch });
   if (mobileModeSwitch) scroller.insertBefore(mobileModeSwitch.el, projectsSec);
+  const mobileMonitors = isDesktop() ? null : monitorsButton({ variant: "home" });
+  if (mobileMonitors) scroller.insertBefore(mobileMonitors.el, projectsSec);
   const projectsEl = el.querySelector(".projects");
   rowMenu(projectsEl, ".card.project", (card, at) => projectMenu(card.dataset.key, at, card));
   const projectsBody = el.querySelector(".projects-body");
@@ -4154,6 +4172,7 @@ function HomeScreen() {
     // secondary chrome out of the way while the user completes first-run setup.
     allBtn.el.hidden = !hasAnyAgent && projects.length === 0;
     if (mobileModeSwitch) mobileModeSwitch.el.hidden = inOnboarding;
+    if (mobileMonitors) mobileMonitors.el.hidden = inOnboarding;
     projectsSec.hidden = inOnboarding;
     computerSlot.hidden = inOnboarding;
     el.querySelector(".digest-slot").hidden = inOnboarding;
@@ -5743,7 +5762,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     },
   });
   // Between them: the commands and background tasks running now (running-strip.js).
-  const runningStrip = mountRunningStrip();
+  const runningStrip = mountRunningStrip(ro || allAgents ? {} : { workspaceId: ws, runId: run, openMonitor: (id) => navigate(monitorPath(id)) });
   askSlot.before(runningStrip.el);
   if (tray) {
     runningStrip.el.before(tray.el);
@@ -7550,8 +7569,9 @@ function paletteCommands() {
     { label: "Machine & Cache", detail: "Warm snapshots, overlay forks, sccache and remote cache", icon: icon("server"), keywords: ["vfs", "cache", "warm", "sccache", "burst", "disk"], run: openMachine },
     { label: "Digest", icon: icon("sun"), run: go(digestPath(null)) },
     ...(hasTeam(store.state) ? [{ label: "Team", icon: icon("users"), run: go(teamPath()) }] : []),
-    { label: "Schedule routine", detail: "Run a project goal hourly, daily or weekly", icon: icon("refresh"), keywords: ["routines", "recurring", "schedule", "automate"], run: () => app.openMonitors("routine") },
-    { label: "Notifications & Monitors", detail: "Cross-device alerts, HTTP/command/stream monitors & webhook", icon: icon("inbox"), keywords: ["notifications", "monitors", "alerts", "webhook", "ping", "reminders"], run: () => app.openMonitors("inbox") },
+    { label: "Monitors", detail: "What is being watched for you, and what needs you", icon: icon("eye"), keywords: ["monitor", "watch", "checks", "reminders", "alerts"], run: go(MONITORS_PATH) },
+    { label: "Schedule a task", detail: "Run a project goal hourly, daily or weekly", icon: icon("refresh"), keywords: ["routines", "recurring", "schedule", "automate"], run: () => app.openMonitors("routine") },
+    { label: "Notifications", detail: "Alerts on every device, and your webhook", icon: icon("inbox"), keywords: ["notifications", "alerts", "webhook", "ping"], run: () => app.openNotifications() },
     { label: "Settings", icon: icon("settings"), run: openSettings },
     { label: "Report feedback or bug", detail: "Creates an anonymized GitHub issue", icon: icon("inbox"), keywords: ["feedback", "bug", "issue", "report", "support"], run: () => openFeedbackModal() },
     { label: "Add project", icon: icon("plus"), run: openAddProject },

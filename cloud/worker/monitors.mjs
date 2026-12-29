@@ -8,8 +8,11 @@
 //    - "command": periodic shell checks (/bin/sh -lc, exit 0 + optional substring)
 //    - "stream": supervised long-running command emitting alerts on stdout lines
 //      with 5s debounce and 1s..60s exponential restart backoff
+//      A stream with `keep` is a chat's own watcher the user kept going
+//      (kept-monitors.mjs): its output goes to the chat, not to an alert.
 //    - "reminder": one-shot timed alerts that mark completed once fired
 
+import { createKeptMonitors } from "./kept-monitors.mjs";
 import { createRoutines } from "./routines.mjs";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -22,6 +25,9 @@ const MAX_HISTORY = 50;
 const MAX_OUTPUT_CHARS = 240;
 const MAX_EVENT_LOG_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_THREAD_TICKS = 5;
+// A page that did not answer once is asked again this soon, and only a second
+// miss is told to the user.
+const RECHECK_MS = 30_000;
 const MAX_ROLLING_STATE_TICKS = 20;
 const VALID_LEVELS = new Set(["info", "success", "warning", "urgent"]);
 const VALID_KINDS = new Set(["http", "command", "stream", "reminder"]);
@@ -108,6 +114,18 @@ export function createMonitorManager(options = {}) {
     write: writeJsonAtomic,
     notify: recordMonitorNotification,
   });
+  // `keptChats` is how the home reaches the chats kept monitors belong to:
+  // { command(params), wake, chat, told } (home.mjs). Without it none can be kept.
+  const kept = options.keptChats ? createKeptMonitors({
+    read: readMonitors,
+    update: updateMonitorFields,
+    wake: options.keptChats.wake,
+    chat: options.keptChats.chat,
+    notify: (monitor, { title, body }) => recordMonitorNotification(monitor, { title, body, subtitle: "Monitor", level: "urgent", dedupeKey: `kept:${monitor.id}` }),
+    env: childEnv,
+    log,
+    now: options.now,
+  }) : null;
   const inFlight = new Set();
   const streams = new Map(); // monitorId -> streamState
   let tickTimer = null;
@@ -322,7 +340,7 @@ export function createMonitorManager(options = {}) {
       body,
       subtitle,
       level,
-      url: "/app",
+      url: `/app/monitors/${encodeURIComponent(monitor.id)}`,
       dedupeKey: dedupeKey || undefined,
       source,
       monitorId: monitor.id,
@@ -341,13 +359,22 @@ export function createMonitorManager(options = {}) {
     return event;
   }
 
+  // How long a check has been failing, and how many times in a row.
+  function failingFields(curr, status, at) {
+    return status === "failing"
+      ? { failingSince: curr.failingSince ?? at, failCount: (curr.failCount ?? 0) + 1 }
+      : { failingSince: null, failCount: 0 };
+  }
+
   function planCheckNotification(prev, nextStatus, nextHash, output, subtitle) {
     const notifyOn = prev.notifyOn || "failure";
     const prevStatus = prev.status || "pending";
     const urgentLevel = prev.urgent !== false ? "urgent" : "warning";
 
     if (notifyOn === "failure") {
-      if (nextStatus === "failing" && prevStatus !== "failing") {
+      const misses = prev.failCount ?? 0;
+      const newlyFailing = prev.kind === "http" ? misses === 1 : prevStatus !== "failing";
+      if (nextStatus === "failing" && newlyFailing) {
         return {
           title: `${prev.name} is failing`,
           body: output,
@@ -356,7 +383,7 @@ export function createMonitorManager(options = {}) {
           dedupeKey: `mon:${prev.id}:failing`,
         };
       }
-      if (nextStatus === "healthy" && prevStatus === "failing") {
+      if (nextStatus === "healthy" && prevStatus === "failing" && !(prev.kind === "http" && misses === 1)) {
         return {
           title: `${prev.name} recovered`,
           body: output,
@@ -545,6 +572,10 @@ export function createMonitorManager(options = {}) {
     if (!snapshot) return null;
     if (!force && !snapshot.enabled) return snapshot;
 
+    if (snapshot.keep) {
+      kept.runNow(id);
+      return readMonitors().find((m) => m.id === id) || null;
+    }
     if (snapshot.kind === "stream") {
       if (force) {
         stopStream(id);
@@ -614,6 +645,7 @@ export function createMonitorManager(options = {}) {
         }
         return {
           ...curr,
+          ...failingFields(curr, result.status, checkedAt),
           status: curr.enabled ? result.status : "paused",
           lastCheckedAt: checkedAt,
           lastLatencyMs: result.latencyMs,
@@ -735,6 +767,8 @@ export function createMonitorManager(options = {}) {
     updateMonitorFields(monitorId, (curr) => ({
       ...curr,
       status: "running",
+      failingSince: null,
+      failCount: 0,
       lastCheckedAt: now,
       lastOutput: truncate(line),
     }));
@@ -843,6 +877,9 @@ export function createMonitorManager(options = {}) {
 
       updateMonitorFields(monitor.id, (curr) => ({
         ...curr,
+        ...failingFields(curr, code === 0 ? "ended" : "failing", Date.now()),
+        // Ending well again and again, a command has nothing left to watch.
+        endedCount: code === 0 && aliveMs <= streamResetAfterMs ? (curr.endedCount ?? 0) + 1 : 0,
         status: "restarting",
         lastCheckedAt: Date.now(),
         lastOutput: truncate(exitDesc),
@@ -867,9 +904,13 @@ export function createMonitorManager(options = {}) {
     const activeStreamIds = new Set();
 
     for (const mon of monitors) {
-      if (mon.kind !== "stream" || !mon.enabled) continue;
+      if (mon.kind !== "stream" || !mon.enabled || mon.keep) continue;
       activeStreamIds.add(mon.id);
       const existing = streams.get(mon.id);
+      // Up long enough to call it working again.
+      if (existing?.child && (mon.failingSince || mon.endedCount) && Date.now() - existing.startedAt > streamResetAfterMs) {
+        updateMonitorFields(mon.id, (curr) => ({ ...curr, failingSince: null, failCount: 0, endedCount: 0 }));
+      }
       if (existing) {
         if (existing.target !== mon.target || (existing.cwd || null) !== (mon.cwd || null)) {
           stopStream(mon.id);
@@ -893,7 +934,10 @@ export function createMonitorManager(options = {}) {
     if (stopped) return;
     flushEvents();
     reconcileStreams();
-    if (!options.routinesReady || options.routinesReady()) routines.tick(maxConcurrent);
+    if (!options.routinesReady || options.routinesReady()) {
+      routines.tick(maxConcurrent);
+      kept?.tick();
+    }
 
     const now = Date.now();
     const monitors = readMonitors();
@@ -905,7 +949,8 @@ export function createMonitorManager(options = {}) {
         if (now >= (mon.fireAt || 0)) due.push(mon);
         continue;
       }
-      const intervalMs = Math.max(15, Number(mon.intervalSec) || 60) * 1000;
+      const everyMs = Math.max(15, Number(mon.intervalSec) || 60) * 1000;
+      const intervalMs = mon.kind === "http" && mon.failCount === 1 ? Math.min(everyMs, RECHECK_MS) : everyMs;
       if (mon.lastCheckedAt == null || now - mon.lastCheckedAt >= intervalMs) {
         due.push(mon);
       }
@@ -1070,7 +1115,7 @@ export function createMonitorManager(options = {}) {
     }
     const result = isRoutine ? routines.handle(action, params) : await handleCheckRpc(action, params);
     if (action === "emit") return result;
-    return { ...result, monitors: [...readMonitors(), ...routines.list()], history: readHistory(), routinesSupported: !!options.routineProject };
+    return { ...result, monitors: [...readMonitors(), ...routines.list()], history: readHistory(), routinesSupported: !!options.routineProject, keepSupported: !!kept };
   }
 
   async function handleCheckRpc(action, params) {
@@ -1095,6 +1140,36 @@ export function createMonitorManager(options = {}) {
         latest = readMonitors().find((m) => m.id === created.id) || created;
       }
       return { monitor: latest };
+    }
+
+    if (act === "keep") {
+      // "Keep it going" on a chat's own watcher. The command is read from the
+      // chat on this machine, never taken from the request.
+      if (!kept) throw new Error("This machine cannot keep a chat's monitor");
+      const workspaceId = singleLine("workspaceId", params.workspaceId, 160);
+      const runId = singleLine("runId", params.runId, 160);
+      const callId = singleLine("callId", params.callId, 200);
+      const already = readMonitors().find((m) => m.keep && m.runId === runId && m.keep.callId === callId);
+      if (already) return { monitor: already };
+      const { command, cwd, until, name, dir } = options.keptChats.command({ workspaceId, runId, callId });
+      const created = {
+        ...buildValidatedMonitor({ name: name.slice(0, 140), kind: "stream", target: command, cwd, runId, workspacePath: dir, urgent: true, maxThreadTicks: null }),
+        keep: { workspaceId, callId, until, phase: "watch", work: null, alertedAt: null },
+      };
+      // The chat hears first: with two copies running it would get the work twice.
+      await options.keptChats.told(created);
+      writeMonitors([...readMonitors(), created]);
+      kept.tick();
+      return { monitor: readMonitors().find((m) => m.id === created.id) };
+    }
+
+    if (act === "seen" || act === "stillNeeded") {
+      // "seen": the user dealt with what it says now. "stillNeeded": it looks
+      // finished but is not.
+      const id = singleLine("id", params.id, 80);
+      const updated = updateMonitorFields(id, (curr) => ({ ...curr, ...(act === "seen" ? { seenAt: Date.now() } : { stillNeeded: true }) }));
+      if (!updated) throw new Error(`Monitor ${id} not found`);
+      return { monitor: updated };
     }
 
     if (act === "toggle") {
@@ -1124,10 +1199,15 @@ export function createMonitorManager(options = {}) {
           enabled: nextEnabled,
           status: nextStatus,
           fireAt: nextFireAt,
+          failingSince: null,
+          failCount: 0,
+          endedCount: 0,
+          ...(curr.keep ? { keep: { ...curr.keep, phase: "watch", work: null, alertedAt: null, deliveryError: null } } : {}),
         };
       });
       if (!updated) throw new Error(`Monitor ${id} not found`);
       reconcileStreams();
+      kept?.tick();
       return { monitor: readMonitors().find((m) => m.id === id) || updated };
     }
 
@@ -1148,6 +1228,7 @@ export function createMonitorManager(options = {}) {
         throw new Error(`Monitor ${id} not found`);
       }
       writeMonitors(filtered);
+      kept?.tick();
       try {
         fs.unlinkSync(path.join(stateDir, `${id}.json`));
       } catch (error) {
@@ -1176,6 +1257,7 @@ export function createMonitorManager(options = {}) {
 
   function start() {
     if (stopped) stopped = false;
+    kept?.start();
     if (!pollTimer) {
       pollTimer = setInterval(() => flushEvents(), eventPollMs);
       pollTimer.unref?.();
@@ -1192,6 +1274,7 @@ export function createMonitorManager(options = {}) {
 
   function stop() {
     stopped = true;
+    kept?.stop();
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;

@@ -9,19 +9,31 @@
 // time. Tapped, it lists a row each, newest first: the purpose, how long, and
 // the command itself in mono, whole once its row is tapped. Finished ones drop
 // out, and the strip hides when nothing runs.
+//
+// A background command that watches for something has "Keep it going": the
+// machine then runs it as a monitor (worker/kept-monitors.mjs), which outlives
+// the chat. Kept ones stay on the strip with the way to the Monitors page.
 
 import { h, icon, reconcile, setText, toolIcon } from "/app/render.js";
+import { showError } from "/app/core.js";
 import { duration } from "/app/subagents.js";
+import { actOnMonitor, monitorsBox, onMonitors } from "/app/monitors-state.js";
 
-export function mountRunningStrip() {
+// `workspaceId` and `runId` are the chat's; without them (a teammate's chat,
+// read only) nothing can be kept.
+export function mountRunningStrip({ workspaceId = null, runId = null, openMonitor = null } = {}) {
   const el = h(`<section class="run-strip" hidden aria-label="Running now">
-    <button type="button" class="rs-head" aria-expanded="false">
-      <span class="spin rs-spin" aria-hidden="true"></span>
-      <span class="rs-count"></span>
-      <span class="rs-desc"></span>
-      <span class="rs-time"></span>
-      ${icon("chevron").replace("<svg", '<svg class="rs-caret" aria-hidden="true"')}
-    </button>
+    <div class="rs-kept" hidden></div>
+    <div class="rs-top">
+      <button type="button" class="rs-head" aria-expanded="false">
+        <span class="spin rs-spin" aria-hidden="true"></span>
+        <span class="rs-count"></span>
+        <span class="rs-desc"></span>
+        <span class="rs-time"></span>
+        ${icon("chevron").replace("<svg", '<svg class="rs-caret" aria-hidden="true"')}
+      </button>
+      <button type="button" class="btn small rs-keep" hidden></button>
+    </div>
     <div class="rs-list" hidden></div>
   </section>`);
   const head = el.querySelector(".rs-head");
@@ -30,6 +42,40 @@ export function mountRunningStrip() {
   let paused = false;
   let interrupted = false;
   let items = [];
+  const top = el.querySelector(".rs-top");
+  const keptEl = el.querySelector(".rs-kept");
+  const topKeep = top.querySelector(".rs-keep");
+  // Calls whose Keep it going is on its way to the machine.
+  const keeping = new Set();
+  const kept = () => (runId ? monitorsBox.monitors.filter((m) => m.keep && m.enabled && m.runId === runId) : []);
+  const canKeep = (x) => x.watches && runId && monitorsBox.keepSupported;
+  const stopWatching = onMonitors(() => paint());
+  async function keep(callId) {
+    keeping.add(callId);
+    paint();
+    try {
+      await actOnMonitor("keep", { workspaceId, runId, callId });
+    } catch (err) {
+      showError(err);
+    } finally {
+      keeping.delete(callId);
+      paint();
+    }
+  }
+  function paintKeep(btn, x) {
+    btn.hidden = !x || !canKeep(x);
+    if (btn.hidden) return;
+    btn.dataset.call = x.id;
+    btn.disabled = keeping.has(x.id);
+    setText(btn, btn.disabled ? "Keeping it" : "Keep it going");
+    btn.title = "Keeps going if this chat closes or the machine restarts";
+  }
+  el.addEventListener("click", (e) => {
+    const btn = e.target.closest(".rs-keep");
+    if (btn) void keep(btn.dataset.call);
+    const see = e.target.closest(".rs-see");
+    if (see) openMonitor(see.dataset.id);
+  });
   // Rows showing their whole command, by call id.
   const whole = new Set();
   let timer = null;
@@ -41,7 +87,7 @@ export function mountRunningStrip() {
   list.addEventListener("click", (e) => {
     const row = e.target.closest(".rs-row");
     if (!row) return;
-    const id = row.dataset.key;
+    const id = row.parentElement.dataset.key;
     if (whole.has(id)) whole.delete(id);
     else whole.add(id);
     paint();
@@ -56,25 +102,36 @@ export function mountRunningStrip() {
 
   function paint() {
     const now = Date.now();
-    el.hidden = paused || !items.length;
-    if (el.hidden) {
+    const mine = kept();
+    const shown = items.filter((x) => !mine.some((m) => m.keep.callId === x.id));
+    el.hidden = paused || (!shown.length && !mine.length);
+    keptEl.hidden = !mine.length;
+    reconcile(keptEl, mine, (m) => m.id, () => h(`<div class="rs-k"><span class="rs-k-text"><strong></strong><span>Keeps going if this chat closes or the machine restarts</span></span><button type="button" class="btn small rs-see">See it in Monitors</button></div>`), (node, m) => {
+      setText(node.querySelector("strong"), m.name);
+      node.querySelector(".rs-see").dataset.id = m.id;
+    });
+    top.hidden = !shown.length;
+    if (!shown.length) list.hidden = true;
+    if (el.hidden || !shown.length) {
       open = false;
       stopTimer();
       return;
     }
-    const newest = items[0];
+    const newest = shown[0];
+    // One running: its button is right here. More: each has its own in the list.
+    paintKeep(topKeep, shown.length === 1 ? newest : null);
     el.classList.toggle("open", open);
     head.setAttribute("aria-expanded", String(open));
-    head.setAttribute("aria-label", `${items.length} running. Newest: ${newest.desc}. ${open ? "Hide the list" : "Show the list"}`);
-    setText(head.querySelector(".rs-count"), `${items.length} running`);
+    head.setAttribute("aria-label", `${shown.length} running. Newest: ${newest.desc}. ${open ? "Hide the list" : "Show the list"}`);
+    setText(head.querySelector(".rs-count"), `${shown.length} running`);
     setText(head.querySelector(".rs-desc"), newest.desc);
     const time = head.querySelector(".rs-time");
     time.dataset.since = String(newest.since);
     setText(time, elapsed(newest.since, now));
     list.hidden = !open;
     if (open) {
-      for (const id of whole) if (!items.some((x) => x.id === id)) whole.delete(id);
-      reconcile(list, items, (x) => x.id, createRow, (node, x) => paintRow(node, x, now));
+      for (const id of whole) if (!shown.some((x) => x.id === id)) whole.delete(id);
+      reconcile(list, shown, (x) => x.id, createRow, (node, x) => paintRow(node, x, now));
     } else list.replaceChildren();
     if (interrupted) stopTimer();
     else startTimer();
@@ -107,18 +164,21 @@ export function mountRunningStrip() {
       paint();
     },
     destroy() {
+      stopWatching();
       stopTimer();
     },
   };
 
   function createRow() {
-    return h(`<button type="button" class="rs-row">
+    return h(`<div class="rs-item"><button type="button" class="rs-row">
       <span class="rs-r-top"><span class="rs-r-desc"></span><span class="rs-r-bg" hidden>Background</span><span class="rs-r-time"></span></span>
       <code class="rs-r-cmd"></code>
-    </button>`);
+    </button><button type="button" class="btn small rs-keep" hidden></button></div>`);
   }
 
-  function paintRow(node, x, now) {
+  function paintRow(item, x, now) {
+    paintKeep(item.querySelector(".rs-keep"), items.length > 1 ? x : null);
+    const node = item.querySelector(".rs-row");
     const full = whole.has(x.id);
     node.classList.toggle("whole", full);
     node.setAttribute("aria-expanded", String(full));
@@ -135,6 +195,10 @@ export function mountRunningStrip() {
   }
 }
 
+// A command that waits for something to happen, as opposed to a dev server,
+// a build or a deploy.
+const WATCHES = /\b(?:watch(?:es|ing|er)?|monitor(?:s|ing)?|poll(?:s|ing|er)?|wait(?:s|ing)?|listen(?:s|ing)?|until|while)\b|tail -[a-z0-9 ]*[fF]\b/i;
+
 // The calls running on the page, newest first. A question the agent asked
 // (tool.ask) waits on you, and a subagent has its own tray.
 function runningItems(messages) {
@@ -150,6 +214,7 @@ function runningItems(messages) {
         // Claude Code's `description`, Antigravity's `toolSummary` (worker/transcripts.mjs).
         desc: tool.description || (toolIcon(tool.name) === "terminal" ? shortCommand(command) : tool.name) || command,
         command,
+        watches: !!tool.background && !/^Timer /.test(command) && (tool.name === "Monitor" || WATCHES.test(`${tool.description || ""} ${command}`)),
       };
     })
     .sort((a, b) => b.since - a.since);

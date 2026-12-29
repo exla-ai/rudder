@@ -14403,12 +14403,14 @@ impl App {
                 .to_string();
             // The app marks what the user sent (home.mjs deliver). Monitors,
             // other agents and the machine's own follow-ups send without it.
-            let from_user = value.get("from").and_then(serde_json::Value::as_str) == Some("user");
-            requests.push((path, task_id, instruction, request_id, kind, from_user));
+            // The work a monitor found is the user's too when they chose to
+            // keep that monitor going (cloud/worker/kept-monitors.mjs).
+            let for_user = matches!(value.get("from").and_then(serde_json::Value::as_str), Some("user" | "kept-monitor"));
+            requests.push((path, task_id, instruction, request_id, kind, for_user));
         }
         // Stable order so multiple queued steers apply in filename (timestamp) order.
         requests.sort_by(|a, b| a.0.cmp(&b.0));
-        for (path, task_id, instruction, request_id, kind, from_user) in requests {
+        for (path, task_id, instruction, request_id, kind, for_user) in requests {
             let valid_request_id = request_id.len() >= 8
                 && request_id.len() <= 128
                 && request_id
@@ -14501,10 +14503,11 @@ impl App {
                 }
             }
             // A chat moved to a fallback model because its own ran out takes
-            // only the user's messages, so a monitor or another agent cannot
+            // only the user's messages and the work of monitors they chose to
+            // keep going, so any other monitor or another agent cannot
             // keep it working on the backup allowance. A helper's reply still
             // arrives: it finishes what the user already asked for.
-            if !from_user
+            if !for_user
                 && matches!(kind.as_str(), "steer" | "routed-steer" | "opencode-prompt" | "interrupt-send" | "interrupt-opencode-prompt")
                 && !request_id.starts_with("helper-reply-")
             {

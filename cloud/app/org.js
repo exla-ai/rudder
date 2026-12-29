@@ -226,8 +226,8 @@ export function SettingsScreen() {
   const notifCard = NotificationsCard();
   notifSec.body.appendChild(notifCard.el);
   const bellSvg = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`;
-  const monitorsBtn = h(`<button type="button" class="btn block set-mcp">${bellSvg}<span>Notifications &amp; Monitors</span><span class="chev">${icon("chevron")}</span></button>`);
-  monitorsBtn.addEventListener("click", () => app.openMonitors?.("inbox"));
+  const monitorsBtn = h(`<button type="button" class="btn block set-mcp">${bellSvg}<span>All notifications</span><span class="chev">${icon("chevron")}</span></button>`);
+  monitorsBtn.addEventListener("click", () => app.openNotifications?.());
   notifSec.body.appendChild(monitorsBtn);
 
   // Usage & Spend: subscriptions paying vs API-equivalent token value across models and accounts.

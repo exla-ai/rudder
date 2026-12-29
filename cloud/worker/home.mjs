@@ -25,7 +25,7 @@ import { WebSocket } from "ws";
 import pty from "node-pty";
 import { writeTerminalColors } from "./theme.mjs";
 
-import { lastAssistantText, userTask, transcriptFile, recentConversation, transcriptImage, transcriptDetail, transcriptEtag, transcriptPoll } from "./transcripts.mjs";
+import { backgroundCommand, lastAssistantText, userTask, transcriptFile, recentConversation, transcriptImage, transcriptDetail, transcriptEtag, transcriptPoll } from "./transcripts.mjs";
 import { searchChats } from "./transcript-search.mjs";
 import { loadWorkspaceDiff } from "./diff.mjs";
 import { handoffPrompt, handoffRefusal, workChanges } from "./handoff.mjs";
@@ -69,6 +69,7 @@ import { createVibeprintHosts } from "./vibeprint-host.mjs";
 import { createHostUpdates, hostInfo, offeredHomeUpdate, readHostUpdateFailure, takeHomeUpdateRequest, writeHomeUpdateStatus } from "./home-host.mjs";
 import { createCoordinatorTools, startCoordinatorBroker, writeCoordinatorFiles } from "./coordinator.mjs";
 import { createMonitorManager } from "./monitors.mjs";
+import { keptMessage } from "./kept-monitors.mjs";
 import { createContextAccess } from "./context-decisions.mjs";
 import { createMemoryService, createMemoryTools, MEMORY_SERVER, startMemoryBroker } from "./memory.mjs";
 import { createFlowManager } from "./flow-runner.mjs";
@@ -638,7 +639,57 @@ const selfRsiActions = createSelfRsiActions({
   home: HOME, projectDir: (workspaceId) => projects.get(workspaceId)?.dir, enabled: selfRsiEnabled, log,
 });
 let projectsReady = false;
+// How kept monitors (kept-monitors.mjs) reach the chat they belong to.
+const keptProject = (workspaceId) => {
+  const project = projects.get(workspaceId);
+  if (!project || project.coordinator) throw new Error("Its project is not on this machine.");
+  return project;
+};
+const keptRecord = (project, runId) => readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json"));
+const keptChats = {
+  command({ workspaceId, runId, callId }) {
+    const project = keptProject(workspaceId);
+    const record = keptRecord(project, runId);
+    if (!record) throw new Error("Open the chat first, then keep it going.");
+    const found = backgroundCommand(project.dir, runId, { id: callId, home: HOME });
+    return { ...found, cwd: found.cwd ?? record.workspace?.path ?? project.dir, dir: project.dir };
+  },
+  // The user pressed the button, so this one is theirs.
+  async told(monitor) {
+    const sent = await deliveryQueue.send(keptProject(monitor.keep.workspaceId), {
+      kind: "steer", taskId: monitor.runId, instruction: keptMessage(monitor.name), from: "user",
+    });
+    if (!sent.ok) throw Object.assign(new Error(sent.error), { code: sent.code });
+  },
+  async wake(monitor, text, requestId) {
+    const project = keptProject(monitor.keep.workspaceId);
+    if (!keptRecord(project, monitor.runId)) {
+      // Closed: it opens where it was, then gets the work (native agent_life.rs
+      // keeps a closed chat for as long as it has a kept monitor).
+      if (!readClosedChats(project.dir).some((closed) => closed.id === monitor.runId)) {
+        return { ok: false, error: "The chat it works for was deleted." };
+      }
+      await steer(project, { kind: "reopen", taskId: monitor.runId, instruction: "reopen" });
+    }
+    const receipt = readSteerReceipt(project.dir, requestId);
+    const sent = receipt
+      ? { ok: receipt.status === "delivered", error: receipt.error }
+      : await deliveryQueue.send(project, { kind: "steer", taskId: monitor.runId, instruction: text, requestId, from: "kept-monitor" });
+    if (sent.status === "queued") return { ok: false, pending: true, error: "The chat has not answered yet." };
+    return { ok: sent.ok, error: sent.error };
+  },
+  chat(monitor) {
+    const project = projects.get(monitor.keep.workspaceId);
+    const record = project && keptRecord(project, monitor.runId);
+    if (!record) return "gone";
+    // Its turn ended, whatever else (a dev server) it left running.
+    if (record.lifecyclePhase === "idle" && !record.attention) return "idle";
+    const status = phoneStatus(record, { dashboardRunning: project.dashboardRunning });
+    return status === "starting" ? "working" : ["working", "waiting"].includes(status) ? status : "idle";
+  },
+};
 const monitors = createMonitorManager({
+  keptChats,
   routinesReady: () => projectsReady,
   homeDir: HOME,
   rudderDir: path.join(HOME, ".rudder"),

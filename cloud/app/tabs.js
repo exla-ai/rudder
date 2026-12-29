@@ -636,7 +636,7 @@ export function Tabs({ main, cycleChannel, park, loadSplit, canSplit, navigate, 
   }
 
   // What a tab says: an agent's name and status dot, or the page's name.
-  const PAGES = { home: ["Projects", "code"], all: ["All agents", "agents"], "all-agent": ["All agents", "agents"], settings: ["Settings", "settings"], machine: ["Machine & Cache", "server"], digest: ["Digest", "sun"], files: ["Files", "folder"], team: ["Team", "users"] };
+  const PAGES = { home: ["Projects", "code"], all: ["All agents", "agents"], "all-agent": ["All agents", "agents"], settings: ["Settings", "settings"], machine: ["Machine & Cache", "server"], digest: ["Digest", "sun"], files: ["Files", "folder"], monitors: ["Monitors", "eye"], team: ["Team", "users"] };
   const agentTitle = (a) => a?.title || a?.task || "Untitled agent";
   function describe({ path, split }) {
     const r = parseRoute(path);

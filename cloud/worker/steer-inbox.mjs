@@ -20,9 +20,10 @@ const REQUEST_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
  */
 export function queueSteer(repoDir, { kind, taskId, instruction, requestId = randomUUID(), from }) {
   if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) throw new Error("bad request id");
-  // "user" marks what the user sent from the app. A chat on a fallback model
-  // takes nothing else (the dashboard's fallback_hold).
-  if (from !== undefined && from !== "user") throw new Error(`bad sender: ${String(from)}`);
+  // "user" marks what the user sent from the app, "kept-monitor" the work a
+  // monitor they chose to keep going found. A chat on a fallback model takes
+  // nothing else (the dashboard's fallback_hold).
+  if (from !== undefined && from !== "user" && from !== "kept-monitor") throw new Error(`bad sender: ${String(from)}`);
   const inbox = path.join(repoDir, ".rudder", "steer");
   fs.mkdirSync(inbox, { recursive: true });
   if (fs.existsSync(path.join(repoDir, ".rudder", "steer-receipts", `${requestId}.json`))

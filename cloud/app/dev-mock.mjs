@@ -56,7 +56,21 @@ const iso = (ms) => new Date(ms).toISOString();
 let signedOut = process.env.MOCK_SIGNED_OUT === "1";
 const codexExpired = process.env.MOCK_CODEX_EXPIRED === "1";
 let homeMode = "running";
-const monitors = [];
+const minutesAgo = (n) => Date.now() - n * 60_000;
+// One of each kind of row on the Monitors page (monitors-state.js placeMonitor).
+// DEV_MONITORS=none starts with none.
+const monitors = process.env.DEV_MONITORS === "none" ? [] : [
+  { name: "Mac runner upgrades", kind: "stream", status: "running", lastCheckedAt: minutesAgo(44), lastOutput: "Runner check stopped before every machine was checked. Review before continuing.", target: "node scripts/watch-runners.mjs", runId: "run_a2" },
+  { name: "Public status page", kind: "http", status: "failing", failCount: 9, failingSince: minutesAgo(9), lastCheckedAt: minutesAgo(0), intervalSec: 60, lastOutput: "HTTP 503, expected 200 (81ms)", target: "https://status.example.com/health" },
+  { name: "Sign-up retry", kind: "command", status: "failing", failCount: 80, failingSince: minutesAgo(9000), lastCheckedAt: minutesAgo(2), intervalSec: 300, lastOutput: "exit 2: grep: /tmp/retry.log: No such file or directory", target: "grep -c done /tmp/retry.log", runId: "run_a1" },
+  { name: "Benchmark sandbox closed", kind: "stream", status: "restarting", endedCount: 12, lastCheckedAt: minutesAgo(0), lastOutput: "Exited (0), restarting in 60s", target: "./wait-closed.sh" },
+  { name: "Pull request autopilot", kind: "stream", status: "running", lastCheckedAt: minutesAgo(1900), lastOutput: "Checks for new pull requests every 10 minutes.", target: "node autopilot.mjs", runId: "run_a1" },
+  { name: "API health", kind: "http", status: "healthy", lastCheckedAt: minutesAgo(0), intervalSec: 60, lastOutput: "HTTP 200 (14ms)", target: "https://api.example.com/health", runId: "run_a2" },
+  { name: "Weekly crawl", kind: "command", status: "healthy", lastCheckedAt: minutesAgo(7500), intervalSec: 604800, lastOutput: "51 pages, no broken links", target: "npm run crawl" },
+  { name: "Check the ad review", kind: "reminder", status: "scheduled", fireAt: Date.now() + 3 * 3600_000, target: "See whether the new ad was approved" },
+  { name: "Review recent changes", kind: "routine", status: "delivered", workspaceId: "wsp_rudder", intervalSec: 86400, nextRunAt: Date.now() + 9 * 3600_000, lastCheckedAt: minutesAgo(900), lastRunId: "run_a1", target: "Review yesterday's changes for regressions and summarize any risks.", lastOutput: "Agent started" },
+  { name: "Old deploy watch", kind: "command", status: "paused", enabled: false, lastCheckedAt: minutesAgo(16000), intervalSec: 900, target: "./deploy-status.sh" },
+].map((m, i) => ({ id: `mon_${i}`, enabled: true, ...m }));
 let usageMode = "ok";
 // The Codex account's banked resets (src/usage.ts UsageReset), the soonest to expire first.
 let mockResets = [
@@ -593,6 +607,7 @@ function runningRows(a) {
   }
   return [
     row("deploy", now() - 134_000, { name: "Bash", input: "cd cloud && fly deploy --app rudder-cloud-control --image registry.fly.io/rudder-cloud-control:5.0.49 --strategy rolling", description: "Deploying Cloud", output: "Command running in background with ID: b4e66erp9.", background: { id: "b4e66erp9", status: null } }),
+    row("portraits", now() - 600_000, { name: "Bash", input: "node scripts/watch-jobs.mjs", description: "Portraits for visitors", output: "Command running in background with ID: b7c1.", background: { id: "b7c1", status: null } }),
     row("test", now() - 9_000, { name: "Bash", input: "unset $(env | grep -o '^RUDDER_[A-Z_]*') && npm test -- --test-name-pattern transcript", output: null }),
   ];
 }
@@ -1850,11 +1865,17 @@ const server = http.createServer(async (req, res) => {
       const input = req.method === "POST" ? await readBody(req) : { action: "list" };
       const monitor = monitors.find((m) => m.id === input.id);
       if (input.action === "create") {
-        monitors.unshift({ ...input, id: randomUUID(), enabled: true, status: "scheduled" });
+        monitors.unshift({ ...input, id: randomUUID(), enabled: true, status: input.kind === "http" || input.kind === "command" ? "healthy" : "scheduled", lastCheckedAt: now(), fireAt: now() + (input.delaySec || 0) * 1000 });
+        return json(res, 200, { monitor: monitors[0], monitors, history: [], routinesSupported: true, keepSupported: true });
+      } else if (input.action === "keep") {
+        monitors.unshift({ id: randomUUID(), name: "Portraits for visitors", kind: "stream", status: "running", enabled: true, runId: input.runId, target: "node scripts/watch-jobs.mjs", keep: { workspaceId: input.workspaceId, callId: input.callId, phase: "watch", work: null } });
       } else if (input.action !== "list") {
         if (!monitor) return json(res, 404, { error: "Monitor not found" });
         if (input.action === "delete") monitors.splice(monitors.indexOf(monitor), 1);
-        if (input.action === "toggle") Object.assign(monitor, { enabled: input.enabled, status: input.enabled ? "scheduled" : "paused" });
+        if (input.action === "seen") monitor.seenAt = now();
+        if (input.action === "stillNeeded") monitor.stillNeeded = true;
+        if (input.action === "runNow") monitor.lastCheckedAt = now();
+        if (input.action === "toggle") Object.assign(monitor, { enabled: input.enabled, status: input.enabled ? "healthy" : "paused" });
         if (input.action === "runNow" && monitor.kind === "routine") {
           const project = (freshProjects ?? projects).find((p) => p.workspaceId === monitor.workspaceId);
           if (!project) return json(res, 404, { error: "Project not found" });
@@ -1863,7 +1884,7 @@ const server = http.createServer(async (req, res) => {
           Object.assign(monitor, { lastRunId, lastCheckedAt: now(), status: "delivered", lastOutput: "Delivered to a new chat" });
         }
       }
-      return json(res, 200, { monitor, monitors, history: [], homeOffline: homeMode !== "running", routinesSupported: true });
+      return json(res, 200, { monitor, monitors, history: [], homeOffline: homeMode !== "running", routinesSupported: true, keepSupported: true });
     }
     if (p === "/api/app/project-file-scopes" && req.method === "GET") {
       return json(res, 200, { scopes: fileScopes(url.searchParams.get("workspaceId")) });

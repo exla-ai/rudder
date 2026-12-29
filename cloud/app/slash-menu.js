@@ -89,12 +89,11 @@ const BUILTIN_THREAD = {
 };
 const BUILTIN_MONITORS = {
   name: "monitors",
-  description: "Open cross-device Notifications, Monitors, and Webhooks",
+  description: "Open Monitors: what is being watched for you",
   hint: null,
   args: null,
   opens: "monitors",
   immediate: true,
-  aliases: ["notify", "alerts"],
 };
 const BUILTIN_FEEDBACK = {
   name: "feedback",
@@ -440,7 +439,7 @@ export function mountSlashMenu(composer, { workspace, run, agent, modelControl, 
     if ((m[1].toLowerCase() === "thread" || m[1].toLowerCase() === "th") && openThread) {
       e.preventDefault(); e.stopPropagation(); setValue(""); close(); openThread(rest); return;
     }
-    if ((m[1].toLowerCase() === "monitors" || m[1].toLowerCase() === "notify" || m[1].toLowerCase() === "alerts") && !rest && app.openMonitors) {
+    if (m[1].toLowerCase() === "monitors" && !rest && app.openMonitors) {
       e.preventDefault(); e.stopPropagation(); setValue(""); close(); app.openMonitors(); return;
     }
     if ((m[1].toLowerCase() === "feedback" || m[1].toLowerCase() === "bug") && app.openFeedback) {

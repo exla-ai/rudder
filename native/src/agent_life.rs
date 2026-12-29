@@ -950,6 +950,15 @@ impl App {
             .map(|closed| closed.id.clone())
             .collect();
         for id in expired {
+            // A monitor the user kept going still sends its work to this chat.
+            match crate::signals::rudder_home().map(|home| crate::agent_mcp::monitors::has_kept_monitor(&home, &id)) {
+                Some(Ok(true)) => continue,
+                Some(Err(error)) => {
+                    self.push_activity(format!("cleanup: {error:#}"));
+                    continue;
+                }
+                Some(Ok(false)) | None => {}
+            }
             match self.purge_closed_agent(&id) {
                 Ok(title) => self.record_activity(format!(
                     "deleted \"{title}\" for good (closed {CLOSED_KEEP_COPY} ago)"

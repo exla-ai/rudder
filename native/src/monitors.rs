@@ -109,6 +109,10 @@ pub(crate) struct MonitorRecord {
     pub(crate) workspace_path: Option<String>,
     #[serde(default)]
     pub(crate) run_id: Option<String>,
+    /// What only the home writes (cloud/worker/monitors.mjs): kept through a
+    /// rewrite of the file here.
+    #[serde(flatten)]
+    pub(crate) home_fields: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -197,6 +201,15 @@ fn write_monitors_file(path: &Path, data: &MonitorFile) -> Result<()> {
     fs::write(&temp, &bytes)
         .and_then(|()| fs::rename(&temp, path))
         .with_context(|| format!("write {}", path.display()))
+}
+
+/// Whether the user chose to keep a monitor of chat `run_id` going ("Keep it
+/// going" in the app, cloud/worker/kept-monitors.mjs). Its chat is not deleted
+/// for good while it is on: the monitor sends the work it finds there.
+pub(crate) fn has_kept_monitor(rudder_home: &Path, run_id: &str) -> Result<bool> {
+    Ok(read_monitors_file(&monitors_path(rudder_home))?.monitors.iter().any(|monitor| {
+        monitor.enabled && monitor.run_id.as_deref() == Some(run_id) && monitor.home_fields.get("keep").is_some_and(Value::is_object)
+    }))
 }
 
 pub(crate) fn notify_send(
@@ -455,6 +468,7 @@ pub(crate) fn monitor_create(
         last_hash: None,
         workspace_path: Some(project.to_string_lossy().into_owned()),
         run_id: Some(run_id.to_string()),
+        home_fields: serde_json::Map::new(),
     };
     store.monitors.push(monitor.clone());
     write_monitors_file(&path, &store)?;

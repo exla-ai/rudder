@@ -84,11 +84,13 @@ test("monitors.mjs: HTTP failure -> recovery transitions and no duplicate spam",
     assert.equal(created.monitor.status, "healthy");
     assert.equal(emitted.length, 0, "initial healthy check does not spam");
 
-    // Transition healthy -> failing: emits urgent alert
+    // Transition healthy -> failing: the second miss emits an urgent alert
     statusToReturn = 502;
     bodyToReturn = "bad gateway";
     const failed1 = await manager.handleMonitorRpc("runNow", { id: created.monitor.id });
     assert.equal(failed1.monitor.status, "failing");
+    assert.equal(emitted.length, 0, "one missed answer is checked again before anyone hears of it");
+    await manager.handleMonitorRpc("runNow", { id: created.monitor.id });
     assert.equal(emitted.length, 1);
     assert.equal(emitted[0].level, "urgent");
     assert.match(emitted[0].title, /Prod API health is failing/);
@@ -245,6 +247,92 @@ test("monitors.mjs: command check, one-shot reminder, and supervised stream moni
     assert.equal(await current(), undefined);
     restarted.stop();
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("monitors.mjs: a kept monitor wakes its chat, then tells the user only when work has waited", async () => {
+  const dir = makeTempDir("mon-kept");
+  const job = path.join(dir, "job");
+  let clock = 1_000_000;
+  let chat = "idle";
+  let accepts = true;
+  const woken = [];
+  const alerts = [];
+  const told = [];
+  const manager = createMonitorManager({
+    homeDir: dir,
+    now: () => clock,
+    onNotification: (event) => { alerts.push(event); return true; },
+    keptChats: {
+      // Ends when there is a job, as the portraits watcher does.
+      command: () => ({ command: `until [ -s "${job}" ]; do sleep 0.02; done; cat "${job}"`, cwd: dir, until: "exit", name: "Portraits for visitors", dir }),
+      told: async (monitor) => { told.push(monitor.name); },
+      wake: async (_monitor, text) => { woken.push(text); return accepts ? { ok: true } : { ok: false, error: "menu open" }; },
+      chat: () => chat,
+    },
+  });
+  const row = () => manager.readMonitors()[0];
+  const until = async (check) => {
+    for (let i = 0; i < 250; i += 1) {
+      if (check()) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.fail(`never happened: ${check}\n${JSON.stringify(row(), null, 2)}`);
+  };
+  try {
+    const keep = { workspaceId: "wsp", runId: "run", callId: "call" };
+    await manager.handleMonitorRpc("keep", keep);
+    const again = await manager.handleMonitorRpc("keep", keep);
+    assert.equal(again.monitors.length, 1, "a second press keeps the same one");
+    assert.deepEqual(told, ["Portraits for visitors"]);
+
+    // Work arrives: the chat gets it, the user is not bothered.
+    fs.writeFileSync(job, "visitor 7 at pick 20");
+    await until(() => row().keep.phase === "chat");
+    assert.match(woken[0], /visitor 7 at pick 20/);
+    chat = "working";
+    clock += 6 * 60_000;
+    await manager.tick();
+    assert.equal(alerts.length, 0, "a chat still working on it is not stuck");
+
+    // The chat finished it: the command runs on and the wait is over.
+    fs.rmSync(job);
+    chat = "idle";
+    await manager.tick();
+    clock += 11_000;
+    await manager.tick();
+    assert.equal(row().keep.work.since, null, JSON.stringify(row()));
+
+    // The next one cannot reach the chat: one alert, after five minutes.
+    accepts = false;
+    fs.writeFileSync(job, "visitor 8 at pick 20");
+    await until(() => row().keep.deliveryError === "menu open");
+    clock += 4 * 60_000;
+    await manager.tick();
+    assert.equal(alerts.length, 0);
+    clock += 61_000;
+    await manager.tick();
+    await manager.tick();
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].url, `/app/monitors/${row().id}`);
+    assert.match(alerts[0].title, /waited 5 minutes/);
+
+    // Another manager (the machine restarted) picks the same work up.
+    manager.stop();
+    accepts = true;
+    chat = "working";
+    const count = woken.length;
+    const next = createMonitorManager({
+      homeDir: dir, now: () => clock + 60_000, onNotification: () => true,
+      keptChats: { wake: async (_m, text) => { woken.push(text); return { ok: true }; }, chat: () => chat },
+    });
+    await next.tick();
+    await until(() => row().keep.phase === "chat");
+    assert.match(woken[count], /visitor 8/);
+    next.stop();
+  } finally {
+    manager.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

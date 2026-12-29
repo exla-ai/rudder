@@ -9,7 +9,7 @@
 //! dashboard owner issues no identity, so there the server offers these alone.
 
 #[path = "monitors.rs"]
-mod monitors;
+pub(crate) mod monitors;
 
 use crate::agent_broker::BrokerClient;
 use anyhow::{bail, Context, Result};
@@ -1107,6 +1107,18 @@ mod tests {
         let rem_id = rem_mon["id"].as_str().unwrap().to_string();
         assert_eq!(rem_mon["status"], "scheduled");
         assert!(rem_mon["fireAt"].as_u64().unwrap() > rem_mon["createdAt"].as_u64().unwrap());
+
+        // What the home wrote on a kept monitor survives a rewrite here.
+        let home = dir.join("rudder-home");
+        let file = home.join("monitors/monitors.json");
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let row = saved["monitors"].as_array_mut().unwrap().iter_mut().find(|m| m["id"] == stream_id.as_str()).unwrap();
+        row["keep"] = json!({"phase": "watch"});
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let extra = h.call("monitor_create", json!({"name": "Extra", "kind": "reminder", "delay_sec": 60}), &cancel).unwrap();
+        h.call("monitor_delete", json!({"id": extra["id"]}), &cancel).unwrap();
+        assert!(monitors::has_kept_monitor(&home, "caller-run").unwrap());
+        assert!(!monitors::has_kept_monitor(&home, "another-run").unwrap());
 
         assert!(h.call("monitor_create", json!({"name":"Bad interval","kind":"http","target":"https://example.com","interval_sec":5}), &cancel).is_err());
         assert!(h.call("monitor_create", json!({"name":"Bad reminder","kind":"reminder","delay_sec":2}), &cancel).is_err());

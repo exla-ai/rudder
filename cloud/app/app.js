@@ -6999,6 +6999,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     if (x.kind === "steps") return paintSteps(node, x);
     if (x.kind === "compacting") return paintCompacting(node, x.since, x.before);
     const m = x.m;
+    node.dataset.msgId = String(m.id);
     if (m.role === "tool" && m.tool?.ask) return paintAsked(node, m.tool);
     if (m.role === "tool") { node._msg = m; return paintTool(node, m); }
     if (m.kind === "compact" || m.kind === "handoff" || m.kind === "scheduled" || m.kind === "goal" || m.kind === "rudder") { node._msg = m; return paintCompact(node, m); }

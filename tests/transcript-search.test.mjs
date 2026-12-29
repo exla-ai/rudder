@@ -131,3 +131,10 @@ test("a chat gives its five newest matches as its file changes, and the time bud
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("chat reveal looks up rendered messages by data-msg-id rather than shape-prefixed data-key", () => {
+  const appSrc = fs.readFileSync(new URL("../cloud/app/app.js", import.meta.url), "utf8");
+  const findSrc = fs.readFileSync(new URL("../cloud/app/chat-find.js", import.meta.url), "utf8");
+  assert.match(appSrc, /node\.dataset\.msgId\s*=\s*String\(m\.id\)/, "AgentScreen stamps raw message id on rendered message nodes");
+  assert.match(findSrc, /:scope > \[data-msg-id="\$\{CSS\.escape\(String\(messageId\)\)\}"\]/, "chatFind.reveal queries by data-msg-id");
+});

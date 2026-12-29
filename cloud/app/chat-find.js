@@ -377,7 +377,7 @@ export function chatFind({ wrap, scroller, msgsEl, earlier, loadEarlier, loaded,
     await frame();
     await frame();
     if (destroyed || mine !== run) return;
-    const node = () => msgsEl.querySelector(`:scope > [data-key="${CSS.escape(String(messageId))}"]`);
+    const node = () => msgsEl.querySelector(`:scope > [data-msg-id="${CSS.escape(String(messageId))}"]`);
     if (!await loadUntil(() => !!node(), mine)) {
       if (mine === run && isOpen()) {
         show();

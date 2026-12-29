@@ -29,6 +29,20 @@ const MAX_PTY_DRAIN_BYTES: usize = 64 * 1024;
 const PTY_DRAIN_BUDGET: Duration = Duration::from_millis(4);
 const OUTPUT_BACKPRESSURE_POLL: Duration = Duration::from_millis(5);
 
+/// Whether typed bytes hold an Enter. The line breaks inside a bracketed paste
+/// are text: they reach the prompt without sending it.
+pub fn has_enter(mut typed: &[u8]) -> bool {
+    let find = |bytes: &[u8], mark: &[u8]| bytes.windows(mark.len()).position(|at| at == mark);
+    while let Some(paste) = find(typed, b"\x1b[200~") {
+        if typed[..paste].contains(&b'\r') {
+            return true;
+        }
+        let Some(end) = find(&typed[paste..], b"\x1b[201~") else { return false };
+        typed = &typed[paste + end + b"\x1b[201~".len()..];
+    }
+    typed.contains(&b'\r')
+}
+
 fn enqueue_output(
     sender: &SyncSender<Vec<u8>>,
     mut chunk: Vec<u8>,
@@ -665,6 +679,8 @@ pub struct TerminalPane {
     /// even if the OS reuses a PID or the backend resumes the same conversation.
     instance_id: String,
     input_sequence: u64,
+    /// While set, input is kept here instead of reaching the agent.
+    held_input: Option<Vec<u8>>,
     /// When the process spawned (Unix ms). Claude's background tasks die with
     /// their process, so only transcript lines written since count (background.rs).
     spawned_at_ms: u64,
@@ -1313,6 +1329,7 @@ impl TerminalPane {
         Ok(Self {
             instance_id,
             input_sequence: 0,
+            held_input: None,
             spawned_at_ms,
             spawned_at: Instant::now(),
             execution_profile,
@@ -1410,6 +1427,20 @@ impl TerminalPane {
         }
     }
 
+    /// Keep what is written from here on until `release_input`.
+    pub fn hold_input(&mut self) {
+        self.held_input.get_or_insert_with(Vec::new);
+    }
+
+    pub fn holds_input(&self) -> bool {
+        self.held_input.is_some()
+    }
+
+    /// Stop holding, and return what was written meanwhile.
+    pub fn release_input(&mut self) -> Vec<u8> {
+        self.held_input.take().unwrap_or_default()
+    }
+
     pub fn write_input(&mut self, bytes: &[u8]) -> Result<()> {
         if self.output_only {
             return Err(anyhow!("command finished; retained output is read-only"));
@@ -1418,6 +1449,10 @@ impl TerminalPane {
             return Err(anyhow!("process teardown requested; input unavailable"));
         }
         self.input_sequence += 1;
+        if let Some(held) = self.held_input.as_mut() {
+            held.extend_from_slice(bytes);
+            return Ok(());
+        }
         let write_result = match self.writer.lock() {
             Ok(mut writer) => writer.write_all(bytes).and_then(|()| writer.flush()),
             Err(_) => Err(std::io::Error::other("PTY writer lock poisoned")),

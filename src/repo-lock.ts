@@ -26,12 +26,19 @@ function holderOf(lock: string): string {
   }
 }
 
+/** A process that ended but whose parent has not collected it still takes signals. */
+function exited(pid: string): boolean {
+  if (process.platform !== "linux") return false;
+  const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+  return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+}
+
 function holderAlive(lock: string): boolean {
   const pid = holderOf(lock);
   if (!pid) return false;
   try {
     process.kill(Number(pid), 0);
-    return true;
+    return !exited(pid);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
   }

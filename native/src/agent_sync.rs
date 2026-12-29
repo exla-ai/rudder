@@ -393,7 +393,7 @@ impl App {
             && !run.needs_user_input
             && !post_completion_output_is_new_turn(run.last_worker_input_at, run.completed_at)
             && summary_read;
-        idle && self.composer_blocked_at(index).is_none()
+        idle && !self.merge_pending(&run.id) && self.composer_blocked_at(index).is_none()
     }
 
     /// `/sync`: queue the summary for every agent that can take it and send it

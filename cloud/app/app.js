@@ -6162,6 +6162,9 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     if (p.code === "not_submitted") {
       return { tone: "err", head: "Delivery unconfirmed", why: "Check the conversation before sending again.", acts: [["terminal", "Terminal"], ["retry", "Retry"], ["edit", "Edit"]] };
     }
+    if (p.code === "signed_out") {
+      return { tone: "err", head: "Not sent", why: `${p.error}. Sign in again, then retry.`, acts: [["signin", "Sign in again"], ["retry", "Retry"], ["edit", "Edit"]] };
+    }
     const why = String(p.error || "The dashboard did not take it.").replace(/^not sent:\s*/i, "");
     return { tone: "err", head: "Not sent", why: `${why.charAt(0).toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}`, acts: [["retry", "Retry"], ["edit", "Edit"]] };
   }
@@ -6214,6 +6217,7 @@ function AgentScreen(ws, run, { member = null, onClose = null, onRenameThread = 
     }
     if (action === "check") return recheckInput();
     if (action === "ask") return showAsk();
+    if (action === "signin") return openAgentSignIn(agentNow().backend, agentNow().account || MAIN);
     if (action !== "edit" && action !== "retry" && action !== "drop") return;
     if (action === "edit") return editPending(id);
     item.acting = true;

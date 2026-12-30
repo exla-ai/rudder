@@ -12,6 +12,8 @@ import { sleep as defaultSleep } from "./utils.mjs";
 export const NON_RECOVERABLE_CODES = new Set([
   // A chat on its fallback model takes only the user's messages.
   "fallback_model",
+  // Only the user can sign the account in again.
+  "signed_out",
   "chat_closed",
   "not_found",
   "bad_request",

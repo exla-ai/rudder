@@ -18,7 +18,7 @@ const mock = path.join(app, "dev-mock.mjs");
 const project = "/app/p/wsp_rudder";
 const chat = project + "/a/run_a3";
 const settings = "/app/settings";
-const inbox = (page) => page.getByRole("button", { name: "Notifications & Monitors", exact: true }).click();
+const inbox = (page) => page.getByRole("button", { name: "All notifications", exact: true }).click();
 const panels = [
   { id: "home", url: "/app", ready: ".projects-sec .ghost-add" },
   { id: "project", url: project, ready: ".project-screen .groups > *" },
@@ -29,10 +29,7 @@ const panels = [
   { id: "agent-flow", url: project + "/flow", open: (page) => page.locator(".fl-tpl").selectOption("build_check"), ready: ".fl-nodes .fl-node" },
   { id: "settings", url: settings, ready: ".notif-settings" },
   { id: "inbox", url: settings, open: inbox, ready: "dialog.mc-sheet[open] .mc-item.unread" },
-  { id: "monitors", url: settings, open: async (page) => {
-    await inbox(page);
-    await page.getByRole("tab", { name: /Monitors/ }).click();
-  }, ready: "dialog.mc-sheet[open] .mc-mon-card" },
+  { id: "monitors", url: "/app/monitors", ready: ".mon-body .mon-fold" },
 ];
 const viewports = {
   desktop: { width: 1280, height: 820 },
@@ -62,7 +59,10 @@ async function capturePanel(context, origin, panel, viewport, dir) {
   const id = viewport + "." + panel.id;
   const observation = { id, status: "fail", issues: [], jsErrors: 0, serverErrors: 0 };
   const page = await context.newPage();
-  page.on("pageerror", () => observation.jsErrors++);
+  page.on("pageerror", (error) => {
+    observation.jsErrors++;
+    console.error(id, error.stack || error.message);
+  });
   page.on("response", (response) => {
     if (response.status() >= 500) {
       observation.serverErrors++;

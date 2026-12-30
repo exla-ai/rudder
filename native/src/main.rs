@@ -10129,6 +10129,17 @@ impl App {
             }
         }
         for run in self.agents.iter_mut() {
+            // The machine restarted, so nothing is lost: what a slow shutdown
+            // left as running is paused, like the rows it saved in time.
+            if run.terminal.is_none()
+                && run.status == AgentStatus::Orphaned
+                && self.boot_orphaned_ids.contains(&run.id)
+                && !self.restart_home_boot_suppressed.contains(&run.id)
+            {
+                run.status = AgentStatus::Paused;
+                run.last_error = Some("paused because the machine restarted".to_string());
+                let _ = save_native_run_record(&self.cwd, run);
+            }
             if run.terminal.is_none() && cut_off_helpers.contains(&run.id) {
                 run.resume_turn = false;
                 let _ = save_native_run_record(&self.cwd, run);

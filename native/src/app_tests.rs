@@ -29789,6 +29789,18 @@ fn home_boot_continues_only_runs_that_were_mid_turn() {
         save_native_run_record(&dir, &run).unwrap();
         app.agents.push(run);
     }
+    // Still running on disk: they were too slow to quit when the machine stopped.
+    for (id, flagged) in [("slow-busy-agy", true), ("slow-idle-agy", false)] {
+        let mut run = test_agent_run(id, "port the settings screen");
+        run.cwd = dir.join(id);
+        fs::create_dir_all(&run.cwd).unwrap();
+        run.backend = Backend::Antigravity;
+        run.status = AgentStatus::Running;
+        run.session_id = Some(format!("session-{id}"));
+        run.resume_turn = flagged;
+        app.agents.push(run);
+    }
+    app.reconcile_orphaned_runs();
     let record = |id: &str| -> serde_json::Value {
         serde_json::from_str(&fs::read_to_string(native_run_dir(&dir, id).join("run.json")).unwrap()).unwrap()
     };
@@ -29814,6 +29826,8 @@ fn home_boot_continues_only_runs_that_were_mid_turn() {
     let idle_claude = argv("idle-claude");
     let busy_codex = argv("busy-codex");
     let busy_agy = argv("busy-agy");
+    let slow_busy_agy = argv("slow-busy-agy");
+    let slow_idle_record = record("slow-idle-agy");
     let activity = app.activity_log.clone();
     let flags: Vec<bool> = app.agents.iter().map(|run| run.resume_turn).collect();
     let reopened: Vec<bool> = app.agents.iter().map(|run| run.terminal.is_some()).collect();
@@ -29834,17 +29848,19 @@ fn home_boot_continues_only_runs_that_were_mid_turn() {
     assert_eq!(after(&busy_codex, "resume"), Some(prompt.clone()), "{busy_codex:?}");
     assert!(busy_agy.contains(&prompt), "a cut-off Antigravity turn continues: {busy_agy:?}");
     assert!(!idle_agy_started, "an idle Antigravity row stays closed");
-    assert_eq!(reopened, vec![true, true, true, true, false]);
+    assert!(slow_busy_agy.contains(&prompt), "a slow quit loses no turn: {slow_busy_agy:?}");
+    assert_eq!(slow_idle_record["status"], "paused", "an idle one is paused, not lost");
+    assert_eq!(reopened, vec![true, true, true, true, false, true, false]);
     // The idle row runs no turn, so no turn end will ever come: it is done at
     // its prompt, not working (it used to read as working across every boot).
-    assert_eq!(statuses, vec![AgentStatus::Running, AgentStatus::Done, AgentStatus::Running, AgentStatus::Running, AgentStatus::Paused]);
+    assert_eq!(statuses, vec![AgentStatus::Running, AgentStatus::Done, AgentStatus::Running, AgentStatus::Running, AgentStatus::Paused, AgentStatus::Running, AgentStatus::Paused]);
     assert_eq!(records[1]["status"], "completed", "{}", records[1]);
-    assert_eq!(flags, vec![false, false, false, false, false], "the flag is spent");
+    assert_eq!(flags, vec![false; 7], "the flag is spent");
     for record in &records {
         assert!(record.get("resumeTurn").is_none(), "cleared on disk too: {record}");
     }
     assert!(
-        activity.iter().any(|line| line.contains("reopened 4 agent sessions, 3 continuing mid-task")),
+        activity.iter().any(|line| line.contains("reopened 5 agent sessions, 4 continuing mid-task")),
         "{activity:?}"
     );
 }

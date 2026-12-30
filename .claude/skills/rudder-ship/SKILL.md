@@ -280,6 +280,10 @@ under a longer name.
 - Delete `/workspace/rudder-scratch/release/` (the clone, its target dir and
   the jj workspace: `jj workspace forget` it first).
 - Update `docs/v4-handoff.md` if the release changes what is open.
+- Refresh the page checker's own copy of the app, or it keeps testing an old
+  one: `git archive HEAD cloud scripts/self-rsi-panels.mjs scripts/self-rsi-benchmark.mjs`
+  unpacked over a cleared `~/.rudder/self-rsi/panel-probe`, then stop its
+  `self-rsi-panels.mjs --watch` process (its monitor starts it again).
 - Send a short final message covering:
   - what shipped, with versions;
   - each verified fact (npm 200, image, Fly release, Mac release, site);

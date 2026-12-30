@@ -708,6 +708,17 @@ fn recovered_runtime_application_requires_app_custody_and_never_automatically_re
 }
 
 #[test]
+fn a_mid_turn_run_too_slow_to_quit_still_continues_after_boot() {
+    let mut h = Harness::new();
+    h.fake_backend();
+    let error = shutdown_app_until(&mut h.app, "test update", Instant::now(), true).unwrap_err();
+    assert!(format!("{error:#}").contains("process exit remains unconfirmed"), "{error:#}");
+    assert_eq!(h.record()["status"], "running");
+    assert_eq!(h.record()["resumeTurn"], true);
+    h.finish(Ok(())).unwrap();
+}
+
+#[test]
 fn shutdown_marks_only_mid_turn_runs_to_continue_after_boot() {
     let mut h = Harness::new();
     h.fake_backend();

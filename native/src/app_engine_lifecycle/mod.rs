@@ -264,6 +264,9 @@ fn shutdown_app_until(
                         _ => "process exit remains unconfirmed".into() };
                     run.last_error = Some(format!("shutdown uncertain because {reason}: {detail}"));
                     failures.push(format!("{}: {detail}", run.id));
+                    // Too slow to quit, not idle: a home machine's next boot
+                    // continues its turn, as for one that quit in time.
+                    run.resume_turn |= run.status == AgentStatus::Running && agent_is_busy(run);
                     // Keep the actual pane and live process record. Recovery
                     // must not silently resume or replace uncertain work.
                     if let Err(error) = if can_publish { save_native_run_record(&app.cwd, run) } else { Ok(()) } {

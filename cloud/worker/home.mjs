@@ -198,7 +198,10 @@ const usageFallback = createUsageFallback({
 
 // Self-healing durable queue for user sends and model switches (delivery-queue.mjs).
 const deliveryQueue = createDurableDeliveryQueue({
-  deliverRaw: deliver,
+  deliverRaw: async (project, payload) => {
+    const sent = await deliver(project, payload);
+    return sent.code === "agent_exited" ? await signedOutChat(project, payload.taskId) ?? sent : sent;
+  },
   triggerUsageFallback: async (project, taskId) => {
     if (!taskId) return { switched: false };
     const before = readRunJson(path.join(project.dir, ".rudder", "runs", taskId, "run.json"));
@@ -2605,6 +2608,24 @@ async function steer(project, request) {
 // or queued with the id its receipt will carry. `requestId` is the app's id
 // for a message or new task it may send again: the same id is queued once
 // (steer-inbox.mjs queueSteer) and every send of it gets the one answer.
+// An agent that quits as it starts is often one whose account's sign-in was
+// revoked: ask that account, and answer with that instead of "it stopped".
+async function signedOutChat(project, runId) {
+  const record = readRunJson(path.join(project.dir, ".rudder", "runs", runId, "run.json"));
+  const check = { claude: checkClaude, codex: checkCodex }[record?.backend];
+  if (!check) return null;
+  const id = record.account || accounts.MAIN_ACCOUNT;
+  const previous = credentials?.[record.backend]?.find((row) => row.id === id);
+  const result = await check(accounts.accountEnv(record.backend, id, baseChildEnv), id, previous);
+  if (result.ok || result.signedIn !== false) return null;
+  if (previous && credentials[record.backend].includes(previous)) {
+    credentials[record.backend] = credentials[record.backend].map((row) => (row === previous ? { ...result, id, default: row.default } : row));
+    await publishAccountAvailability();
+  }
+  const label = harnessLabel(record.backend);
+  return { ok: false, status: "failed", code: "signed_out", error: `${label} is signed out on your machine${result.account ? ` (${result.account})` : ""}` };
+}
+
 async function deliver(project, { kind, taskId, instruction, requestId: asked, from }) {
   if (!instruction.trim()) {
     throw Object.assign(new Error("message is empty"), { code: "bad_request" });

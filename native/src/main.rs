@@ -15926,7 +15926,8 @@ impl App {
             return SteerDelivery::Failed(FailCode::Refused, refusal);
         }
         let live = run.terminal.as_mut().is_some_and(|terminal| terminal.is_alive());
-        let mut codex_idle = false;
+        let mut idle_composer = false;
+        let mut busy_screen = false;
         if let Some(terminal) = run.terminal.as_mut().filter(|_| live && prompt.is_some()) {
             if self.codex_waits.contains_key(&run.id) || run.codex_plan_menu || run.codex_goal_menu.is_some()
                 || run.codex_rate_limit_menu.is_some() || self.pending_enters.iter().any(|entry| entry.run_id == run.id)
@@ -15940,25 +15941,46 @@ impl App {
             if let Some(block) = terminal_composer_blocked(backend, &lines) {
                 return SteerDelivery::Failed(block.code(), format!("not sent: {}", block.reason()));
             }
-            if backend == Backend::Codex && terminal.execution_profile().is_none_or(|profile| profile == "native") {
-                // Codex can return to its composer after a quota rejection
-                // without reporting a turn-end hook. An older screen is not
-                // proof of idleness if stdin has received newer input.
-                codex_idle = !terminal.is_output_only()
-                    && run.last_worker_input_at.is_none_or(|input| run.last_output_at > input)
-                    && codex_empty_composer_at_idle(&lines);
-                if !codex_idle {
-                    return SteerDelivery::Failed(FailCode::Refused, "Wait for the current turn to finish and clear any draft in the Terminal before switching accounts.".to_string());
+            if backend == Backend::Claude && composer_has_draft(backend, &terminal.live_styled_snapshot()) {
+                return SteerDelivery::Failed(
+                    InputBlock::ComposerNotEmpty.code(),
+                    format!("not sent: {}", InputBlock::ComposerNotEmpty.reason()),
+                );
+            }
+            busy_screen = recent_lines_look_busy(backend, &lines);
+            if terminal.execution_profile().is_none_or(|profile| profile == "native") {
+                match backend {
+                    Backend::Codex => {
+                        // Codex can return to its composer after a quota rejection
+                        // without reporting a turn-end hook. An older screen is not
+                        // proof of idleness if stdin has received newer input.
+                        idle_composer = !terminal.is_output_only()
+                            && run.last_worker_input_at.is_none_or(|input| run.last_output_at > input)
+                            && codex_empty_composer_at_idle(&lines);
+                        if !idle_composer {
+                            return SteerDelivery::Failed(FailCode::Refused, "Wait for the current turn to finish and clear any draft in the Terminal before switching accounts.".to_string());
+                        }
+                    }
+                    Backend::Claude => {
+                        // Claude also returns to its composer after a quota or spend
+                        // limit rejection without firing Stop. Require an idle empty
+                        // composer painted after the last input.
+                        idle_composer = !terminal.is_output_only()
+                            && run.last_worker_input_at.is_none_or(|input| run.last_output_at > input)
+                            && terminal_at_idle_prompt(Backend::Claude, &lines);
+                    }
+                    _ => {}
                 }
             }
         }
         let in_turn = live
-            && !codex_idle
+            && !idle_composer
             && run.status == AgentStatus::Running
             && !matches!(
                 run.wait_signal,
                 Some(WaitSignal::Error(_) | WaitSignal::Interrupted | WaitSignal::Idle)
-            );
+            )
+            && !(prompt.is_some() && run.wait_signal == Some(WaitSignal::Input) && !busy_screen);
         if in_turn && prompt.is_some() {
             return SteerDelivery::Failed(
                 FailCode::Refused,

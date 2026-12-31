@@ -30289,6 +30289,60 @@ fn account_rotation_resumes_the_same_chat_with_the_new_prompt() {
         assert!(app.agents[index].terminal.is_none());
         app.agents[index].needs_permission = false;
 
+        if backend == Backend::Claude {
+            // A live Claude row that hit a spend limit returns to its composer
+            // without firing Stop, and later fires idle_prompt (WaitSignal::Input).
+            // A busy spinner or a typed draft must still block account rotation,
+            // while an idle empty composer (with or without WaitSignal::Input)
+            // rotates cleanly on the user's next message.
+            let spawn_screen = |script: &str| {
+                TerminalPane::spawn_shell_or_command(
+                    Some(TerminalCommand::with_args("/bin/sh", ["-c", script])),
+                    TerminalPaneOptions::default(),
+                ).unwrap()
+            };
+            let run = &mut app.agents[index];
+            run.status = AgentStatus::Running;
+            let mut busy = spawn_screen("printf '%s\\r\\n' '✳ Thinking… (esc to interrupt)' '──────────' '❯ ' '──────────' '? for shortcuts'; exec cat");
+            let start = Instant::now();
+            while !recent_lines_look_busy(Backend::Claude, &busy.live_screen_lines()) {
+                assert!(start.elapsed() < Duration::from_secs(2), "Claude busy screen did not appear");
+                thread::sleep(Duration::from_millis(10));
+            }
+            run.terminal = Some(busy);
+            assert!(matches!(app.deliver_steer_request(&run_id, prompt, false), SteerDelivery::Failed(FailCode::Refused, why) if why.contains("middle of a turn")));
+            assert_eq!(app.agents[index].account, None);
+
+            let mut draft = spawn_screen("printf '%s\\r\\n' '──────────' '❯ unfinished draft' '──────────' '? for shortcuts'; exec cat");
+            let start = Instant::now();
+            while !composer_has_draft(Backend::Claude, &draft.live_styled_rows()) {
+                assert!(start.elapsed() < Duration::from_secs(2), "Claude draft screen did not appear");
+                thread::sleep(Duration::from_millis(10));
+            }
+            app.agents[index].wait_signal = Some(WaitSignal::Input);
+            app.agents[index].needs_user_input = true;
+            app.agents[index].terminal = Some(draft);
+            assert!(matches!(app.deliver_steer_request(&run_id, prompt, false), SteerDelivery::Failed(FailCode::ComposerNotEmpty, _)));
+            assert_eq!(app.agents[index].account, None);
+
+            let mut idle = spawn_screen("printf '%s\\r\\n' \"You've hit your monthly spend limit\" '──────────' '❯ ' '──────────' '? for shortcuts'; exec cat");
+            let start = Instant::now();
+            while !terminal_at_idle_prompt(Backend::Claude, &idle.live_screen_lines()) {
+                assert!(start.elapsed() < Duration::from_secs(2), "Claude idle composer did not appear");
+                thread::sleep(Duration::from_millis(10));
+            }
+            let run = &mut app.agents[index];
+            run.wait_signal = None;
+            run.needs_user_input = false;
+            run.terminal = Some(idle);
+            run.last_worker_input_at = Some(Instant::now());
+            assert!(matches!(app.deliver_steer_request(&run_id, prompt, false), SteerDelivery::Failed(FailCode::Refused, why) if why.contains("middle of a turn")));
+            assert_eq!(app.agents[index].account, None);
+            app.agents[index].last_worker_input_at = None;
+            app.agents[index].wait_signal = Some(WaitSignal::Input);
+            app.agents[index].needs_user_input = true;
+        }
+
         if backend == Backend::Codex {
             let run = &mut app.agents[index];
             run.status = AgentStatus::Running;
